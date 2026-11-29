@@ -260,6 +260,9 @@ type BuildInfo struct {
 // pause is shared across reloads too, so a reload keeps inference paused; nil
 // starts a fresh, unpaused state.
 func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs, code *sourcecode.Provider, pause *PauseState) (*Server, error) {
+	if err := cfg.ValidateServerPassthroughs(); err != nil {
+		return nil, err
+	}
 	var local router.LocalRouter
 	var err error
 
@@ -410,12 +413,14 @@ func stripAudioAPIPrefix(r *http.Request) {
 func (s *Server) routes() {
 
 	authMW := CreateAuthMiddleware(s.cfg)
+	var concurrencyMW chain.Middleware
 	modelMWs := []chain.Middleware{authMW, createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes())}
 	// globalConcurrencyLimit guards the top of the inference chain; a limit of
 	// 0 (the default) means no limit, so the handler is left out of the chain
 	// entirely rather than wrapping every request in a no-op semaphore.
 	if s.cfg.GlobalConcurrencyLimit > 0 {
-		modelMWs = append(modelMWs, CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit))
+		concurrencyMW = CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit)
+		modelMWs = append(modelMWs, concurrencyMW)
 	}
 	modelMWs = append(modelMWs,
 		CreateProfileMiddleware(s),
@@ -431,6 +436,7 @@ func (s *Server) routes() {
 	apiChain := chain.New(authMW)
 
 	mux := http.NewServeMux()
+	s.registerServerPassthroughs(mux, authMW, concurrencyMW)
 	dispatch := http.HandlerFunc(s.localPeerHandler)
 
 	for _, path := range modelPostJSONRoutes {

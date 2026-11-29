@@ -956,6 +956,12 @@
                         "default": [],
                         "description": "Alternative model names for this configuration. Must be unique globally."
                     },
+                    "serverPassthroughPrefix": {
+                        "type": "string",
+                        "default": "",
+                        "pattern": "^$|^[a-z][a-z0-9_-]*(?::default)?$",
+                        "description": "Expose native HTTP endpoints under /<prefix>/. A model identifier in the query, JSON, form, multipart body or /v1/models/<model> path selects a model in this prefix; :default selects the model for requests without an identifier. Existing API and management route prefixes are reserved."
+                    },
                     "checkEndpoint": {
                         "type": "string",
                         "default": "/health",
