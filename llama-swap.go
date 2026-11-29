@@ -25,6 +25,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/mcptools/sourcecode"
 	"github.com/mostlygeek/llama-swap/internal/perf"
+	"github.com/mostlygeek/llama-swap/internal/perf/monitor"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/server"
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
@@ -228,18 +229,18 @@ func main() {
 		proxyLog.Warnf("failed to set up process tree cleanup: %v", err)
 	}
 
-	// perfMon outlives config reloads; its config is updated in place.
-	var perfMon *perf.Monitor
-	if !cfg.Performance.Disabled {
-		perfMon, err = perf.New(cfg.Performance, proxyLog)
-		if err != nil {
-			slog.Error("failed to create performance monitor", "error", err)
-			os.Exit(1)
-		}
-		perfMon.Start()
-	} else {
+	// perfMon outlives config reloads; its config is updated in place, so a
+	// reload can also turn monitoring on or off.
+	perfMon, err := perf.NewController(cfg.Performance, monitor.New, proxyLog)
+	if err != nil {
+		slog.Error("failed to create performance monitor", "error", err)
+		os.Exit(1)
+	}
+	if cfg.Performance.Disabled {
 		proxyLog.Info("performance monitoring is disabled")
 	}
+	perfMon.Start()
+	defer perf.WatchProcesses(perfMon)()
 
 	buildInfo := server.BuildInfo{Version: version, Commit: commit, Date: date}
 
@@ -400,9 +401,7 @@ func main() {
 		activeMu.Unlock()
 
 		applyLogSettings(newCfg)
-		if perfMon != nil {
-			perfMon.UpdateConfig(newCfg.Performance)
-		}
+		perfMon.UpdateConfig(newCfg.Performance)
 
 		if err := old.Shutdown(shutdownTimeout); err != nil {
 			proxyLog.Warnf("error shutting down old server during reload: %v", err)
@@ -539,9 +538,7 @@ func main() {
 					proxyLog.Warnf("router shutdown error: %v", err)
 				}
 
-				if perfMon != nil {
-					perfMon.Stop()
-				}
+				perfMon.Stop()
 				if err := st.Close(); err != nil {
 					proxyLog.Warnf("store shutdown error: %v", err)
 				}

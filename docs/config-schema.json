@@ -285,13 +285,442 @@
                 "disabled": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Disable system performance monitoring."
+                    "description": "Disable all performance monitoring. Hides the Performance page and makes /metrics return 503."
                 },
                 "every": {
                     "type": "string",
                     "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
-                    "default": "15s",
-                    "description": "Delay between polling for new performance statistics. Minimum duration is 1s. Lower values use more RAM as stats are kept in memory."
+                    "default": "5s",
+                    "description": "How often a snapshot of the latest readings is stored, and the default polling interval for every monitor. Minimum 5s. The last hour of snapshots is kept in memory, so lower values use more RAM."
+                },
+                "disableIdlePause": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Keep monitors running while no model is loaded. By default monitors pause when nothing is starting, ready or stopping, so idle GPUs can power down. A monitor can override it in its settings. sysmon never pauses by default, since it never wakes a GPU; set disableIdlePause: false in its own settings to pause it too."
+                },
+                "monitors": {
+                    "type": "array",
+                    "default": [],
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "use"
+                        ],
+                        "properties": {
+                            "use": {
+                                "type": "string",
+                                "enum": [
+                                    "sysmon",
+                                    "nvidia-smi",
+                                    "rocm-smi",
+                                    "lactd",
+                                    "mactop",
+                                    "ioreg",
+                                    "d3dkmt",
+                                    "sysfs",
+                                    "xpu-smi",
+                                    "testdata-smi"
+                                ],
+                                "description": "Monitor to run."
+                            },
+                            "settings": {
+                                "description": "Settings for the monitor named in `use`."
+                            }
+                        },
+                        "additionalProperties": false,
+                        "allOf": [
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "sysmon"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Keep sysmon running while no model is loaded. Default: true; sysmon ignores performance.disableIdlePause. Set false to pause it while idle."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "CPU, RAM, swap, load average and network counters (gopsutil). Works on every OS."
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "nvidia-smi"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Overrides performance.disableIdlePause for this monitor."
+                                                },
+                                                "path": {
+                                                    "type": "string",
+                                                    "description": "Path to the nvidia-smi binary. Default: looked up in PATH."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "NVIDIA GPUs. Runs `nvidia-smi --loop` while the monitor is running."
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "rocm-smi"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Overrides performance.disableIdlePause for this monitor."
+                                                },
+                                                "path": {
+                                                    "type": "string",
+                                                    "description": "Path to the rocm-smi binary. Default: looked up in PATH."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "AMD GPUs. Runs rocm-smi once per interval."
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "lactd"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Overrides performance.disableIdlePause for this monitor."
+                                                },
+                                                "socket": {
+                                                    "type": "string",
+                                                    "description": "Path to the LACT daemon socket. Default: $LACT_DAEMON_SOCKET_PATH, /run/lactd.sock, then /run/user/<uid>/lactd.sock."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "GPUs managed by the LACT daemon (AMD, NVIDIA, Intel) on Linux."
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "mactop"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Overrides performance.disableIdlePause for this monitor."
+                                                },
+                                                "path": {
+                                                    "type": "string",
+                                                    "description": "Path to the mactop binary. Default: looked up in PATH."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "Apple Silicon GPU utilization, temperature, power and fan speed from mactop. Reports no GPU memory; pair it with ioreg."
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "ioreg"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Overrides performance.disableIdlePause for this monitor."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "Apple Silicon GPU utilization and memory in use from ioreg. No root needed."
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "d3dkmt"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Overrides performance.disableIdlePause for this monitor."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "Windows GPUs of any vendor through D3DKMT. Which values are reported depends on the driver."
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "sysfs"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Overrides performance.disableIdlePause for this monitor."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "Linux GPUs from kernel interfaces, without vendor tools: hwmon sensors, amdgpu counters and DRM fdinfo (Intel xe/i915). Sensors are only read while the GPU is in use."
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "xpu-smi"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Overrides performance.disableIdlePause for this monitor."
+                                                },
+                                                "path": {
+                                                    "type": "string",
+                                                    "description": "Path to the xpu-smi binary. Default: looked up in PATH."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "Intel GPUs. Runs xpu-smi once per interval, and `xpu-smi discovery -j` to find each GPU's PCI address. Some values need root."
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "testdata-smi"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Overrides performance.disableIdlePause for this monitor."
+                                                },
+                                                "gpus": {
+                                                    "type": "integer",
+                                                    "minimum": 1,
+                                                    "maximum": 16,
+                                                    "description": "Number of GPUs to simulate. Default: 1."
+                                                },
+                                                "name": {
+                                                    "type": "string",
+                                                    "description": "Name of the simulated GPUs. Default: Testdata GPU."
+                                                },
+                                                "vramGiB": {
+                                                    "type": "number",
+                                                    "minimum": 1,
+                                                    "description": "Memory of each simulated GPU in GiB. Default: 24."
+                                                },
+                                                "scenario": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "idle",
+                                                        "single",
+                                                        "split",
+                                                        "mixed"
+                                                    ],
+                                                    "description": "Simulated workload: idle (nothing loaded), single (a model on GPU 0), split (one model across all GPUs) or mixed (a model per GPU). Default: single."
+                                                },
+                                                "omit": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "gpu.util",
+                                                            "gpu.mem.used",
+                                                            "gpu.mem.total",
+                                                            "gpu.temp",
+                                                            "gpu.mem.temp",
+                                                            "gpu.fan",
+                                                            "gpu.power"
+                                                        ]
+                                                    },
+                                                    "description": "GPU metrics to leave out, to test GPUs that do not report everything."
+                                                },
+                                                "backfill": {
+                                                    "type": "boolean",
+                                                    "description": "Fill the last hour of history at start. Default: true."
+                                                },
+                                                "seed": {
+                                                    "type": "integer",
+                                                    "description": "Changes the simulated workload."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "Simulated GPUs running inference, for testing the Performance page and /metrics without GPU hardware. Never auto detected."
+                                        }
+                                    }
+                                }
+                            }
+                        ]
+                    },
+                    "description": "Monitors to run. Empty auto detects the monitors for the platform, in order of preference: each metric comes from the first monitor that reports it, and after a few readings monitors that add nothing are stopped. Listed monitors always run; when two report the same metric for the same device, the one listed later wins."
                 }
             },
             "additionalProperties": false,

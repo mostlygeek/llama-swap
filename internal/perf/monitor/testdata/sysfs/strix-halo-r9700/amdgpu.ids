@@ -1,0 +1,10 @@
+# excerpt of /usr/share/libdrm/amdgpu.ids (libdrm 2.4.131)
+1.0.0
+1586,	C1,	Radeon 8060S Graphics
+1586,	C2,	Radeon 8050S Graphics
+1586,	C4,	Radeon 8050S Graphics
+1586,	D1,	Radeon 8060S Graphics
+1586,	D2,	Radeon 8050S Graphics
+1586,	D4,	Radeon 8050S Graphics
+1586,	D5,	Radeon 8040S Graphics
+7551,	C0,	AMD Radeon AI PRO R9700

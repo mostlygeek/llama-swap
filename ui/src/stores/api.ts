@@ -565,11 +565,13 @@ export async function checkPerformanceEnabled(): Promise<void> {
   }
 }
 
-export async function fetchPerformance(after?: string): Promise<PerformanceResponse | null> {
+/** Fetches performance history; after (unix ms) returns only newer readings. */
+export async function fetchPerformance(after?: number): Promise<PerformanceResponse | null> {
   try {
-    const url = after ? `/api/performance?after=${encodeURIComponent(after)}` : "/api/performance";
+    const url = after ? `/api/performance?after=${after}` : "/api/performance";
     const response = await fetch(apiUrl(url));
-    if (!response.ok) {
+    // 503 with {"enabled": false} means performance monitoring is off
+    if (!response.ok && response.status !== 503) {
       throw new Error(`HTTP error! status: ${response.status}`);
     }
     return await response.json();

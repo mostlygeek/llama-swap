@@ -1,0 +1,147 @@
+package monitor
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mostlygeek/llama-swap/internal/perf"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestNvidiaSmi_ParseLine(t *testing.T) {
+	line := "0, NVIDIA GeForce RTX 3080, GPU-12345678-1234-1234-1234-123456789abc, 65, 80, 8192, 10240, 75, 250.5"
+	busIDs := map[string]string{"GPU-12345678-1234-1234-1234-123456789abc": "00000000:0A:00.0"}
+
+	index, metrics, ok := ParseNvidiaSmiLine(line, busIDs)
+	require.True(t, ok)
+	assert.Equal(t, 0, index)
+
+	d := metrics[0].Device()
+	assert.Equal(t, perf.DeviceGPU, d.Kind)
+	assert.Equal(t, "pci:0000:0a:00.0", d.ID)
+	assert.Equal(t, "NVIDIA GeForce RTX 3080", d.Name)
+
+	assert.Equal(t, map[string]float64{
+		perf.MetricGPUTemp:     65,
+		perf.MetricGPUUtil:     80,
+		perf.MetricGPUMemUsed:  8192 * mib,
+		perf.MetricGPUMemTotal: 10240 * mib,
+		perf.MetricGPUFan:      75,
+		perf.MetricGPUPower:    250.5,
+	}, byName(t, metrics))
+}
+
+func TestNvidiaSmi_ParseLineFractionalTemperature(t *testing.T) {
+	line := "0, NVIDIA GeForce RTX 5060 Ti, GPU-1, 56.90, 93, 15297, 16311, 38, 78.28"
+	_, metrics, ok := ParseNvidiaSmiLine(line, nil)
+	require.True(t, ok)
+	assert.Equal(t, 56.9, byName(t, metrics)[perf.MetricGPUTemp])
+}
+
+func TestNvidiaSmi_ParseLineNotAvailable(t *testing.T) {
+	// GB10 reports memory as N/A and has no fan (#782).
+	line := "1, NVIDIA GB10, GPU-abc, 45, 12, [N/A], [N/A], [N/A], 30.1"
+	index, metrics, ok := ParseNvidiaSmiLine(line, map[string]string{"GPU-abc": "0000000F:01:00.0"})
+	require.True(t, ok)
+	assert.Equal(t, 1, index)
+	assert.Equal(t, "pci:000f:01:00.0", metrics[0].Device().ID)
+	assert.Equal(t, map[string]float64{
+		perf.MetricGPUTemp:  45,
+		perf.MetricGPUUtil:  12,
+		perf.MetricGPUPower: 30.1,
+	}, byName(t, metrics))
+}
+
+func TestNvidiaSmi_ParseLineFallsBackToUUID(t *testing.T) {
+	line := "0, NVIDIA GPU, GPU-abc, 45, 12, 1, 2, 3, 4"
+	for _, busIDs := range []map[string]string{nil, {"GPU-abc": ""}, {"GPU-other": "00000000:01:00.0"}} {
+		_, metrics, ok := ParseNvidiaSmiLine(line, busIDs)
+		require.True(t, ok)
+		assert.Equal(t, "uuid:GPU-abc", metrics[0].Device().ID)
+	}
+}
+
+func TestNvidiaSmi_ParseBusIDs(t *testing.T) {
+	out := "GPU-eb16, 00000000:05:00.0\nGPU-ea47, 00000000:06:00.0\nGPU-gb10, [N/A]\n\n"
+	assert.Equal(t, map[string]string{
+		"GPU-eb16": "00000000:05:00.0",
+		"GPU-ea47": "00000000:06:00.0",
+		"GPU-gb10": "",
+	}, ParseNvidiaBusIDs(out))
+}
+
+func TestNvidiaSmi_ParseLineInvalid(t *testing.T) {
+	for _, line := range []string{
+		"",
+		"0, NVIDIA GPU, GPU-123",
+		"x, NVIDIA GPU, GPU-abc, 45, 12, 1, 2, 3, 4",
+		"0, NVIDIA GPU, GPU-abc, 45, 12, 1, 2, 3, 4, 5",
+	} {
+		_, _, ok := ParseNvidiaSmiLine(line, nil)
+		assert.False(t, ok, line)
+	}
+}
+
+func TestNvidiaSmi_P40RTX3090(t *testing.T) {
+	// driver 580.178.04, idle; P40s have no fan
+	busIDs := ParseNvidiaBusIDs(readFixture(t, "nvidia-smi/p40-3090/bus-ids.csv"))
+	require.Len(t, busIDs, 4)
+
+	// the loop prints every GPU once per interval; keep the last reading
+	gpus := make(map[int][]perf.Metric)
+	for _, line := range strings.Split(readFixture(t, "nvidia-smi/p40-3090/loop.csv"), "\n") {
+		if line == "" {
+			continue
+		}
+		index, metrics, ok := ParseNvidiaSmiLine(line, busIDs)
+		require.True(t, ok, line)
+		gpus[index] = metrics
+	}
+	require.Len(t, gpus, 4)
+
+	want := []struct {
+		id, name string
+		hasFan   bool
+	}{
+		{"pci:0000:05:00.0", "Tesla P40", false},
+		{"pci:0000:06:00.0", "Tesla P40", false},
+		{"pci:0000:09:00.0", "NVIDIA GeForce RTX 3090", true},
+		{"pci:0000:0a:00.0", "NVIDIA GeForce RTX 3090", true},
+	}
+	for i, w := range want {
+		d := gpus[i][0].Device()
+		assert.Equal(t, w.id, d.ID)
+		assert.Equal(t, w.name, d.Name)
+		m := byName(t, gpus[i])
+		assert.Equal(t, float64(24576*mib), m[perf.MetricGPUMemTotal], w.id)
+		assert.Contains(t, m, perf.MetricGPUTemp, w.id)
+		assert.Contains(t, m, perf.MetricGPUPower, w.id)
+		_, fan := m[perf.MetricGPUFan]
+		assert.Equal(t, w.hasFan, fan, w.id)
+	}
+	assert.Equal(t, 41.0, byName(t, gpus[2])[perf.MetricGPUFan])
+}
+
+func TestNvidiaSmi_DropsGPUsThatStopReporting(t *testing.T) {
+	metric := func(i int) []perf.Metric {
+		return []perf.Metric{perf.NewMetric(perf.MetricGPUUtil, perf.Device{Index: i}, 1, perf.UnitPercent)}
+	}
+	indexes := func(ms []perf.Metric) []int {
+		var out []int
+		for _, m := range ms {
+			out = append(out, m.Device().Index)
+		}
+		return out
+	}
+
+	g := newNvidiaGPUs(time.Second) // keeps a GPU for 3s
+	start := time.Now()
+	g.update(1, metric(1), start)
+	assert.Equal(t, []int{0, 1}, indexes(g.update(0, metric(0), start)))
+
+	// GPU 1 stops reporting while GPU 0 keeps going
+	assert.Equal(t, []int{0, 1}, indexes(g.update(0, metric(0), start.Add(3*time.Second))))
+	assert.Equal(t, []int{0}, indexes(g.update(0, metric(0), start.Add(4*time.Second))))
+}

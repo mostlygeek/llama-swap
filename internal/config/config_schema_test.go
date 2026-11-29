@@ -58,3 +58,57 @@ func TestConfig_ExampleMatchesSchema(t *testing.T) {
 		t.Fatalf("config.example.yaml does not match config-schema.json:\n%v", err)
 	}
 }
+
+// TestConfig_SchemaChecksMonitorSettings checks that config-schema.json
+// validates a monitor's settings against the monitor named in `use`.
+func TestConfig_SchemaChecksMonitorSettings(t *testing.T) {
+	schemaBytes, err := os.ReadFile("../../config-schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(schemaBytes, &schema); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := schema.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://github.com/mostlygeek/llama-swap/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	validate := func(monitor string) error {
+		var instance any
+		if err := json.Unmarshal([]byte(`{"models":{},"performance":{"monitors":[`+monitor+`]}}`), &instance); err != nil {
+			t.Fatal(err)
+		}
+		return resolved.Validate(instance)
+	}
+
+	for _, ok := range []string{
+		`{"use":"sysmon"}`,
+		`{"use":"sysmon","settings":null}`,
+		`{"use":"lactd","settings":{"socket":"/run/lactd.sock","every":"30s"}}`,
+		`{"use":"nvidia-smi","settings":{"path":"/usr/bin/nvidia-smi","disableIdlePause":true}}`,
+		`{"use":"sysfs"}`,
+		`{"use":"xpu-smi","settings":{"path":"/usr/bin/xpu-smi"}}`,
+		`{"use":"testdata-smi","settings":{"gpus":4,"scenario":"split","omit":["gpu.fan"],"backfill":false}}`,
+	} {
+		if err := validate(ok); err != nil {
+			t.Errorf("%s: unexpected error: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		`{"use":"nope"}`,
+		`{"settings":{}}`,
+		`{"use":"sysmon","settings":{"path":"/x"}}`,
+		`{"use":"lactd","settings":{"path":"/x"}}`,
+		`{"use":"rocm-smi","extra":1}`,
+		`{"use":"sysfs","settings":{"path":"/x"}}`,
+		`{"use":"xpu-smi","settings":{"device":"x"}}`,
+		`{"use":"testdata-smi","settings":{"scenario":"busy"}}`,
+		`{"use":"testdata-smi","settings":{"gpus":17}}`,
+	} {
+		if err := validate(bad); err == nil {
+			t.Errorf("%s: expected a schema error", bad)
+		}
+	}
+}

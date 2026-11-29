@@ -14,7 +14,6 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
-	"github.com/mostlygeek/llama-swap/internal/perf"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/store"
@@ -370,49 +369,6 @@ func parseActivityQuery(r *http.Request) (store.ActivityQuery, error) {
 	}
 
 	return query, nil
-}
-
-// handleAPIPerformance serves the buffered system/GPU stats, optionally
-// filtered to samples after the ?after=<RFC3339> timestamp.
-func (s *Server) handleAPIPerformance(w http.ResponseWriter, r *http.Request) {
-	if s.perf == nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		json.NewEncoder(w).Encode(map[string]bool{"enabled": false})
-		return
-	}
-
-	sysStats, gpuStats := s.perf.Current()
-
-	if afterStr := r.URL.Query().Get("after"); afterStr != "" {
-		after, err := time.Parse(time.RFC3339, afterStr)
-		if err != nil {
-			swaputil.SendResponse(w, r, http.StatusBadRequest, "invalid 'after' timestamp, use RFC3339 format")
-			return
-		}
-		filteredSys := make([]perf.SysStat, 0, len(sysStats))
-		for _, st := range sysStats {
-			if st.Timestamp.After(after) {
-				filteredSys = append(filteredSys, st)
-			}
-		}
-		sysStats = filteredSys
-
-		filteredGpu := make([]perf.GpuStat, 0, len(gpuStats))
-		for _, g := range gpuStats {
-			if g.Timestamp.After(after) {
-				filteredGpu = append(filteredGpu, g)
-			}
-		}
-		gpuStats = filteredGpu
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
-		"enabled":   true,
-		"sys_stats": sysStats,
-		"gpu_stats": gpuStats,
-	})
 }
 
 // handleAPIVersion serves the build metadata.

@@ -39,7 +39,6 @@
   },
   "dependencies": {
     "@tanstack/table-core": "^8.21.3",
-    "chart.js": "4.5.1",
     "highlight.js": "^11.11.1",
     "html-to-image": "^1.11.13",
     "idb": "^8.0.4",
