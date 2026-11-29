@@ -44,6 +44,11 @@
 - Before adding or changing support for an inference server (detection,
   capabilities, usage extraction), read `docs/development/upstream-compat.md`.
 
+### Performance monitors
+
+- Before adding or changing a monitor in `internal/perf/monitor`, read
+  `docs/development/performance-monitor.md`.
+
 ### Tools under `cmd/`
 
 - Before adding, changing or documenting a program under `cmd/` (or any

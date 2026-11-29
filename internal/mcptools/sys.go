@@ -11,7 +11,7 @@ import (
 // SysProvider serves facts about the machine llama-swap is running on.
 //
 // Today that is only the clock. The namespace is chosen to grow: llama-swap
-// already collects system and GPU statistics (perf.Monitor, served at
+// already collects system and GPU statistics (perf.Controller, served at
 // /api/performance) and a hardware snapshot (hw.HardwareSnapshot, served at
 // /api/hardware), and both belong here. Wiring them in is a change to this
 // file, because the provider is constructed in server.New where both are

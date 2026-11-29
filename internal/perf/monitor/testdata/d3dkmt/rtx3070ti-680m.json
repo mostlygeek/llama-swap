@@ -1,0 +1,144 @@
+[
+  {
+    "luid": "0000000000019469",
+    "name": "Virtual Display Driver by MTT",
+    "adapterType": 834,
+    "pci": "",
+    "sharedSystem": 8156196864,
+    "segments": [
+      {
+        "limit": 251080704,
+        "resident": 200921088,
+        "aperture": false,
+        "props": 262
+      },
+      {
+        "limit": 255844352,
+        "resident": 211836928,
+        "aperture": false,
+        "props": 6
+      },
+      {
+        "limit": 3758096384,
+        "resident": 261230592,
+        "aperture": true,
+        "props": 257
+      },
+      {
+        "limit": 12518645760,
+        "resident": 0,
+        "aperture": true,
+        "props": 257
+      },
+      {
+        "limit": 18446744073709551615,
+        "resident": 365473792,
+        "aperture": true,
+        "props": 265
+      }
+    ],
+    "maxFanRPM": 0,
+    "fanRPM": 0,
+    "power": 41,
+    "temperature": 650
+  },
+  {
+    "luid": "0000000000010fd9",
+    "name": "NVIDIA GeForce RTX 3070 Ti Laptop GPU",
+    "adapterType": 8979,
+    "pci": "0000:01:00.0",
+    "sharedSystem": 8156196864,
+    "segments": [
+      {
+        "limit": 16312393728,
+        "resident": 0,
+        "aperture": true,
+        "props": 321
+      },
+      {
+        "limit": 8407482368,
+        "resident": 462848,
+        "aperture": false,
+        "props": 260
+      },
+      {
+        "limit": 18446744073709551615,
+        "resident": 262144,
+        "aperture": true,
+        "props": 329
+      }
+    ],
+    "maxFanRPM": 0,
+    "fanRPM": 0,
+    "power": 0,
+    "temperature": 619
+  },
+  {
+    "luid": "000000000000f591",
+    "name": "AMD Radeon(TM) Graphics",
+    "adapterType": 9003,
+    "pci": "0000:34:00.0",
+    "sharedSystem": 8156196864,
+    "segments": [
+      {
+        "limit": 251080704,
+        "resident": 200921088,
+        "aperture": false,
+        "props": 262
+      },
+      {
+        "limit": 255844352,
+        "resident": 211836928,
+        "aperture": false,
+        "props": 6
+      },
+      {
+        "limit": 3758096384,
+        "resident": 261230592,
+        "aperture": true,
+        "props": 257
+      },
+      {
+        "limit": 12518645760,
+        "resident": 0,
+        "aperture": true,
+        "props": 257
+      },
+      {
+        "limit": 18446744073709551615,
+        "resident": 365473792,
+        "aperture": true,
+        "props": 265
+      }
+    ],
+    "maxFanRPM": 0,
+    "fanRPM": 0,
+    "power": 41,
+    "temperature": 650
+  },
+  {
+    "luid": "0000000000010f6f",
+    "name": "Microsoft Basic Render Driver",
+    "adapterType": 261,
+    "pci": "",
+    "sharedSystem": 8156196864,
+    "segments": [
+      {
+        "limit": 16312393728,
+        "resident": 8192,
+        "aperture": true,
+        "props": 257
+      },
+      {
+        "limit": 18446744073709551615,
+        "resident": 0,
+        "aperture": true,
+        "props": 265
+      }
+    ],
+    "maxFanRPM": 0,
+    "fanRPM": 0,
+    "power": 0,
+    "temperature": 0
+  }
+]

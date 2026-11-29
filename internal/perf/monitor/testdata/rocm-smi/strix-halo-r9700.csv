@@ -1,0 +1,4 @@
+device,Device Name,Device ID,Device Rev,Subsystem ID,GUID,Temperature (Sensor edge) (C),Temperature (Sensor junction) (C),Temperature (Sensor memory) (C),Fan speed (level),Fan speed (%),Fan RPM,Average Graphics Package Power (W),GPU use (%),GPU Memory Allocated (VRAM%),GPU Memory Read/Write Activity (%),Memory Activity,Avg. Memory Bandwidth,PCI Bus,VRAM Total Memory (B),VRAM Total Used Memory (B),Card Series,Card Model,Card Vendor,Card SKU,Node ID,GFX Version,Current Socket Graphics Package Power (W)
+card0,AMD Radeon AI PRO R9700,0x7551,0xc0,0x0626,11111,22.0,23.0,20.0,76,30,2015,13.0,3,0,0,N/A,0,0000:05:00.0,34208743424,59949056,AMD Radeon AI PRO R9700,0x7551,Advanced Micro Devices Inc. [AMD/ATI],G287BP00,2,gfx1201,N/A
+card1,Radeon 8060S Graphics,0x1586,0xc1,0x000a,22222,37.0,N/A,N/A,N/A,N/A,N/A,N/A,0,30,N/A,N/A,N/A,0000:C2:00.0,536870912,163246080,Radeon 8060S Graphics,0x1586,Advanced Micro Devices Inc. [AMD/ATI],STRXLGEN,1,gfx1151,7.066
+

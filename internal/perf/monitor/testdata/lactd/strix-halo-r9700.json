@@ -1,0 +1,199 @@
+{
+ "list_devices": [
+  {
+   "id": "1002:1586-F111:000A-0000:c2:00.0",
+   "name": "Radeon 8060S Graphics",
+   "device_type": "Integrated"
+  },
+  {
+   "id": "1002:7551-1043:0626-0000:05:00.0",
+   "name": "AMD Radeon AI PRO R9700",
+   "device_type": "Dedicated"
+  }
+ ],
+ "device_stats": {
+  "1002:1586-F111:000A-0000:c2:00.0": {
+   "fan": {
+    "control_enabled": false,
+    "pmfw_info": {}
+   },
+   "clockspeed": {
+    "gpu_clockspeed": 606,
+    "vram_clockspeed": 669,
+    "sensors": {}
+   },
+   "voltage": {
+    "gpu": 0,
+    "sensors": {
+     "northbridge": 0
+    }
+   },
+   "vram": {
+    "total": 536870912,
+    "used": 163246080
+   },
+   "power": {
+    "average": 8.048,
+    "current": 8.048,
+    "sensors": {
+     "apu": 8.487,
+     "core": 0.797,
+     "gfx": 0.191
+    }
+   },
+   "temps": {
+    "soc": {
+     "current": 39.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": false,
+     "display_only": true
+    },
+    "edge": {
+     "current": 37.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": false
+    }
+   },
+   "busy_percent": 0,
+   "performance_level": "auto",
+   "core_power_state": 1
+  },
+  "1002:7551-1043:0626-0000:05:00.0": {
+   "fan": {
+    "control_enabled": true,
+    "control_mode": "curve",
+    "static_speed": 0.5,
+    "curve": {
+     "40": 0.3,
+     "55": 0.4,
+     "60": 0.45,
+     "75": 0.7,
+     "85": 1.0
+    },
+    "pwm_current": 76,
+    "speed_current": 2016,
+    "speed_max": 6500,
+    "speed_min": 0,
+    "pwm_max": 254,
+    "pwm_min": 76,
+    "temperature_range": [
+     25,
+     100
+    ],
+    "temperature_key": "junction",
+    "pmfw_info": {
+     "acoustic_limit": {
+      "current": 6500,
+      "allowed_range": [
+       500,
+       6500
+      ]
+     },
+     "acoustic_target": {
+      "current": 3500,
+      "allowed_range": [
+       500,
+       6500
+      ]
+     },
+     "target_temp": {
+      "current": 100,
+      "allowed_range": [
+       25,
+       105
+      ]
+     },
+     "minimum_pwm": {
+      "current": 30,
+      "allowed_range": [
+       30,
+       100
+      ]
+     }
+    }
+   },
+   "clockspeed": {
+    "gpu_clockspeed": 40,
+    "target_gpu_clockspeed": 40,
+    "vram_clockspeed": 96,
+    "sensors": {
+     "DCLK": 25,
+     "UCLK": 96,
+     "DCLK1": 25,
+     "VCLK": 25,
+     "VCLK1": 25,
+     "SOCCLK": 417
+    }
+   },
+   "voltage": {
+    "gpu": 542,
+    "sensors": {
+     "mem": 1266,
+     "soc": 817
+    }
+   },
+   "vram": {
+    "total": 34208743424,
+    "used": 59949056
+   },
+   "power": {
+    "average": 11.0,
+    "cap_current": 225.0,
+    "cap_max": 330.0,
+    "cap_min": 210.0,
+    "cap_default": 300.0
+   },
+   "temps": {
+    "edge": {
+     "current": 22.0,
+     "crit": 110.0,
+     "crit_hyst": -273.15,
+     "primary": true,
+     "display_only": false
+    },
+    "vrmem": {
+     "current": 20.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": false,
+     "display_only": true
+    },
+    "vrsoc": {
+     "current": 21.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": false,
+     "display_only": true
+    },
+    "vrgfx": {
+     "current": 21.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": false,
+     "display_only": true
+    },
+    "mem": {
+     "current": 20.0,
+     "crit": 108.0,
+     "crit_hyst": -273.15,
+     "primary": true,
+     "display_only": false
+    },
+    "junction": {
+     "current": 24.0,
+     "crit": 110.0,
+     "crit_hyst": -273.15,
+     "primary": true,
+     "display_only": false
+    }
+   },
+   "busy_percent": 3,
+   "performance_level": "auto",
+   "memory_power_state": 0,
+   "throttle_info": {}
+  }
+ }
+}

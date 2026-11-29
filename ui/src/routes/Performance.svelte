@@ -2,485 +2,805 @@
   import { onMount } from "svelte";
   import { fetchPerformance } from "../stores/api";
   import { persistentStore } from "../stores/persistent";
-  import type { SysStat, GpuStat } from "../lib/types";
-  import PerformanceChart from "../components/PerformanceChart.svelte";
+  import type { PerfDevice } from "../lib/types";
+  import {
+    type Points,
+    type PerfStore,
+    emptyStore,
+    mergeResponse,
+    seriesKey,
+    windowed,
+    typicalStep,
+    valueAt,
+    current,
+    gapOf,
+    maxOf,
+    rate,
+    combine,
+    sum,
+    mean,
+    maximum,
+    formatBytes,
+    formatUsedTotal,
+    formatRate,
+    niceMax,
+    shortGpuName,
+  } from "../lib/perfData";
+  import TimeChart, { type ChartSeries } from "../components/perf/TimeChart.svelte";
+  import CpuHeatmap from "../components/perf/CpuHeatmap.svelte";
+  import { hoverTime } from "../components/perf/hover";
   import SegmentedControl from "../components/SegmentedControl.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
-  import { RefreshCw } from "@lucide/svelte";
-
-  const COLORS = [
-    "#3b82f6",
-    "#ef4444",
-    "#10b981",
-    "#f59e0b",
-    "#8b5cf6",
-    "#ec4899",
-    "#06b6d4",
-    "#84cc16",
-    "#f97316",
-    "#14b8a6",
-    "#a855f7",
-    "#e11d48",
-    "#0ea5e9",
-    "#eab308",
-    "#d946ef",
-    "#22d3ee",
-  ];
+  import { Play, PowerOff } from "@lucide/svelte";
 
   const WINDOWS = [
-    { label: "5 min", ms: 5 * 60 * 1000 },
-    { label: "15 min", ms: 15 * 60 * 1000 },
-    { label: "1 hr", ms: 60 * 60 * 1000 },
+    { label: "5m", ms: 5 * 60_000 },
+    { label: "15m", ms: 15 * 60_000 },
+    { label: "1h", ms: 60 * 60_000 },
   ] as const;
+  const POLL_MS = 5000;
+  const KEEP_MS = 61 * 60_000;
 
-  const INTERVALS = [
-    { label: "Off", ms: 0 },
-    { label: "5s", ms: 5000 },
-    { label: "10s", ms: 10000 },
-    { label: "30s", ms: 30000 },
-    { label: "60s", ms: 60000 },
-  ] as const;
+  const selectedWindow = persistentStore("perf-window", 0);
+  let store = $state<PerfStore>(emptyStore());
+  let loaded = $state(false);
+  let disabled = $state(false);
+  // monitors paused until a model loads (unless disableIdlePause)
+  let waitingForModel = $state<string[]>([]);
+  let paused = $state(false);
+  // server clock minus browser clock, so the window ends at the server's now
+  let clockOffset = 0;
+  let to = $state(Date.now());
+  const from = $derived(to - WINDOWS[Math.min($selectedWindow, WINDOWS.length - 1)].ms);
 
-  let selectedWindow = persistentStore("perf-window", 0);
-  let selectedInterval = persistentStore("perf-refresh-interval", 0);
-  let sysData = $state<SysStat[]>([]);
-  let gpuData = $state<GpuStat[]>([]);
-  let refreshing = $state(false);
-
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
-  let visible = $state(true);
-  let mounted = $state(false);
-
-  function cutoffTime(): number {
-    return Date.now() - WINDOWS[$selectedWindow].ms;
-  }
-
-  function formatDelta(ts: string, refTime: number): string {
-    const diffMs = new Date(ts).getTime() - refTime;
-    const diffSec = Math.round(diffMs / 1000);
-    const absSec = Math.abs(diffSec);
-    const sign = diffSec <= 0 ? "-" : "+";
-    if (absSec < 60) return `${sign}${absSec}s`;
-    const min = Math.floor(absSec / 60);
-    const sec = absSec % 60;
-    if (sec === 0) return `${sign}${min}m`;
-    return `${sign}${min}:${sec.toString().padStart(2, "0")}`;
-  }
-
-  const sysLabels = $derived.by(() => {
-    const stats = filteredSysStats;
-    if (stats.length === 0) return [];
-    const refTime = new Date(stats[stats.length - 1].timestamp).getTime();
-    return stats.map((s) => formatDelta(s.timestamp, refTime));
-  });
-
-  async function loadAll() {
-    const resp = await fetchPerformance();
-    if (resp) {
-      sysData = resp.sys_stats ?? [];
-      gpuData = resp.gpu_stats ?? [];
+  async function poll() {
+    const resp = await fetchPerformance(store.latest || undefined);
+    // a request started before Pause must not move the paused window
+    if (!resp || paused) return;
+    // keep polling while off, so the page recovers when it is turned on
+    disabled = !resp.enabled;
+    if (disabled) {
+      store = emptyStore();
+      loaded = true;
+      return;
     }
+    waitingForModel = resp.waitingForModel ?? [];
+    clockOffset = resp.now - Date.now();
+    to = resp.now;
+    store = mergeResponse(store, resp, resp.now - KEEP_MS);
+    loaded = true;
   }
 
-  async function loadIncremental() {
-    const lastTs = sysData.length > 0 ? sysData[sysData.length - 1].timestamp : undefined;
-    const resp = await fetchPerformance(lastTs);
-    if (resp) {
-      const newSys = resp.sys_stats ?? [];
-      const newGpu = resp.gpu_stats ?? [];
-      if (newSys.length > 0) {
-        sysData = [...sysData, ...newSys];
-      }
-      if (newGpu.length > 0) {
-        gpuData = [...gpuData, ...newGpu];
-      }
-    }
+  let timer: ReturnType<typeof setInterval> | null = null;
+  function schedule() {
+    if (timer) clearInterval(timer);
+    timer = null;
+    if (paused || document.hidden) return;
+    timer = setInterval(poll, POLL_MS);
   }
-
-  function startPolling() {
-    stopPolling();
-    const ms = INTERVALS[$selectedInterval].ms;
-    if (ms <= 0) return;
-    pollTimer = setInterval(() => {
-      if (visible) {
-        loadIncremental();
-      }
-    }, ms);
-  }
-
-  function stopPolling() {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  function handleVisibility() {
-    visible = !document.hidden;
-    if (visible && mounted) {
-      loadAll().then(() => startPolling());
-    } else {
-      stopPolling();
-    }
-  }
-
-  function handleIntervalChange(i: number) {
-    $selectedInterval = i;
-    if (visible && mounted) {
-      startPolling();
-    }
-  }
-
-  async function manualRefresh() {
-    refreshing = true;
-    await loadIncremental();
-    refreshing = false;
-  }
-
-  $effect(() => {
-    return () => {
-      stopPolling();
-    };
-  });
 
   onMount(() => {
-    mounted = true;
-    document.addEventListener("visibilitychange", handleVisibility);
-    loadAll().then(() => startPolling());
-
+    poll();
+    schedule();
+    const onVisibility = () => {
+      if (!document.hidden && !paused) poll();
+      schedule();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      mounted = false;
-      stopPolling();
-      document.removeEventListener("visibilitychange", handleVisibility);
+      if (timer) clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      hoverTime.set(null);
     };
   });
 
-  // --- System charts (filtered by time window) ---
-
-  const filteredSysStats = $derived(sysData.filter((s) => new Date(s.timestamp).getTime() >= cutoffTime()));
-
-  const cpuDatasets = $derived.by(() => {
-    const stats = filteredSysStats;
-    if (stats.length === 0) return [];
-    const coreCount = stats[0].cpu_util_per_core.length;
-    const datasets = [];
-    for (let i = 0; i < coreCount; i++) {
-      datasets.push({
-        label: `Core ${i}`,
-        data: stats.map((s) => s.cpu_util_per_core[i]),
-        borderColor: COLORS[i % COLORS.length],
-      });
+  function togglePause() {
+    paused = !paused;
+    if (!paused) {
+      to = Date.now() + clockOffset;
+      poll();
     }
-    return datasets;
-  });
-
-  const memSwapDatasets = $derived.by(() => {
-    const stats = filteredSysStats;
-    if (stats.length === 0) return [];
-    return [
-      {
-        label: "Memory Used %",
-        data: stats.map((s) => (s.mem_used_mb / s.mem_total_mb) * 100),
-        borderColor: "#3b82f6",
-      },
-      {
-        label: "Swap Used %",
-        data: stats.map((s) => (s.swap_total_mb > 0 ? (s.swap_used_mb / s.swap_total_mb) * 100 : 0)),
-        borderColor: "#8b5cf6",
-      },
-    ];
-  });
-
-  const latestMemSwap = $derived.by(() => {
-    const stats = filteredSysStats;
-    if (stats.length === 0) return null;
-    const s = stats[stats.length - 1];
-    return {
-      mem_total_mb: s.mem_total_mb,
-      mem_used_mb: s.mem_used_mb,
-      mem_used_pct: ((s.mem_used_mb / s.mem_total_mb) * 100).toFixed(1),
-      swap_total_mb: s.swap_total_mb,
-      swap_used_mb: s.swap_used_mb,
-      swap_used_pct: s.swap_total_mb > 0 ? ((s.swap_used_mb / s.swap_total_mb) * 100).toFixed(1) : null,
-    };
-  });
-
-  const loadDatasets = $derived.by(() => {
-    const stats = filteredSysStats;
-    if (stats.length === 0) return [];
-    return [
-      {
-        label: "1 min",
-        data: stats.map((s) => s.load_avg_1),
-        borderColor: "#10b981",
-      },
-      {
-        label: "5 min",
-        data: stats.map((s) => s.load_avg_5),
-        borderColor: "#f59e0b",
-      },
-      {
-        label: "15 min",
-        data: stats.map((s) => s.load_avg_15),
-        borderColor: "#ef4444",
-      },
-    ];
-  });
-
-  const netBandwidthDatasets = $derived.by(() => {
-    const stats = filteredSysStats;
-    if (stats.length < 2) return [];
-
-    const ifaceNames = new Set<string>();
-    for (const s of stats) {
-      for (const n of s.net_io ?? []) {
-        ifaceNames.add(n.name);
-      }
-    }
-
-    const interfaces = [...ifaceNames].sort();
-    if (interfaces.length === 0) return [];
-
-    const datasets: { label: string; data: number[]; borderColor: string }[] = [];
-    let colorIdx = 0;
-
-    for (const iface of interfaces) {
-      const recvData: number[] = [];
-      const sentData: number[] = [];
-
-      for (let i = 1; i < stats.length; i++) {
-        const prev = stats[i - 1];
-        const curr = stats[i];
-        const prevIO = (prev.net_io ?? []).find((n) => n.name === iface);
-        const currIO = (curr.net_io ?? []).find((n) => n.name === iface);
-
-        if (!prevIO || !currIO) {
-          recvData.push(0);
-          sentData.push(0);
-          continue;
-        }
-
-        const dtMs = new Date(curr.timestamp).getTime() - new Date(prev.timestamp).getTime();
-        if (dtMs <= 0) {
-          recvData.push(0);
-          sentData.push(0);
-          continue;
-        }
-
-        const dtSec = dtMs / 1000;
-        recvData.push((((currIO.bytes_recv - prevIO.bytes_recv) / dtSec) * 8) / 1_000_000);
-        sentData.push((((currIO.bytes_sent - prevIO.bytes_sent) / dtSec) * 8) / 1_000_000);
-      }
-
-      datasets.push({
-        label: `${iface} in`,
-        data: recvData,
-        borderColor: COLORS[colorIdx % COLORS.length],
-      });
-      colorIdx++;
-      datasets.push({
-        label: `${iface} out`,
-        data: sentData,
-        borderColor: COLORS[colorIdx % COLORS.length],
-      });
-      colorIdx++;
-    }
-
-    return datasets;
-  });
-
-  const netBandwidthLabels = $derived.by(() => {
-    const stats = filteredSysStats;
-    if (stats.length < 2) return [];
-    const refTime = new Date(stats[stats.length - 1].timestamp).getTime();
-    return stats.slice(1).map((s) => formatDelta(s.timestamp, refTime));
-  });
-
-  // --- GPU charts (filtered by time window) ---
-
-  const filteredGpuStats = $derived(gpuData.filter((g) => new Date(g.timestamp).getTime() >= cutoffTime()));
-
-  const hasGpuData = $derived(gpuData.length > 0);
-
-  const gpuLabels = $derived.by(() => {
-    const seen = new Set<string>();
-    const labels: string[] = [];
-    const stats = filteredGpuStats;
-    if (stats.length === 0) return [];
-    const refTime = new Date(stats[stats.length - 1].timestamp).getTime();
-    for (const g of stats) {
-      const label = formatDelta(g.timestamp, refTime);
-      if (!seen.has(label)) {
-        seen.add(label);
-        labels.push(label);
-      }
-    }
-    return labels;
-  });
-
-  function buildGpuDatasets(
-    stats: GpuStat[],
-    field: keyof Pick<GpuStat, "gpu_util_pct" | "mem_util_pct" | "temp_c" | "vram_temp_c" | "power_draw_w">,
-  ) {
-    if (stats.length === 0) return [];
-
-    const byId = new Map<number, { name: string; values: number[] }>();
-    for (const g of stats) {
-      if (!byId.has(g.id)) {
-        byId.set(g.id, { name: g.name, values: [] });
-      }
-      byId.get(g.id)!.values.push(g[field] as number);
-    }
-
-    const datasets = [];
-    let colorIdx = 0;
-    for (const [id, entry] of byId) {
-      datasets.push({
-        label: entry.name || `GPU ${id}`,
-        data: entry.values,
-        borderColor: COLORS[colorIdx % COLORS.length],
-      });
-      colorIdx++;
-    }
-    return datasets;
+    schedule();
   }
 
-  const gpuUtilDatasets = $derived(buildGpuDatasets(filteredGpuStats, "gpu_util_pct"));
-  const gpuMemDatasets = $derived(buildGpuDatasets(filteredGpuStats, "mem_util_pct"));
-  const gpuTempDatasets = $derived(buildGpuDatasets(filteredGpuStats, "temp_c"));
-  const gpuVramTempDatasets = $derived(buildGpuDatasets(filteredGpuStats, "vram_temp_c"));
-  const gpuPowerDatasets = $derived(buildGpuDatasets(filteredGpuStats, "power_draw_w"));
-  const hasVramTemp = $derived(filteredGpuStats.some((g) => g.vram_temp_c > 0));
+  // --- series access ---
+
+  function pts(device: string, metric: string): Points {
+    return windowed(store.series.get(seriesKey(device, metric)), from);
+  }
+
+  const devices = $derived([...store.devices.values()]);
+  const byKind = (kind: string) =>
+    devices.filter((d) => d.kind === kind).sort((a, b) => a.index - b.index || a.id.localeCompare(b.id));
+  const gpus = $derived(byKind("gpu"));
+  const cpus = $derived(byKind("cpu"));
+  // virtual interfaces carry traffic that is also counted on a physical one
+  // (Windows names them "Tailscale" and, for Hyper-V and WSL, "vEthernet (...)")
+  const VIRTUAL_NET = /^(lo$|docker|veth|br-|virbr|cni|flannel|cali|vxlan|tailscale|wg|tun|tap|zt)/i;
+  const nets = $derived.by(() => {
+    const all = byKind("net");
+    const physical = all.filter((d) => !VIRTUAL_NET.test(d.name));
+    return physical.length ? physical : all.filter((d) => d.name !== "lo");
+  });
+
+  // break lines where readings are missing for more than 2.5 intervals
+  // of the fastest series; slower series use their own interval (gapOf)
+  const step = $derived.by(() => {
+    let min = 0;
+    for (const s of store.series.values()) {
+      const st = typicalStep(s);
+      if (st > 0 && (min === 0 || st < min)) min = st;
+    }
+    return min || POLL_MS;
+  });
+  const maxGap = $derived(step * 2.5);
+
+  /** The latest value, or undefined once it is too old, e.g. a stopped monitor. */
+  const latest = (p: Points) => current(p, to, gapOf(p, maxGap));
+
+  /** The value at the hovered time, or the latest. */
+  function readout(p: Points): number | undefined {
+    return $hoverTime !== null ? valueAt(p, $hoverTime, gapOf(p, maxGap)) : latest(p);
+  }
+
+  // A GPU whose monitor waits for a model has no current value, even before
+  // its last readings go stale; hovering still shows history. GPUs read by
+  // monitors that keep running are not affected.
+  const waiting = $derived(new Set(waitingForModel));
+  const gpuLatest = (r: GpuRow, p: Points) => (r.off ? undefined : latest(p));
+  const gpuReadout = (r: GpuRow, p: Points) => ($hoverTime === null && r.off ? undefined : readout(p));
+
+  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  function ago(t: number): string {
+    const s = Math.max(0, Math.round((to - t) / 1000));
+    if (s < 60) return `${s}s ago`;
+    const m = Math.floor(s / 60);
+    return `${m}m ${(s % 60).toString().padStart(2, "0")}s ago`;
+  }
+
+  // --- GPUs ---
+
+  interface GpuRow {
+    dev: PerfDevice;
+    util: Points;
+    memUsed: Points;
+    memTotal: number | undefined;
+    power: Points;
+    temp: Points;
+    memTemp: Points;
+    fan: Points;
+    /** its monitor is stopped until a model loads */
+    off: boolean;
+  }
+
+  const GPU_METRICS = ["gpu.util", "gpu.mem.used", "gpu.power", "gpu.temp", "gpu.mem.temp", "gpu.fan"];
+  const gpuWaits = (id: string) =>
+    GPU_METRICS.some((m) => waiting.has(store.series.get(seriesKey(id, m))?.source ?? ""));
+
+  const gpuRows = $derived<GpuRow[]>(
+    gpus.map((dev) => ({
+      dev,
+      util: pts(dev.id, "gpu.util"),
+      memUsed: pts(dev.id, "gpu.mem.used"),
+      memTotal: latest(pts(dev.id, "gpu.mem.total")),
+      power: pts(dev.id, "gpu.power"),
+      temp: pts(dev.id, "gpu.temp"),
+      memTemp: pts(dev.id, "gpu.mem.temp"),
+      fan: pts(dev.id, "gpu.fan"),
+      off: gpuWaits(dev.id),
+    })),
+  );
+
+  // any GPU paused while idle; before the first GPU reading only the
+  // monitor names tell, and sysmon reads no GPUs
+  const gpuOff = $derived(
+    gpuRows.length ? gpuRows.some((r) => r.off) : waitingForModel.some((m) => m !== "sysmon"),
+  );
+
+  const has = (f: (r: GpuRow) => Points) => gpuRows.some((r) => f(r).t.length > 0);
+  const cols = $derived({
+    util: has((r) => r.util),
+    mem: has((r) => r.memUsed),
+    power: has((r) => r.power),
+    temp: has((r) => r.temp) || has((r) => r.memTemp),
+    memTemp: has((r) => r.memTemp),
+    fan: has((r) => r.fan),
+  });
+  const colCount = $derived(Object.entries(cols).filter(([k, v]) => v && k !== "memTemp").length);
+
+  // shared scales, so rows compare at a glance
+  const powerMax = $derived(niceMax(Math.max(50, ...gpuRows.map((r) => maxOf(r.power) ?? 0))));
+  const tempMax = $derived(Math.max(90, ...gpuRows.map((r) => Math.max(maxOf(r.memTemp) ?? 0, maxOf(r.temp) ?? 0) + 5)));
+  const TEMP_MIN = 20;
+
+  const gpuSummary = $derived.by(() => {
+    let used = 0;
+    let total = 0;
+    let power = 0;
+    let havePower = false;
+    for (const r of gpuRows) {
+      used += gpuLatest(r, r.memUsed) ?? 0;
+      total += r.memTotal ?? 0;
+      const p = gpuLatest(r, r.power);
+      if (p !== undefined) {
+        power += p;
+        havePower = true;
+      }
+    }
+    const names = new Set(gpuRows.map((r) => shortGpuName(r.dev.name)));
+    return {
+      label: names.size === 1 ? `${gpuRows.length} × ${[...names][0]}` : `${gpuRows.length} GPUs`,
+      mem: total > 0 && !gpuRows.some((r) => r.off) ? formatUsedTotal(used, total) : null,
+      power: havePower ? `${power.toFixed(0)} W` : null,
+    };
+  });
+
+  const fmtPct = (v: number | undefined) => (v === undefined ? "–" : `${v.toFixed(0)}`);
+  const fmtNum = (v: number | undefined, d = 0) => (v === undefined ? "–" : v.toFixed(d));
+
+  // --- system ---
+
+  const corePts = $derived(cpus.map((d) => pts(d.id, "cpu.util")));
+  const cpuAvg = $derived(combine(corePts, mean));
+  const cpuMax = $derived(combine(corePts, maximum));
+  let hoverCore = $state<number | null>(null);
+
+  const memUsed = $derived(pts("system", "mem.used"));
+  const memTotal = $derived(latest(pts("system", "mem.total")));
+  const memFree = $derived(pts("system", "mem.free"));
+  const memAvail = $derived(pts("system", "mem.available"));
+  // used + reclaimable cache + free = total, so the bands stack to the total:
+  // apps are used, cache is available - free, the rest is free
+  const memCacheTop = $derived<Points>(
+    memTotal && memAvail.t.length
+      ? { t: memFree.t, v: memFree.v.map((f) => memTotal - f) }
+      : { t: [], v: [] },
+  );
+  const memBreakdown = $derived.by(() => {
+    const used = readout(memUsed);
+    const free = readout(memFree);
+    const avail = readout(memAvail);
+    return {
+      used,
+      cache: avail !== undefined && free !== undefined ? Math.max(0, avail - free) : undefined,
+      // Windows reports no free memory apart from the cache, only available
+      free: memFree.t.length ? free : avail,
+    };
+  });
+  const swapUsed = $derived(pts("system", "swap.used"));
+  const swapTotal = $derived(latest(pts("system", "swap.total")));
+  const load1 = $derived(pts("system", "load.1m"));
+  const load5 = $derived(pts("system", "load.5m"));
+  const load15 = $derived(pts("system", "load.15m"));
+  const loadMax = $derived(niceMax(Math.max(cpus.length || 1, maxOf(load1) ?? 0, maxOf(load15) ?? 0)));
+
+  // rates need the point before the window too, windowed() keeps one
+  const netRecv = $derived(combine(nets.map((d) => rate(pts(d.id, "net.recv"))), sum));
+  const netSent = $derived(combine(nets.map((d) => rate(pts(d.id, "net.sent"))), sum));
+  // received is drawn below zero
+  const netRecvDown = $derived<Points>({ t: netRecv.t, v: netRecv.v.map((v) => -v) });
+  const netMax = $derived(niceMax(Math.max(1000, maxOf(netRecv) ?? 0, maxOf(netSent) ?? 0)));
+
+  const C1 = "var(--perf-1)";
+  const C2 = "var(--perf-2)";
+  const C3 = "var(--perf-3)";
+  const one = (points: Points, fill = true): ChartSeries[] => [{ points, color: C1, fill }];
 </script>
 
-<div class="space-y-6">
-  <div class="flex items-center justify-between">
-    <h2 class="text-xl font-semibold text-foreground">Performance (Experimental)</h2>
-    <div class="flex items-center gap-4">
+<div class="perf-root space-y-4 pb-8">
+  <!-- header -->
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-baseline gap-3">
+      <h2 class="text-xl font-semibold text-foreground">Performance</h2>
+      {#if $hoverTime !== null}
+        <span class="text-sm tabular-nums text-muted-foreground">
+          {timeFmt.format($hoverTime)} · {ago($hoverTime)}
+        </span>
+      {/if}
+    </div>
+    <div class="flex items-center gap-2">
       <SegmentedControl items={WINDOWS} selected={$selectedWindow} onSelect={(i) => ($selectedWindow = i)} />
-      <SegmentedControl
-        items={INTERVALS}
-        selected={$selectedInterval}
-        onSelect={handleIntervalChange}
-        label="Refresh:"
-      />
-      <Button variant="outline" size="icon-sm" title="Refresh" onclick={manualRefresh} disabled={refreshing}>
-        <RefreshCw class={refreshing ? "animate-spin" : ""} />
+      <Button variant="outline" size="sm" onclick={togglePause} title={paused ? "Resume updates" : "Pause updates"}>
+        {#if paused}
+          <Play /> Paused
+        {:else}
+          <span class="relative mr-0.5 flex size-2">
+            <span class="absolute inline-flex size-full animate-ping rounded-full bg-[var(--perf-1)] opacity-60"></span>
+            <span class="relative inline-flex size-2 rounded-full bg-[var(--perf-1)]"></span>
+          </span>
+          Live
+        {/if}
       </Button>
     </div>
   </div>
-  <p class="text-sm text-muted-foreground">
-    This is an experimental feature. Please use <a
-      class="underline hover:text-foreground"
-      href="https://github.com/mostlygeek/llama-swap/discussions/771">discussion #771</a
-    > for instructions and to share feedback.
-  </p>
 
-  <!-- GPU Section -->
-  <section class="space-y-4">
-    <h3 class="text-lg font-medium text-foreground">GPU</h3>
-    {#if !hasGpuData}
-      <Card.Root class="py-0">
-        <Card.Content class="p-4">
-          <p class="text-muted-foreground">No GPU data available</p>
-        </Card.Content>
-      </Card.Root>
-    {:else}
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <PerformanceChart
-          title="GPU Utilization (%)"
-          labels={gpuLabels}
-          datasets={gpuUtilDatasets}
-          yMin={0}
-          yMax={100}
-          yLabel="%"
-        />
-        <PerformanceChart
-          title="GPU Memory Utilization (%)"
-          labels={gpuLabels}
-          datasets={gpuMemDatasets}
-          yMin={0}
-          yMax={100}
-          yLabel="%"
-        />
-        <PerformanceChart
-          title="GPU Temperature (°C)"
-          labels={gpuLabels}
-          datasets={gpuTempDatasets}
-          yMin={0}
-          yLabel="°C"
-        />
-        {#if hasVramTemp}
-          <PerformanceChart
-            title="GPU VRAM Temperature (°C)"
-            labels={gpuLabels}
-            datasets={gpuVramTempDatasets}
-            yMin={0}
-            yLabel="°C"
-          />
+  {#if !loaded}
+    <Card.Root class="p-6 text-sm text-muted-foreground">Loading…</Card.Root>
+  {:else if disabled}
+    <Card.Root class="p-6 text-sm text-muted-foreground">
+      Performance monitoring is turned off (<code>performance.disabled: true</code> in the config).
+    </Card.Root>
+  {:else}
+    <!-- GPUs -->
+    <section class="space-y-2">
+      <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h3 class="text-sm font-semibold uppercase tracking-wide text-muted-foreground">GPU</h3>
+        {#if gpuRows.length}
+          <span class="text-sm text-foreground">{gpuSummary.label}</span>
+          {#if gpuSummary.mem}<span class="text-sm tabular-nums text-muted-foreground">{gpuSummary.mem}</span>{/if}
+          {#if gpuSummary.power}<span class="text-sm tabular-nums text-muted-foreground">{gpuSummary.power}</span>{/if}
         {/if}
-        <PerformanceChart
-          title="GPU Power Draw (W)"
-          labels={gpuLabels}
-          datasets={gpuPowerDatasets}
-          yMin={0}
-          yLabel="W"
-        />
+        {#if gpuOff}
+          <span class="flex items-center gap-1 self-center text-xs text-muted-foreground" role="status">
+            <PowerOff class="size-3.5" />
+            GPU monitoring paused, no models loaded
+          </span>
+        {/if}
       </div>
-    {/if}
-  </section>
 
-  <!-- System Section -->
-  <section class="space-y-4">
-    <h3 class="text-lg font-medium text-foreground">System</h3>
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-      <PerformanceChart
-        title="CPU Utilization (%)"
-        labels={sysLabels}
-        datasets={cpuDatasets}
-        yMin={0}
-        yMax={100}
-        yLabel="%"
-        showLegend={false}
-      />
-      <div>
-        <PerformanceChart
-          title="Memory & Swap Usage (%)"
-          labels={sysLabels}
-          datasets={memSwapDatasets}
-          yMin={0}
-          yMax={100}
-          yLabel="%"
-        />
-        {#if latestMemSwap}
-          <div class="flex items-center justify-center gap-4 text-xs text-muted-foreground mt-1 px-4">
-            <span
-              >Mem: <span class="text-foreground font-medium"
-                >{latestMemSwap.mem_used_mb.toLocaleString()} / {latestMemSwap.mem_total_mb.toLocaleString()} MB ({latestMemSwap.mem_used_pct}%)</span
-              ></span
-            >
-            {#if latestMemSwap.swap_used_pct !== null}
-              <span
-                >Swap: <span class="text-foreground font-medium"
-                  >{latestMemSwap.swap_used_mb.toLocaleString()} / {latestMemSwap.swap_total_mb.toLocaleString()} MB ({latestMemSwap.swap_used_pct}%)</span
+      {#if gpuRows.length === 0}
+        {#if !gpuOff}
+          <Card.Root class="p-4 text-sm text-muted-foreground">
+            No GPU readings. Check the llama-swap logs for monitor errors.
+          </Card.Root>
+        {/if}
+      {:else}
+        <Card.Root class="gap-0 py-0">
+          <div class="gpu-grid" style:--cols={colCount}>
+            <!-- column headers, wide screens only -->
+            <div class="gpu-head">
+              <div></div>
+              {#if cols.util}<div>Utilization <span class="unit">%</span></div>{/if}
+              {#if cols.mem}<div>Memory</div>{/if}
+              {#if cols.power}<div>Power <span class="unit">W</span></div>{/if}
+              {#if cols.temp}
+                <div class="flex items-center gap-2">
+                  Temp <span class="unit">°C{#if cols.memTemp}&nbsp;core / memory{/if}</span>
+                </div>
+              {/if}
+              {#if cols.fan}<div>Fan <span class="unit">%</span></div>{/if}
+            </div>
+
+            {#each gpuRows as r (r.dev.id)}
+              <!-- dimmed while off: the charts are old readings -->
+              <div class={["gpu-row transition-opacity", r.off && "opacity-50"]}>
+                <div class="min-w-0">
+                  <div class="flex items-baseline gap-2">
+                    <span class="whitespace-nowrap text-sm font-semibold tabular-nums">{r.dev.index}</span>
+                    <span class="break-words text-sm text-muted-foreground" title={r.dev.name}
+                      >{shortGpuName(r.dev.name)}</span
+                    >
+                  </div>
+                  <div class="truncate font-mono text-[10px] text-muted-foreground/70" title={r.dev.id}>
+                    {r.dev.id}
+                  </div>
+                </div>
+
+                {#if cols.util}
+                  <div class="cell">
+                    <div class="readout">
+                      <span class="cell-label">Utilization</span>
+                      <span class="value">{fmtPct(gpuReadout(r, r.util))}<span class="unit">%</span></span>
+                    </div>
+                    <TimeChart series={one(r.util)} {from} {to} yMax={100} {maxGap} label="GPU utilization" />
+                  </div>
+                {/if}
+                {#if cols.mem}
+                  {@const used = gpuReadout(r, r.memUsed)}
+                  <div class="cell">
+                    <div class="readout">
+                      <span class="cell-label">Memory</span>
+                      <span class="value"
+                        >{#if used === undefined}–{:else if r.memTotal}{formatUsedTotal(used, r.memTotal).replace(
+                            / [GM]iB$/,
+                            "",
+                          )}<span class="unit">{r.memTotal >= 1024 ** 3 ? "GiB" : "MiB"}</span
+                          >{:else}{formatBytes(used)}{/if}</span
+                      >
+                    </div>
+                    <TimeChart
+                      series={one(r.memUsed)}
+                      {from}
+                      {to}
+                      yMax={r.memTotal ?? niceMax(maxOf(r.memUsed) ?? 1)}
+                      {maxGap}
+                      label="GPU memory used"
+                    />
+                  </div>
+                {/if}
+                {#if cols.power}
+                  <div class="cell">
+                    <div class="readout">
+                      <span class="cell-label">Power</span>
+                      <span class="value">{fmtNum(gpuReadout(r, r.power))}<span class="unit">W</span></span>
+                    </div>
+                    <TimeChart series={one(r.power)} {from} {to} yMax={powerMax} {maxGap} label="GPU power" />
+                  </div>
+                {/if}
+                {#if cols.temp}
+                  <div class="cell">
+                    <div class="readout">
+                      <span class="cell-label">Temp</span>
+                      <span class="value"
+                        >{fmtNum(gpuReadout(r, r.temp))}{#if cols.memTemp}<span class="value-2"
+                            >/{fmtNum(gpuReadout(r, r.memTemp))}</span
+                          >{/if}<span class="unit">°C</span></span
+                      >
+                    </div>
+                    <TimeChart
+                      series={one(r.temp.t.length ? r.temp : r.memTemp, false)}
+                      {from}
+                      {to}
+                      yMin={TEMP_MIN}
+                      yMax={tempMax}
+                      {maxGap}
+                      label="GPU temperature"
+                    />
+                  </div>
+                {/if}
+                {#if cols.fan}
+                  <div class="cell">
+                    <div class="readout">
+                      <span class="cell-label">Fan</span>
+                      <span class="value">{fmtPct(gpuReadout(r, r.fan))}<span class="unit">%</span></span>
+                    </div>
+                    <TimeChart series={one(r.fan, false)} {from} {to} yMax={100} {maxGap} label="GPU fan speed" />
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </Card.Root>
+      {/if}
+    </section>
+
+    <!-- System -->
+    <section class="space-y-2">
+      <div class="flex flex-wrap items-baseline gap-x-3">
+        <h3 class="text-sm font-semibold uppercase tracking-wide text-muted-foreground">System</h3>
+        {#if cpus.length}<span class="text-sm text-foreground">{cpus.length} cores</span>{/if}
+        {#if memTotal}<span class="text-sm text-muted-foreground">{formatBytes(memTotal)} memory</span>{/if}
+      </div>
+
+      <div class="flex flex-col gap-3">
+        {#if cpus.length}
+          <Card.Root class="gap-2 p-4">
+            <div class="flex flex-wrap items-baseline justify-between gap-2">
+              <div class="flex items-baseline gap-4">
+                <span class="text-sm font-medium">CPU</span>
+                <span class="stat"><span class="value">{fmtPct(readout(cpuAvg))}<span class="unit">%</span></span> avg</span>
+                <span class="stat"
+                  ><span class="value">{fmtPct(readout(cpuMax))}<span class="unit">%</span></span> busiest core</span
+                >
+              </div>
+              <div class="flex items-center gap-3">
+                {#if hoverCore !== null}
+                  <span class="text-xs tabular-nums text-muted-foreground">
+                    core {cpus[hoverCore]?.index}: {fmtPct(readout(corePts[hoverCore]))}%
+                  </span>
+                {/if}
+                <span class="legend"><i class="swatch" style:background={C1}></i>avg</span>
+                <span class="legend"><i style:background={C1}></i>busiest core</span>
+              </div>
+            </div>
+            <div class="chart-row">
+              <div class="axis">
+                <span class="top-0">100%</span>
+                <span class="bottom-0">0</span>
+              </div>
+              <div class="min-w-0 flex-1">
+                <TimeChart
+                  series={[
+                    { points: cpuMax, color: C1, thin: true },
+                    { points: cpuAvg, color: C1, fill: true },
+                  ]}
+                  {from}
+                  {to}
+                  yMax={100}
+                  height={40}
+                  {maxGap}
+                  label="CPU average and busiest core"
+                />
+              </div>
+            </div>
+            <div class="chart-row">
+              <div class="axis">
+                <span class="top-0">core 0</span>
+                <span class="bottom-0">{cpus.length - 1}</span>
+              </div>
+              <div class="min-w-0 flex-1">
+                <CpuHeatmap cores={corePts} {from} {to} {maxGap} bind:hoverCore />
+              </div>
+            </div>
+          </Card.Root>
+        {/if}
+
+        <Card.Root class="gap-2 p-4">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <div class="flex items-baseline gap-4">
+              <span class="text-sm font-medium">Memory</span>
+              <span class="stat">
+                {#if memTotal && memBreakdown.used !== undefined}
+                  <span class="value">{formatUsedTotal(memBreakdown.used, memTotal)}</span> used
+                {:else}–{/if}
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+              <span class="legend" title="Memory programs are using, including llama-swap and the models it runs"
+                ><i class="swatch" style:background={C1}></i>apps
+                <span class="text-foreground"
+                  >{memBreakdown.used === undefined ? "–" : formatBytes(memBreakdown.used)}</span
                 ></span
               >
-            {/if}
+              {#if memCacheTop.t.length}
+                <span
+                  class="legend"
+                  title="Page cache and buffers the OS can give back to programs when they need it. Model files read with mmap show up here."
+                  ><i class="swatch" style:background={C3}></i>cache
+                  <span class="text-foreground"
+                    >{memBreakdown.cache === undefined ? "–" : formatBytes(memBreakdown.cache)}</span
+                  ></span
+                >
+              {/if}
+              <span class="legend" title="Memory nothing is using"
+                ><i class="swatch swatch-empty"></i>free
+                <span class="text-foreground"
+                  >{memBreakdown.free === undefined ? "–" : formatBytes(memBreakdown.free)}</span
+                ></span
+              >
+              {#if swapTotal}
+                <span class="legend">swap <span class="text-foreground">{#if readout(swapUsed) !== undefined}{formatUsedTotal(readout(swapUsed)!, swapTotal)}{:else}–{/if}</span></span>
+              {/if}
+            </div>
           </div>
+          <div class="chart-row">
+            <div class="axis">
+              {#if memTotal}<span class="top-0">{formatBytes(memTotal)}</span>{/if}
+              <span class="bottom-0">0</span>
+            </div>
+            <div class="min-w-0 flex-1">
+              <TimeChart
+                series={[
+                  { points: memCacheTop, base: memUsed, color: C3, fill: true, fillOpacity: 0.3, thin: true },
+                  { points: memUsed, color: C1, fill: true, fillOpacity: 0.35 },
+                ]}
+                {from}
+                {to}
+                yMax={memTotal ?? niceMax(maxOf(memUsed) ?? 1)}
+                height={72}
+                {maxGap}
+                refs={memTotal ? [{ value: memTotal }] : []}
+                label="Memory used by apps and cache"
+              />
+            </div>
+          </div>
+        </Card.Root>
+
+        <!-- Windows has no load average -->
+        {#if load1.t.length}
+        <Card.Root class="gap-2 p-4">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <div class="flex items-baseline gap-4">
+              <span class="text-sm font-medium">Load</span>
+              <span class="stat tabular-nums">
+                <span class="value">{fmtNum(readout(load1), 2)}</span>
+                {fmtNum(readout(load5), 2)} · {fmtNum(readout(load15), 2)}
+              </span>
+            </div>
+            <div class="flex items-center gap-3">
+              <span class="legend"><i style:background={C1}></i>1 min</span>
+              <span class="legend"><i style:background={C2}></i>15 min</span>
+            </div>
+          </div>
+          <div class="chart-row">
+            <div class="axis">
+              <span class="top-0">{loadMax}</span>
+              <span class="bottom-0">0</span>
+            </div>
+            <div class="min-w-0 flex-1">
+              <TimeChart
+                series={[
+                  { points: load15, color: C2, thin: true },
+                  { points: load1, color: C1, fill: true },
+                ]}
+                {from}
+                {to}
+                yMax={loadMax}
+                height={56}
+                {maxGap}
+                refs={cpus.length ? [{ value: cpus.length, label: `${cpus.length} cores` }] : []}
+                label="Load average"
+              />
+            </div>
+          </div>
+        </Card.Root>
         {/if}
+
+        <Card.Root class="gap-2 p-4">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <div class="flex items-baseline gap-4">
+              <span class="text-sm font-medium">Network</span>
+              <span class="stat tabular-nums">
+                <span class="value">↑ {readout(netSent) === undefined ? "–" : formatRate(readout(netSent)!)}</span>
+                sent
+              </span>
+              <span class="stat tabular-nums">
+                <span class="value">↓ {readout(netRecv) === undefined ? "–" : formatRate(readout(netRecv)!)}</span>
+                received
+              </span>
+            </div>
+            <div class="flex items-center gap-3">
+              <span class="legend"><i class="swatch" style:background={C2}></i>sent</span>
+              <span class="legend"><i class="swatch" style:background={C1}></i>received</span>
+              <span class="legend">{nets.map((n) => n.name).join(", ")}</span>
+            </div>
+          </div>
+          <div class="chart-row">
+            <div class="axis">
+              <span class="top-0">↑ {formatRate(netMax)}</span>
+              <span class="top-1/2 -translate-y-1/2">0</span>
+              <span class="bottom-0">↓ {formatRate(netMax)}</span>
+            </div>
+            <div class="min-w-0 flex-1">
+              <TimeChart
+                series={[
+                  { points: netSent, color: C2, fill: true, fillTo: 0, fillOpacity: 0.3 },
+                  { points: netRecvDown, color: C1, fill: true, fillTo: 0, fillOpacity: 0.3 },
+                ]}
+                {from}
+                {to}
+                yMin={-netMax}
+                yMax={netMax}
+                height={80}
+                {maxGap}
+                refs={[{ value: 0 }]}
+                label="Network throughput, sent above zero and received below"
+              />
+            </div>
+          </div>
+        </Card.Root>
       </div>
-      <PerformanceChart title="Load Average" labels={sysLabels} datasets={loadDatasets} yMin={0} />
-      {#if netBandwidthDatasets.length > 0}
-        <PerformanceChart
-          title="Network Bandwidth (Mbit/s)"
-          labels={netBandwidthLabels}
-          datasets={netBandwidthDatasets}
-          yMin={0}
-          yLabel="Mbit/s"
-          showLegend={false}
-        />
-      {/if}
-    </div>
-  </section>
+    </section>
+  {/if}
 </div>
+
+<style>
+  .perf-root {
+    /* categorical slots 1 and 2 of the dataviz palette */
+    --perf-1: #257de0;
+    --perf-2: #f47230;
+    --perf-3: #00b894;
+    --perf-grid: color-mix(in oklch, var(--foreground) 10%, transparent);
+    --perf-ref: color-mix(in oklch, var(--foreground) 22%, transparent);
+    --perf-cursor: color-mix(in oklch, var(--foreground) 45%, transparent);
+  }
+  :global(.dark) .perf-root {
+    --perf-1: #338ced;
+    --perf-2: #e76624;
+    --perf-3: #00a888;
+  }
+
+  .gpu-grid {
+    display: grid;
+  }
+  .gpu-head {
+    display: none;
+  }
+  .gpu-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem 1rem;
+    padding: 0.75rem 1rem;
+  }
+  .gpu-row > :first-child {
+    grid-column: 1 / -1;
+  }
+  .gpu-row + .gpu-row {
+    border-top: 1px solid var(--border);
+  }
+  .cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+  .readout {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .cell-label {
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+  }
+  .value {
+    font-size: 0.875rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .value-2 {
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  .unit {
+    margin-left: 0.125rem;
+    font-size: 0.7rem;
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  .stat {
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+  }
+  .legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.7rem;
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  .legend i {
+    display: inline-block;
+    width: 0.6rem;
+    height: 2px;
+    border-radius: 1px;
+  }
+  .chart-row {
+    display: flex;
+    gap: 0.5rem;
+  }
+  .axis {
+    position: relative;
+    width: 3.75rem;
+    flex-shrink: 0;
+    font-size: 10px;
+    line-height: 1;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .axis span {
+    position: absolute;
+    right: 0;
+    white-space: nowrap;
+  }
+  .legend i.swatch {
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 2px;
+    opacity: 0.6;
+  }
+  .legend i.swatch-empty {
+    opacity: 1;
+    border: 1px solid var(--perf-ref);
+  }
+
+  @media (min-width: 1024px) {
+    .gpu-head,
+    .gpu-row {
+      display: grid;
+      grid-template-columns: 13rem repeat(var(--cols), minmax(0, 1fr));
+      gap: 0 1.5rem;
+      align-items: end;
+    }
+    .gpu-head {
+      padding: 0.5rem 1rem;
+      font-size: 0.75rem;
+      color: var(--muted-foreground);
+      border-bottom: 1px solid var(--border);
+    }
+    .gpu-row {
+      padding: 0.5rem 1rem;
+    }
+    .gpu-row > :first-child {
+      grid-column: auto;
+      align-self: center;
+    }
+    .cell-label {
+      display: none;
+    }
+  }
+</style>

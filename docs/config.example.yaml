@@ -92,12 +92,63 @@ ui:
 performance:
   # disabled: boolean
   # - default: false
+  # - true turns off all monitoring, hides the Performance page and makes
+  #   /metrics return 503
   disabled: false
 
-  # every: delay between polling for new performance statistics
+  # every: how often a snapshot of the latest readings is stored
   # - default: 5s
   # - minimum duration 5s
+  # - also the default polling interval of every monitor
+  # - the last hour of snapshots is kept in memory
   every: 15s
+
+  # disableIdlePause: keep monitors running while no model is loaded
+  # - default: false
+  # - by default monitors pause when no model is starting, ready or
+  #   stopping, so idle GPUs can power down
+  # - true keeps polling GPUs while idle, at the cost of their idle power
+  # - a monitor can override it in its settings
+  # - sysmon never pauses by default, since it never wakes a GPU; set
+  #   disableIdlePause: false in sysmon's own settings to pause it too
+  disableIdlePause: false
+
+  # monitors: the monitors to run, each with `use` and optional `settings`
+  # - optional, default: [] (auto detect)
+  # - auto detect runs every monitor it finds, preferred first:
+  #   linux:   sysmon, xpu-smi, sysfs, nvidia-smi, rocm-smi, lactd
+  #   windows: sysmon, nvidia-smi, d3dkmt
+  #   macOS:   sysmon, mactop, ioreg
+  #   each metric comes from the first monitor that reports it, and after a
+  #   few readings monitors that add nothing are stopped, e.g. rocm-smi and
+  #   lactd when sysfs reports everything they do
+  # - in a list of your own, all monitors always run, and when two report
+  #   the same metric for the same GPU the one listed later wins, so list the
+  #   preferred source last
+  # - every monitor accepts the settings `every` and `disableIdlePause`,
+  #   which override the global values
+  # - available monitors and their own settings:
+  #   sysmon:     CPU, RAM, swap, load average, network
+  #   nvidia-smi: path
+  #   rocm-smi:   path
+  #   lactd:      socket
+  #   mactop:     path (no GPU memory, pair it with ioreg)
+  #   ioreg:      no extra settings
+  #   d3dkmt:     no extra settings (Windows)
+  #   sysfs:      no extra settings (Linux, reads the kernel, no tools needed)
+  #   xpu-smi:    path (Intel)
+  #   testdata-smi: gpus, name, vramGiB, scenario, omit, backfill, seed
+  #                 (simulated GPUs for testing, never auto detected)
+  monitors:
+    - use: sysmon
+      settings:
+        # keep CPU and RAM stats while no model is loaded (sysmon's default)
+        disableIdlePause: true
+    - use: rocm-smi
+    - use: lactd
+      settings:
+        every: 30s
+        socket: /run/lactd.sock
 
 # helpagent: the UI's Help page, a chat that answers questions about llama-swap
 # from its documentation, configuration and source code
