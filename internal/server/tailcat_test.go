@@ -148,6 +148,55 @@ func TestServer_TailcatAllowlistUsesOriginalPublicID(t *testing.T) {
 	}
 }
 
+func TestServer_TailcatPrefixedModelPolicy(t *testing.T) {
+	s := newTailcatPolicyServer(t, `
+profiles:
+  work:
+    pins:
+      public: hidden
+`)
+	t.Cleanup(func() { s.shutdownFn(); s.store.Close() })
+	s.cfg.Tailcat.Admin = true
+	real := s.cfg.Models["real"]
+	real.ServerPassthroughPrefix = "engine"
+	s.cfg.Models["real"] = real
+	hidden := s.cfg.Models["hidden"]
+	hidden.ServerPassthroughPrefix = "engine:default"
+	s.cfg.Models["hidden"] = hidden
+	s.routes()
+	if _, err := s.setActiveProfile("work"); err != nil {
+		t.Fatal(err)
+	}
+
+	dispatched := 0
+	s.local.(*stubRouter).serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		dispatched++
+		w.WriteHeader(http.StatusOK)
+	}
+	for _, tc := range []struct {
+		name, method, path, body string
+		allowed                  []string
+		want                     int
+	}{
+		{"allowed public pin on standard route", "POST", "/engine/v1/chat/completions", `{"model":"public"}`, []string{"public"}, 200},
+		{"excluded ID on standard route", "POST", "/engine/v1/chat/completions", `{"model":"hidden"}`, []string{"public"}, 404},
+		{"allowed public pin on native route", "GET", "/engine/native?model=public", "", []string{"public"}, 200},
+		{"excluded ID on native route", "GET", "/engine/native?model=hidden", "", []string{"public"}, 404},
+		{"allowed native default", "GET", "/engine/native", "", []string{"hidden"}, 200},
+		{"excluded native default", "GET", "/engine/native", "", []string{"public"}, 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.cfg.Tailcat.Models = tc.allowed
+			before := dispatched
+			w := httptest.NewRecorder()
+			s.ServeTailcatHTTP(w, tailcatRequest(tc.method, tc.path, tc.body))
+			if w.Code != tc.want || (dispatched > before) != (tc.want == http.StatusOK) {
+				t.Fatalf("status = %d, want %d, dispatched = %v, body = %q", w.Code, tc.want, dispatched > before, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestServer_TailcatAPIKeyComposesWithNodeAuthorization(t *testing.T) {
 	s := newTailcatPolicyServer(t, "\napiKeys: [secret]\n")
 	r := tailcatRequest(http.MethodPost, "/v1/chat/completions", `{"model":"public"}`)

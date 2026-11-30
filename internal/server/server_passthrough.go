@@ -133,6 +133,14 @@ func (s *Server) prepareNativeServerModel(next http.Handler) http.Handler {
 			sendServerModelError(w, r, err)
 			return
 		}
+		publicModel := requested
+		if publicModel == "" {
+			publicModel = scope.group.DefaultModel
+		}
+		if publicModel != "" && !s.tailcatAllowsModel(r, publicModel) {
+			http.NotFound(w, r)
+			return
+		}
 		if s.outsideServerScope(scope, requested) {
 			swaputil.SendResponse(w, r, http.StatusBadRequest, "model does not belong to server prefix "+scope.prefix)
 			return
@@ -148,6 +156,15 @@ func (s *Server) prepareNativeServerModel(next http.Handler) http.Handler {
 		model := nativeServerModel{requested: requested, target: target, streaming: streaming}
 		next.ServeHTTP(w, model.withRequest(r))
 	})
+}
+
+// Tailcat authorizes the public name before aliases, profile pins or selectors
+// resolve it, matching the unprefixed inference policy.
+func (s *Server) tailcatAllowsModel(r *http.Request, publicModel string) bool {
+	if !isTailcatRequest(r.Context()) {
+		return true
+	}
+	return s.cfg.Tailcat != nil && tailcatModelAllowed(s.cfg.Tailcat.Models, publicModel)
 }
 
 func (s *Server) outsideServerScope(scope serverScope, model string) bool {
@@ -294,6 +311,10 @@ func (s *Server) checkRequestedServerModel(next http.Handler) http.Handler {
 			requested, _, err := serverRequestModel(w, r, s.cfg.MaxRequestBodyBytes())
 			if err != nil {
 				sendServerModelError(w, r, err)
+				return
+			}
+			if !s.tailcatAllowsModel(r, requested) {
+				http.NotFound(w, r)
 				return
 			}
 			if s.outsideServerScope(scope, requested) {
