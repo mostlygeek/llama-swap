@@ -364,6 +364,12 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case s.local.Handles(data.ModelID):
+		if _, scoped := requestServerScope(r); scoped {
+			if err := rewriteForwardedModel(r, data.Model, data.ModelID, s.cfg.Models[data.ModelID].UseModelName); err != nil {
+				sendServerModelError(w, r, err)
+				return
+			}
+		}
 		s.logs.ProxyLogs.Debugf("dispatch: using local process for model: %s", data.ModelID)
 		s.serveLocal(w, r)
 	case s.peer.Handles(data.ModelID):
@@ -423,9 +429,11 @@ func (s *Server) routes() {
 		modelMWs = append(modelMWs, concurrencyMW)
 	}
 	modelMWs = append(modelMWs,
+		s.checkRequestedServerModel,
 		CreateProfileMiddleware(s),
 		CreateSelectorMiddleware(s),
 		CreateRequestContextMiddleware(s.cfg),
+		s.checkResolvedServerModel,
 		CreateInflightMiddleware(s.inflight, s.cfg),
 		CreateFilterMiddleware(s.cfg),
 		CreateFormFilterMiddleware(s.cfg),
@@ -436,14 +444,18 @@ func (s *Server) routes() {
 	apiChain := chain.New(authMW)
 
 	mux := http.NewServeMux()
-	s.registerServerPassthroughs(mux, authMW, concurrencyMW)
+	standard := http.NewServeMux()
+	registerStandard := func(pattern string, handler http.Handler) {
+		mux.Handle(pattern, handler)
+		standard.Handle(pattern, handler)
+	}
 	dispatch := http.HandlerFunc(s.localPeerHandler)
 
 	for _, path := range modelPostJSONRoutes {
-		mux.Handle("POST "+path, modelChain.Then(dispatch))
+		registerStandard("POST "+path, modelChain.Then(dispatch))
 	}
 	for _, path := range modelPostFormRoutes {
-		mux.Handle("POST "+path, modelChain.Then(dispatch))
+		registerStandard("POST "+path, modelChain.Then(dispatch))
 	}
 	for _, path := range modelGetRoutes {
 		h := modelChain.Then(dispatch)
@@ -453,15 +465,19 @@ func (s *Server) routes() {
 			// session.update event rather than the URL; see realtime_defer.go.
 			h = deferRealtimeModel(authMW, h)
 		case "/props":
-			// autoload=false must not start the model; see props.go.
-			h = modelChain.ThenFunc(s.handleProps)
+			// Prefixed /props resolves native requests, including the
+			// namespace default, before applying the same autoload guard.
+			mux.Handle("GET "+path, modelChain.ThenFunc(s.handleProps))
+			continue
 		}
-		mux.Handle("GET "+path, h)
+		registerStandard("GET "+path, h)
 	}
 
 	// llama-swap API + custom endpoints.
-	mux.Handle("GET /v1/models", apiChain.ThenFunc(s.handleListModels))
-	mux.Handle("GET /models", apiChain.ThenFunc(s.handleListModels))
+	modelList := apiChain.ThenFunc(s.handleListModels)
+	registerStandard("GET /v1/models", modelList)
+	registerStandard("GET /models", modelList)
+	s.registerServerPassthroughs(mux, standard, authMW, concurrencyMW)
 	mux.Handle("GET /logs", apiChain.ThenFunc(s.handleLogs))
 	mux.Handle("GET /logs/stream", apiChain.ThenFunc(s.handleLogStream))
 	mux.Handle("GET /logs/stream/{logMonitorID...}", apiChain.ThenFunc(s.handleLogStream))

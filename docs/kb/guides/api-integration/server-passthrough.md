@@ -1,6 +1,6 @@
 ---
 title: Native server API prefixes
-summary: Route native vLLM, llama.cpp and other HTTP endpoints by model or an explicit default, with the normal managed lifecycle.
+summary: Scope llama-swap's model API to one server namespace and forward additional native HTTP endpoints.
 category: guides
 tags: [passthrough, native-api, vllm, llamacpp, routing]
 config_keys: [models.*.serverPassthroughPrefix, models.*.proxy, apiKeys, maxRequestBodyMB]
@@ -9,8 +9,8 @@ updated: 2026-11-29
 
 # Native server API prefixes
 
-Set `serverPassthroughPrefix` on managed models to expose the inference server's
-own HTTP API. Prefixes are labels you choose, not automatic engine detection:
+Set `serverPassthroughPrefix` on managed models to group them under a client API
+base URL. You choose the labels, independent of automatic engine detection.
 
 ```yaml
 models:
@@ -28,15 +28,29 @@ models:
     serverPassthroughPrefix: "llamacpp:default"
 ```
 
-Use `/vllm/v1` or `/llamacpp/v1` as a client's base URL. For example,
+Use `/vllm/v1` or `/llamacpp/v1` as a client's base URL. Standard routes such as
+`/vllm/v1/chat/completions` run through llama-swap's normal pipeline, including
+model aliases, request filters, `useModelName`, and usage reporting. The
+selected model must belong to the prefix, including after any profile or
+selector rewrite. Send the model as you would to the unprefixed API.
+
+`GET /vllm/v1/models` and `GET /vllm/models` return the usual llama-swap catalog
+restricted to listed models registered under `vllm`. They retain capability
+overrides and honor `includeAliasesInList`. Listing works without a default and
+does not load a model. For a backend's own catalog, use
+`/upstream/<model>/v1/models`.
+
+Other routes forward to the selected model's backend. For example,
 `POST /vllm/tokenize` and `POST /vllm/v1/tokenize` reach the chosen server as
 `/tokenize` and `/v1/tokenize`. Both detokenization variants work the same way
 when supported upstream. HTTP methods are not restricted to OpenAI endpoints.
 
-The proxy inspects `model` in the query, JSON objects, URL-encoded forms and
-multipart fields, and the model in `/v1/models/<model>`. JSON without a
-Content-Type is inspected without changing its header. A registered alias
-selects its model. Explicit unknown models return 404; models belonging to
+For native requests, the proxy inspects `model` in the query, JSON objects,
+URL-encoded forms and multipart fields, and the model in `/v1/models/<model>`.
+JSON without a Content-Type is inspected without changing its header.
+The proxy resolves registered aliases and forwards an explicit model under
+`useModelName` if configured, or its canonical model ID otherwise.
+Explicit unknown models return 404. Models belonging to
 another prefix and conflicting identifiers return 400. Duplicate JSON `model`
 fields are rejected. An explicit model never falls back to the default.
 
@@ -45,21 +59,21 @@ prefix. More than one default is a configuration error. No default is required
 if every request names a model; a model-less request then returns 400. Invalid
 prefixes and collisions with existing API, UI or management routes are rejected.
 
-All methods, including native reads and deletes, use the normal scheduler,
-automatic startup, swapping, concurrency, TTL and shutdown behavior. A native
-`/vllm/health` or `/vllm/v1/models` request can therefore start the default
-model. Use unprefixed `/health` and `/v1/models` for non-loading router reads.
+Native requests use the normal scheduler, automatic startup, swapping,
+concurrency, TTL and shutdown behavior. For example, `/vllm/health` or
+`/llamacpp/slots` can start the default model. A prefixed GET to
+`/props?autoload=false` uses llama-swap's existing observation guard and
+returns 409 when the selected model is unloaded. Unprefixed `/health` is a
+non-loading router check.
 Paused inference rejects prefixed requests too. Client authentication applies
 before routing. Streaming, websocket upgrades and cancellation use the existing
 process proxy; no synthetic loading SSE is inserted into native responses.
 
-Native request and response bodies remain upstream-owned. As with the existing
+Native request and response schemas remain upstream-owned. As with the existing
 `/upstream/<model>/...` passthrough, profile redirection and request-body filters
-are not applied. The selected server must recognize the supplied model name.
+are not applied. Model-less native requests are forwarded without adding a
+`model` field.
 Unknown body media types pass through using query/path routing or the default.
 The configured request-body size limit still applies.
 
-`/vllm/v1/models` returns the native server's catalog, not llama-swap's synthesized
-catalog or capability overrides. Unprefixed OpenAI-compatible routes,
-`/upstream/<model>/...`, `/api/...`, `/running`, `/metrics` and the UI retain their
-existing behavior. Routes are opt-in; an unconfigured prefix remains a 404.
+Routes are opt-in. An unconfigured prefix returns 404.

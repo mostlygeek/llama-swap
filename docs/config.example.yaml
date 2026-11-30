@@ -501,9 +501,10 @@ models:
     #   (progress is 0 to 1) that is shown in the UI
     # - use "none" to skip endpoint health checking
     checkEndpoint: /custom-endpoint
-    # Optional native API namespace. /llamacpp/tokenize, /llamacpp/v1/chat/completions
-    # and other paths forward to the selected model without schema conversion.
-    # Add :default to exactly one model for requests without a model identifier.
+    # Optional server API namespace. /llamacpp/v1/models lists the models in
+    # this namespace. Standard API routes use llama-swap's normal handlers.
+    # Native routes such as /llamacpp/tokenize go directly to the chosen backend.
+    # Add :default to a model to handle native requests without a model identifier.
     # serverPassthroughPrefix: "llamacpp:default"
 
     # ttl: automatically unload the model after ttl seconds
