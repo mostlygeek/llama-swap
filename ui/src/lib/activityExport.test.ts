@@ -63,6 +63,8 @@ describe("summarizeActivity", () => {
       draftTokens: 0,
       draftAccTokens: 0,
       draftRounds: 0,
+      draftTokensWithRounds: 0,
+      draftAccTokensWithRounds: 0,
       promptPerSecond: -1,
       tokensPerSecond: -1,
       startedAt: "",
@@ -121,6 +123,9 @@ describe("summarizeActivity", () => {
     expect(summary.draftAccTokens).toBe(18);
     // Only the first row reported rounds (4); the second (-1) adds nothing.
     expect(summary.draftRounds).toBe(4);
+    // Token totals for the per-round ratios also exclude the row without rounds.
+    expect(summary.draftTokensWithRounds).toBe(10);
+    expect(summary.draftAccTokensWithRounds).toBe(6);
   });
 
   it("weights average speeds by tokens rather than by request", () => {
@@ -391,6 +396,45 @@ describe("summaryMarkdown", () => {
         "| Drafted/Round | 2.00 |",
       ].join("\n")
     );
+  });
+
+  it("computes per-round ratios over only the rows that reported rounds", () => {
+    // Row two drafted far more tokens but never reported rounds; its tokens
+    // must not inflate the per-round averages (4.50/10.00 would be wrong).
+    const summary = summarizeActivity([
+      entry({
+        timestamp: new Date(2026, 7, 16, 9, 12, 3).toISOString(),
+        tokens: {
+          cache_tokens: 0,
+          draft_tokens: 10,
+          draft_acc_tokens: 6,
+          draft_rounds: 4,
+          input_tokens: 200,
+          output_tokens: 50,
+          prompt_per_second: 100,
+          tokens_per_second: 25,
+        },
+      }),
+      entry({
+        timestamp: new Date(2026, 7, 16, 9, 13, 3).toISOString(),
+        tokens: {
+          cache_tokens: 0,
+          draft_tokens: 30,
+          draft_acc_tokens: 12,
+          draft_rounds: -1,
+          input_tokens: 300,
+          output_tokens: 150,
+          prompt_per_second: 300,
+          tokens_per_second: 75,
+        },
+      }),
+    ]);
+
+    const markdown = summaryMarkdown(summary);
+    expect(markdown).toContain("| Accepted/Round | 1.50 |");
+    expect(markdown).toContain("| Drafted/Round | 2.50 |");
+    // The overall Drafted acceptance rate still covers every row (18/40).
+    expect(markdown).toContain("| Drafted | 45.0% 18/40 |");
   });
 
   it("reports zeros and unknown speeds for an empty page", () => {
