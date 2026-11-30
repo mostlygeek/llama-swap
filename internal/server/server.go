@@ -364,11 +364,13 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case s.local.Handles(data.ModelID):
-		if _, scoped := requestServerScope(r); scoped {
-			if err := rewriteForwardedModel(r, data.Model, data.ModelID, s.cfg.Models[data.ModelID].UseModelName); err != nil {
+		if clientModel, scoped := r.Context().Value(serverClientModelKey{}).(string); scoped {
+			upstreamName := s.cfg.Models[data.ModelID].UseModelName
+			if err := rewriteForwardedModel(r, data.Model, data.ModelID, upstreamName); err != nil {
 				sendServerModelError(w, r, err)
 				return
 			}
+			r = swaputil.WithResponseModelNames(r, clientModel, data.ModelID, data.Model, upstreamName)
 		}
 		s.logs.ProxyLogs.Debugf("dispatch: using local process for model: %s", data.ModelID)
 		s.serveLocal(w, r)
@@ -428,10 +430,11 @@ func (s *Server) routes() {
 		concurrencyMW = CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit)
 		modelMWs = append(modelMWs, concurrencyMW)
 	}
+	selectModel := CreateSelectorMiddleware(s)
 	modelMWs = append(modelMWs,
 		s.checkRequestedServerModel,
 		CreateProfileMiddleware(s),
-		CreateSelectorMiddleware(s),
+		selectModel,
 		CreateRequestContextMiddleware(s.cfg),
 		s.checkResolvedServerModel,
 		CreateInflightMiddleware(s.inflight, s.cfg),
@@ -477,7 +480,7 @@ func (s *Server) routes() {
 	modelList := apiChain.ThenFunc(s.handleListModels)
 	registerStandard("GET /v1/models", modelList)
 	registerStandard("GET /models", modelList)
-	s.registerServerPassthroughs(mux, standard, authMW, concurrencyMW)
+	s.registerServerPassthroughs(mux, standard, authMW, concurrencyMW, selectModel)
 	mux.Handle("GET /logs", apiChain.ThenFunc(s.handleLogs))
 	mux.Handle("GET /logs/stream", apiChain.ThenFunc(s.handleLogStream))
 	mux.Handle("GET /logs/stream/{logMonitorID...}", apiChain.ThenFunc(s.handleLogStream))

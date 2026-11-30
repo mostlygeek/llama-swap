@@ -68,7 +68,10 @@ profiles:
   test:
     pins:
       public: preferred
+      small: large-alias
       llama: large
+      disabled: ~
+      foreign: cross-prefix
 `
 
 func newServerPassthroughTest(t *testing.T) (*Server, *stubRouter) {
@@ -318,6 +321,45 @@ func TestServer_ServerPassthroughUsesStandardModelPipeline(t *testing.T) {
 	s.ServeHTTP(w, r)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Equal(t, 3, requests)
+}
+
+func TestServer_ServerPassthroughUsesProfilePinsAcrossNativeRoutes(t *testing.T) {
+	s, local := newServerPassthroughTest(t)
+	_, err := s.setActiveProfile("test")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		method, path, body, contentType, wirePath, wireBody string
+		status                                              int
+	}{
+		{"POST", "/vllm/tokenize", `{"model":"small","text":"small"}`, "application/json", "/tokenize", `{"model":"upstream-model","text":"small"}`, 200},
+		{"PUT", "/vllm/custom?model=public", "model=public&x=public", "application/x-www-form-urlencoded", "/custom?model=upstream-model", "model=upstream-model&x=public", 200},
+		{"GET", "/vllm/v1/models/small", "", "", "/v1/models/upstream-model", "", 200},
+		{"GET", "/vllm/custom", "", "", "/custom", "", 200},
+		{"GET", "/vllm/custom?model=llama", "", "", "", "", 400},
+		{"GET", "/vllm/custom?model=foreign", "", "", "", "", 400},
+		{"GET", "/vllm/custom?model=disabled", "", "", "", "", 404},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, 200, tc.status, "unexpected backend request")
+				data, err := swaputil.FetchContext(r, s.cfg)
+				require.NoError(t, err)
+				require.Equal(t, "large", data.ModelID)
+				require.Equal(t, tc.wirePath, r.URL.RequestURI())
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.Equal(t, tc.wireBody, string(body))
+				w.WriteHeader(http.StatusOK)
+			}
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+		})
+	}
 }
 
 func TestServer_ServerPassthroughPropsRespectsAutoload(t *testing.T) {

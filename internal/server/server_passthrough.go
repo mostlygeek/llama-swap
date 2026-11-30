@@ -22,6 +22,7 @@ import (
 )
 
 type serverScopeKey struct{}
+type serverClientModelKey struct{}
 
 type serverScope struct {
 	prefix string
@@ -33,9 +34,23 @@ func requestServerScope(r *http.Request) (serverScope, bool) {
 	return scope, ok
 }
 
+type nativeServerModelKey struct{}
+
+// Keep the name in the native request separate from the routing result so
+// profiles and selectors can run before the wire name is rewritten once.
+type nativeServerModel struct {
+	requested string
+	target    string
+	streaming bool
+}
+
+func (m nativeServerModel) withRequest(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), nativeServerModelKey{}, m))
+}
+
 // registerServerPassthroughs gives the normal API handlers priority and
 // forwards remaining native routes through the managed process proxy.
-func (s *Server) registerServerPassthroughs(mux, standard *http.ServeMux, auth, concurrency chain.Middleware) {
+func (s *Server) registerServerPassthroughs(mux, standard *http.ServeMux, auth, concurrency, selectModel chain.Middleware) {
 	middlewares := []chain.Middleware{auth}
 	if concurrency != nil {
 		middlewares = append(middlewares, concurrency)
@@ -47,42 +62,44 @@ func (s *Server) registerServerPassthroughs(mux, standard *http.ServeMux, auth, 
 		}
 		s.serveLocal(w, r)
 	})
-	for prefix, group := range s.cfg.ServerPassthroughs() {
-		scope := serverScope{prefix: prefix, group: group}
-		native := chain.New(middlewares...).ThenFunc(func(w http.ResponseWriter, r *http.Request) {
-			requested, streaming, err := serverRequestModel(w, r, s.cfg.MaxRequestBodyBytes())
-			if err != nil {
+	native := chain.New(middlewares...).Append(s.prepareNativeServerModel, selectModel).ThenFunc(func(w http.ResponseWriter, r *http.Request) {
+		scope, _ := requestServerScope(r)
+		model := r.Context().Value(nativeServerModelKey{}).(nativeServerModel)
+		id := scope.group.DefaultModel
+		if model.requested != "" {
+			if s.outsideServerScope(scope, model.target) {
+				swaputil.SendResponse(w, r, http.StatusBadRequest, "resolved model does not belong to server prefix "+scope.prefix)
+				return
+			}
+			var found bool
+			id, found = s.cfg.RealModelName(model.target)
+			if !found {
+				swaputil.SendResponse(w, r, http.StatusNotFound, "model is not registered")
+				return
+			}
+			if err := rewriteForwardedModel(r, model.requested, id, s.cfg.Models[id].UseModelName); err != nil {
 				sendServerModelError(w, r, err)
 				return
 			}
-			id := group.DefaultModel
-			if requested != "" {
-				var found bool
-				id, found = s.cfg.RealModelName(requested)
-				if !found {
-					swaputil.SendResponse(w, r, http.StatusNotFound, "model is not registered")
-					return
-				}
-				if !group.Models[id] {
-					swaputil.SendResponse(w, r, http.StatusBadRequest, "model does not belong to server prefix "+prefix)
-					return
-				}
-				if err := rewriteForwardedModel(r, requested, id, s.cfg.Models[id].UseModelName); err != nil {
-					sendServerModelError(w, r, err)
-					return
-				}
-			} else if id == "" {
-				swaputil.SendResponse(w, r, http.StatusBadRequest, "request has no model and server prefix "+prefix+" has no :default model")
-				return
-			}
-			data := swaputil.ReqContextData{Model: requested, ModelID: id, Streaming: streaming, ApiKey: swaputil.ExtractAPIKey(r), Metadata: make(map[string]string)}
-			if data.Model == "" {
-				data.Model = id
-			}
-			// No synthetic loading SSE: native response schemas remain upstream-owned.
-			r = r.WithContext(swaputil.SetContext(r.Context(), data))
-			dispatch.ServeHTTP(w, r)
-		})
+		} else if id == "" {
+			swaputil.SendResponse(w, r, http.StatusBadRequest, "request has no model and server prefix "+scope.prefix+" has no :default model")
+			return
+		}
+		data := swaputil.ReqContextData{Model: model.target, ModelID: id, Streaming: model.streaming, ApiKey: swaputil.ExtractAPIKey(r), Metadata: make(map[string]string)}
+		if data.Model == "" {
+			data.Model = id
+		}
+		// No synthetic loading SSE: native response schemas remain upstream-owned.
+		r = r.WithContext(swaputil.SetContext(r.Context(), data))
+		clientModel := model.requested
+		if clientModel == "" {
+			clientModel = id
+		}
+		r = swaputil.WithResponseModelNames(r, clientModel, id, model.target, s.cfg.Models[id].UseModelName)
+		dispatch.ServeHTTP(w, r)
+	})
+	for prefix, group := range s.cfg.ServerPassthroughs() {
+		scope := serverScope{prefix: prefix, group: group}
 		mux.HandleFunc("/"+prefix+"/", func(w http.ResponseWriter, r *http.Request) {
 			pathPrefix := "/" + prefix
 			escaped := swaputil.EscapedPathSuffix(r.URL.EscapedPath(), pathPrefix)
@@ -91,8 +108,9 @@ func (s *Server) registerServerPassthroughs(mux, standard *http.ServeMux, auth, 
 			if r.URL.Path == "" {
 				r.URL.Path = "/"
 			}
+			r = r.WithContext(context.WithValue(r.Context(), serverScopeKey{}, scope))
 			if handler, pattern := standard.Handler(r); pattern != "" {
-				handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), serverScopeKey{}, scope)))
+				handler.ServeHTTP(w, r)
 				return
 			}
 			native.ServeHTTP(w, r)
@@ -105,6 +123,42 @@ func (s *Server) registerServerPassthroughs(mux, standard *http.ServeMux, auth, 
 			redirectRelative(w, target, http.StatusPermanentRedirect)
 		}))
 	}
+}
+
+func (s *Server) prepareNativeServerModel(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scope, _ := requestServerScope(r)
+		requested, streaming, err := serverRequestModel(w, r, s.cfg.MaxRequestBodyBytes())
+		if err != nil {
+			sendServerModelError(w, r, err)
+			return
+		}
+		if s.outsideServerScope(scope, requested) {
+			swaputil.SendResponse(w, r, http.StatusBadRequest, "model does not belong to server prefix "+scope.prefix)
+			return
+		}
+		target := requested
+		if replacement, pinned := s.cfg.Profiles[s.ActiveProfile()].Pins[requested]; pinned {
+			if replacement == "" {
+				swaputil.SendResponse(w, r, http.StatusNotFound, "model is disabled by the active profile")
+				return
+			}
+			target = replacement
+		}
+		model := nativeServerModel{requested: requested, target: target, streaming: streaming}
+		next.ServeHTTP(w, model.withRequest(r))
+	})
+}
+
+func (s *Server) outsideServerScope(scope serverScope, model string) bool {
+	if model == "" {
+		return false
+	}
+	if id, local := s.cfg.RealModelName(model); local {
+		return !scope.group.Models[id]
+	}
+	_, _, peer := s.cfg.ResolvePeerModel(model)
+	return peer
 }
 
 // rewriteForwardedModel changes existing identifiers still using the client
@@ -242,12 +296,11 @@ func (s *Server) checkRequestedServerModel(next http.Handler) http.Handler {
 				sendServerModelError(w, r, err)
 				return
 			}
-			id, local := s.cfg.RealModelName(requested)
-			_, _, peer := s.cfg.ResolvePeerModel(requested)
-			if (local && !scope.group.Models[id]) || (!local && peer) {
+			if s.outsideServerScope(scope, requested) {
 				swaputil.SendResponse(w, r, http.StatusBadRequest, "model does not belong to server prefix "+scope.prefix)
 				return
 			}
+			r = r.WithContext(context.WithValue(r.Context(), serverClientModelKey{}, requested))
 		}
 		next.ServeHTTP(w, r)
 	})
