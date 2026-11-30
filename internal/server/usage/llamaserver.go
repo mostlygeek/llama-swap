@@ -87,4 +87,10 @@ func applyTimings(u *Usage, timings gjson.Result) {
 		u.Tokens.DraftTokens = int(drafted.Int())
 		u.Tokens.DraftAccTokens = int(accepted.Int())
 	}
+	// draft_rounds is the speculative round count llama.cpp-style forks
+	// (e.g. Gufo) report beside the token counters. Vanilla llama-server
+	// timings has no round count, so those rows keep it unknown.
+	if rounds := timings.Get("draft_rounds"); rounds.Type == gjson.Number {
+		u.Tokens.DraftRounds = int(rounds.Int())
+	}
 }

@@ -69,6 +69,8 @@ export interface TokenMetrics {
   cache_tokens: number;
   draft_tokens: number;
   draft_acc_tokens: number;
+  /** Speculative decoding rounds; only some servers report it (-1 unknown). */
+  draft_rounds: number;
   input_tokens: number;
   output_tokens: number;
   prompt_per_second: number;

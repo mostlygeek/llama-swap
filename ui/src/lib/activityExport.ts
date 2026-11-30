@@ -11,6 +11,15 @@ export function formatDrafted(drafted: number, accepted: number): string {
     : "-";
 }
 
+/**
+ * Format a draft token count per speculative decoding round as "x.xx".
+ * Only some servers report the round count; when it is missing or the
+ * counters are unknown (negative) the cell shows a dash.
+ */
+export function formatPerRound(tokens: number, rounds: number): string {
+  return rounds > 0 && tokens >= 0 ? (tokens / rounds).toFixed(2) : "-";
+}
+
 /** Totals and average speeds across a set of activity rows. */
 export interface ActivitySummary {
   durationMs: number;
@@ -19,6 +28,8 @@ export interface ActivitySummary {
   outputTokens: number;
   draftTokens: number;
   draftAccTokens: number;
+  /** Sum over rows that reported a round count; rows without add nothing. */
+  draftRounds: number;
   /** Token-weighted average, or -1 when no row reported a usable speed. */
   promptPerSecond: number;
   /** Token-weighted average, or -1 when no row reported a usable speed. */
@@ -46,6 +57,7 @@ export function summarizeActivity(rows: ActivityLogEntry[]): ActivitySummary {
     outputTokens: 0,
     draftTokens: 0,
     draftAccTokens: 0,
+    draftRounds: 0,
     promptPerSecond: -1,
     tokensPerSecond: -1,
     startedAt: "",
@@ -80,6 +92,7 @@ export function summarizeActivity(rows: ActivityLogEntry[]): ActivitySummary {
     summary.outputTokens += row.tokens.output_tokens;
     summary.draftTokens += row.tokens.draft_tokens;
     summary.draftAccTokens += row.tokens.draft_acc_tokens;
+    if (row.tokens.draft_rounds > 0) summary.draftRounds += row.tokens.draft_rounds;
 
     // prompt_per_second measures only the prompt tokens actually processed,
     // so cached tokens are left out of the weighting. Rows recorded before
@@ -134,6 +147,10 @@ export function activityCellText(row: ActivityLogEntry, columnId: string): strin
       return row.tokens.output_tokens.toLocaleString();
     case "drafted":
       return formatDrafted(row.tokens.draft_tokens, row.tokens.draft_acc_tokens);
+    case "draft_acc_per_round":
+      return formatPerRound(row.tokens.draft_acc_tokens, row.tokens.draft_rounds);
+    case "draft_per_round":
+      return formatPerRound(row.tokens.draft_tokens, row.tokens.draft_rounds);
     case "prompt_speed":
       return formatSpeed(row.tokens.prompt_per_second);
     case "gen_speed":
@@ -162,6 +179,10 @@ export function summaryMarkdown(summary: ActivitySummary): string {
           summary.draftAccTokens
         }/${summary.draftTokens}`
       : "-";
+  const accPerRound =
+    summary.draftRounds > 0 ? (summary.draftAccTokens / summary.draftRounds).toFixed(2) : "-";
+  const draftedPerRound =
+    summary.draftRounds > 0 ? (summary.draftTokens / summary.draftRounds).toFixed(2) : "-";
 
   const range =
     summary.startedAt !== "" && summary.endedAt !== ""
@@ -181,6 +202,8 @@ export function summaryMarkdown(summary: ActivitySummary): string {
       `${summary.outputTokens.toLocaleString()} (${formatSpeed(summary.tokensPerSecond)})`,
     ],
     ["Drafted", drafted],
+    ["Accepted/Round", accPerRound],
+    ["Drafted/Round", draftedPerRound],
   ];
 
   return [

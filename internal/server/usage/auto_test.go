@@ -124,6 +124,19 @@ func TestUsage_Auto_TimingsDraftTokensSurviveEmptyMetrics(t *testing.T) {
 		`{"timings":{"prompt_n":20,"predicted_n":50,"draft_n":30,"draft_n_accepted":12},"metrics":{"speculative_decoding":{}}}`)
 	assert.Equal(t, 30, u.Tokens.DraftTokens)
 	assert.Equal(t, 12, u.Tokens.DraftAccTokens)
+	assert.Equal(t, -1, u.Tokens.DraftRounds, "llama-server timings report no round count")
+}
+
+func TestUsage_Auto_GufoTimingsDraftRounds(t *testing.T) {
+	// Gufo (auto-detected, no dedicated extractor) reports draft_rounds
+	// beside draft_n / draft_n_accepted in its llama.cpp-style timings.
+	u := parseUsageJSON(t, hint.Unknown, "/v1/chat/completions",
+		`{"usage":{"prompt_tokens":65245,"completion_tokens":470,"prompt_tokens_details":{"cached_tokens":59193}},`+
+			`"timings":{"prompt_n":6052,"predicted_n":470,"cache_n":59193,`+
+			`"draft_rounds":209,"draft_n":374,"draft_n_accepted":261}}`)
+	assert.Equal(t, 374, u.Tokens.DraftTokens)
+	assert.Equal(t, 261, u.Tokens.DraftAccTokens)
+	assert.Equal(t, 209, u.Tokens.DraftRounds)
 }
 
 func TestUsage_Auto_OpenAICompatibleKeepsServerRates(t *testing.T) {

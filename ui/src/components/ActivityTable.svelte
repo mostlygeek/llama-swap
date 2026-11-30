@@ -46,7 +46,7 @@
   import MiddleEllipsis from "./activity-table/MiddleEllipsis.svelte";
   import SourceCell from "./activity-table/SourceCell.svelte";
   import ExportDialog from "./activity-table/ExportDialog.svelte";
-  import { buildActivityMarkdown, formatDrafted } from "../lib/activityExport";
+  import { buildActivityMarkdown, formatDrafted, formatPerRound } from "../lib/activityExport";
   import { elementToPngBlob } from "../lib/tableImage";
   import { formatDuration, formatSpeed, formatRelativeTime } from "../lib/format";
   import { formatBytes, liveElapsedMs, requestHeader, sessionID } from "../lib/inflight";
@@ -127,6 +127,8 @@
       { id: "prompt", label: "Prompt", defaultVisible: true },
       { id: "generated", label: "Generated", defaultVisible: true },
       { id: "drafted", label: "Drafted", defaultVisible: false },
+      { id: "draft_acc_per_round", label: "Accepted/Round", defaultVisible: false },
+      { id: "draft_per_round", label: "Drafted/Round", defaultVisible: false },
       { id: "prompt_speed", label: "Prefill", defaultVisible: true },
       { id: "gen_speed", label: "Decode", defaultVisible: true },
       { id: "duration", label: "Duration", defaultVisible: true },
@@ -465,6 +467,34 @@
         header: () => renderComponent(HeaderLabel, { label: "Drafted", tooltip: "acceptance rate (accepted/drafted)" }),
         cell: ({ row }) =>
           formatDrafted(row.original.tokens.draft_tokens, row.original.tokens.draft_acc_tokens),
+      },
+      {
+        id: "draft_acc_per_round",
+        accessorFn: (row) =>
+          row.tokens.draft_rounds > 0
+            ? row.tokens.draft_acc_tokens / row.tokens.draft_rounds
+            : -1,
+        header: () =>
+          renderComponent(HeaderLabel, {
+            label: "Accepted/Round",
+            tooltip:
+              "accepted draft tokens per speculative decoding round (only servers that report rounds fill this)",
+          }),
+        cell: ({ row }) =>
+          formatPerRound(row.original.tokens.draft_acc_tokens, row.original.tokens.draft_rounds),
+      },
+      {
+        id: "draft_per_round",
+        accessorFn: (row) =>
+          row.tokens.draft_rounds > 0 ? row.tokens.draft_tokens / row.tokens.draft_rounds : -1,
+        header: () =>
+          renderComponent(HeaderLabel, {
+            label: "Drafted/Round",
+            tooltip:
+              "drafted tokens per speculative decoding round (only servers that report rounds fill this)",
+          }),
+        cell: ({ row }) =>
+          formatPerRound(row.original.tokens.draft_tokens, row.original.tokens.draft_rounds),
       },
       {
         id: "prompt_speed",

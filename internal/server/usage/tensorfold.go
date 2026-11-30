@@ -84,18 +84,24 @@ func applyTensorFold(u *Usage, tensorfold, speculative gjson.Result) {
 	applyTensorFoldDrafts(u, speculative, tensorfold)
 }
 
-// applyTensorFoldDrafts maps the speculative counters to DraftTokens and
-// DraftAccTokens. Native servers put drafted and accepted in a top-level
-// speculative object beside the block; older ones keep them inside the
-// tensorfold block. Both counters must be counts and accepted must fit
-// drafted, the same test the server's own benchmark reader applies, so a
-// half-filled or inconsistent object never yields an acceptance rate. Zero is
-// a real answer: a native server reports drafted 0, accepted 0 when drafting
-// is off.
+// applyTensorFoldDrafts maps the speculative counters to DraftTokens,
+// DraftAccTokens and DraftRounds. Native servers put drafted, accepted and
+// rounds in a top-level speculative object beside the block; older ones keep
+// them inside the tensorfold block. Both token counters must be counts and
+// accepted must fit drafted, the same test the server's own benchmark reader
+// applies, so a half-filled or inconsistent object never yields an acceptance
+// rate. Zero is a real answer: a native server reports drafted 0, accepted 0
+// when drafting is off. rounds is the speculative decoding round count; only
+// servers that report it yield a value, the rest leave DraftRounds unknown.
 func applyTensorFoldDrafts(u *Usage, speculative, tensorfold gjson.Result) {
 	drafted, accepted := speculative.Get("drafted"), speculative.Get("accepted")
 	if drafted.Type != gjson.Number || accepted.Type != gjson.Number {
 		drafted, accepted = tensorfold.Get("drafted"), tensorfold.Get("accepted")
+	}
+	if rounds := speculative.Get("rounds"); rounds.Type == gjson.Number {
+		u.Tokens.DraftRounds = int(rounds.Int())
+	} else if rounds := tensorfold.Get("rounds"); rounds.Type == gjson.Number {
+		u.Tokens.DraftRounds = int(rounds.Int())
 	}
 	if drafted.Type != gjson.Number || accepted.Type != gjson.Number {
 		return

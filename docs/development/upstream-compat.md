@@ -133,6 +133,7 @@ real answer.
 | `PromptPerSecond` | Uncached prompt tokens per second of prefill | vLLM TTFT includes queue time |
 | `TokensPerSecond` | Output tokens per second of decode, prefill excluded | vLLM's own `tokens_per_second` includes TTFT; use `mean_itl_ms` |
 | `DraftTokens` / `DraftAccTokens` | Speculative tokens drafted / accepted | Require both counters; kyojin reports accepted + rejected; TensorFold keeps them in a top-level `speculative` object beside `tensorfold` on native servers, inside the block on older ones |
+| `DraftRounds` | Speculative decoding rounds | llama.cpp-style forks report `draft_rounds` in `timings` (e.g. Gufo; vanilla llama-server does not); TensorFold reports `rounds` in its `speculative` object or block |
 | `DurationMs` | Whole request time | Use a server total only when longer than wall time |
 
 If a server's numbers cannot be mapped with confidence, keep what it reports
