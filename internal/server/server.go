@@ -176,6 +176,8 @@ var modelPostJSONRoutes = []string{
 var modelPostFormRoutes = []string{
 	"/v1/audio/transcriptions",
 	"/v1/images/edits",
+	"/v1/videos",
+	"/v1/videos/sync",
 }
 
 // modelGetRoutes are model-dispatched GET endpoints (the model arrives as a
@@ -188,6 +190,17 @@ var modelGetRoutes = []string{
 	// websocket upgrade, OpenAI Realtime API style (?model=..., or the
 	// model named by the first session.update event)
 	"/v1/realtime",
+
+	"/v1/videos",
+	"/v1/videos/{video_id}",
+	"/v1/videos/{video_id}/content",
+}
+
+// modelDeleteRoutes are model-dispatched DELETE endpoints. Like modelGetRoutes,
+// the model arrives as a query parameter since the resource id alone (e.g. a
+// video job id) doesn't identify which backend created it.
+var modelDeleteRoutes = []string{
+	"/v1/videos/{video_id}",
 }
 
 // meteredRoutes maps every endpoint the metrics middleware records to the
@@ -452,6 +465,9 @@ func (s *Server) routes() {
 		}
 		mux.Handle("GET "+path, h)
 	}
+	for _, path := range modelDeleteRoutes {
+		mux.Handle("DELETE "+path, modelChain.Then(dispatch))
+	}
 
 	// llama-swap API + custom endpoints.
 	mux.Handle("GET /v1/models", apiChain.ThenFunc(s.handleListModels))
@@ -638,6 +654,13 @@ func isTailcatInferenceRequest(r *http.Request) bool {
 			}
 		}
 	}
+	if r.Method == http.MethodDelete {
+		for _, path := range modelDeleteRoutes {
+			if r.URL.Path == path {
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -653,6 +676,11 @@ func isTailcatInferencePath(path string) bool {
 		}
 	}
 	for _, candidate := range modelGetRoutes {
+		if path == candidate {
+			return true
+		}
+	}
+	for _, candidate := range modelDeleteRoutes {
 		if path == candidate {
 			return true
 		}
