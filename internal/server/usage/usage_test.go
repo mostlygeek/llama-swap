@@ -70,6 +70,7 @@ func TestUsage_ExtractorFor(t *testing.T) {
 		want     usageExtractor
 	}{
 		{hint.LlamaServer, llamaServerExtractor{}},
+		{hint.Gufo, gufoExtractor{}},
 		{hint.VLLM, vllmExtractor{}},
 		{hint.TabbyAPI, tabbyAPIExtractor{}},
 		{hint.OMLX, omlxExtractor{}},

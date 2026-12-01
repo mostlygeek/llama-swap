@@ -50,6 +50,8 @@ func extractorFor(u hint.Upstream) usageExtractor {
 	switch u {
 	case hint.LlamaServer:
 		return llamaServerExtractor{}
+	case hint.Gufo:
+		return gufoExtractor{}
 	case hint.VLLM:
 		return vllmExtractor{}
 	case hint.TabbyAPI:

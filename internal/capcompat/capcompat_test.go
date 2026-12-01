@@ -497,7 +497,7 @@ func TestCapcompat_DetectGufo(t *testing.T) {
 	info, err := Detect(context.Background(), up.client(t), "qwen3.8-flash-next-gufo")
 	require.NoError(t, err)
 
-	assert.Equal(t, hint.OpenAICompatible, info.Upstream)
+	assert.Equal(t, hint.Gufo, info.Upstream)
 	assert.Equal(t, 262144, info.Capabilities.Context)
 	assert.Equal(t, []string{"text"}, info.Capabilities.In)
 	assert.Equal(t, []string{"text"}, info.Capabilities.Out)

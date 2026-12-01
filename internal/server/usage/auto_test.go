@@ -47,6 +47,8 @@ func TestUsage_Auto_ReadsEachServer(t *testing.T) {
 		{hint.OMLX, "/v1/chat/completions", "omlx/chat_completion_stream.sse"},
 		{hint.VLLM, "/v1/chat/completions", "vllm/chat_completion_stream.sse"},
 		{hint.VLLM, "/v1/chat/completions", "vllm/chat_completion_reasoning_stream.sse"},
+		{hint.Gufo, "/v1/chat/completions", "gufo/chat_completion_draft_stream.sse"},
+		{hint.Gufo, "/v1/chat/completions", "gufo/chat_completion_draft.json"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
@@ -128,8 +130,9 @@ func TestUsage_Auto_TimingsDraftTokensSurviveEmptyMetrics(t *testing.T) {
 }
 
 func TestUsage_Auto_GufoTimingsDraftRounds(t *testing.T) {
-	// Gufo (auto-detected, no dedicated extractor) reports draft_rounds
-	// beside draft_n / draft_n_accepted in its llama.cpp-style timings.
+	// A gufo stream behind an unknown hint still gets rounds: the auto
+	// parser reads draft_rounds beside draft_n / draft_n_accepted in the
+	// llama.cpp-style timings.
 	u := parseUsageJSON(t, hint.Unknown, "/v1/chat/completions",
 		`{"usage":{"prompt_tokens":65245,"completion_tokens":470,"prompt_tokens_details":{"cached_tokens":59193}},`+
 			`"timings":{"prompt_n":6052,"predicted_n":470,"cache_n":59193,`+

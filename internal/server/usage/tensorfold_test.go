@@ -15,10 +15,11 @@ func TestUsage_TensorFold_ChatCompletion(t *testing.T) {
 		wantGen       float64
 		wantDraft     int
 		wantAcc       int
+		wantRounds    int
 	}{
-		{"tensorfold/chat_completion.json", 63, 64, 63 / 0.1146, 64 / 2.0696, 63, 36},
-		{"tensorfold/chat_completion_stream.sse", 59, 32, 59 / 0.2393, 32 / 0.7758, 34, 22},
-		{"tensorfold/chat_completion_stream_v2.sse", 160029, 11811, 160029 / 57.476540016, 46.31119504068745, 9952, 5713},
+		{"tensorfold/chat_completion.json", 63, 64, 63 / 0.1146, 64 / 2.0696, 63, 36, 27},
+		{"tensorfold/chat_completion_stream.sse", 59, 32, 59 / 0.2393, 32 / 0.7758, 34, 22, 9},
+		{"tensorfold/chat_completion_stream_v2.sse", 160029, 11811, 160029 / 57.476540016, 46.31119504068745, 9952, 5713, 6102},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
@@ -31,6 +32,7 @@ func TestUsage_TensorFold_ChatCompletion(t *testing.T) {
 			assert.InDelta(t, tt.wantGen, u.Tokens.TokensPerSecond, 1e-9, "server rate or output / decode_s")
 			assert.Equal(t, tt.wantDraft, u.Tokens.DraftTokens, "drafted")
 			assert.Equal(t, tt.wantAcc, u.Tokens.DraftAccTokens, "accepted")
+			assert.Equal(t, tt.wantRounds, u.Tokens.DraftRounds, "rounds from the tensorfold block or speculative object")
 		})
 	}
 }

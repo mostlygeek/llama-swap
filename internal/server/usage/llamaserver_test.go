@@ -29,7 +29,6 @@ func TestUsage_LlamaServer_DraftTokens(t *testing.T) {
 	u := parseUsageFixture(t, hint.LlamaServer, "/v1/chat/completions", "llama-server/chat_completion_draft.json")
 	assert.Equal(t, 30, u.Tokens.DraftTokens)
 	assert.Equal(t, 12, u.Tokens.DraftAccTokens)
-	assert.Equal(t, 18, u.Tokens.DraftRounds)
 }
 
 func TestUsage_LlamaServer_Infill(t *testing.T) {
@@ -55,7 +54,6 @@ func TestUsage_LlamaServer_DraftTokensNeedBothCounters(t *testing.T) {
 		`{"timings":{"prompt_n":20,"predicted_n":50,"draft_n":30}}`)
 	assert.Equal(t, -1, u.Tokens.DraftTokens)
 	assert.Equal(t, -1, u.Tokens.DraftAccTokens)
-	assert.Equal(t, -1, u.Tokens.DraftRounds)
 }
 
 func TestUsage_LlamaServer_EmptyInfillArray(t *testing.T) {

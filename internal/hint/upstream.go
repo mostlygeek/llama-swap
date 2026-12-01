@@ -24,6 +24,7 @@ const (
 	Halogen          Upstream = "halogen"
 	Hipfire          Upstream = "hipfire"
 	FastFlowLM       Upstream = "fastflowlm"
+	Gufo             Upstream = "gufo"
 	OpenAICompatible Upstream = "openai-compatible" // any other /v1 server
 
 	// Remote upstreams a peer can point at.
@@ -37,8 +38,8 @@ const (
 // not known.
 func (u Upstream) Known() bool {
 	switch u {
-	case LlamaServer, VLLM, TabbyAPI, OMLX, TensorFold, Kyojin, Radiance, Halogen, Hipfire, FastFlowLM, OpenAICompatible,
-		LlamaSwap, OpenAI, Anthropic, OpenRouter:
+	case LlamaServer, VLLM, TabbyAPI, OMLX, TensorFold, Kyojin, Radiance, Halogen, Hipfire, FastFlowLM,
+		Gufo, OpenAICompatible, LlamaSwap, OpenAI, Anthropic, OpenRouter:
 		return true
 	}
 	return false
