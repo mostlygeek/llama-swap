@@ -232,6 +232,9 @@ var meteredRoutes = map[string]hint.Task{
 	"/v1/audio/speech":         hint.TaskSpeech,
 	"/v1/audio/transcriptions": hint.TaskTranscription,
 
+	"/v1/videos":      hint.TaskVideoGeneration,
+	"/v1/videos/sync": hint.TaskVideoGeneration,
+
 	"/v1/systemone":          hint.TaskDecision,
 	"/audioapi/v1/tasks/run": hint.TaskAudio,
 
@@ -634,29 +637,52 @@ func tailcatClientAllowed(allow []string, r *http.Request) bool {
 	return ok && slices.Contains(allow, nodeKey)
 }
 
+// routePatternMatches reports whether a concrete request path matches a
+// route pattern. Patterns may contain {param} segments (e.g.
+// /v1/videos/{video_id}) which match exactly one path segment.
+func routePatternMatches(pattern, path string) bool {
+	if pattern == path {
+		return true
+	}
+	ps := strings.Split(pattern, "/")
+	cs := strings.Split(path, "/")
+	if len(ps) != len(cs) {
+		return false
+	}
+	for i, seg := range ps {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			continue
+		}
+		if seg != cs[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func isTailcatInferenceRequest(r *http.Request) bool {
 	if r.Method == http.MethodPost {
 		for _, path := range modelPostJSONRoutes {
-			if r.URL.Path == path {
+			if routePatternMatches(path, r.URL.Path) {
 				return true
 			}
 		}
 		for _, path := range modelPostFormRoutes {
-			if r.URL.Path == path {
+			if routePatternMatches(path, r.URL.Path) {
 				return true
 			}
 		}
 	}
 	if r.Method == http.MethodGet {
 		for _, path := range modelGetRoutes {
-			if r.URL.Path == path {
+			if routePatternMatches(path, r.URL.Path) {
 				return true
 			}
 		}
 	}
 	if r.Method == http.MethodDelete {
 		for _, path := range modelDeleteRoutes {
-			if r.URL.Path == path {
+			if routePatternMatches(path, r.URL.Path) {
 				return true
 			}
 		}
@@ -666,22 +692,22 @@ func isTailcatInferenceRequest(r *http.Request) bool {
 
 func isTailcatInferencePath(path string) bool {
 	for _, candidate := range modelPostJSONRoutes {
-		if path == candidate {
+		if routePatternMatches(candidate, path) {
 			return true
 		}
 	}
 	for _, candidate := range modelPostFormRoutes {
-		if path == candidate {
+		if routePatternMatches(candidate, path) {
 			return true
 		}
 	}
 	for _, candidate := range modelGetRoutes {
-		if path == candidate {
+		if routePatternMatches(candidate, path) {
 			return true
 		}
 	}
 	for _, candidate := range modelDeleteRoutes {
-		if path == candidate {
+		if routePatternMatches(candidate, path) {
 			return true
 		}
 	}
