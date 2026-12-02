@@ -466,6 +466,36 @@ func TestServer_APIMCP_RequiresAPIKey(t *testing.T) {
 
 // ------------------------------------------------------------------- tools
 
+func TestServer_APIMCP_CompleteResultType(t *testing.T) {
+	s := newMCPServer()
+	tests := []struct {
+		name   string
+		method string
+		tool   string
+		params string
+	}{
+		{"list tools", "tools/list", "", ""},
+		{"call tool", "tools/call", "sys__now", `{"name":"sys__now"}`},
+		{"tool error", "tools/call", "sys__now", `{"name":"sys__now","arguments":{"timezone":"Mars/Olympus_Mons"}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, env := rpc(t, s, tt.method, tt.tool, tt.params)
+			if w.Code != http.StatusOK || env.Error != nil {
+				t.Fatalf("status = %d, error = %+v", w.Code, env.Error)
+			}
+
+			var result map[string]json.RawMessage
+			if err := json.Unmarshal(env.Result, &result); err != nil {
+				t.Fatalf("decode: %v (result=%s)", err, env.Result)
+			}
+			if got := string(result["resultType"]); got != `"complete"` {
+				t.Errorf("resultType = %q, want %q", got, `"complete"`)
+			}
+		})
+	}
+}
+
 func TestServer_APIMCP_ToolsList(t *testing.T) {
 	w, env := rpc(t, newMCPServer(), "tools/list", "", "")
 
