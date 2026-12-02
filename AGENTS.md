@@ -1,22 +1,15 @@
 ## Architecture
 
-- Use the existing technologies (Go, typescript, YAML, etc) when making changes
+- Use the existing technology choices: Go, TypeScript, Svelte, etc.
 
 ## Contribution Guidelines
 
-- Follow CONTRIBUTING.md guidelines before submitted an issue or pull request (PR)
-- When asked to create a pull request or issue ask the user for a decision if a violation of the rules is discovered.
+- Follow CONTRIBUTING.md guidelines before submitting an issue or pull request
 
-## Testing Changes
+## Testing
 
-- Use test naming convention like  `TestProxy_<test name>`, `TestProcessGroup_<test name>`, etc.
-- Use `go test -v -run <new tests>` to quickly check new tests
-- Use `make test-dev` after any changes to Go source
-- Use `make test-ui` after any changes in ui/
-- Use `make test-all` for commiting changes
-- Use the ./build subdirectory for testing binary builds
-- When synthetic metrics data is needed follow `docs/development/synthetic-data.md`.
-- Only when the user asks use `make eval-docs-agent` to score the Help page's Docs Agent against a local model after changing its system prompt, `docs/kb/` content, the MCP tool descriptions, or the docs search ranking. See `evals/docs-agent/README.md` for the tuning loop.
+- Use test naming convention like `TestProxy_<test name>`, `TestProcessGroup_<test name>`, etc.
+- Read `docs/development/testing.md` before testing changes.
 
 ## Documentation
 
@@ -39,38 +32,13 @@
   package. After changing either original run `go generate ./docs`;
   `TestDocs_GeneratedFilesAreCurrent` fails until you do.
 
-### Upstream servers
+### Development Rules
 
-- Before adding or changing support for an inference server (detection,
-  capabilities, usage extraction), read `docs/development/upstream-compat.md`.
-
-### Performance monitors
-
-- Before adding or changing a monitor in `internal/perf/monitor`, read
-  `docs/development/performance-monitor.md`.
-
-### Tools under `cmd/`
-
-- Before adding, changing or documenting a program under `cmd/` (or any
-  standalone tool), read `cmd/AGENTS.md`.
-
-### git commit rules
-
-- Run `gofmt -w <file>` before committing to fix any formatting
-- When referencing issues use "fix: #123", "update: #123"
-- Use "fix" when the branch resolves an issue or update when the branch only contributes to it
-- Hardwrap commit messages to 80 characters wide
-- Use this format for commit messages:
-
-```
-internal/server: short clear description of change
-
-Add new feature that implements functionality X and Y.
-
-- key change 1
-- key change 2
-- key change 3
-
-fix: #123
-update: #456
-```
+- Treat comments like code: their value outweighs their maintenance cost. Avoid comments that describe the code around them.
+- Read `docs/development/upstream-compat.md` before adding or changing support
+  for an inference server (detection, capabilities, usage extraction)
+- Read `docs/development/performance-monitor.md` before adding or changing a
+  monitor in `internal/perf/monitor`
+- Read `cmd/AGENTS.md` before adding, changing or documenting a program under `cmd/` (or any
+  standalone tool).
+- Read `docs/development/commit-rules.md` before making a git commit.
