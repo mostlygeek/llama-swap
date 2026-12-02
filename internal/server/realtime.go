@@ -172,10 +172,13 @@ type realtimeSession struct {
 	audioOutBytes   int64
 	textMessages    int
 
-	responses    int
-	interrupted  int
-	failed       int
-	outputTokens int
+	responses       int
+	interrupted     int
+	failed          int
+	outputTokens    int
+	inputTokens     int
+	cachedTokens    int
+	reasoningTokens int
 	// decode sums, per reply, the time from its first output to
 	// response.done: generation time, with the prompt's processing left out.
 	// decodeTokens is the output of just those timed replies.
@@ -191,10 +194,12 @@ type realtimeSession struct {
 
 func newRealtimeSession() *realtimeSession {
 	s := &realtimeSession{
-		inRate:     16000,
-		outRate:    24000,
-		firstDelta: make(map[string]time.Time),
-		now:        time.Now,
+		inRate:          16000,
+		cachedTokens:    -1,
+		reasoningTokens: -1,
+		outRate:         24000,
+		firstDelta:      make(map[string]time.Time),
+		now:             time.Now,
 	}
 	s.client.onText = s.onClientEvent
 	s.server.onText = s.onServerEvent
@@ -255,6 +260,14 @@ func (s *realtimeSession) onServerEvent(msg []byte) {
 		}
 		tokens := int(gjson.GetBytes(msg, "response.usage.output_tokens").Int())
 		s.outputTokens += tokens
+		s.inputTokens += int(gjson.GetBytes(msg, "response.usage.input_tokens").Int())
+		// Optional details remain unknown until reported; zero is valid.
+		if v := gjson.GetBytes(msg, "response.usage.input_token_details.cached_tokens"); v.Type == gjson.Number {
+			s.cachedTokens = max(s.cachedTokens, 0) + int(v.Int())
+		}
+		if v := gjson.GetBytes(msg, "response.usage.output_token_details.reasoning_tokens"); v.Type == gjson.Number {
+			s.reasoningTokens = max(s.reasoningTokens, 0) + int(v.Int())
+		}
 		id := gjson.GetBytes(msg, "response.id").Str
 		if t, ok := s.firstDelta[id]; ok {
 			s.decode += s.now().Sub(t)
@@ -272,10 +285,12 @@ func (s *realtimeSession) fill(tm *ActivityLogEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// llama-server reports only output_tokens for a reply: no prompt size and
-	// no timings, so the prefill rate is unknown and the decode rate is
-	// measured here.
+	// Token counts are summed across replies. Without upstream prefill timings,
+	// the prefill rate is unknown and the decode rate is measured here.
 	tm.Tokens.OutputTokens = s.outputTokens
+	tm.Tokens.InputTokens = s.inputTokens
+	tm.Tokens.CachedTokens = s.cachedTokens
+	tm.Tokens.ReasoningTokens = s.reasoningTokens
 	tm.Tokens.DraftTokens = -1
 	tm.Tokens.DraftAccTokens = -1
 	tm.Tokens.DraftRounds = -1
