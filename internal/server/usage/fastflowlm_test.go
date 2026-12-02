@@ -14,7 +14,7 @@ func TestUsage_FastFlowLM_JSON(t *testing.T) {
 	assert.Equal(t, store.TokenMetrics{
 		InputTokens: 14, CachedTokens: 0, OutputTokens: 128, ReasoningTokens: -1,
 		PromptPerSecond: 18.850173051051524, TokensPerSecond: 16.14203782634345,
-		DraftTokens: -1, DraftAccTokens: -1,
+		DraftTokens: -1, DraftAccTokens: -1, DraftRounds: -1,
 	}, u.Tokens)
 }
 
@@ -29,7 +29,7 @@ func TestUsage_FastFlowLM_Stream(t *testing.T) {
 			assert.Equal(t, store.TokenMetrics{
 				InputTokens: 60, CachedTokens: 48, OutputTokens: 12, ReasoningTokens: -1,
 				PromptPerSecond: 24.5, TokensPerSecond: 8.5,
-				DraftTokens: -1, DraftAccTokens: -1,
+				DraftTokens: -1, DraftAccTokens: -1, DraftRounds: -1,
 			}, u.Tokens)
 		})
 	}

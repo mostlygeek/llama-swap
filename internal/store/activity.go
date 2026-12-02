@@ -16,6 +16,9 @@ type TokenMetrics struct {
 	// DraftAccTokens how many of them were accepted.
 	DraftTokens    int `json:"draft_tokens"`
 	DraftAccTokens int `json:"draft_acc_tokens"`
+	// DraftRounds is the number of speculative decoding rounds. Only some
+	// servers report it (e.g. TensorFold); -1 means not reported.
+	DraftRounds int `json:"draft_rounds"`
 	// InputTokens is the whole prompt, cached tokens included.
 	InputTokens int `json:"input_tokens"`
 	// OutputTokens is every generated token, reasoning included.
@@ -107,6 +110,8 @@ var activitySortKeys = []string{
 	"prompt",
 	"generated",
 	"drafted",
+	"draft_acc_per_round",
+	"draft_per_round",
 	"prompt_speed",
 	"gen_speed",
 	"duration",

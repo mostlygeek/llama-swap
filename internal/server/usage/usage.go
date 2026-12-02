@@ -50,6 +50,8 @@ func extractorFor(u hint.Upstream) usageExtractor {
 	switch u {
 	case hint.LlamaServer:
 		return llamaServerExtractor{}
+	case hint.Gufo:
+		return gufoExtractor{}
 	case hint.VLLM:
 		return vllmExtractor{}
 	case hint.TabbyAPI:
@@ -184,6 +186,7 @@ func (a apiUsage) toUsage(start time.Time) Usage {
 			TokensPerSecond: -1,
 			DraftTokens:     -1,
 			DraftAccTokens:  -1,
+			DraftRounds:     -1,
 		},
 		DurationMs: int(time.Since(start).Milliseconds()),
 	}

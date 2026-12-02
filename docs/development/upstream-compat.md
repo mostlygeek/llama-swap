@@ -60,7 +60,8 @@ Pick the smallest change that works:
 
 - **The server only needs a name.** Add its `owned_by` value to
   `ownerUpstreams` in `default.go`. The default prober reports context length
-  and text in/out. This is how vLLM, kyojin (`yamz`) and radiance are done.
+  and text in/out. This is how vLLM, kyojin (`yamz`), radiance and gufo are
+  done.
 - **The server exposes more capabilities** (tools, vision, audio) on another
   endpoint. Write a prober in its own file (`<server>.go`), register it in
   `defaultProbers()` before `defaultProber`, and use `c.GetJSON` for extra
@@ -101,7 +102,7 @@ Building blocks in `usage.go`:
 - Server extras are small `apply*` functions: `applyTimings`
   (llama-server style `timings`), `applyVLLMMetrics`, `applyTabbyAPIRates`,
   `applyOMLXRates`, `applyTensorFold`, `applyKyojinDrafts`,
-  `applyRadianceTotal`, `applyHipfireTimings`.
+  `applyGufoTimings`, `applyRadianceTotal`, `applyHipfireTimings`.
 - `autoExtractor` applies every `apply*` it finds. It serves `Unknown` and
   llama-swap peers. When you add an `apply*`, add it to auto too, ordered so
   the more precise source runs last.
@@ -133,6 +134,7 @@ real answer.
 | `PromptPerSecond` | Uncached prompt tokens per second of prefill | vLLM TTFT includes queue time |
 | `TokensPerSecond` | Output tokens per second of decode, prefill excluded | vLLM's own `tokens_per_second` includes TTFT; use `mean_itl_ms` |
 | `DraftTokens` / `DraftAccTokens` | Speculative tokens drafted / accepted | Require both counters; kyojin reports accepted + rejected; TensorFold keeps them in a top-level `speculative` object beside `tensorfold` on native servers, inside the block on older ones |
+| `DraftRounds` | Speculative decoding rounds | llama.cpp-style forks report `draft_rounds` in `timings` (Gufo has its own extractor; it also copies the counters into its usage block, `draft_tokens` / `draft_tokens_accepted` plus a nested `gufo.draft_rounds`, which only fill in when `timings` is absent. Vanilla llama-server does not report rounds, so `applyTimings` keeps it unknown); TensorFold reports `rounds` in its `speculative` object or block |
 | `DurationMs` | Whole request time | Use a server total only when longer than wall time |
 
 If a server's numbers cannot be mapped with confidence, keep what it reports

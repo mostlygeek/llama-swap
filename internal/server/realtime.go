@@ -278,6 +278,7 @@ func (s *realtimeSession) fill(tm *ActivityLogEntry) {
 	tm.Tokens.OutputTokens = s.outputTokens
 	tm.Tokens.DraftTokens = -1
 	tm.Tokens.DraftAccTokens = -1
+	tm.Tokens.DraftRounds = -1
 	tm.Tokens.PromptPerSecond = -1
 	tm.Tokens.TokensPerSecond = -1
 	if s.decode > 0 && s.decodeTokens > 0 {
