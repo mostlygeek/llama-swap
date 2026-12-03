@@ -139,3 +139,32 @@ func TestUsage_SSESkipsNonDataLines(t *testing.T) {
 	assert.Equal(t, 3, u.Tokens.InputTokens)
 	assert.Equal(t, 4, u.Tokens.OutputTokens)
 }
+
+func TestUsage_ContentTypes(t *testing.T) {
+	for _, contentType := range []string{"audio/mpeg", "audio/wav", "application/octet-stream", "text/plain", "text/html", "audio/pcm; rate=24000"} {
+		t.Run(contentType, func(t *testing.T) {
+			u, err := Extract(hint.Unknown, "/v1/audio/speech", contentType, []byte{0xff, 0x00, 0x12}, time.Now())
+			require.NoError(t, err)
+			assert.False(t, u.Found)
+		})
+	}
+	for _, contentType := range []string{"", "application/json", "application/json; charset=utf-8", "application/vnd.api+json"} {
+		t.Run(contentType, func(t *testing.T) {
+			u, err := Extract(hint.Unknown, "/v1/audio/speech", contentType, []byte(`{"usage":{"input_tokens":5,"output_tokens":2}}`), time.Now())
+			require.NoError(t, err)
+			assert.True(t, u.Found)
+			assert.Equal(t, 5, u.Tokens.InputTokens)
+			assert.Equal(t, 2, u.Tokens.OutputTokens)
+			_, err = Extract(hint.Unknown, "/v1/audio/speech", contentType, []byte("invalid"), time.Now())
+			assert.ErrorContains(t, err, "invalid JSON")
+		})
+	}
+}
+
+func TestUsage_RealtimeJSON(t *testing.T) {
+	u := parseUsageJSON(t, hint.Unknown, "/v1/realtime", `{"type":"response.done","response":{"usage":{"input_tokens":20,"output_tokens":8,"input_token_details":{"cached_tokens":10}}}}`)
+	assert.True(t, u.Found)
+	assert.Equal(t, 20, u.Tokens.InputTokens)
+	assert.Equal(t, 8, u.Tokens.OutputTokens)
+	assert.Equal(t, 10, u.Tokens.CachedTokens)
+}

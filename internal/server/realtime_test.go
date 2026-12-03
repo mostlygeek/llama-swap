@@ -285,3 +285,24 @@ func TestServer_Realtime_RecordsSessionActivity(t *testing.T) {
 		t.Errorf("metadata = %v", e.Metadata)
 	}
 }
+
+func TestServer_Realtime_TokenUsage(t *testing.T) {
+	s := newRealtimeSession()
+	var entry ActivityLogEntry
+	s.fill(&entry)
+	if entry.Tokens.CachedTokens != -1 || entry.Tokens.ReasoningTokens != -1 {
+		t.Fatalf("unreported token details = %+v", entry.Tokens)
+	}
+	for _, event := range []string{
+		`{"type":"response.done","response":{"usage":{"input_tokens":20,"output_tokens":8,"input_token_details":{"cached_tokens":10},"output_token_details":{"reasoning_tokens":2}}}}`,
+		`{"type":"response.done","response":{"usage":{"input_tokens":30,"output_tokens":12,"input_token_details":{"cached_tokens":0},"output_token_details":{"reasoning_tokens":0}}}}`,
+		`{"type":"response.done","response":{"usage":{"output_tokens":3}}}`,
+	} {
+		s.server.feed(textFrame(false, event))
+	}
+	s.fill(&entry)
+	if entry.Tokens.InputTokens != 50 || entry.Tokens.OutputTokens != 23 ||
+		entry.Tokens.CachedTokens != 10 || entry.Tokens.ReasoningTokens != 2 {
+		t.Fatalf("session tokens = %+v, want input 50, output 23, cached 10, reasoning 2", entry.Tokens)
+	}
+}

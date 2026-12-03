@@ -7,6 +7,7 @@ package usage
 import (
 	"bytes"
 	"fmt"
+	"mime"
 	"strings"
 	"time"
 
@@ -81,9 +82,16 @@ func extractorFor(u hint.Upstream) usageExtractor {
 // the extractor for u. A server-sent event stream is fed one data: line at a
 // time; anything else is parsed as one JSON document.
 func Extract(u hint.Upstream, path, contentType string, body []byte, start time.Time) (Usage, error) {
+	// Missing Content-Type retains compatibility with servers that omit it.
+	// Explicit binary/text responses carry no JSON token usage.
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	if contentType != "" && mediaType != "application/json" &&
+		!strings.HasSuffix(mediaType, "+json") && mediaType != "text/event-stream" {
+		return Usage{}, nil
+	}
 	p := extractorFor(u).newParser(path, start)
 
-	if strings.Contains(contentType, "text/event-stream") {
+	if mediaType == "text/event-stream" {
 		forEachSSEData(body, func(data []byte) {
 			if gjson.ValidBytes(data) {
 				p.event(gjson.ParseBytes(data))

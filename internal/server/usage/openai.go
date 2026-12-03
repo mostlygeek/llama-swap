@@ -11,6 +11,8 @@ import "github.com/tidwall/gjson"
 //     response.completed event) with input_tokens, output_tokens,
 //     input_tokens_details.cached_tokens and
 //     output_tokens_details.reasoning_tokens
+//   - Realtime API: response.usage in response.done, using input_tokens,
+//     output_tokens and input_token_details.cached_tokens
 func readOpenAIUsage(ev gjson.Result, u *apiUsage) {
 	for _, path := range []string{"usage", "response.usage"} {
 		b := ev.Get(path)
@@ -29,7 +31,9 @@ func readOpenAIUsage(ev gjson.Result, u *apiUsage) {
 			found = setCount(&u.output, b.Get("output_tokens")) || found
 		}
 		if !setReported(&u.cached, b.Get("prompt_tokens_details.cached_tokens")) {
-			setReported(&u.cached, b.Get("input_tokens_details.cached_tokens"))
+			if !setReported(&u.cached, b.Get("input_tokens_details.cached_tokens")) {
+				setReported(&u.cached, b.Get("input_token_details.cached_tokens"))
+			}
 		}
 		if !setReported(&u.reasoning, b.Get("completion_tokens_details.reasoning_tokens")) {
 			setReported(&u.reasoning, b.Get("output_tokens_details.reasoning_tokens"))
