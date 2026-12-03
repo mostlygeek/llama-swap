@@ -164,13 +164,35 @@ func TestStore_ActivityTimingDurations(t *testing.T) {
 		}
 	}
 
-	sorted, err := st.Activity().List(ctx, store.ActivityQuery{Limit: 10, Page: 1, Sort: "queue_ms", Order: "desc"})
-	if err != nil || len(sorted.Data) != 3 {
-		t.Fatalf("sort queue_ms: %v", err)
+	// Every timing column sorts: -1 unknown first ascending, reported
+	// zeros ahead of real measurements.
+	sorts := map[string][3]int{
+		"prompt_ms":        {-1, 2, 7169},
+		"decode_ms":        {-1, 30, 9806},
+		"queue_ms":         {-1, 0, 59},
+		"cache_restore_ms": {-1, 0, 55},
 	}
-	if sorted.Data[0].Tokens.QueueMs != 59 || sorted.Data[1].Tokens.QueueMs != 0 || sorted.Data[2].Tokens.QueueMs != -1 {
-		t.Errorf("queue_ms desc = %d/%d/%d, want 59/0/-1",
-			sorted.Data[0].Tokens.QueueMs, sorted.Data[1].Tokens.QueueMs, sorted.Data[2].Tokens.QueueMs)
+	for key, want := range sorts {
+		sorted, err := st.Activity().List(ctx, store.ActivityQuery{Limit: 10, Page: 1, Sort: key, Order: "asc"})
+		if err != nil || len(sorted.Data) != 3 {
+			t.Fatalf("sort %s: %v", key, err)
+		}
+		for i, w := range want {
+			var got int
+			switch key {
+			case "prompt_ms":
+				got = sorted.Data[i].Tokens.PromptMs
+			case "decode_ms":
+				got = sorted.Data[i].Tokens.DecodeMs
+			case "queue_ms":
+				got = sorted.Data[i].Tokens.QueueMs
+			case "cache_restore_ms":
+				got = sorted.Data[i].Tokens.CacheRestoreMs
+			}
+			if got != w {
+				t.Errorf("sort %s asc row %d = %d, want %d", key, i, got, w)
+			}
+		}
 	}
 }
 

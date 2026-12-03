@@ -52,6 +52,16 @@ func TestUsage_Gufo_ChatCompletion(t *testing.T) {
 	assert.Equal(t, 208, u.DurationMs, "prompt_ms 115.571436 + predicted_ms 93.129141")
 }
 
+// Negative fractional waits must stay unknown (-1), not truncate to a
+// real-looking zero.
+func TestUsage_Gufo_NegativeWaitTimings(t *testing.T) {
+	u := parseUsageJSON(t, hint.Gufo, "/v1/chat/completions",
+		`{"usage":{"prompt_tokens":10,"completion_tokens":5,`+
+			`"gufo":{"queue_ms":-0.5,"cache_restore_ms":-0.7}}}`)
+	assert.Equal(t, -1, u.Tokens.QueueMs)
+	assert.Equal(t, -1, u.Tokens.CacheRestoreMs)
+}
+
 // Without a timings block the usage block copies still apply:
 // draft_tokens / draft_tokens_accepted and gufo.draft_rounds.
 func TestUsage_Gufo_UsageBlockFillsWhenTimingsAbsent(t *testing.T) {

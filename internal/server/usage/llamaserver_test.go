@@ -27,6 +27,8 @@ func TestUsage_LlamaServer_ChatCompletionStream(t *testing.T) {
 	assert.Equal(t, 28, u.Tokens.InputTokens)
 	assert.Equal(t, 50, u.Tokens.OutputTokens)
 	assert.Equal(t, 40.0, u.Tokens.TokensPerSecond)
+	assert.Equal(t, 200, u.Tokens.PromptMs)
+	assert.Equal(t, 1250, u.Tokens.DecodeMs)
 }
 
 func TestUsage_LlamaServer_DraftTokens(t *testing.T) {
@@ -42,6 +44,17 @@ func TestUsage_LlamaServer_Infill(t *testing.T) {
 	assert.Equal(t, 5, u.Tokens.InputTokens)
 	assert.Equal(t, 9, u.Tokens.OutputTokens)
 	assert.Equal(t, 450.0, u.Tokens.TokensPerSecond)
+	assert.Equal(t, 10, u.Tokens.PromptMs, "timings in the array's last element")
+	assert.Equal(t, 20, u.Tokens.DecodeMs)
+}
+
+// Negative fractional durations are a server bug, not a measurement: they
+// must stay unknown (-1) instead of truncating toward zero.
+func TestUsage_LlamaServer_NegativeTimings(t *testing.T) {
+	u := parseUsageJSON(t, hint.LlamaServer, "/v1/chat/completions",
+		`{"timings":{"prompt_n":20,"predicted_n":50,"prompt_ms":-0.5,"predicted_ms":-1.5}}`)
+	assert.Equal(t, -1, u.Tokens.PromptMs)
+	assert.Equal(t, -1, u.Tokens.DecodeMs)
 }
 
 func TestUsage_LlamaServer_TimingsOverrideUsage(t *testing.T) {
