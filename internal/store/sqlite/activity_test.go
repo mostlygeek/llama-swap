@@ -60,7 +60,8 @@ func TestStore_ActivityTaskRouteRoundTrip(t *testing.T) {
 }
 
 // TestStore_ActivityTaskBackfill checks migration 00004 labels rows recorded
-// before the task column existed, and leaves reasoning tokens unknown.
+// before the task column existed, and that columns added by later migrations
+// leave reasoning tokens and every timing counter unknown (-1).
 func TestStore_ActivityTaskBackfill(t *testing.T) {
 	st, err := New("", "")
 	if err != nil {
@@ -109,6 +110,67 @@ func TestStore_ActivityTaskBackfill(t *testing.T) {
 		if e.Tokens.ReasoningTokens != -1 {
 			t.Errorf("%s reasoning = %d, want -1", e.ReqPath, e.Tokens.ReasoningTokens)
 		}
+		if e.Tokens.PromptMs != -1 || e.Tokens.DecodeMs != -1 ||
+			e.Tokens.QueueMs != -1 || e.Tokens.CacheRestoreMs != -1 {
+			t.Errorf("%s timings = %d/%d/%d/%d, want all -1 (migration defaults)",
+				e.ReqPath, e.Tokens.PromptMs, e.Tokens.DecodeMs, e.Tokens.QueueMs, e.Tokens.CacheRestoreMs)
+		}
+	}
+}
+
+// TestStore_ActivityTimingDurations checks the request timing columns
+// round-trip - including a genuine reported zero and unknown (-1) rows -
+// and that they sort. Rows predating the columns are covered by
+// TestStore_ActivityTaskBackfill.
+func TestStore_ActivityTimingDurations(t *testing.T) {
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	entries := []store.ActivityLogEntry{
+		// gufo stream capture values: 59ms queue, 55ms KV restore.
+		{Timestamp: time.Unix(100, 0), Model: "m",
+			Tokens: store.TokenMetrics{PromptMs: 7169, DecodeMs: 9806, QueueMs: 59, CacheRestoreMs: 55}},
+		// Warm server: zeros are real measurements, not unknown.
+		{Timestamp: time.Unix(101, 0), Model: "m",
+			Tokens: store.TokenMetrics{PromptMs: 2, DecodeMs: 30, QueueMs: 0, CacheRestoreMs: 0}},
+		// Server that reports none of them.
+		{Timestamp: time.Unix(102, 0), Model: "m",
+			Tokens: store.TokenMetrics{PromptMs: -1, DecodeMs: -1, QueueMs: -1, CacheRestoreMs: -1}},
+	}
+	for _, entry := range entries {
+		if _, err := st.Activity().Insert(ctx, entry); err != nil {
+			t.Fatalf("InsertActivity: %v", err)
+		}
+	}
+
+	page, err := st.Activity().List(ctx, store.ActivityQuery{Limit: 10, Page: 1, Sort: "id", Order: "asc"})
+	if err != nil || len(page.Data) != 3 {
+		t.Fatalf("list = %+v, %v", page, err)
+	}
+	want := [][4]int{
+		{7169, 9806, 59, 55},
+		{2, 30, 0, 0},
+		{-1, -1, -1, -1},
+	}
+	for i, w := range want {
+		g := page.Data[i].Tokens
+		if g.PromptMs != w[0] || g.DecodeMs != w[1] || g.QueueMs != w[2] || g.CacheRestoreMs != w[3] {
+			t.Errorf("row %d timings = %d/%d/%d/%d, want %d/%d/%d/%d",
+				i, g.PromptMs, g.DecodeMs, g.QueueMs, g.CacheRestoreMs, w[0], w[1], w[2], w[3])
+		}
+	}
+
+	sorted, err := st.Activity().List(ctx, store.ActivityQuery{Limit: 10, Page: 1, Sort: "queue_ms", Order: "desc"})
+	if err != nil || len(sorted.Data) != 3 {
+		t.Fatalf("sort queue_ms: %v", err)
+	}
+	if sorted.Data[0].Tokens.QueueMs != 59 || sorted.Data[1].Tokens.QueueMs != 0 || sorted.Data[2].Tokens.QueueMs != -1 {
+		t.Errorf("queue_ms desc = %d/%d/%d, want 59/0/-1",
+			sorted.Data[0].Tokens.QueueMs, sorted.Data[1].Tokens.QueueMs, sorted.Data[2].Tokens.QueueMs)
 	}
 }
 
@@ -126,17 +188,14 @@ func TestStore_ActivityDraftRounds(t *testing.T) {
 	entries := []store.ActivityLogEntry{
 		// 120 accepted over 60 rounds = 2.00 per round.
 		{Timestamp: time.Unix(100, 0), Model: "m",
-			Tokens: store.TokenMetrics{DraftTokens: 240, DraftAccTokens: 120, DraftRounds: 60, PromptMs: 7169, DecodeMs: 9806}},
+			Tokens: store.TokenMetrics{DraftTokens: 240, DraftAccTokens: 120, DraftRounds: 60}},
 		// 100 accepted over 10 rounds = 10.00 per round: fewer accepted
 		// tokens, a higher per-round ratio than the row above.
 		{Timestamp: time.Unix(101, 0), Model: "m",
 			Tokens: store.TokenMetrics{DraftTokens: 100, DraftAccTokens: 100, DraftRounds: 10}},
-		// No round count: unknown, sorts last ascending. Phase durations
-		// are left Go-zero here; only rows written without an explicit
-		// value by the pre-migration INSERT (or metrics.go's sentinel)
-		// read -1, checked in TestStore_ActivityTaskBackfill's table.
+		// No round count: unknown, sorts last ascending.
 		{Timestamp: time.Unix(102, 0), Model: "m",
-			Tokens: store.TokenMetrics{DraftTokens: 500, DraftAccTokens: 500, DraftRounds: -1, PromptMs: -1, DecodeMs: -1}},
+			Tokens: store.TokenMetrics{DraftTokens: 500, DraftAccTokens: 500, DraftRounds: -1}},
 	}
 	for _, entry := range entries {
 		if _, err := st.Activity().Insert(ctx, entry); err != nil {
@@ -153,13 +212,6 @@ func TestStore_ActivityDraftRounds(t *testing.T) {
 			t.Errorf("row %d draft rounds = %d, want %d", i, got, want)
 		}
 	}
-	if got := page.Data[0].Tokens; got.PromptMs != 7169 || got.DecodeMs != 9806 {
-		t.Errorf("phase durations = %d/%d, want 7169/9806", got.PromptMs, got.DecodeMs)
-	}
-	if got := page.Data[2].Tokens; got.PromptMs != -1 || got.DecodeMs != -1 {
-		t.Errorf("row 2 phase durations = %d/%d, want -1/-1 (migration default)", got.PromptMs, got.DecodeMs)
-	}
-
 	asc, err := st.Activity().List(ctx, store.ActivityQuery{Limit: 10, Page: 1, Sort: "draft_acc_per_round", Order: "asc"})
 	if err != nil {
 		t.Fatalf("sort draft_acc_per_round: %v", err)

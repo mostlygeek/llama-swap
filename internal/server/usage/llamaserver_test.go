@@ -16,6 +16,10 @@ func TestUsage_LlamaServer_ChatCompletion(t *testing.T) {
 	assert.Equal(t, 100.0, u.Tokens.PromptPerSecond)
 	assert.Equal(t, 40.0, u.Tokens.TokensPerSecond)
 	assert.Equal(t, 1450, u.DurationMs, "prompt_ms + predicted_ms")
+	assert.Equal(t, 200, u.Tokens.PromptMs, "timings.prompt_ms")
+	assert.Equal(t, 1250, u.Tokens.DecodeMs, "timings.predicted_ms")
+	assert.Equal(t, -1, u.Tokens.QueueMs, "vanilla reports no queue_ms or cache_restore_ms")
+	assert.Equal(t, -1, u.Tokens.CacheRestoreMs)
 }
 
 func TestUsage_LlamaServer_ChatCompletionStream(t *testing.T) {
@@ -29,19 +33,6 @@ func TestUsage_LlamaServer_DraftTokens(t *testing.T) {
 	u := parseUsageFixture(t, hint.LlamaServer, "/v1/chat/completions", "llama-server/chat_completion_draft.json")
 	assert.Equal(t, 30, u.Tokens.DraftTokens)
 	assert.Equal(t, 12, u.Tokens.DraftAccTokens)
-}
-
-func TestUsage_LlamaServer_PhaseDurations(t *testing.T) {
-	// Real b11459 capture (stream usage+timings event, outer shape made a
-	// standalone body): vanilla llama-server reports prompt_ms /
-	// predicted_ms beside the rates.
-	u := parseUsageFixture(t, hint.LlamaServer, "/v1/chat/completions", "llama-server/chat_completion_timings.json")
-	assert.Equal(t, 15, u.Tokens.InputTokens)
-	assert.Equal(t, 20, u.Tokens.OutputTokens)
-	assert.Equal(t, 196, u.Tokens.PromptMs)
-	assert.Equal(t, 1399, u.Tokens.DecodeMs)
-	assert.Equal(t, -1, u.Tokens.QueueMs, "vanilla reports no queue_ms or cache_restore_ms")
-	assert.Equal(t, -1, u.Tokens.CacheRestoreMs)
 }
 
 func TestUsage_LlamaServer_Infill(t *testing.T) {

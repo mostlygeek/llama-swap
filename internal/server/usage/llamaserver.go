@@ -86,11 +86,11 @@ func applyTimings(u *Usage, timings gjson.Result) {
 	}
 	// Store the phase durations themselves, so the activity table can show
 	// prefill and decode time. Negative values stay unknown.
-	if ms := timings.Get("prompt_ms"); ms.Type == gjson.Number && ms.Int() >= 0 {
-		u.Tokens.PromptMs = int(ms.Int())
+	if ms := timings.Get("prompt_ms"); ms.Type == gjson.Number && ms.Float() >= 0 {
+		u.Tokens.PromptMs = int(ms.Float())
 	}
-	if ms := timings.Get("predicted_ms"); ms.Type == gjson.Number && ms.Int() >= 0 {
-		u.Tokens.DecodeMs = int(ms.Int())
+	if ms := timings.Get("predicted_ms"); ms.Type == gjson.Number && ms.Float() >= 0 {
+		u.Tokens.DecodeMs = int(ms.Float())
 	}
 	if drafted, accepted := timings.Get("draft_n"), timings.Get("draft_n_accepted"); drafted.Exists() && accepted.Exists() {
 		u.Tokens.DraftTokens = int(drafted.Int())

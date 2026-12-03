@@ -36,10 +36,10 @@ export interface ActivitySummary {
    */
   draftTokensWithRounds: number;
   draftAccTokensWithRounds: number;
-  /** Sum of server-reported phase durations; rows without add nothing. */
+  /** Sum of reported prefill/decode ms; -1 when no row reported. */
   promptMs: number;
   decodeMs: number;
-  /** Sum of queue wait / KV-restore ms; rows without add nothing. */
+  /** Sum of reported queue/restore ms; -1 when no row reported. */
   queueMs: number;
   cacheRestoreMs: number;
   /** Token-weighted average, or -1 when no row reported a usable speed. */
@@ -72,10 +72,10 @@ export function summarizeActivity(rows: ActivityLogEntry[]): ActivitySummary {
     draftRounds: 0,
     draftTokensWithRounds: 0,
     draftAccTokensWithRounds: 0,
-    promptMs: 0,
-    decodeMs: 0,
-    queueMs: 0,
-    cacheRestoreMs: 0,
+    promptMs: -1,
+    decodeMs: -1,
+    queueMs: -1,
+    cacheRestoreMs: -1,
     promptPerSecond: -1,
     tokensPerSecond: -1,
     startedAt: "",
@@ -118,10 +118,13 @@ export function summarizeActivity(rows: ActivityLogEntry[]): ActivitySummary {
       summary.draftTokensWithRounds += row.tokens.draft_tokens;
       summary.draftAccTokensWithRounds += row.tokens.draft_acc_tokens;
     }
-    if (row.tokens.prompt_ms >= 0) summary.promptMs += row.tokens.prompt_ms;
-    if (row.tokens.decode_ms >= 0) summary.decodeMs += row.tokens.decode_ms;
-    if (row.tokens.queue_ms >= 0) summary.queueMs += row.tokens.queue_ms;
-    if (row.tokens.cache_restore_ms >= 0) summary.cacheRestoreMs += row.tokens.cache_restore_ms;
+    // A reported zero is a real answer: start the sum at 0 only when the
+    // row (or a previous one) reported, so an all-zero column stays 0.
+    if (row.tokens.prompt_ms >= 0) summary.promptMs = Math.max(0, summary.promptMs) + row.tokens.prompt_ms;
+    if (row.tokens.decode_ms >= 0) summary.decodeMs = Math.max(0, summary.decodeMs) + row.tokens.decode_ms;
+    if (row.tokens.queue_ms >= 0) summary.queueMs = Math.max(0, summary.queueMs) + row.tokens.queue_ms;
+    if (row.tokens.cache_restore_ms >= 0)
+      summary.cacheRestoreMs = Math.max(0, summary.cacheRestoreMs) + row.tokens.cache_restore_ms;
 
     // prompt_per_second measures only the prompt tokens actually processed,
     // so cached tokens are left out of the weighting. Rows recorded before
@@ -226,10 +229,11 @@ export function summaryMarkdown(summary: ActivitySummary): string {
     summary.draftRounds > 0
       ? (summary.draftTokensWithRounds / summary.draftRounds).toFixed(2)
       : "-";
-  const prefillTotal = summary.promptMs > 0 ? formatDuration(summary.promptMs) : "-";
-  const decodeTotal = summary.decodeMs > 0 ? formatDuration(summary.decodeMs) : "-";
-  const queueTotal = summary.queueMs > 0 ? formatDuration(summary.queueMs) : "-";
-  const restoreTotal = summary.cacheRestoreMs > 0 ? formatDuration(summary.cacheRestoreMs) : "-";
+  const prefillTotal = summary.promptMs >= 0 ? formatDuration(summary.promptMs) : "-";
+  const decodeTotal = summary.decodeMs >= 0 ? formatDuration(summary.decodeMs) : "-";
+  const queueTotal = summary.queueMs >= 0 ? formatDuration(summary.queueMs, { subSecondMs: true }) : "-";
+  const restoreTotal =
+    summary.cacheRestoreMs >= 0 ? formatDuration(summary.cacheRestoreMs, { subSecondMs: true }) : "-";
 
   const range =
     summary.startedAt !== "" && summary.endedAt !== ""

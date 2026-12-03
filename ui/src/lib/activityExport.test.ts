@@ -69,10 +69,10 @@ describe("summarizeActivity", () => {
       draftRounds: 0,
       draftTokensWithRounds: 0,
       draftAccTokensWithRounds: 0,
-      promptMs: 0,
-      decodeMs: 0,
-      queueMs: 0,
-      cacheRestoreMs: 0,
+      promptMs: -1,
+      decodeMs: -1,
+      queueMs: -1,
+      cacheRestoreMs: -1,
       promptPerSecond: -1,
       tokensPerSecond: -1,
       startedAt: "",
@@ -465,9 +465,36 @@ describe("summaryMarkdown", () => {
         "| Prefill time | 7.17s |",
         "| Decode time | 9.81s |",
         "| Queue | 1.87s |",
-        "| KV restore | 0.71s |",
+        "| KV restore | 712ms |",
       ].join("\n")
     );
+  });
+
+  it("keeps reported zero durations distinct from unknown in markdown", () => {
+    const summary = summarizeActivity([
+      entry({
+        duration_ms: 500,
+        tokens: {
+          cache_tokens: 0,
+          draft_tokens: -1,
+          draft_acc_tokens: -1,
+          draft_rounds: -1,
+          input_tokens: 10,
+          output_tokens: 5,
+          prompt_ms: 0,
+          decode_ms: 0,
+          queue_ms: 0,
+          cache_restore_ms: 0,
+          prompt_per_second: -1,
+          tokens_per_second: -1,
+        },
+      }),
+    ]);
+    const markdown = summaryMarkdown(summary);
+    expect(markdown).toContain("| Prefill time | 0.00s |");
+    expect(markdown).toContain("| Decode time | 0.00s |");
+    expect(markdown).toContain("| Queue | 0ms |");
+    expect(markdown).toContain("| KV restore | 0ms |");
   });
 
   it("computes per-round ratios over only the rows that reported rounds", () => {
