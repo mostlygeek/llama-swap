@@ -50,6 +50,7 @@
   import { elementToPngBlob } from "../lib/tableImage";
   import { formatDuration, formatSpeed, formatRelativeTime } from "../lib/format";
   import { formatBytes, liveElapsedMs, requestHeader, sessionID } from "../lib/inflight";
+  import { mergeColumnVisibility } from "../lib/columnPrefs";
 
   interface Props {
     metrics: ActivityLogEntry[];
@@ -161,8 +162,10 @@
   );
 
   // svelte-ignore state_referenced_locally
+  // Merge over the defaults: keys missing from older saved settings must
+  // keep their intended default, not fall through to TanStack's visible.
   let columnVisibility = $state<VisibilityState>(
-    Object.keys($storedVisibility).length > 0 ? $storedVisibility : defaultVisibility
+    mergeColumnVisibility(defaultVisibility, $storedVisibility)
   );
 
   // svelte-ignore state_referenced_locally
@@ -228,9 +231,7 @@
   );
   // svelte-ignore state_referenced_locally
   let inflightColumnVisibility = $state<VisibilityState>(
-    Object.keys($storedInflightVisibility).length > 0
-      ? $storedInflightVisibility
-      : inflightDefaultVisibility
+    mergeColumnVisibility(inflightDefaultVisibility, $storedInflightVisibility)
   );
   // svelte-ignore state_referenced_locally
   const storedInflightColumnOrder = persistentStore<string[]>(
