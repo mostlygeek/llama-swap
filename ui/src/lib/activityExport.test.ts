@@ -29,6 +29,10 @@ function entry(overrides: Partial<ActivityLogEntry> = {}): ActivityLogEntry {
       draft_rounds: -1,
       input_tokens: 0,
       output_tokens: 0,
+      prompt_ms: -1,
+      decode_ms: -1,
+      queue_ms: -1,
+      cache_restore_ms: -1,
       prompt_per_second: -1,
       tokens_per_second: -1,
       ...(overrides.tokens ?? {}),
@@ -65,6 +69,10 @@ describe("summarizeActivity", () => {
       draftRounds: 0,
       draftTokensWithRounds: 0,
       draftAccTokensWithRounds: 0,
+      promptMs: 0,
+      decodeMs: 0,
+      queueMs: 0,
+      cacheRestoreMs: 0,
       promptPerSecond: -1,
       tokensPerSecond: -1,
       startedAt: "",
@@ -96,6 +104,10 @@ describe("summarizeActivity", () => {
           draft_rounds: 4,
           input_tokens: 200,
           output_tokens: 50,
+          prompt_ms: 2500,
+          decode_ms: 1200,
+          queue_ms: 59,
+          cache_restore_ms: 55,
           prompt_per_second: 100,
           tokens_per_second: 25,
         },
@@ -109,6 +121,10 @@ describe("summarizeActivity", () => {
           draft_rounds: -1,
           input_tokens: 300,
           output_tokens: 150,
+          prompt_ms: -1,
+          decode_ms: -1,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: 300,
           tokens_per_second: 75,
         },
@@ -126,6 +142,10 @@ describe("summarizeActivity", () => {
     // Token totals for the per-round ratios also exclude the row without rounds.
     expect(summary.draftTokensWithRounds).toBe(10);
     expect(summary.draftAccTokensWithRounds).toBe(6);
+    expect(summary.promptMs).toBe(2500);
+    expect(summary.decodeMs).toBe(1200);
+    expect(summary.queueMs).toBe(59);
+    expect(summary.cacheRestoreMs).toBe(55);
   });
 
   it("weights average speeds by tokens rather than by request", () => {
@@ -139,6 +159,10 @@ describe("summarizeActivity", () => {
           draft_rounds: -1,
           input_tokens: 200,
           output_tokens: 0,
+          prompt_ms: -1,
+          decode_ms: -1,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: 100,
           tokens_per_second: -1,
         },
@@ -151,6 +175,10 @@ describe("summarizeActivity", () => {
           draft_rounds: -1,
           input_tokens: 300,
           output_tokens: 0,
+          prompt_ms: -1,
+          decode_ms: -1,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: 300,
           tokens_per_second: -1,
         },
@@ -175,6 +203,10 @@ describe("summarizeActivity", () => {
           draft_rounds: -1,
           input_tokens: 1000,
           output_tokens: 0,
+          prompt_ms: -1,
+          decode_ms: -1,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: 100,
           tokens_per_second: -1,
         },
@@ -187,6 +219,10 @@ describe("summarizeActivity", () => {
           draft_rounds: -1,
           input_tokens: 300,
           output_tokens: 0,
+          prompt_ms: -1,
+          decode_ms: -1,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: 300,
           tokens_per_second: -1,
         },
@@ -208,6 +244,10 @@ describe("summarizeActivity", () => {
           draft_rounds: -1,
           input_tokens: 200,
           output_tokens: 0,
+          prompt_ms: -1,
+          decode_ms: -1,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: 100,
           tokens_per_second: -1,
         },
@@ -227,6 +267,10 @@ describe("summarizeActivity", () => {
           draft_rounds: -1,
           input_tokens: 500,
           output_tokens: 0,
+          prompt_ms: -1,
+          decode_ms: -1,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: 999,
           tokens_per_second: -1,
         },
@@ -246,6 +290,10 @@ describe("summarizeActivity", () => {
           draft_rounds: -1,
           input_tokens: 100,
           output_tokens: 40,
+          prompt_ms: -1,
+          decode_ms: -1,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: -1,
           tokens_per_second: 20,
         },
@@ -258,6 +306,10 @@ describe("summarizeActivity", () => {
           draft_rounds: -1,
           input_tokens: 0,
           output_tokens: 0,
+          prompt_ms: -1,
+          decode_ms: -1,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: 999,
           tokens_per_second: 999,
         },
@@ -286,6 +338,10 @@ describe("activityCellText", () => {
       draft_rounds: 4,
       input_tokens: 2048,
       output_tokens: 512,
+      prompt_ms: 7000,
+      decode_ms: 9807,
+      queue_ms: 18,
+      cache_restore_ms: 55,
       prompt_per_second: 123.456,
       tokens_per_second: -1,
     },
@@ -305,6 +361,10 @@ describe("activityCellText", () => {
     expect(activityCellText(row, "drafted")).toBe("50.0% (5/10)");
     expect(activityCellText(row, "draft_acc_per_round")).toBe("1.25");
     expect(activityCellText(row, "draft_per_round")).toBe("2.50");
+    expect(activityCellText(row, "prompt_ms")).toBe("7.00s");
+    expect(activityCellText(row, "decode_ms")).toBe("9.81s");
+    expect(activityCellText(row, "queue_ms")).toBe("18ms");
+    expect(activityCellText(row, "cache_restore_ms")).toBe("55ms");
     expect(activityCellText(row, "prompt_speed")).toBe("123.46 t/s");
     expect(activityCellText(row, "gen_speed")).toBe("unknown");
     expect(activityCellText(row, "duration")).toBe("2.50s");
@@ -321,6 +381,10 @@ describe("activityCellText", () => {
     expect(activityCellText(empty, "drafted")).toBe("-");
     expect(activityCellText(empty, "draft_acc_per_round")).toBe("-");
     expect(activityCellText(empty, "draft_per_round")).toBe("-");
+    expect(activityCellText(empty, "prompt_ms")).toBe("-");
+    expect(activityCellText(empty, "decode_ms")).toBe("-");
+    expect(activityCellText(empty, "queue_ms")).toBe("-");
+    expect(activityCellText(empty, "cache_restore_ms")).toBe("-");
     expect(activityCellText(empty, "meta")).toBe("-");
   });
 
@@ -376,6 +440,10 @@ describe("summaryMarkdown", () => {
           draft_rounds: 120,
           input_tokens: 18158,
           output_tokens: 1904,
+          prompt_ms: 7169.8,
+          decode_ms: 9806.7,
+          queue_ms: 1865.4,
+          cache_restore_ms: 712.3,
           prompt_per_second: 412.3,
           tokens_per_second: 48.15,
         },
@@ -394,6 +462,10 @@ describe("summaryMarkdown", () => {
         "| Drafted | 61.7% 148/240 |",
         "| Accepted/Round | 1.23 |",
         "| Drafted/Round | 2.00 |",
+        "| Prefill time | 7.17s |",
+        "| Decode time | 9.81s |",
+        "| Queue | 1.87s |",
+        "| KV restore | 0.71s |",
       ].join("\n")
     );
   });
@@ -411,6 +483,10 @@ describe("summaryMarkdown", () => {
           draft_rounds: 4,
           input_tokens: 200,
           output_tokens: 50,
+          prompt_ms: 2500,
+          decode_ms: 1200,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: 100,
           tokens_per_second: 25,
         },
@@ -424,6 +500,10 @@ describe("summaryMarkdown", () => {
           draft_rounds: -1,
           input_tokens: 300,
           output_tokens: 150,
+          prompt_ms: -1,
+          decode_ms: -1,
+          queue_ms: -1,
+          cache_restore_ms: -1,
           prompt_per_second: 300,
           tokens_per_second: 75,
         },
@@ -450,6 +530,10 @@ describe("summaryMarkdown", () => {
         "| Drafted | - |",
         "| Accepted/Round | - |",
         "| Drafted/Round | - |",
+        "| Prefill time | - |",
+        "| Decode time | - |",
+        "| Queue | - |",
+        "| KV restore | - |",
       ].join("\n")
     );
   });

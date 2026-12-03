@@ -31,6 +31,19 @@ func TestUsage_LlamaServer_DraftTokens(t *testing.T) {
 	assert.Equal(t, 12, u.Tokens.DraftAccTokens)
 }
 
+func TestUsage_LlamaServer_PhaseDurations(t *testing.T) {
+	// Real b11459 capture (stream usage+timings event, outer shape made a
+	// standalone body): vanilla llama-server reports prompt_ms /
+	// predicted_ms beside the rates.
+	u := parseUsageFixture(t, hint.LlamaServer, "/v1/chat/completions", "llama-server/chat_completion_timings.json")
+	assert.Equal(t, 15, u.Tokens.InputTokens)
+	assert.Equal(t, 20, u.Tokens.OutputTokens)
+	assert.Equal(t, 196, u.Tokens.PromptMs)
+	assert.Equal(t, 1399, u.Tokens.DecodeMs)
+	assert.Equal(t, -1, u.Tokens.QueueMs, "vanilla reports no queue_ms or cache_restore_ms")
+	assert.Equal(t, -1, u.Tokens.CacheRestoreMs)
+}
+
 func TestUsage_LlamaServer_Infill(t *testing.T) {
 	// /infill responses are arrays; timings live in the last element (#463).
 	u := parseUsageFixture(t, hint.LlamaServer, "/infill", "llama-server/infill.json")
@@ -54,6 +67,8 @@ func TestUsage_LlamaServer_DraftTokensNeedBothCounters(t *testing.T) {
 		`{"timings":{"prompt_n":20,"predicted_n":50,"draft_n":30}}`)
 	assert.Equal(t, -1, u.Tokens.DraftTokens)
 	assert.Equal(t, -1, u.Tokens.DraftAccTokens)
+	assert.Equal(t, -1, u.Tokens.PromptMs, "no phase durations in this timings block")
+	assert.Equal(t, -1, u.Tokens.DecodeMs)
 }
 
 func TestUsage_LlamaServer_EmptyInfillArray(t *testing.T) {

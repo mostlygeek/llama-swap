@@ -23,6 +23,16 @@ type TokenMetrics struct {
 	InputTokens int `json:"input_tokens"`
 	// OutputTokens is every generated token, reasoning included.
 	OutputTokens int `json:"output_tokens"`
+	// PromptMs and DecodeMs are the server-reported durations of the
+	// prefill and decode phases. Servers that split their timings report
+	// them; -1 means not reported.
+	PromptMs int `json:"prompt_ms"`
+	DecodeMs int `json:"decode_ms"`
+	// QueueMs is how long the request waited in the server queue before
+	// processing, and CacheRestoreMs how long KV-cache state was restored
+	// before prefill. Only Gufo reports either; -1 means not reported.
+	QueueMs        int `json:"queue_ms"`
+	CacheRestoreMs int `json:"cache_restore_ms"`
 	// ReasoningTokens is the reasoning share of OutputTokens.
 	ReasoningTokens int `json:"reasoning_tokens"`
 	// PromptPerSecond is the prefill rate: uncached prompt tokens
@@ -112,6 +122,10 @@ var activitySortKeys = []string{
 	"drafted",
 	"draft_acc_per_round",
 	"draft_per_round",
+	"prompt_ms",
+	"decode_ms",
+	"queue_ms",
+	"cache_restore_ms",
 	"prompt_speed",
 	"gen_speed",
 	"duration",

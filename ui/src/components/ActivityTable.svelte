@@ -129,6 +129,10 @@
       { id: "drafted", label: "Drafted", defaultVisible: false },
       { id: "draft_acc_per_round", label: "Accepted/Round", defaultVisible: false },
       { id: "draft_per_round", label: "Drafted/Round", defaultVisible: false },
+      { id: "queue_ms", label: "Queue", defaultVisible: false },
+      { id: "cache_restore_ms", label: "KV restore", defaultVisible: false },
+      { id: "prompt_ms", label: "Prefill time", defaultVisible: false },
+      { id: "decode_ms", label: "Decode time", defaultVisible: false },
       { id: "prompt_speed", label: "Prefill", defaultVisible: true },
       { id: "gen_speed", label: "Decode", defaultVisible: true },
       { id: "duration", label: "Duration", defaultVisible: true },
@@ -495,6 +499,58 @@
           }),
         cell: ({ row }) =>
           formatPerRound(row.original.tokens.draft_tokens, row.original.tokens.draft_rounds),
+      },
+      {
+        id: "queue_ms",
+        accessorKey: "tokens.queue_ms",
+        header: () =>
+          renderComponent(HeaderLabel, {
+            label: "Queue",
+            tooltip: "time the request waited in the server queue before processing (only gufo reports this)",
+          }),
+        cell: ({ row }) =>
+          row.original.tokens.queue_ms < 0
+            ? "-"
+            : formatDuration(row.original.tokens.queue_ms, { subSecondMs: true }),
+      },
+      {
+        id: "cache_restore_ms",
+        accessorKey: "tokens.cache_restore_ms",
+        header: () =>
+          renderComponent(HeaderLabel, {
+            label: "KV restore",
+            tooltip: "KV-cache state restored before prefill (only gufo reports this)",
+          }),
+        cell: ({ row }) =>
+          row.original.tokens.cache_restore_ms < 0
+            ? "-"
+            : formatDuration(row.original.tokens.cache_restore_ms, { subSecondMs: true }),
+      },
+      {
+        id: "prompt_ms",
+        accessorKey: "tokens.prompt_ms",
+        header: () =>
+          renderComponent(HeaderLabel, {
+            label: "Prefill time",
+            tooltip: "server-reported prefill duration (only servers that report phase timings fill this)",
+          }),
+        cell: ({ row }) =>
+          row.original.tokens.prompt_ms < 0
+            ? "-"
+            : formatDuration(row.original.tokens.prompt_ms),
+      },
+      {
+        id: "decode_ms",
+        accessorKey: "tokens.decode_ms",
+        header: () =>
+          renderComponent(HeaderLabel, {
+            label: "Decode time",
+            tooltip: "server-reported decode duration (only servers that report phase timings fill this)",
+          }),
+        cell: ({ row }) =>
+          row.original.tokens.decode_ms < 0
+            ? "-"
+            : formatDuration(row.original.tokens.decode_ms),
       },
       {
         id: "prompt_speed",

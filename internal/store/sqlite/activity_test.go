@@ -126,14 +126,17 @@ func TestStore_ActivityDraftRounds(t *testing.T) {
 	entries := []store.ActivityLogEntry{
 		// 120 accepted over 60 rounds = 2.00 per round.
 		{Timestamp: time.Unix(100, 0), Model: "m",
-			Tokens: store.TokenMetrics{DraftTokens: 240, DraftAccTokens: 120, DraftRounds: 60}},
+			Tokens: store.TokenMetrics{DraftTokens: 240, DraftAccTokens: 120, DraftRounds: 60, PromptMs: 7169, DecodeMs: 9806}},
 		// 100 accepted over 10 rounds = 10.00 per round: fewer accepted
 		// tokens, a higher per-round ratio than the row above.
 		{Timestamp: time.Unix(101, 0), Model: "m",
 			Tokens: store.TokenMetrics{DraftTokens: 100, DraftAccTokens: 100, DraftRounds: 10}},
-		// No round count: unknown, sorts last ascending.
+		// No round count: unknown, sorts last ascending. Phase durations
+		// are left Go-zero here; only rows written without an explicit
+		// value by the pre-migration INSERT (or metrics.go's sentinel)
+		// read -1, checked in TestStore_ActivityTaskBackfill's table.
 		{Timestamp: time.Unix(102, 0), Model: "m",
-			Tokens: store.TokenMetrics{DraftTokens: 500, DraftAccTokens: 500, DraftRounds: -1}},
+			Tokens: store.TokenMetrics{DraftTokens: 500, DraftAccTokens: 500, DraftRounds: -1, PromptMs: -1, DecodeMs: -1}},
 	}
 	for _, entry := range entries {
 		if _, err := st.Activity().Insert(ctx, entry); err != nil {
@@ -149,6 +152,12 @@ func TestStore_ActivityDraftRounds(t *testing.T) {
 		if got := page.Data[i].Tokens.DraftRounds; got != want {
 			t.Errorf("row %d draft rounds = %d, want %d", i, got, want)
 		}
+	}
+	if got := page.Data[0].Tokens; got.PromptMs != 7169 || got.DecodeMs != 9806 {
+		t.Errorf("phase durations = %d/%d, want 7169/9806", got.PromptMs, got.DecodeMs)
+	}
+	if got := page.Data[2].Tokens; got.PromptMs != -1 || got.DecodeMs != -1 {
+		t.Errorf("row 2 phase durations = %d/%d, want -1/-1 (migration default)", got.PromptMs, got.DecodeMs)
 	}
 
 	asc, err := st.Activity().List(ctx, store.ActivityQuery{Limit: 10, Page: 1, Sort: "draft_acc_per_round", Order: "asc"})
