@@ -52,6 +52,8 @@ const MaxBodyBytes = 64 * 1024
 // being told, long enough that a client is not re-listing every turn.
 const toolListTTLMs = 60_000
 
+const resultTypeComplete = "complete"
+
 // metaKeyServerInfo is where SEP-2575 carries server identity, since
 // server/discover has no dedicated field for it.
 const metaKeyServerInfo = "io.modelcontextprotocol/serverInfo"
@@ -117,6 +119,7 @@ type discoverResult struct {
 // clients have to re-poll. ttlMs is what tells them how often, which makes it
 // load-bearing here rather than decoration.
 type listToolsResult struct {
+	ResultType string          `json:"resultType"`
 	Tools      []mcptools.Tool `json:"tools"`
 	NextCursor string          `json:"nextCursor,omitempty"`
 	TTLMs      int             `json:"ttlMs"`
@@ -169,14 +172,16 @@ type Content struct {
 // answer sets IsError so the model can read the explanation and retry; only
 // protocol failures become JSON-RPC errors.
 type CallToolResult struct {
-	Content []Content `json:"content"`
-	IsError bool      `json:"isError,omitempty"`
+	ResultType string    `json:"resultType"`
+	Content    []Content `json:"content"`
+	IsError    bool      `json:"isError,omitempty"`
 }
 
 func mcpResult(r mcptools.Result) CallToolResult {
 	return CallToolResult{
-		Content: []Content{{Type: "text", Text: r.Content}},
-		IsError: r.IsError,
+		ResultType: resultTypeComplete,
+		Content:    []Content{{Type: "text", Text: r.Content}},
+		IsError:    r.IsError,
 	}
 }
 
@@ -285,6 +290,7 @@ func (h *Handler) toolsList(w http.ResponseWriter, r *http.Request, req rpcReque
 	}
 
 	writeRPCResult(w, req.ID, listToolsResult{
+		ResultType: resultTypeComplete,
 		Tools:      tools,
 		NextCursor: nextCursor,
 		TTLMs:      toolListTTLMs,
