@@ -12,9 +12,9 @@ func TestUsage_VLLM_ChatCompletion(t *testing.T) {
 	assert.Equal(t, 42, u.Tokens.InputTokens)
 	assert.Equal(t, 128, u.Tokens.OutputTokens)
 	assert.Equal(t, 20, u.Tokens.CachedTokens)
-	// The prompt rate counts only uncached tokens over the prefill time:
-	// time to first token minus time spent queued.
-	assert.InDelta(t, float64(42-20)/((85.2-12.3)/1000), u.Tokens.PromptPerSecond, 1e-9)
+	// The prompt rate counts only uncached tokens over the time to first
+	// token, which excludes time spent queued.
+	assert.InDelta(t, float64(42-20)/(85.2/1000), u.Tokens.PromptPerSecond, 1e-9)
 	assert.InDelta(t, 1000/9.1, u.Tokens.TokensPerSecond, 1e-9, "1000 / mean_itl_ms")
 }
 
@@ -26,9 +26,19 @@ func TestUsage_VLLM_ChatCompletionStream(t *testing.T) {
 	assert.Equal(t, 42, u.Tokens.InputTokens)
 	assert.Equal(t, 227, u.Tokens.OutputTokens)
 	assert.Equal(t, 0, u.Tokens.CachedTokens, "reported, nothing cached")
-	assert.InDelta(t, 42/((136.54924900038168-0.021259002096485347)/1000), u.Tokens.PromptPerSecond, 1e-9, "all 42 prompt tokens over prefill time")
+	assert.InDelta(t, 42/(136.54924900038168/1000), u.Tokens.PromptPerSecond, 1e-9, "all 42 prompt tokens over time to first token")
 	assert.InDelta(t, 1000/5.561512570794202, u.Tokens.TokensPerSecond, 1e-9, "1000 / mean_itl_ms")
 	assert.Equal(t, -1, u.Tokens.DraftTokens)
+}
+
+func TestUsage_VLLM_QueueTimeNotSubtractedFromTTFT(t *testing.T) {
+	// vLLM measures time_to_first_token_ms from when the request was
+	// scheduled. The queue time is already outside that duration.
+	u := parseUsageJSON(t, hint.VLLM, "/v1/chat/completions",
+		`{"usage":{"prompt_tokens":132183,"completion_tokens":1,`+
+			`"prompt_tokens_details":{"cached_tokens":1280}},`+
+			`"metrics":{"time_to_first_token_ms":34287.6,"queue_time_ms":27400.7}}`)
+	assert.InDelta(t, 130903/34.2876, u.Tokens.PromptPerSecond, 1e-9, "uncached tokens over time to first token")
 }
 
 func TestUsage_VLLM_SpeculativeDecoding(t *testing.T) {
