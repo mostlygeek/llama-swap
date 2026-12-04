@@ -9,6 +9,7 @@ package monitor
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -106,4 +107,8 @@ func (g *gpuMetrics) add(name string, value float64, ok bool, unit perf.Unit) {
 	if ok {
 		g.out = append(g.out, perf.NewMetric(name, g.device, value, unit))
 	}
+}
+
+func (g *gpuMetrics) addPowerLimit(watts float64) {
+	g.add(perf.MetricGPUPowerLimit, watts, watts > 0 && !math.IsInf(watts, 1), perf.UnitWatts)
 }

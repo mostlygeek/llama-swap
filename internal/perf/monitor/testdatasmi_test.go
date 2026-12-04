@@ -36,11 +36,12 @@ func TestTestdataSmi_Collect(t *testing.T) {
 		assert.Contains(t, id, "pci:00ff:")
 		values := byName(t, ms)
 		assert.NotContains(t, values, perf.MetricGPUFan)
-		assert.Len(t, values, 6)
+		assert.Len(t, values, 7)
 		assert.Equal(t, 24.0*1024*mib, values[perf.MetricGPUMemTotal])
 		assert.LessOrEqual(t, values[perf.MetricGPUMemUsed], values[perf.MetricGPUMemTotal])
 		assert.True(t, values[perf.MetricGPUUtil] >= 0 && values[perf.MetricGPUUtil] <= 100)
 		assert.Greater(t, values[perf.MetricGPUPower], 0.0)
+		assert.Equal(t, testdataTDP, values[perf.MetricGPUPowerLimit])
 	}
 }
 

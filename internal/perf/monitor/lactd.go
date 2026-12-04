@@ -99,8 +99,9 @@ type lactDeviceStats struct {
 		Used  *uint64 `json:"used"`
 	} `json:"vram"`
 	Power struct {
-		Average *float64 `json:"average"`
-		Current *float64 `json:"current"`
+		Average    *float64 `json:"average"`
+		Current    *float64 `json:"current"`
+		CapCurrent *float64 `json:"cap_current"`
 	} `json:"power"`
 	Temps       map[string]lactTemp `json:"temps"`
 	BusyPercent *uint8              `json:"busy_percent"`
@@ -192,6 +193,9 @@ func lactMetrics(index int, d lactDevice, s lactDeviceStats) []perf.Metric {
 		g.add(perf.MetricGPUPower, *s.Power.Average, true, perf.UnitWatts)
 	} else if s.Power.Current != nil {
 		g.add(perf.MetricGPUPower, *s.Power.Current, true, perf.UnitWatts)
+	}
+	if s.Power.CapCurrent != nil {
+		g.addPowerLimit(*s.Power.CapCurrent)
 	}
 
 	if t, ok := lactCoreTemp(s.Temps); ok {

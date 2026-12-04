@@ -63,11 +63,15 @@ card1,20
 device,PCI Bus
 card0,0000:03:00.0
 card1,0000:04:00.0
+
+device,Max Graphics Package Power (W)
+card0,225.0
+card1,N/A
 `
 	devices := byDevice(ParseRocmSmiCSV(out))
 	require.Len(t, devices, 2)
-	assert.Equal(t, 10.0, byName(t, devices["pci:0000:03:00.0"])[perf.MetricGPUUtil])
-	assert.Equal(t, 20.0, byName(t, devices["pci:0000:04:00.0"])[perf.MetricGPUUtil])
+	assert.Equal(t, map[string]float64{perf.MetricGPUUtil: 10, perf.MetricGPUPowerLimit: 225}, byName(t, devices["pci:0000:03:00.0"]))
+	assert.Equal(t, map[string]float64{perf.MetricGPUUtil: 20}, byName(t, devices["pci:0000:04:00.0"]))
 }
 
 func TestRocmSmi_InvalidLines(t *testing.T) {

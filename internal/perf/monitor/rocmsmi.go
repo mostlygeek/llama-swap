@@ -43,7 +43,7 @@ func (r *RocmSmi) Collect(ctx context.Context) ([]perf.Metric, error) {
 	ctx, cancel := context.WithTimeout(ctx, rocmSmiTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, bin,
-		"-i", "-P", "-t", "-f", "-u", "--showmemuse",
+		"-i", "-P", "--showmaxpower", "-t", "-f", "-u", "--showmemuse",
 		"--showmeminfo", "vram",
 		"--showproductname", "--showbus", "--csv",
 	).Output()
@@ -131,6 +131,8 @@ func rocmSmiCardMetrics(index int, cols map[string]string) []perf.Metric {
 	// (where current is N/A) only report the average (#1154).
 	power, ok := first("Current Socket Graphics Package Power (W)", "Average Graphics Package Power (W)")
 	g.add(perf.MetricGPUPower, power, ok, perf.UnitWatts)
+	limit, _ := first("Max Graphics Package Power (W)", "Maximum Graphics Package Power (W)")
+	g.addPowerLimit(limit)
 	util, ok := first("GPU use (%)")
 	g.add(perf.MetricGPUUtil, util, ok, perf.UnitPercent)
 	used, ok := first("VRAM Total Used Memory (B)")

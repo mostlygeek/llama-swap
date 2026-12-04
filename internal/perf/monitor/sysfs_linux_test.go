@@ -175,9 +175,57 @@ func TestSysfs_PowerAndUtilFromDeltas(t *testing.T) {
 
 // An idle GPU must not be woken to read hwmon.
 func TestSysfs_IdleGPUSkipsHwmon(t *testing.T) {
-	s := newTestSysfs(fakeSysfs(t), t.TempDir())
+	sysRoot := fakeSysfs(t)
+	writeFiles(t, sysRoot, map[string]string{xeHwmon + "/power1_max": "300000000"})
+	s := newTestSysfs(sysRoot, t.TempDir())
 	got := collectByDevice(t, s)[xeDeviceID]
 	assert.Equal(t, map[string]float64{perf.MetricGPUMemTotal: 32 * 1024 * mib}, got)
+}
+
+func TestSysfs_PowerLimitChangesBetweenPolls(t *testing.T) {
+	sysRoot := fakeSysfs(t)
+	s := newTestSysfs(sysRoot, fakeProc(t, "/dev/dri/renderD128", xeFdinfo))
+	capFile := xeHwmon + "/power1_max"
+
+	writeFiles(t, sysRoot, map[string]string{capFile: "300000000"})
+	assert.Equal(t, 300.0, collectByDevice(t, s)[xeDeviceID][perf.MetricGPUPowerLimit])
+	writeFiles(t, sysRoot, map[string]string{capFile: "250500000"})
+	assert.Equal(t, 250.5, collectByDevice(t, s)[xeDeviceID][perf.MetricGPUPowerLimit])
+	require.NoError(t, os.Remove(filepath.Join(sysRoot, capFile)))
+	assert.NotContains(t, collectByDevice(t, s)[xeDeviceID], perf.MetricGPUPowerLimit)
+}
+
+func TestSysfs_PowerLimitAttributeByDriver(t *testing.T) {
+	for _, tc := range []struct {
+		name, driver, max, cap string
+		want                   float64
+	}{
+		{name: "i915 sustained only", driver: "i915", max: "300000000", want: 300},
+		{name: "xe sustained and burst", driver: "xe", max: "250000000", cap: "350000000", want: 250},
+		{name: "xe sustained disabled", driver: "xe", max: "0", cap: "350000000"},
+		{name: "amdgpu selected cap", driver: "amdgpu", cap: "225000000", want: 225},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sysRoot := fakeSysfs(t)
+			require.NoError(t, os.Remove(filepath.Join(sysRoot, xeDir, "driver")))
+			symlink(t, sysRoot, xeDir+"/driver", "../../../../../bus/pci/drivers/"+tc.driver)
+			files := map[string]string{xeDir + "/power/runtime_status": "active"}
+			if tc.max != "" {
+				files[xeHwmon+"/power1_max"] = tc.max
+			}
+			if tc.cap != "" {
+				files[xeHwmon+"/power1_cap"] = tc.cap
+			}
+			writeFiles(t, sysRoot, files)
+
+			got := collectByDevice(t, newTestSysfs(sysRoot, t.TempDir()))[xeDeviceID]
+			if tc.want == 0 {
+				assert.NotContains(t, got, perf.MetricGPUPowerLimit)
+			} else {
+				assert.Equal(t, tc.want, got[perf.MetricGPUPowerLimit])
+			}
+		})
+	}
 }
 
 // Another container can keep the card awake without any fdinfo visible

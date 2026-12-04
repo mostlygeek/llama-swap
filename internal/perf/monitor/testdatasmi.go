@@ -48,6 +48,7 @@ var testdataGPUMetrics = []string{
 	perf.MetricGPUMemTemp,
 	perf.MetricGPUFan,
 	perf.MetricGPUPower,
+	perf.MetricGPUPowerLimit,
 }
 
 // TestdataSmi simulates GPUs running inference, for developing and testing
@@ -213,6 +214,7 @@ func (t *TestdataSmi) step(now time.Time, stamped bool) []perf.Metric {
 		add(perf.MetricGPUMemTemp, round1(temp+6+0.02*power), perf.UnitCelsius)
 		add(perf.MetricGPUFan, round1(fan), perf.UnitPercent)
 		add(perf.MetricGPUPower, round1(power), perf.UnitWatts)
+		add(perf.MetricGPUPowerLimit, testdataTDP, perf.UnitWatts)
 		out = append(out, g.out...)
 	}
 	return out

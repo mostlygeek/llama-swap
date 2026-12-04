@@ -259,6 +259,7 @@ var promFamilies = []struct {
 	{perf.MetricGPUMemTotal, promFamily{"llamaswap_gpu_memory_total_bytes", "GPU memory total in bytes", "gauge", gpuLabels}},
 	{perf.MetricGPUFan, promFamily{"llamaswap_gpu_fan_speed_percent", "GPU fan speed percent (0-100)", "gauge", gpuLabels}},
 	{perf.MetricGPUPower, promFamily{"llamaswap_gpu_power_draw_watts", "GPU power draw in watts", "gauge", gpuLabels}},
+	{perf.MetricGPUPowerLimit, promFamily{"llamaswap_gpu_power_limit_watts", "GPU power limit in watts", "gauge", gpuLabels}},
 }
 
 // writePrometheus writes metrics in the Prometheus text format. Metrics that
