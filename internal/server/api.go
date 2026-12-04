@@ -29,7 +29,9 @@ type modelRecord struct {
 	ContextLength       int            `json:"context_length,omitempty"`
 	ContextWindow       int            `json:"context_window,omitempty"`
 	Meta                map[string]any `json:"meta,omitempty"`
-	Status              map[string]any `json:"status"`
+	// Status is the lifecycle state of a process llama-swap manages. Peer
+	// models have none, so it is omitted for them.
+	Status map[string]any `json:"status,omitempty"`
 }
 
 // renderCapabilities converts a model's capabilities config into additional
@@ -142,7 +144,9 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			OwnedBy:     "llama-swap",
 			Name:        strings.TrimSpace(name),
 			Description: strings.TrimSpace(description),
-			Status:      map[string]any{"value": status},
+		}
+		if status != "" {
+			rec.Status = map[string]any{"value": status}
 		}
 		rec.Architecture, rec.Capabilities, rec.SupportedParameters, rec.ContextLength = renderCapabilities(caps)
 		// context_window mirrors context_length for OpenAI-compatible gateways
@@ -234,7 +238,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 				"",
 				nil,
 				config.ModelCapConfig{},
-				"unloaded",
+				"",
 				map[string]any{"type": "peer", "peerID": peerID},
 			))
 		}
@@ -569,9 +573,8 @@ func peerCatalogRecord(fqn, peerID, modelID string, record map[string]any, creat
 	if rec.ContextWindow == 0 {
 		rec.ContextWindow = rec.ContextLength
 	}
-	if rec.Status == nil {
-		rec.Status = map[string]any{"value": "unloaded"}
-	}
+	// The peer's status is a stale snapshot from its last catalog fetch.
+	rec.Status = nil
 
 	// Keep the peer's custom metadata but drop fields that describe the
 	// model in the peer's own namespace.

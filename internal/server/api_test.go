@@ -156,6 +156,9 @@ func TestServer_HandleListModels_Status(t *testing.T) {
 	statuses := map[string]string{}
 	for _, m := range resp.Data {
 		statuses[m.ID], _ = m.Status["value"].(string)
+		if m.ID == "peer1/remote-model" && m.Status != nil {
+			t.Errorf("peer1/remote-model status = %v, want omitted", m.Status)
+		}
 	}
 
 	if statuses["loaded-model"] != "loaded" {
@@ -167,8 +170,8 @@ func TestServer_HandleListModels_Status(t *testing.T) {
 	if statuses["unloaded-model"] != "unloaded" {
 		t.Errorf("unloaded-model status = %q, want unloaded", statuses["unloaded-model"])
 	}
-	if statuses["peer1/remote-model"] != "unloaded" {
-		t.Errorf("peer1/remote-model status = %q, want unloaded", statuses["peer1/remote-model"])
+	if _, ok := statuses["peer1/remote-model"]; !ok {
+		t.Errorf("peer1/remote-model missing from list")
 	}
 }
 

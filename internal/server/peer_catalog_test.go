@@ -61,7 +61,7 @@ peers:
 	assert.Equal(t, 32768, rec.ContextLength)
 	assert.Equal(t, 32768, rec.ContextWindow)
 	assert.Equal(t, "kitchen-owner", rec.OwnedBy)
-	assert.Equal(t, "loaded", rec.Status["value"])
+	assert.Nil(t, rec.Status)
 	assert.Equal(t, map[string]any{"type": "peer", "peerID": "kitchen", "family": "qwen"}, rec.Meta["llamaswap"])
 
 	var status *apiModel
