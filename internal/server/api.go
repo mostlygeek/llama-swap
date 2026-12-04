@@ -122,6 +122,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	data := make([]modelRecord, 0, len(s.cfg.Models)+len(s.cfg.Selectors))
 	running := s.local.RunningModels()
 	modelIDs := make(map[string]struct{})
+	scope, scoped := requestServerScope(r)
 
 	modelStatus := func(id string) string {
 		if _, ok := running[id]; ok {
@@ -175,6 +176,9 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for id, mc := range s.cfg.Models {
+		if scoped && !scope.group.Models[id] {
+			continue
+		}
 		modelIDs[id] = struct{}{}
 		for _, alias := range mc.Aliases {
 			modelIDs[alias] = struct{}{}
@@ -218,7 +222,13 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	for peerID := range s.cfg.Peers {
+	peers, selectors := s.cfg.Peers, s.cfg.Selectors
+	if scoped {
+		// Only managed models with a declared prefix are registered here.
+		// Their aliases are rendered by the same path as the root catalog.
+		peers, selectors = nil, nil
+	}
+	for peerID := range peers {
 		for _, modelID := range s.cfg.PeerModelIDs(peerID) {
 			fqn := config.PeerModelFQN(peerID, modelID)
 			modelIDs[fqn] = struct{}{}
@@ -244,7 +254,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	for selectorID, selector := range s.cfg.Selectors {
+	for selectorID, selector := range selectors {
 		if !s.cfg.SelectorEnabled(selector) {
 			continue
 		}
@@ -287,7 +297,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		))
 	}
 
-	if profile, ok := s.cfg.Profiles[s.ActiveProfile()]; ok {
+	if profile, ok := s.cfg.Profiles[s.ActiveProfile()]; !scoped && ok {
 		for pin, target := range profile.Pins {
 			if target == "" {
 				continue

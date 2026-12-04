@@ -507,7 +507,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 		if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 			resp.Header.Set("X-Accel-Buffering", "no")
 		}
-		return nil
+		return swaputil.RewriteResponseModelNames(resp)
 	}
 	// httputil.ReverseProxy panics with http.ErrAbortHandler when the upstream
 	// disconnects after response headers have been sent. Recover here so the
