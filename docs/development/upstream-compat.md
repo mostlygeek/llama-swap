@@ -131,7 +131,7 @@ real answer.
 | `CachedTokens` | Part of the prompt served from cache | Anthropic cache writes are not cached |
 | `OutputTokens` | All generated tokens, reasoning included | |
 | `ReasoningTokens` | Reasoning share of `OutputTokens` | Anthropic does not report it |
-| `PromptPerSecond` | Uncached prompt tokens per second of prefill | vLLM TTFT includes queue time |
+| `PromptPerSecond` | Uncached prompt tokens per second of prefill | vLLM's `time_to_first_token_ms` starts at scheduling and excludes queue time |
 | `TokensPerSecond` | Output tokens per second of decode, prefill excluded | vLLM's own `tokens_per_second` includes TTFT; use `mean_itl_ms` |
 | `DraftTokens` / `DraftAccTokens` | Speculative tokens drafted / accepted | Require both counters; kyojin reports accepted + rejected; TensorFold keeps them in a top-level `speculative` object beside `tensorfold` on native servers, inside the block on older ones |
 | `DraftRounds` | Speculative decoding rounds | llama.cpp-style forks report `draft_rounds` in `timings` (Gufo has its own extractor; it also copies the counters into its usage block, `draft_tokens` / `draft_tokens_accepted` plus a nested `gufo.draft_rounds`, which only fill in when `timings` is absent. Vanilla llama-server does not report rounds, so `applyTimings` keeps it unknown); TensorFold reports `rounds` in its `speculative` object or block |
