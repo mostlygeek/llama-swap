@@ -102,13 +102,14 @@ const telemetryHold = 30 * time.Second
 const minVRAMBarBytes = 1 << 30
 
 type sysfsGPU struct {
-	name     string
-	pci      string // PCI address, "" for non PCI devices
-	devPath  string // .../cardN/device
-	hwmon    string // "" if none
-	amdgpu   bool
-	apu      bool    // an amdgpu APU, whose memory is mostly shared system RAM
-	barTotal float64 // bytes, from the largest PCI BAR; 0 if unknown
+	name           string
+	pci            string // PCI address, "" for non PCI devices
+	devPath        string // .../cardN/device
+	hwmon          string // "" if none
+	powerLimitAttr string
+	amdgpu         bool
+	apu            bool    // an amdgpu APU, whose memory is mostly shared system RAM
+	barTotal       float64 // bytes, from the largest PCI BAR; 0 if unknown
 
 	// energy counter state for power from energy1_input
 	lastEnergy   uint64
@@ -179,14 +180,20 @@ func (s *Sysfs) discover(cards []string, prev []*sysfsGPU) []*sysfsGPU {
 			continue // an iGPU without sensors is not worth reporting
 		}
 
+		powerLimitAttr := "power1_cap"
+		if driver == "i915" || driver == "xe" {
+			// The Intel ABI uses power1_max for PL1. On Xe, power1_cap is PL2.
+			powerLimitAttr = "power1_max"
+		}
 		g := &sysfsGPU{
-			name:    s.gpuName(devPath, driver),
-			pci:     perf.NormalizePCIAddress(linkTargetBase(devPath)),
-			devPath: devPath,
-			hwmon:   hwmon,
-			amdgpu:  amdgpu,
-			apu:     amdgpu && isAMDAPU(devPath),
-			engines: make(map[string]map[string]fdEngineSample),
+			name:           s.gpuName(devPath, driver),
+			pci:            perf.NormalizePCIAddress(linkTargetBase(devPath)),
+			devPath:        devPath,
+			hwmon:          hwmon,
+			powerLimitAttr: powerLimitAttr,
+			amdgpu:         amdgpu,
+			apu:            amdgpu && isAMDAPU(devPath),
+			engines:        make(map[string]map[string]fdEngineSample),
 		}
 		if g.pci != "" {
 			g.barTotal = largestBar(filepath.Join(devPath, "resource"))
@@ -218,6 +225,10 @@ func (g *sysfsGPU) poll(now time.Time, index int, sysRoot string, fds []fdInfo, 
 		m.add(perf.MetricGPUMemTemp, hw.memTemp, hw.memTemp >= 0, perf.UnitCelsius)
 		m.add(perf.MetricGPUFan, hw.fan, hw.fan >= 0, perf.UnitPercent)
 		m.add(perf.MetricGPUPower, hw.power, hw.power >= 0, perf.UnitWatts)
+		if g.hwmon != "" {
+			capMicrowatts, _ := readInt(filepath.Join(g.hwmon, g.powerLimitAttr))
+			m.addPowerLimit(float64(capMicrowatts) / 1e6)
+		}
 	}
 
 	memTotal, memTotalOK := g.barTotal, g.barTotal > 0

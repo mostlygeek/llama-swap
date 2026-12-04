@@ -219,6 +219,7 @@ func TestServer_HandleMetrics(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
 	s.perf = &fakePerf{enabled: true, snapshot: []perf.Metric{
 		tm(perf.MetricGPUPower, nvidiaGPU, 300, perfT0),
+		tm(perf.MetricGPUPowerLimit, nvidiaGPU, 350, perfT0),
 	}}
 
 	w := httptest.NewRecorder()
@@ -226,4 +227,5 @@ func TestServer_HandleMetrics(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "text/plain; version=0.0.4; charset=utf-8", w.Header().Get("Content-Type"))
 	assert.Contains(t, w.Body.String(), `llamaswap_gpu_power_draw_watts{gpu="pci:0000:01:00.0",id="0",name="RTX 4090"} 300`)
+	assert.Contains(t, w.Body.String(), `llamaswap_gpu_power_limit_watts{gpu="pci:0000:01:00.0",id="0",name="RTX 4090"} 350`)
 }

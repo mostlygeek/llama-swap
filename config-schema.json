@@ -698,7 +698,8 @@
                                                             "gpu.temp",
                                                             "gpu.mem.temp",
                                                             "gpu.fan",
-                                                            "gpu.power"
+                                                            "gpu.power",
+                                                            "gpu.power.limit"
                                                         ]
                                                     },
                                                     "description": "GPU metrics to leave out, to test GPUs that do not report everything."

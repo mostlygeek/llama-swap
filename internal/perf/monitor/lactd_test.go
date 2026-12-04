@@ -146,13 +146,14 @@ func TestLactd_StrixHaloR9700(t *testing.T) {
 	pwm := 76.0
 	assert.Equal(t, "AMD Radeon AI PRO R9700", r9700[0].Device().Name)
 	assert.Equal(t, map[string]float64{
-		perf.MetricGPUTemp:     22,
-		perf.MetricGPUMemTemp:  20,
-		perf.MetricGPUFan:      pwm / 255 * 100,
-		perf.MetricGPUPower:    11,
-		perf.MetricGPUUtil:     3,
-		perf.MetricGPUMemUsed:  59949056,
-		perf.MetricGPUMemTotal: 34208743424,
+		perf.MetricGPUTemp:       22,
+		perf.MetricGPUMemTemp:    20,
+		perf.MetricGPUFan:        pwm / 255 * 100,
+		perf.MetricGPUPower:      11,
+		perf.MetricGPUPowerLimit: 225,
+		perf.MetricGPUUtil:       3,
+		perf.MetricGPUMemUsed:    59949056,
+		perf.MetricGPUMemTotal:   34208743424,
 	}, byName(t, r9700))
 
 	apu := devices["pci:0000:c2:00.0"]
@@ -178,11 +179,12 @@ func TestLactd_P40RTX3090(t *testing.T) {
 	require.NotEmpty(t, p40)
 	assert.Equal(t, "Tesla P40", p40[0].Device().Name)
 	assert.Equal(t, map[string]float64{
-		perf.MetricGPUTemp:     27,
-		perf.MetricGPUPower:    9.623,
-		perf.MetricGPUUtil:     0,
-		perf.MetricGPUMemUsed:  0,
-		perf.MetricGPUMemTotal: vram,
+		perf.MetricGPUTemp:       27,
+		perf.MetricGPUPower:      9.623,
+		perf.MetricGPUPowerLimit: 250,
+		perf.MetricGPUUtil:       0,
+		perf.MetricGPUMemUsed:    0,
+		perf.MetricGPUMemTotal:   vram,
 	}, byName(t, p40))
 
 	rtx := devices["pci:0000:09:00.0"]
@@ -190,13 +192,14 @@ func TestLactd_P40RTX3090(t *testing.T) {
 	pwm := 104.0
 	assert.Equal(t, "NVIDIA GeForce RTX 3090", rtx[0].Device().Name)
 	assert.Equal(t, map[string]float64{
-		perf.MetricGPUTemp:     25, // "GPU", not "GPU Hotspot"
-		perf.MetricGPUMemTemp:  28,
-		perf.MetricGPUFan:      pwm / 255 * 100,
-		perf.MetricGPUPower:    13.054,
-		perf.MetricGPUUtil:     0,
-		perf.MetricGPUMemUsed:  0,
-		perf.MetricGPUMemTotal: vram,
+		perf.MetricGPUTemp:       25, // "GPU", not "GPU Hotspot"
+		perf.MetricGPUMemTemp:    28,
+		perf.MetricGPUFan:        pwm / 255 * 100,
+		perf.MetricGPUPower:      13.054,
+		perf.MetricGPUPowerLimit: 350,
+		perf.MetricGPUUtil:       0,
+		perf.MetricGPUMemUsed:    0,
+		perf.MetricGPUMemTotal:   vram,
 	}, byName(t, rtx))
 
 	assert.Contains(t, devices, "pci:0000:06:00.0")

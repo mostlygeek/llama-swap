@@ -13,6 +13,10 @@ llama-swap collects CPU, RAM and GPU stats for the Performance page and the
 Prometheus `/metrics` endpoint. Each source is a **monitor**. With no
 `monitors` list, llama-swap picks them for you, so most setups need no config.
 
+When a GPU monitor reports a power limit, the Performance page shows power
+draw alongside the limit sampled at that time, for example `4 / 300W`. If the
+monitor only reports draw, the page shows watts without a limit.
+
 ## Auto detect
 
 When `performance.monitors` is empty (the default), llama-swap runs `sysmon`
@@ -165,7 +169,7 @@ performance:
         name: "NVIDIA GeForce RTX 3090"
         vramGiB: 24
         scenario: mixed        # idle, single, split or mixed
-        omit: [gpu.fan]        # test GPUs that do not report everything
+        omit: [gpu.power.limit] # test GPUs that only report power draw
 ```
 
 `single` loads a model on GPU 0, `split` one model across all GPUs, and

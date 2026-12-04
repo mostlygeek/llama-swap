@@ -30,6 +30,12 @@ var nvidiaSmiFields = []string{
 	"memory.total",
 	"fan.speed",
 	"power.draw",
+	"enforced.power.limit",
+}
+
+// Older captures omit the trailing power limit.
+func validNvidiaFieldCount(n int) bool {
+	return n == len(nvidiaSmiFields) || n == len(nvidiaSmiFields)-1
 }
 
 // NvidiaSmi streams NVIDIA GPU stats from `nvidia-smi --loop`.
@@ -147,7 +153,7 @@ func ParseNvidiaBusIDs(out string) map[string]string {
 // nvidiaLineUUID returns the uuid field of a polling line.
 func nvidiaLineUUID(line string) (string, bool) {
 	fields := strings.Split(line, ",")
-	if len(fields) != len(nvidiaSmiFields) {
+	if !validNvidiaFieldCount(len(fields)) {
 		return "", false
 	}
 	return strings.TrimSpace(fields[2]), true
@@ -162,7 +168,7 @@ func ParseNvidiaSmiLine(line string, busIDs map[string]string) (index int, metri
 		return 0, nil, false
 	}
 	fields := strings.Split(line, ",")
-	if len(fields) != len(nvidiaSmiFields) {
+	if !validNvidiaFieldCount(len(fields)) {
 		return 0, nil, false
 	}
 	for i := range fields {
@@ -194,6 +200,10 @@ func ParseNvidiaSmiLine(line string, busIDs map[string]string) (index int, metri
 	g.add(perf.MetricGPUFan, fan, fanOK, perf.UnitPercent)
 	power, powerOK := perf.ParseFloat(fields[8])
 	g.add(perf.MetricGPUPower, power, powerOK, perf.UnitWatts)
+	if len(fields) == len(nvidiaSmiFields) {
+		limit, _ := perf.ParseFloat(fields[9])
+		g.addPowerLimit(limit)
+	}
 
 	return index, g.out, true
 }

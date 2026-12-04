@@ -143,13 +143,14 @@ const (
 	MetricNetRecv      = "net.recv" // bytes since boot, per DeviceNet
 	MetricNetSent      = "net.sent" // bytes since boot, per DeviceNet
 
-	MetricGPUUtil     = "gpu.util"      // percent
-	MetricGPUMemUsed  = "gpu.mem.used"  // bytes of dedicated VRAM, or unified memory used by the GPU
-	MetricGPUMemTotal = "gpu.mem.total" // bytes
-	MetricGPUTemp     = "gpu.temp"      // celsius, core / edge
-	MetricGPUMemTemp  = "gpu.mem.temp"  // celsius, VRAM
-	MetricGPUFan      = "gpu.fan"       // percent of max speed
-	MetricGPUPower    = "gpu.power"     // watts
+	MetricGPUUtil       = "gpu.util"        // percent
+	MetricGPUMemUsed    = "gpu.mem.used"    // bytes of dedicated VRAM, or unified memory used by the GPU
+	MetricGPUMemTotal   = "gpu.mem.total"   // bytes
+	MetricGPUTemp       = "gpu.temp"        // celsius, core / edge
+	MetricGPUMemTemp    = "gpu.mem.temp"    // celsius, VRAM
+	MetricGPUFan        = "gpu.fan"         // percent of max speed
+	MetricGPUPower      = "gpu.power"       // watts
+	MetricGPUPowerLimit = "gpu.power.limit" // watts
 )
 
 // NewMetric returns a Metric. The Controller sets its source to the
