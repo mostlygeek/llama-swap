@@ -7,18 +7,56 @@ reviews:
   high_level_summary: false
   poem: false
   review_status: true
+  review_progress: true
   collapse_walkthrough: false
   sequence_diagrams: false
   finishing_touches:
     docstrings:
       enabled: false
-    unit_tests: 
+    unit_tests:
       enabled: false
   auto_review:
-    enabled: false
+    enabled: true
     drafts: false
-  unit_tests:
-    enabled: false
+  pre_merge_checks:
+    custom_checks:
+      - name: "Commit and pull request format"
+        mode: "warning"
+        instructions: |
+          Apply CONTRIBUTING.md and docs/development/commit-rules.md to the
+          pull request's commit list and metadata. Check that the PR contains
+          one squashed commit, with a clear area-prefixed subject, a blank
+          line, and a body explaining the change. Check that commit message
+          lines are at most 80 characters and that issue references use
+          "fix: #123" for resolved issues and "update: #123" for partial work.
+          Check that the PR title and body match the commit subject and body.
+          Report the commit SHA and the specific rule for each violation.
+          Model disclosure and opening an issue for new functionality are
+          encouraged. Missing either is acceptable, and small bug fixes may
+          start with a PR. If commit details are unavailable, state which
+          requirements could not be verified.
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Cite the relevant contributor or development rule when flagging a
+        violation. Review available commit and PR metadata against
+        CONTRIBUTING.md and docs/development/commit-rules.md. Check Go
+        formatting, bug fixes for regression tests, and Go test names
+        against AGENTS.md. Check that added, removed, or redefined config
+        options have a KB guide update. Verify that changes to the schema
+        or Docs Agent prompt include their regenerated copies under docs/.
+        Apply the relevant upstream compatibility, performance monitoring,
+        and standalone tool guidance. Flag observable violations and use
+        available CI results as evidence for test execution.
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "AGENTS.md"
+      - "cmd/AGENTS.md"
+      - "CONTRIBUTING.md"
+      - "docs/development/*.md"
+      - "docs/kb/README.md"
 chat:
   auto_reply: true
 issue_enrichment:
