@@ -110,6 +110,8 @@
   function setStatsModel(nextModel: string) {
     statsModel = nextModel;
     storedStatsModel.set(nextModel);
+    stats = null;
+    statsRequestID++;
     if ($connectionState === "connected") {
       refreshStats();
     }
