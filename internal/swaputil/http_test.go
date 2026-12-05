@@ -434,6 +434,114 @@ func TestExtractContext_MultipartBodyRestored(t *testing.T) {
 	}
 }
 
+// largeMultipartRequest builds a POST request whose file part exceeds
+// MaxMultiPartSize, so parsing spools it to a temp file.
+func largeMultipartRequest(t *testing.T, target string) (*http.Request, []byte) {
+	t.Helper()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", "whisper"); err != nil {
+		t.Fatalf("write model: %v", err)
+	}
+	if err := writer.WriteField("stream", "true"); err != nil {
+		t.Fatalf("write stream: %v", err)
+	}
+	file, err := writer.CreateFormFile("file", "audio.wav")
+	if err != nil {
+		t.Fatalf("create file: %v", err)
+	}
+	if _, err := file.Write(bytes.Repeat([]byte("a"), MaxMultiPartSize+1<<20)); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart: %v", err)
+	}
+	original := append([]byte(nil), body.Bytes()...)
+
+	r := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(original))
+	r.Header.Set("Content-Type", writer.FormDataContentType())
+	return r.WithContext(context.Background()), original
+}
+
+// An upload larger than MaxMultiPartSize is spooled to a temp file while
+// extractContext reads the model field. Nothing else owns that form (the
+// server only cleans up the form on its original request, not on WithContext
+// copies), so extractContext must delete the file itself.
+func TestExtractContext_MultipartLargeUploadLeavesNoTempFiles(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+	t.Setenv("TMP", tempDir)
+	t.Setenv("TEMP", tempDir)
+
+	r, original := largeMultipartRequest(t, "/v1/audio/transcriptions")
+
+	got, err := extractContext(r)
+	if err != nil {
+		t.Fatalf("extractContext: %v", err)
+	}
+	if got.Model != "whisper" || !got.Streaming {
+		t.Fatalf("got model %q streaming %v, want whisper true", got.Model, got.Streaming)
+	}
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatalf("read temp dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("multipart temp files left behind: %v", entries)
+	}
+	restored, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatalf("read restored body: %v", err)
+	}
+	if !bytes.Equal(restored, original) {
+		t.Fatal("request body was not restored")
+	}
+
+	// The body must still parse for the handlers that run next, and the
+	// values must not duplicate: ParseMultipartForm appends to an existing
+	// Form/PostForm, so extractContext has to clear them along with the
+	// removed MultipartForm.
+	r.Body = io.NopCloser(bytes.NewReader(original))
+	if err := r.ParseMultipartForm(MaxMultiPartSize); err != nil {
+		t.Fatalf("parse again: %v", err)
+	}
+	defer r.MultipartForm.RemoveAll()
+	for name, values := range map[string]url.Values{
+		"MultipartForm.Value": r.MultipartForm.Value,
+		"Form":                r.Form,
+		"PostForm":            r.PostForm,
+	} {
+		if v := values["model"]; len(v) != 1 || v[0] != "whisper" {
+			t.Fatalf("model values in %s after re-parse = %v, want [whisper]", name, v)
+		}
+	}
+}
+
+// ParseMultipartForm lets a URL query parse error fall through after a
+// successful multipart read, so extractContext returns an error even though
+// the form and its temp files were created. The cleanup must cover that
+// error path too.
+func TestExtractContext_MultipartQueryErrorLeavesNoTempFiles(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+	t.Setenv("TMP", tempDir)
+	t.Setenv("TEMP", tempDir)
+
+	r, _ := largeMultipartRequest(t, "/v1/audio/transcriptions?x=%zz")
+
+	if _, err := extractContext(r); err == nil {
+		t.Fatal("want error from malformed URL query, got nil")
+	}
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatalf("read temp dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("multipart temp files left behind: %v", entries)
+	}
+}
+
 func TestExtractContext_URLEncodedBodyRestored(t *testing.T) {
 	body := "model=whisper-1&extra=value"
 	r, _ := http.NewRequest(http.MethodPost, "/v1/audio/transcriptions", strings.NewReader(body))

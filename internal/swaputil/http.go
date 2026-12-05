@@ -582,6 +582,22 @@ func extractContext(r *http.Request) (ReqContextData, error) {
 	// after parsing.
 	r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	if strings.Contains(contentType, "multipart/form-data") {
+		// Uploads larger than MaxMultiPartSize are spooled to temp files.
+		// ParseMultipartForm can set MultipartForm and still fail (a URL
+		// query parse error falls through after the read), so clean up on
+		// every path: the server only removes the form of the request it
+		// created, and middlewares pass WithContext copies. The body is
+		// restored from bodyBytes, so later handlers can parse it again;
+		// clear the parsed fields so a re-parse starts fresh instead of
+		// appending duplicate values to the old ones.
+		defer func() {
+			if r.MultipartForm != nil {
+				r.MultipartForm.RemoveAll()
+				r.MultipartForm = nil
+				r.Form = nil
+				r.PostForm = nil
+			}
+		}()
 		if err := r.ParseMultipartForm(MaxMultiPartSize); err != nil {
 			return ReqContextData{}, fmt.Errorf("error parsing multipart form: %w", err)
 		}
