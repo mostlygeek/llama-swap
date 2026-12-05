@@ -166,6 +166,8 @@ func (r *activityRepository) Stats(ctx context.Context, query store.ActivityStat
 	}
 	stats.PromptHistogram = store.NewHistogram(promptValues)
 	stats.GenerationHistogram = store.NewHistogram(genValues)
+	stats.PromptHistogramTrimmed = store.NewHistogramTrimmed(promptValues)
+	stats.GenerationHistogramTrimmed = store.NewHistogramTrimmed(genValues)
 	return stats, nil
 }
 
