@@ -156,13 +156,18 @@ type ActivityStatsQuery struct {
 }
 
 // ActivityStats are aggregate totals and speed histograms over activity rows.
+// The trimmed histograms re-bin only the values up to each full histogram's
+// p99, so the typical range stays readable when a few slow requests stretch
+// the axis.
 type ActivityStats struct {
-	TotalRequests       int            `json:"total_requests"`
-	TotalInputTokens    int            `json:"total_input_tokens"`
-	TotalOutputTokens   int            `json:"total_output_tokens"`
-	TotalCacheTokens    int            `json:"total_cache_tokens"`
-	PromptHistogram     *HistogramData `json:"prompt_histogram"`
-	GenerationHistogram *HistogramData `json:"gen_histogram"`
+	TotalRequests              int            `json:"total_requests"`
+	TotalInputTokens           int            `json:"total_input_tokens"`
+	TotalOutputTokens          int            `json:"total_output_tokens"`
+	TotalCacheTokens           int            `json:"total_cache_tokens"`
+	PromptHistogram            *HistogramData `json:"prompt_histogram"`
+	GenerationHistogram        *HistogramData `json:"gen_histogram"`
+	PromptHistogramTrimmed     *HistogramData `json:"prompt_histogram_trimmed"`
+	GenerationHistogramTrimmed *HistogramData `json:"gen_histogram_trimmed"`
 }
 
 // HistogramData is a binned distribution with percentile summaries.
@@ -227,6 +232,25 @@ func NewHistogram(values []float64) *HistogramData {
 		P95:     p95,
 		P99:     p99,
 	}
+}
+
+// NewHistogramTrimmed bins only the values up to the full histogram's p99,
+// re-running Sturges' rule on the retained values so bucket widths shrink to
+// fit the typical range. It returns the full histogram unchanged when there is
+// no high tail to trim (no values, or p99 already at the max).
+func NewHistogramTrimmed(values []float64) *HistogramData {
+	full := NewHistogram(values)
+	if full == nil || full.P99 >= full.Max {
+		return full
+	}
+	cutoff := full.P99
+	kept := make([]float64, 0, len(values))
+	for _, value := range values {
+		if value <= cutoff {
+			kept = append(kept, value)
+		}
+	}
+	return NewHistogram(kept)
 }
 
 // percentile linearly interpolates the p-th percentile of sorted values.

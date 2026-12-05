@@ -1,12 +1,19 @@
 <script lang="ts">
+  import type { Writable } from "svelte/store";
   import type { HistogramData } from "../lib/types";
 
   let {
     data,
+    trimmed = null,
+    excludeOutliers,
     unit = "tokens/sec",
     colorClass = "text-blue-500 dark:text-blue-400",
   }: {
     data: HistogramData;
+    /** re-binned over only the values up to data.p99; omitted by older backends */
+    trimmed?: HistogramData | null;
+    /** store shared by all charts on the page so one toggle drives them all */
+    excludeOutliers: Writable<boolean>;
     unit?: string;
     colorClass?: string;
   } = $props();
@@ -17,16 +24,19 @@
   const chartWidth = viewBoxWidth - padding.left - padding.right;
   const chartHeight = height - padding.top - padding.bottom;
 
-  let maxCount = $derived(Math.max(...data.bins));
-  let barWidth = $derived(chartWidth / data.bins.length);
-  let range = $derived(data.max - data.min);
+  // Falls back to the full histogram when the backend predates trimmed data.
+  let view = $derived($excludeOutliers && trimmed ? trimmed : data);
+
+  let maxCount = $derived(Math.max(...view.bins));
+  let barWidth = $derived(chartWidth / view.bins.length);
+  let range = $derived(view.max - view.min);
 
   function getXPosition(value: number): number {
-    return padding.left + ((value - data.min) / range) * chartWidth;
+    return padding.left + ((value - view.min) / range) * chartWidth;
   }
 </script>
 
-<div class="mt-2 w-full">
+<div class="w-full">
   <svg viewBox="0 0 {viewBoxWidth} {height}" class="w-full h-auto" preserveAspectRatio="xMidYMid meet">
     <!-- Y-axis -->
     <line
@@ -69,12 +79,12 @@
     />
 
     <!-- Histogram bars -->
-    {#each data.bins as count, i}
+    {#each view.bins as count, i}
       {@const barHeight = maxCount > 0 ? (count / maxCount) * chartHeight : 0}
       {@const x = padding.left + i * barWidth}
       {@const y = height - padding.bottom - barHeight}
-      {@const binStart = data.min + i * data.binSize}
-      {@const binEnd = binStart + data.binSize}
+      {@const binStart = view.min + i * view.binSize}
+      {@const binEnd = binStart + view.binSize}
       <g>
         <rect
           {x}
@@ -91,9 +101,9 @@
 
     <!-- Percentile lines -->
     <line
-      x1={getXPosition(data.p50)}
+      x1={getXPosition(view.p50)}
       y1={padding.top}
-      x2={getXPosition(data.p50)}
+      x2={getXPosition(view.p50)}
       y2={height - padding.bottom}
       stroke="currentColor"
       stroke-width="2"
@@ -103,9 +113,9 @@
     />
 
     <line
-      x1={getXPosition(data.p95)}
+      x1={getXPosition(view.p95)}
       y1={padding.top}
-      x2={getXPosition(data.p95)}
+      x2={getXPosition(view.p95)}
       y2={height - padding.bottom}
       stroke="currentColor"
       stroke-width="2"
@@ -115,9 +125,9 @@
     />
 
     <line
-      x1={getXPosition(data.p99)}
+      x1={getXPosition(view.p99)}
       y1={padding.top}
-      x2={getXPosition(data.p99)}
+      x2={getXPosition(view.p99)}
       y2={height - padding.bottom}
       stroke="currentColor"
       stroke-width="2"
@@ -128,7 +138,7 @@
 
     <!-- X-axis labels -->
     <text x={padding.left} y={height - 8} font-size="26" fill="currentColor" opacity="0.8" text-anchor="start">
-      {data.min.toFixed(1)}
+      {view.min.toFixed(1)}
     </text>
 
     <text
@@ -139,7 +149,7 @@
       opacity="0.8"
       text-anchor="end"
     >
-      {data.max.toFixed(1)}
+      {view.max.toFixed(1)}
     </text>
   </svg>
 </div>

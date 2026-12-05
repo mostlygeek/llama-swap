@@ -124,3 +124,56 @@ func TestActivity_NewHistogram(t *testing.T) {
 		t.Fatalf("input was modified: %v", values)
 	}
 }
+
+func TestActivity_NewHistogramTrimmed(t *testing.T) {
+	if got := NewHistogramTrimmed(nil); got != nil {
+		t.Fatalf("NewHistogramTrimmed(nil) = %+v, want nil", got)
+	}
+
+	// All-equal values have a single bucket with BinSize 0 and p99 == max, so
+	// there is no tail to trim and the histogram is returned unchanged.
+	same := NewHistogramTrimmed([]float64{7, 7, 7})
+	if same == nil || len(same.Bins) != 1 || same.Bins[0] != 3 || same.BinSize != 0 {
+		t.Fatalf("all-equal trimmed histogram = %+v", same)
+	}
+
+	// Linear interpolation puts p99 below the max for small samples, so even
+	// an evenly spread set trims its top value: p99 of 10,20,30,40 is 39.7.
+	trimmed := NewHistogramTrimmed([]float64{10, 20, 30, 40})
+	if trimmed == nil || trimmed.Min != 10 || trimmed.Max != 30 {
+		t.Fatalf("small-sample trim = %+v, want range 10..30", trimmed)
+	}
+	count := 0
+	for _, n := range trimmed.Bins {
+		count += n
+	}
+	if count != 3 {
+		t.Fatalf("bins %v hold %d values, want 3", trimmed.Bins, count)
+	}
+
+	// A heavy tail: trimming re-bins the retained values over min..~p99 with
+	// fresh Sturges buckets, and every retained value must land inside.
+	values := []float64{100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 10000}
+	full := NewHistogram(values)
+	trimmed = NewHistogramTrimmed(values)
+	if trimmed == nil {
+		t.Fatal("nil trimmed histogram")
+	}
+	if trimmed.Max >= full.Max {
+		t.Fatalf("trimmed max %v did not drop below the full max %v", trimmed.Max, full.Max)
+	}
+	count = 0
+	for _, n := range trimmed.Bins {
+		count += n
+	}
+	if count != len(values)-1 {
+		t.Fatalf("bins %v hold %d values, want %d", trimmed.Bins, count, len(values)-1)
+	}
+	if trimmed.BinSize <= 0 {
+		t.Fatalf("trimmed BinSize = %v, want > 0", trimmed.BinSize)
+	}
+	// The input must not be sorted in place.
+	if values[0] != 100 {
+		t.Fatalf("input was modified: %v", values)
+	}
+}
