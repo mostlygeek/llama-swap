@@ -19,4 +19,8 @@ func TestUsage_Halogen_ChatCompletionStream(t *testing.T) {
 	assert.Equal(t, 12840, u.DurationMs, "prompt_ms + predicted_ms")
 	assert.Equal(t, 484, u.Tokens.DraftTokens)
 	assert.Equal(t, 332, u.Tokens.DraftAccTokens)
+	assert.Equal(t, 791, u.Tokens.PromptMs, "timings.prompt_ms 791.2")
+	assert.Equal(t, 12049, u.Tokens.DecodeMs, "timings.predicted_ms 12049.0")
+	assert.Equal(t, -1, u.Tokens.QueueMs, "queue duration not reported")
+	assert.Equal(t, -1, u.Tokens.CacheRestoreMs, "cache restore duration not mapped")
 }

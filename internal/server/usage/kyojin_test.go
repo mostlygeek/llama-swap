@@ -18,6 +18,10 @@ func TestUsage_Kyojin_ChatCompletionStream(t *testing.T) {
 	assert.Equal(t, 763, u.DurationMs, "prompt_ms + predicted_ms")
 	assert.Equal(t, 21, u.Tokens.DraftTokens, "accepted + rejected")
 	assert.Equal(t, 15, u.Tokens.DraftAccTokens)
+	assert.Equal(t, 259, u.Tokens.PromptMs, "timings.prompt_ms 259.84883")
+	assert.Equal(t, 503, u.Tokens.DecodeMs, "timings.predicted_ms 503.89004")
+	assert.Equal(t, -1, u.Tokens.QueueMs, "queue duration not reported")
+	assert.Equal(t, -1, u.Tokens.CacheRestoreMs, "cache restore duration not mapped")
 }
 
 func TestUsage_Kyojin_DraftsNeedBothCounters(t *testing.T) {

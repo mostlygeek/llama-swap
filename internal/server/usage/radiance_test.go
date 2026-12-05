@@ -19,6 +19,10 @@ func TestUsage_Radiance_ChatCompletionStream(t *testing.T) {
 	assert.Equal(t, 42, u.Tokens.DraftTokens)
 	assert.Equal(t, 18, u.Tokens.DraftAccTokens)
 	assert.Equal(t, 237, u.DurationMs, "total_ms, longer than prompt_ms + predicted_ms")
+	assert.Equal(t, 40, u.Tokens.PromptMs, "timings.prompt_ms 40.087334")
+	assert.Equal(t, 195, u.Tokens.DecodeMs, "timings.predicted_ms 195.824488")
+	assert.Equal(t, -1, u.Tokens.QueueMs, "queue duration not reported")
+	assert.Equal(t, -1, u.Tokens.CacheRestoreMs, "cache restore duration not mapped")
 }
 
 func TestUsage_Radiance_WithoutTotal(t *testing.T) {

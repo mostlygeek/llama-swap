@@ -52,13 +52,27 @@ func (p *gufoParser) usage() Usage {
 // inside it (draft_rounds). The timings block is the precise source, so the
 // usage copies only fill in when it is absent or lacks the field.
 //
+// queue_ms (server-side queue wait before the request started) and
+// cache_restore_ms (KV-cache restore before prefill) are wait time before
+// prompt processing. Captures show the queue_ms is reported only in the gufo object;
+// cache_restore_ms lives in the timings block with the gufo object as
+// fallback copy.
+//
 // The rest of the gufo object has no normalized home in TokenMetrics:
-// prefill_ms / decode_ms and queue_ms restate or break down the timings
-// duration, ttft_ms and mean_inter_token_ms duplicate prompt_per_second and
-// predicted_per_second, and cache_persist, the queue depths, execution_plan
+// prefill_ms / decode_ms restate the timings prompt_ms / predicted_ms;
+// ttft_ms and mean_inter_token_ms are first-token and inter-token latency
+// statistics with no TokenMetrics home; cache_persist, the queue depths, execution_plan
 // and the component_cache accounting are server telemetry, not per-request
 // usage.
 func applyGufoTimings(u *Usage, block, timings gjson.Result) {
+	if ms := timings.Get("cache_restore_ms"); ms.Type == gjson.Number && ms.Float() >= 0 {
+		u.Tokens.CacheRestoreMs = int(ms.Float())
+	} else if ms := block.Get("gufo.cache_restore_ms"); ms.Type == gjson.Number && ms.Float() >= 0 {
+		u.Tokens.CacheRestoreMs = int(ms.Float())
+	}
+	if ms := block.Get("gufo.queue_ms"); ms.Type == gjson.Number && ms.Float() >= 0 {
+		u.Tokens.QueueMs = int(ms.Float())
+	}
 	if rounds := timings.Get("draft_rounds"); rounds.Type == gjson.Number {
 		u.Tokens.DraftRounds = int(rounds.Int())
 	} else if rounds := block.Get("gufo.draft_rounds"); rounds.Type == gjson.Number {

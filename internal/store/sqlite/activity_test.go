@@ -60,7 +60,8 @@ func TestStore_ActivityTaskRouteRoundTrip(t *testing.T) {
 }
 
 // TestStore_ActivityTaskBackfill checks migration 00004 labels rows recorded
-// before the task column existed, and leaves reasoning tokens unknown.
+// before the task column existed, and that columns added by later migrations
+// leave reasoning tokens and every timing counter unknown (-1).
 func TestStore_ActivityTaskBackfill(t *testing.T) {
 	st, err := New("", "")
 	if err != nil {
@@ -109,6 +110,89 @@ func TestStore_ActivityTaskBackfill(t *testing.T) {
 		if e.Tokens.ReasoningTokens != -1 {
 			t.Errorf("%s reasoning = %d, want -1", e.ReqPath, e.Tokens.ReasoningTokens)
 		}
+		if e.Tokens.PromptMs != -1 || e.Tokens.DecodeMs != -1 ||
+			e.Tokens.QueueMs != -1 || e.Tokens.CacheRestoreMs != -1 {
+			t.Errorf("%s timings = %d/%d/%d/%d, want all -1 (migration defaults)",
+				e.ReqPath, e.Tokens.PromptMs, e.Tokens.DecodeMs, e.Tokens.QueueMs, e.Tokens.CacheRestoreMs)
+		}
+	}
+}
+
+// TestStore_ActivityTimingDurations checks the request timing columns
+// round-trip - including a genuine reported zero and unknown (-1) rows -
+// and that they sort. Rows predating the columns are covered by
+// TestStore_ActivityTaskBackfill.
+func TestStore_ActivityTimingDurations(t *testing.T) {
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	entries := []store.ActivityLogEntry{
+		// gufo stream capture values: 59ms queue, 55ms KV restore.
+		{Timestamp: time.Unix(100, 0), Model: "m",
+			Tokens: store.TokenMetrics{PromptMs: 7169, DecodeMs: 9806, QueueMs: 59, CacheRestoreMs: 55}},
+		// Warm server: zeros are real measurements, not unknown.
+		{Timestamp: time.Unix(101, 0), Model: "m",
+			Tokens: store.TokenMetrics{PromptMs: 2, DecodeMs: 30, QueueMs: 0, CacheRestoreMs: 0}},
+		// Server that reports none of them.
+		{Timestamp: time.Unix(102, 0), Model: "m",
+			Tokens: store.TokenMetrics{PromptMs: -1, DecodeMs: -1, QueueMs: -1, CacheRestoreMs: -1}},
+	}
+	for _, entry := range entries {
+		if _, err := st.Activity().Insert(ctx, entry); err != nil {
+			t.Fatalf("InsertActivity: %v", err)
+		}
+	}
+
+	page, err := st.Activity().List(ctx, store.ActivityQuery{Limit: 10, Page: 1, Sort: "id", Order: "asc"})
+	if err != nil || len(page.Data) != 3 {
+		t.Fatalf("list = %+v, %v", page, err)
+	}
+	want := [][4]int{
+		{7169, 9806, 59, 55},
+		{2, 30, 0, 0},
+		{-1, -1, -1, -1},
+	}
+	for i, w := range want {
+		g := page.Data[i].Tokens
+		if g.PromptMs != w[0] || g.DecodeMs != w[1] || g.QueueMs != w[2] || g.CacheRestoreMs != w[3] {
+			t.Errorf("row %d timings = %d/%d/%d/%d, want %d/%d/%d/%d",
+				i, g.PromptMs, g.DecodeMs, g.QueueMs, g.CacheRestoreMs, w[0], w[1], w[2], w[3])
+		}
+	}
+
+	// Every timing column sorts: -1 unknown first ascending, reported
+	// zeros ahead of real measurements.
+	sorts := map[string][3]int{
+		"prompt_ms":        {-1, 2, 7169},
+		"decode_ms":        {-1, 30, 9806},
+		"queue_ms":         {-1, 0, 59},
+		"cache_restore_ms": {-1, 0, 55},
+	}
+	for key, want := range sorts {
+		sorted, err := st.Activity().List(ctx, store.ActivityQuery{Limit: 10, Page: 1, Sort: key, Order: "asc"})
+		if err != nil || len(sorted.Data) != 3 {
+			t.Fatalf("sort %s: %v", key, err)
+		}
+		for i, w := range want {
+			var got int
+			switch key {
+			case "prompt_ms":
+				got = sorted.Data[i].Tokens.PromptMs
+			case "decode_ms":
+				got = sorted.Data[i].Tokens.DecodeMs
+			case "queue_ms":
+				got = sorted.Data[i].Tokens.QueueMs
+			case "cache_restore_ms":
+				got = sorted.Data[i].Tokens.CacheRestoreMs
+			}
+			if got != w {
+				t.Errorf("sort %s asc row %d = %d, want %d", key, i, got, w)
+			}
+		}
 	}
 }
 
@@ -150,7 +234,6 @@ func TestStore_ActivityDraftRounds(t *testing.T) {
 			t.Errorf("row %d draft rounds = %d, want %d", i, got, want)
 		}
 	}
-
 	asc, err := st.Activity().List(ctx, store.ActivityQuery{Limit: 10, Page: 1, Sort: "draft_acc_per_round", Order: "asc"})
 	if err != nil {
 		t.Fatalf("sort draft_acc_per_round: %v", err)

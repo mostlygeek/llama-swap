@@ -134,12 +134,19 @@ func TestUsage_Auto_GufoTimingsDraftRounds(t *testing.T) {
 	// parser reads draft_rounds beside draft_n / draft_n_accepted in the
 	// llama.cpp-style timings.
 	u := parseUsageJSON(t, hint.Unknown, "/v1/chat/completions",
-		`{"usage":{"prompt_tokens":65245,"completion_tokens":470,"prompt_tokens_details":{"cached_tokens":59193}},`+
+		`{"usage":{"prompt_tokens":65245,"completion_tokens":470,"prompt_tokens_details":{"cached_tokens":59193},`+
+			`"gufo":{"queue_ms":21.145}},`+
 			`"timings":{"prompt_n":6052,"predicted_n":470,"cache_n":59193,`+
-			`"draft_rounds":209,"draft_n":374,"draft_n_accepted":261}}`)
+			`"draft_rounds":209,"draft_n":374,"draft_n_accepted":261,`+
+			`"prompt_ms":7169.801429,"predicted_ms":9806.722795,`+
+			`"cache_restore_ms":100.5}}`)
 	assert.Equal(t, 374, u.Tokens.DraftTokens)
 	assert.Equal(t, 261, u.Tokens.DraftAccTokens)
 	assert.Equal(t, 209, u.Tokens.DraftRounds)
+	assert.Equal(t, 7169, u.Tokens.PromptMs)
+	assert.Equal(t, 9806, u.Tokens.DecodeMs)
+	assert.Equal(t, 100, u.Tokens.CacheRestoreMs)
+	assert.Equal(t, 21, u.Tokens.QueueMs, "from the usage gufo object")
 }
 
 func TestUsage_Auto_OpenAICompatibleKeepsServerRates(t *testing.T) {
