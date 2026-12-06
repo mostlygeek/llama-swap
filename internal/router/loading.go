@@ -203,13 +203,17 @@ func (s *loadingWriter) sendData(data string) {
 		ReasoningContent string `json:"reasoning_content"`
 	}
 	type Choice struct {
-		Delta Delta `json:"delta"`
+		Index        int     `json:"index"`
+		Delta        Delta   `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
 	}
 	type SSEMessage struct {
+		Object  string   `json:"object"`
 		Choices []Choice `json:"choices"`
 	}
 
 	msg := SSEMessage{
+		Object: "chat.completion.chunk",
 		Choices: []Choice{
 			{
 				Delta: Delta{
