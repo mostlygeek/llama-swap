@@ -260,6 +260,9 @@ type BuildInfo struct {
 // pause is shared across reloads too, so a reload keeps inference paused; nil
 // starts a fresh, unpaused state.
 func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs, code *sourcecode.Provider, pause *PauseState) (*Server, error) {
+	if err := cfg.ValidateServerPassthroughs(); err != nil {
+		return nil, err
+	}
 	var local router.LocalRouter
 	var err error
 
@@ -361,6 +364,14 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case s.local.Handles(data.ModelID):
+		if clientModel, scoped := r.Context().Value(serverClientModelKey{}).(string); scoped {
+			upstreamName := s.cfg.Models[data.ModelID].UseModelName
+			if err := rewriteForwardedModel(r, data.Model, data.ModelID, upstreamName); err != nil {
+				sendServerModelError(w, r, err)
+				return
+			}
+			r = swaputil.WithResponseModelNames(r, clientModel, data.ModelID, data.Model, upstreamName)
+		}
 		s.logs.ProxyLogs.Debugf("dispatch: using local process for model: %s", data.ModelID)
 		s.serveLocal(w, r)
 	case s.peer.Handles(data.ModelID):
@@ -410,17 +421,22 @@ func stripAudioAPIPrefix(r *http.Request) {
 func (s *Server) routes() {
 
 	authMW := CreateAuthMiddleware(s.cfg)
+	var concurrencyMW chain.Middleware
 	modelMWs := []chain.Middleware{authMW, createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes())}
 	// globalConcurrencyLimit guards the top of the inference chain; a limit of
 	// 0 (the default) means no limit, so the handler is left out of the chain
 	// entirely rather than wrapping every request in a no-op semaphore.
 	if s.cfg.GlobalConcurrencyLimit > 0 {
-		modelMWs = append(modelMWs, CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit))
+		concurrencyMW = CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit)
+		modelMWs = append(modelMWs, concurrencyMW)
 	}
+	selectModel := CreateSelectorMiddleware(s)
 	modelMWs = append(modelMWs,
+		s.checkRequestedServerModel,
 		CreateProfileMiddleware(s),
-		CreateSelectorMiddleware(s),
+		selectModel,
 		CreateRequestContextMiddleware(s.cfg),
+		s.checkResolvedServerModel,
 		CreateInflightMiddleware(s.inflight, s.cfg),
 		CreateFilterMiddleware(s.cfg),
 		CreateFormFilterMiddleware(s.cfg),
@@ -431,13 +447,18 @@ func (s *Server) routes() {
 	apiChain := chain.New(authMW)
 
 	mux := http.NewServeMux()
+	standard := http.NewServeMux()
+	registerStandard := func(pattern string, handler http.Handler) {
+		mux.Handle(pattern, handler)
+		standard.Handle(pattern, handler)
+	}
 	dispatch := http.HandlerFunc(s.localPeerHandler)
 
 	for _, path := range modelPostJSONRoutes {
-		mux.Handle("POST "+path, modelChain.Then(dispatch))
+		registerStandard("POST "+path, modelChain.Then(dispatch))
 	}
 	for _, path := range modelPostFormRoutes {
-		mux.Handle("POST "+path, modelChain.Then(dispatch))
+		registerStandard("POST "+path, modelChain.Then(dispatch))
 	}
 	for _, path := range modelGetRoutes {
 		h := modelChain.Then(dispatch)
@@ -447,15 +468,19 @@ func (s *Server) routes() {
 			// session.update event rather than the URL; see realtime_defer.go.
 			h = deferRealtimeModel(authMW, h)
 		case "/props":
-			// autoload=false must not start the model; see props.go.
-			h = modelChain.ThenFunc(s.handleProps)
+			// Prefixed /props resolves native requests, including the
+			// namespace default, before applying the same autoload guard.
+			mux.Handle("GET "+path, modelChain.ThenFunc(s.handleProps))
+			continue
 		}
-		mux.Handle("GET "+path, h)
+		registerStandard("GET "+path, h)
 	}
 
 	// llama-swap API + custom endpoints.
-	mux.Handle("GET /v1/models", apiChain.ThenFunc(s.handleListModels))
-	mux.Handle("GET /models", apiChain.ThenFunc(s.handleListModels))
+	modelList := apiChain.ThenFunc(s.handleListModels)
+	registerStandard("GET /v1/models", modelList)
+	registerStandard("GET /models", modelList)
+	s.registerServerPassthroughs(mux, standard, authMW, concurrencyMW, selectModel)
 	mux.Handle("GET /logs", apiChain.ThenFunc(s.handleLogs))
 	mux.Handle("GET /logs/stream", apiChain.ThenFunc(s.handleLogStream))
 	mux.Handle("GET /logs/stream/{logMonitorID...}", apiChain.ThenFunc(s.handleLogStream))

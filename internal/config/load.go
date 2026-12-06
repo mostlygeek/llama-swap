@@ -333,6 +333,9 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		return Config{}, err
 	}
 
+	if err := config.ValidateServerPassthroughs(); err != nil {
+		return Config{}, err
+	}
 	return config, nil
 }
 

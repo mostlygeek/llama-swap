@@ -957,6 +957,12 @@
                         "default": [],
                         "description": "Alternative model names for this configuration. Must be unique globally."
                     },
+                    "serverPassthroughPrefix": {
+                        "type": "string",
+                        "default": "",
+                        "pattern": "^$|^[a-z][a-z0-9_-]*(?::default)?$",
+                        "description": "Group managed models under /<prefix>/. Standard model API routes use llama-swap's normal handlers and the model list is scoped to the prefix. Other routes forward to the identified backend; :default selects the backend for native requests without a model identifier. Existing API and management route prefixes are reserved."
+                    },
                     "checkEndpoint": {
                         "type": "string",
                         "default": "/health",

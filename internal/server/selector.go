@@ -116,7 +116,12 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 				return
 			}
 
-			model, err := swaputil.ExtractModel(r)
+			native, isNative := r.Context().Value(nativeServerModelKey{}).(nativeServerModel)
+			model := native.target
+			var err error
+			if !isNative {
+				model, err = swaputil.ExtractModel(r)
+			}
 			if err != nil || model == "" {
 				next.ServeHTTP(w, r)
 				return
@@ -156,7 +161,13 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 				return
 			}
 
-			updated, err := swaputil.ReplaceRequestModel(r, model, target)
+			updated := r
+			if isNative {
+				native.target = target
+				updated = native.withRequest(r)
+			} else {
+				updated, err = swaputil.ReplaceRequestModel(r, model, target)
+			}
 			if err != nil {
 				if selector.Strategy == config.SelectorStrategySpillover {
 					spillovers.release(model, target)
