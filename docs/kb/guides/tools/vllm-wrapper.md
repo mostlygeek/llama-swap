@@ -4,7 +4,7 @@ summary: vllm-wrapper is used as cmd and cmdStop so llama-swap puts a running vL
 category: guides
 tags: [vllm-wrapper, vllm, sleep-mode, wake-up, vram, swap, tools]
 config_keys: [models.*.cmd, models.*.cmdStop, models.*.proxy, models.*.ttl]
-updated: 2026-10-23
+updated: 2026-12-03
 ---
 
 # Fast vLLM swapping with vllm-wrapper and sleep mode
@@ -51,6 +51,12 @@ models:
 `--vllm-url` must match the port you give vLLM. Give each vLLM model its own
 port; two models sharing one would wake the same server.
 
+For deep sleep, set `--sleep-level 2` on both `serve` and `sleep`. Level 2 discards
+the weights and KV cache. On the next swap-in the wrapper checks `/is_sleeping`,
+wakes the weights, reloads them with `/collective_rpc`, then wakes the KV cache.
+The proxy starts after all three steps and the health check succeed. An already
+awake daemon skips the reload.
+
 ## Flags
 
 `serve`:
@@ -61,7 +67,7 @@ port; two models sharing one would wake the same server.
 | `--listen` | required | address to proxy on, normally `:${PORT}` |
 | `--wait-timeout` | `120s` | how long to wait for vLLM to become healthy after a cold start |
 | `--health-path` | `/health` | vLLM health endpoint |
-| `--sleep-level` | `1` | level used when `serve` receives SIGTERM |
+| `--sleep-level` | `1` | sleep level used on SIGTERM and the wake sequence used on startup |
 | `--journal-unit` | none | systemd user unit whose logs are copied to llama-swap's log (see `guides/tools/vllm-wrapper-systemd`) |
 
 `sleep`:
@@ -76,8 +82,9 @@ port; two models sharing one would wake the same server.
 
 - **The first swap-in times out.** A cold start loads the model. Raise
   `--wait-timeout` and `healthCheckTimeout`.
-- **Sleep mode errors.** vLLM answers `/sleep` and `/wake_up` only when started
-  with `--enable-sleep-mode`; without it `cmdStop` fails.
+- **Sleep mode errors.** Start vLLM with `--enable-sleep-mode`. On releases that
+  gate the HTTP endpoints behind development mode, set `VLLM_SERVER_DEV_MODE=1`
+  on the trusted vLLM backend. [vLLM sleep mode](https://docs.vllm.ai/en/stable/features/sleep_mode/)
 - **VRAM is not freed.** Check vLLM's own logs for the `/sleep` request and its
   result. What a sleep level frees is defined by vLLM, not by vllm-wrapper.
 - **vLLM is killed on unload and the next swap-in is a cold start.** llama-swap

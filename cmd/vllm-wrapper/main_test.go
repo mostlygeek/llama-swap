@@ -3,40 +3,77 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-func TestWakeUpVLLM(t *testing.T) {
-	// Test successful wake up
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/wake_up" {
-			t.Errorf("Unexpected request: %s %s", r.Method, r.URL.Path)
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer ts.Close()
-
-	if err := wakeUpVLLM(ts.URL); err != nil {
-		t.Fatalf("wakeUpVLLM failed: %v", err)
+func TestVLLMWrapper_Prepare(t *testing.T) {
+	const (
+		state   = "GET /is_sleeping"
+		weights = "POST /wake_up?tags=weights"
+		reload  = "POST /collective_rpc"
+		kv      = "POST /wake_up?tags=kv_cache"
+		health  = "GET /health"
+		wake    = "POST /wake_up"
+	)
+	tests := []struct {
+		name        string
+		level       int
+		sleepState  string
+		failRequest string
+		want        []string
+		wantErr     bool
+	}{
+		{"level 1", 1, "", "", []string{health, wake, health}, false},
+		{"level 1 already healthy", 1, "", wake, []string{health, wake, health}, false},
+		{"level 2 asleep", 2, `{"is_sleeping":true}`, "", []string{state, weights, reload, kv, health}, false},
+		{"level 2 awake", 2, `{"is_sleeping":false}`, "", []string{state, health}, false},
+		{"sleep state unavailable", 2, "", state, []string{state}, true},
+		{"sleep state missing", 2, `{}`, "", []string{state}, true},
+		{"weights failed", 2, `{"is_sleeping":true}`, weights, []string{state, weights}, true},
+		{"reload failed", 2, `{"is_sleeping":true}`, reload, []string{state, weights, reload}, true},
+		{"KV cache failed", 2, `{"is_sleeping":true}`, kv, []string{state, weights, reload, kv}, true},
 	}
-
-	// Test failure when server returns error
-	ts2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/wake_up" {
-			t.Errorf("Unexpected request: %s %s", r.Method, r.URL.Path)
-		}
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer ts2.Close()
-
-	if err := wakeUpVLLM(ts2.URL); err == nil {
-		t.Errorf("wakeUpVLLM expected error for non-200 response")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var got []string
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				req := r.Method + " " + r.URL.RequestURI()
+				mu.Lock()
+				got = append(got, req)
+				mu.Unlock()
+				if req == reload {
+					var rpc map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&rpc); err != nil || rpc["method"] != "reload_weights" {
+						t.Errorf("expected reload_weights RPC, got %v (decode error: %v)", rpc, err)
+					}
+				}
+				if req == tt.failRequest {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if req == state {
+					io.WriteString(w, tt.sleepState)
+				}
+			}))
+			err := prepareVLLM(ts.URL, "/health", tt.level, []string{"false"}, time.Second)
+			ts.Close()
+			if (err != nil) != tt.wantErr {
+				t.Errorf("prepareVLLM() error = %v, want error = %t", err, tt.wantErr)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("requests = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -74,17 +111,17 @@ func TestWaitForHealthy(t *testing.T) {
 	}
 }
 
-func TestSleepCommandMarshal(t *testing.T) {
-	// We test the sleep command by checking the JSON marshaling we use in sleepCmd.
-	// Since sleepCmd is not easily unit-testable without exposing more, we test the structure.
-	body := map[string]int{"level": 1}
-	data, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("Failed to marshal: %v", err)
-	}
-	expected := `{"level":1}`
-	if string(data) != expected {
-		t.Errorf("Expected %s, got %s", expected, string(data))
+func TestVLLMWrapper_SleepLevelQuery(t *testing.T) {
+	for _, level := range []string{"1", "2"} {
+		t.Run(level, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/sleep" || r.URL.Query().Get("level") != level {
+					t.Errorf("got %s %s, want POST /sleep?level=%s", r.Method, r.URL.RequestURI(), level)
+				}
+			}))
+			defer ts.Close()
+			sleepCmd([]string{"--vllm-url", ts.URL, "--sleep-level", level})
+		})
 	}
 }
 
@@ -113,7 +150,9 @@ func TestStartDaemonArgv(t *testing.T) {
 		t.Fatalf("write helper script: %v", err)
 	}
 
-	err := startDaemon([]string{script, "arg1", "arg2", "arg3"}, "http://127.0.0.1:12345/health", "/health", 100*time.Millisecond)
+	offline := httptest.NewServer(http.NotFoundHandler())
+	offline.Close()
+	err := prepareVLLM(offline.URL, "/health", 2, []string{script, "arg1", "arg2", "arg3"}, 100*time.Millisecond)
 	if err == nil {
 		t.Fatal("expected error (health check fails)")
 	}
