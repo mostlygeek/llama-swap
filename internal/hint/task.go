@@ -17,4 +17,5 @@ const (
 	TaskDecision        Task = "decision"
 	TaskAudio           Task = "audio"
 	TaskRealtime        Task = "realtime" // a /v1/realtime websocket session
+	TaskVideoGeneration Task = "video_generation"
 )
