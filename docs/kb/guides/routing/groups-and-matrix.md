@@ -3,8 +3,8 @@ title: Running several models at once with groups, matrix and capacity
 summary: Choosing between group, matrix and capacity routers, and how each decides what gets unloaded.
 category: guides
 tags: [routing, groups, matrix, capacity, concurrency, swap, vram, memory]
-config_keys: [routing, routing.router.use, routing.router.settings.groups, routing.router.settings.matrix, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost]
-updated: 2026-10-22
+config_keys: [routing, routing.router.use, routing.router.settings.groups, routing.router.settings.matrix, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost, routing.scheduler.settings.fifo.priority]
+updated: 2026-12-07
 ---
 
 # Running several models at once: groups, matrix and capacity
@@ -284,6 +284,12 @@ routing:
 ```
 
 Higher numbers are serviced first. Models default to 0.
+
+A key can be a model ID or one of its aliases, and an alias sets the
+priority of the model it resolves to. List each model once: naming the same
+model by its ID and an alias (or by two aliases) stops the config from
+loading with `routing.scheduler.settings.fifo.priority lists model "..."
+more than once (by ID or alias)`.
 
 ## Related
 
