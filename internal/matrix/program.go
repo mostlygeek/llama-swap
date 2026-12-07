@@ -317,10 +317,9 @@ func topologicalOrder(definitions []Definition, deps map[string][]string) ([]str
 	return order, nil
 }
 
-// Solve chooses the compatible set with the lowest eviction cost. It performs
-// a fresh projection because the relevant model universe changes with the
-// running set supplied by the scheduler.
-func (p *Program) Solve(target string, running []string, evictionCosts map[string]int) Decision {
+// Solve prefers sets that retain every running model serving a
+// request. Among those sets, or if none qualify, it minimizes eviction cost.
+func (p *Program) Solve(target string, running []string, evictionCosts, inFlight map[string]int) Decision {
 	if contains(running, target) {
 		setName, dsl := p.findContaining(running)
 		return Decision{
@@ -339,7 +338,8 @@ func (p *Program) Solve(target string, running []string, evictionCosts map[strin
 	// Skip every set when the target appears in no set's expression.
 	globalTargetBit, targetKnown := p.modelBits[target]
 
-	bestCost := -1
+	var bestCost int
+	var bestKeepsBusy bool
 	var bestSet *compiledSet
 	var bestState projectedState
 	for i := range p.sets {
@@ -353,13 +353,16 @@ func (p *Program) Solve(target string, running []string, evictionCosts map[strin
 			}
 
 			cost := 0
+			keepsBusy := true
 			for _, model := range running {
 				if !state.mask.has(evaluator.modelBits[model]) {
 					cost += evictionCost(evictionCosts, model)
+					keepsBusy = keepsBusy && inFlight[model] <= 0
 				}
 			}
-			if bestCost < 0 || cost < bestCost {
+			if bestSet == nil || (keepsBusy && !bestKeepsBusy) || (keepsBusy == bestKeepsBusy && cost < bestCost) {
 				bestCost = cost
+				bestKeepsBusy = keepsBusy
 				bestSet = set
 				bestState = state
 			}

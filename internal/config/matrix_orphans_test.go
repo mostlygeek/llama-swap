@@ -23,7 +23,7 @@ func TestValidateMatrix_OrphansTokenizerHostileModel(t *testing.T) {
 	models := makeModels("a", "qwen3:32b")
 	matrix := MatrixConfig{Sets: OrderedSets{{Name: "main", DSL: "a & +auto:orphans"}}}
 	require.NoError(t, ValidateMatrix(&matrix, models))
-	result := matrix.Program().Solve("qwen3:32b", nil, nil)
+	result := matrix.Program().Solve("qwen3:32b", nil, nil, nil)
 	require.Equal(t, "main", result.SetName)
 	require.Equal(t, []string{"a", "qwen3:32b"}, result.TargetSet)
 }
@@ -53,7 +53,7 @@ func TestValidateMatrix_OrphansYAML(t *testing.T) {
 			require.NoError(t, ValidateMatrix(&matrix, makeModels("a", "b")))
 			_, mode := matrix.Program().SynthesizedOrphans()
 			require.Equal(t, tt.mode, mode)
-			require.Equal(t, tt.set, matrix.Program().Solve("b", nil, nil).SetName)
+			require.Equal(t, tt.set, matrix.Program().Solve("b", nil, nil, nil).SetName)
 		})
 	}
 }
@@ -67,5 +67,5 @@ func TestValidateMatrix_OrphansShadowing(t *testing.T) {
 	require.NoError(t, ValidateMatrix(&matrix, models))
 	_, mode := matrix.Program().SynthesizedOrphans()
 	require.Equal(t, "user-defined", mode)
-	require.Equal(t, "auto:orphans", matrix.Program().Solve("a", nil, nil).SetName)
+	require.Equal(t, "auto:orphans", matrix.Program().Solve("a", nil, nil, nil).SetName)
 }

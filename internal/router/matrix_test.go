@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -220,6 +221,66 @@ func TestMatrix_IncompatibleQueues(t *testing.T) {
 	}
 }
 
+func TestMatrix_PrefersIdleEviction(t *testing.T) {
+	for _, scenario := range []struct {
+		name  string
+		aBusy bool
+	}{
+		{name: "idle_alternative"},
+		{name: "alternative_becomes_idle", aBusy: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			a := newFakeProcess("a")
+			b := newFakeProcess("b")
+			c := newFakeProcess("c")
+			a.markReady()
+			b.markReady()
+			c.autoReady = true
+			a.serveBlock = make(chan struct{})
+			b.serveBlock = make(chan struct{})
+
+			sets := config.OrderedSets{
+				{Name: "gpu", DSL: "(a | b | c)"},
+				{Name: "two", DSL: "+gpu & +gpu"},
+			}
+			r := newTestMatrix(t, baseMatrixConfig(), sets, map[string]int{"a": 5},
+				map[string]process.Process{"a": a, "b": b, "c": c})
+			releaseA := sync.OnceFunc(func() { close(a.serveBlock) })
+			defer releaseA()
+			defer close(b.serveBlock)
+
+			go r.ServeHTTP(httptest.NewRecorder(), newRequest("b"))
+			waitSignal(t, b.serveStarted, "b serving")
+			waitProcessed(t, r.testProcessed, 1)
+			if scenario.aBusy {
+				go r.ServeHTTP(httptest.NewRecorder(), newRequest("a"))
+				waitSignal(t, a.serveStarted, "a serving")
+				waitProcessed(t, r.testProcessed, 1)
+			}
+
+			w := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				r.ServeHTTP(w, newRequest("c"))
+				close(done)
+			}()
+			waitProcessed(t, r.testProcessed, 1)
+			if scenario.aBusy {
+				if a.stopCalls.Load() != 0 || b.stopCalls.Load() != 0 || c.runCalls.Load() != 0 {
+					t.Fatal("c should queue while both running models are busy")
+				}
+				releaseA()
+			}
+
+			waitSignal(t, done, "c served while b remains busy")
+			if w.Code != http.StatusOK || a.stopCalls.Load() != 1 || b.stopCalls.Load() != 0 {
+				t.Fatalf("status=%d, a stops=%d, b stops=%d; want success and only a evicted",
+					w.Code, a.stopCalls.Load(), b.stopCalls.Load())
+			}
+		})
+	}
+}
+
 // TestMatrixSolver_TieBreakDefinitionOrder pins the solver's tie-break rule:
 // when multiple candidate sets have equal eviction cost, the earlier-defined
 // set wins.
@@ -231,7 +292,7 @@ func TestMatrixSolver_TieBreakDefinitionOrder(t *testing.T) {
 
 	// No models running, request "a": both sets have cost 0 and contain a.
 	// Definition order: "first" wins.
-	result := s.Solve("a", nil)
+	result := s.Solve("a", nil, nil)
 	if result.SetName != "first" {
 		t.Errorf("SetName=%q want %q", result.SetName, "first")
 	}
@@ -247,7 +308,7 @@ func TestMatrixSolver_EvictCostsPreferred(t *testing.T) {
 		{Name: "a_with_b", DSL: "a & b"}, // would evict c (cost 1)
 	}, map[string]int{"b": 10, "c": 1}, "a", "b", "c")
 
-	result := s.Solve("a", []string{"b", "c"})
+	result := s.Solve("a", []string{"b", "c"}, nil)
 	if result.SetName != "a_with_b" {
 		t.Errorf("SetName=%q want %q (keep expensive b)", result.SetName, "a_with_b")
 	}

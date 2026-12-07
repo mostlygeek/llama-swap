@@ -67,7 +67,7 @@ type groupSwapper struct {
 	modelToGroup map[string]string
 }
 
-func (p *groupSwapper) EvictionFor(target string, running []string) []string {
+func (p *groupSwapper) EvictionFor(target string, running []string, _ map[string]int) []string {
 	tg := p.modelToGroup[target]
 	tgCfg := p.config.Routing.Router.Settings.Groups[tg]
 
@@ -103,4 +103,4 @@ func (p *groupSwapper) EvictionFor(target string, running []string) []string {
 	return result
 }
 
-func (p *groupSwapper) OnSwapStart(target string, running []string) {}
+func (p *groupSwapper) OnSwapStart(string, []string, map[string]int) {}

@@ -47,34 +47,33 @@ type capacitySwapper struct {
 	models        map[string]config.ModelConfig
 	logger        *logmon.Monitor
 
-	// The scheduler calls planners from a single event-loop goroutine, with
-	// the same inputs for EvictionFor and OnSwapStart. Reuse that decision so
-	// logging does not repeat the search. Model configuration is immutable.
-	lastTarget  string
-	lastRunning []string
-	lastEvict   []string
-	lastValid   bool
+	// The scheduler plans and commits on a single event-loop goroutine.
+	lastTarget   string
+	lastRunning  []string
+	lastInFlight map[string]int
+	lastEvict    []string
+	lastValid    bool
 }
 
 // EvictionFor plans evictions for a resident snapshot, caching the decision for
 // the scheduler's subsequent OnSwapStart call on the same event-loop goroutine.
-func (s *capacitySwapper) EvictionFor(target string, running []string) []string {
-	if s.lastValid && s.lastTarget == target && slices.Equal(s.lastRunning, running) {
+func (s *capacitySwapper) EvictionFor(target string, running []string, inFlight map[string]int) []string {
+	if s.lastValid && s.lastTarget == target && slices.Equal(s.lastRunning, running) && maps.Equal(s.lastInFlight, inFlight) {
 		return s.lastEvict
 	}
-	evict := s.evictionFor(target, running)
+	evict := s.evictionFor(target, running, inFlight)
 	s.lastTarget = target
 	s.lastRunning = slices.Clone(running)
+	s.lastInFlight = maps.Clone(inFlight)
 	s.lastEvict = evict
 	s.lastValid = true
 	return evict
 }
 
-// evictionFor searches resident models, including pending starts, minimizing
-// total cost, then eviction count, then sorted IDs. Costs are counted once even
-// when it releases several resources. A feasible greedy seed keeps the decision
-// safe if the node budget is exhausted; optimality is not guaranteed then.
-func (s *capacitySwapper) evictionFor(target string, running []string) []string {
+// evictionFor minimizes total cost, eviction count, then sorted IDs among idle
+// models if they can free enough capacity, or all resident models otherwise.
+// A feasible greedy seed keeps the decision safe if the search budget runs out.
+func (s *capacitySwapper) evictionFor(target string, running []string, inFlight map[string]int) []string {
 	s.searchNodes, s.searchLimited = 0, false
 	pools := slices.Sorted(maps.Keys(s.capacity.Pools))
 	totals := make([]int64, len(pools))
@@ -88,6 +87,10 @@ func (s *capacitySwapper) evictionFor(target string, running []string) []string 
 	ids = slices.Compact(ids)
 	var candidates []string
 	var usage [][]int64
+	var idleCapacity []int64
+	if len(inFlight) > 0 {
+		idleCapacity = make([]int64, len(pools))
+	}
 	for _, id := range ids {
 		if id == target {
 			continue
@@ -100,6 +103,11 @@ func (s *capacitySwapper) evictionFor(target string, running []string) []string 
 		usage = append(usage, vector)
 		for p, amount := range vector {
 			need[p] += amount
+		}
+		if idleCapacity != nil && inFlight[id] <= 0 {
+			for p, amount := range vector {
+				idleCapacity[p] += amount
+			}
 		}
 	}
 	fits := func(freed []int64) bool {
@@ -115,6 +123,16 @@ func (s *capacitySwapper) evictionFor(target string, running []string) []string 
 	}
 	if fits(make([]int64, len(totals))) {
 		return nil
+	}
+	if idleCapacity != nil && fits(idleCapacity) {
+		idleCandidates, idleUsage := candidates[:0], usage[:0]
+		for i, id := range candidates {
+			if inFlight[id] <= 0 {
+				idleCandidates = append(idleCandidates, id)
+				idleUsage = append(idleUsage, usage[i])
+			}
+		}
+		candidates, usage = idleCandidates, idleUsage
 	}
 	// Suffix sums also bound feasibility without overflowing validated totals.
 	suffix := make([][]int64, len(candidates)+1)
@@ -237,8 +255,8 @@ func (s *capacitySwapper) evictionFor(target string, running []string) []string 
 }
 
 // OnSwapStart logs the cached eviction plan when the scheduler begins a swap.
-func (s *capacitySwapper) OnSwapStart(target string, running []string) {
-	evict := s.EvictionFor(target, running)
+func (s *capacitySwapper) OnSwapStart(target string, running []string, inFlight map[string]int) {
+	evict := s.EvictionFor(target, running, inFlight)
 	if len(evict) > 0 {
 		s.logger.Infof("capacity: model=%s evict=%v pools=%v search_nodes=%d search_limited=%t", target, evict, s.capacity.Pools, s.searchNodes, s.searchLimited)
 	}

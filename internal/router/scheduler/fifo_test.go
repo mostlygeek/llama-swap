@@ -25,14 +25,14 @@ type stubPlanner struct {
 	evict map[string][]string
 }
 
-func (s *stubPlanner) EvictionFor(target string, _ []string) []string {
+func (s *stubPlanner) EvictionFor(target string, _ []string, _ map[string]int) []string {
 	if s.evict == nil {
 		return nil
 	}
 	return s.evict[target]
 }
 
-func (s *stubPlanner) OnSwapStart(string, []string) {}
+func (s *stubPlanner) OnSwapStart(string, []string, map[string]int) {}
 
 // grantRec is one GrantError / GrantServe call. err!=nil marks an error grant;
 // otherwise it is a serve grant and serve reports whether the caller received it.
@@ -1019,7 +1019,7 @@ type recordingPlanner struct {
 	running map[string][]string
 }
 
-func (p *recordingPlanner) EvictionFor(target string, running []string) []string {
+func (p *recordingPlanner) EvictionFor(target string, running []string, _ map[string]int) []string {
 	if p.running == nil {
 		p.running = map[string][]string{}
 	}
@@ -1027,7 +1027,7 @@ func (p *recordingPlanner) EvictionFor(target string, running []string) []string
 	return p.evict[target]
 }
 
-func (p *recordingPlanner) OnSwapStart(string, []string) {}
+func (p *recordingPlanner) OnSwapStart(string, []string, map[string]int) {}
 
 func TestFIFO_Evictions(t *testing.T) {
 	eff := newFakeEffects()

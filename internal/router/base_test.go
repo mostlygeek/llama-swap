@@ -113,13 +113,13 @@ type stubPlanner struct {
 	evict map[string][]string
 }
 
-func (s *stubPlanner) EvictionFor(target string, _ []string) []string {
+func (s *stubPlanner) EvictionFor(target string, _ []string, _ map[string]int) []string {
 	if s.evict == nil {
 		return nil
 	}
 	return s.evict[target]
 }
-func (s *stubPlanner) OnSwapStart(string, []string) {}
+func (s *stubPlanner) OnSwapStart(string, []string, map[string]int) {}
 
 func newTestBase(t *testing.T, processes map[string]process.Process, planner scheduler.Swapper) *baseRouter {
 	t.Helper()

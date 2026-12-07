@@ -59,10 +59,10 @@ func TestCapacity_EvictionFor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newCapacityPlanner(tc.total, tc.usage, tc.costs)
 			original := slices.Clone(tc.running)
-			require.Equal(t, tc.want, s.EvictionFor("x", tc.running))
+			require.Equal(t, tc.want, s.EvictionFor("x", tc.running, nil))
 			require.Equal(t, original, tc.running, "must not mutate scheduler snapshot")
 			slices.Reverse(tc.running)
-			require.Equal(t, tc.want, s.EvictionFor("x", tc.running))
+			require.Equal(t, tc.want, s.EvictionFor("x", tc.running, nil))
 		})
 	}
 }
@@ -74,34 +74,43 @@ func TestCapacity_DecisionCache(t *testing.T) {
 	var logs bytes.Buffer
 	s.logger = logmon.NewWriter(&logs)
 	running := []string{"a", "b"}
-	evict := s.EvictionFor("x", running)
+	evict := s.EvictionFor("x", running, nil)
 	require.Equal(t, []string{"a"}, evict)
 
 	// An equal snapshot must reuse the search result without allocating.
 	snapshot := slices.Clone(running)
 	require.Zero(t, testing.AllocsPerRun(10, func() {
-		s.EvictionFor("x", snapshot)
+		s.EvictionFor("x", snapshot, nil)
 	}))
-	s.OnSwapStart("x", snapshot)
+	s.OnSwapStart("x", snapshot, nil)
 	require.Contains(t, logs.String(), "capacity: model=x evict=[a] pools=map[ram:10]")
 	require.Same(t, &evict[0], &s.lastEvict[0])
 
 	// A different target needs a new decision even with the same residents.
-	require.Equal(t, []string{"b"}, s.EvictionFor("y", running))
+	require.Equal(t, []string{"b"}, s.EvictionFor("y", running, nil))
 
 	// The scheduler can reuse its input slice. The cache must own its snapshot.
 	running[1] = "x"
 	require.Equal(t, []string{"a", "b"}, s.lastRunning)
-	require.Equal(t, []string{"a"}, s.EvictionFor("y", running))
+	require.Equal(t, []string{"a"}, s.EvictionFor("y", running, nil))
 
 	// Cache empty decisions too; logging must not repeat their search.
 	running = []string{"b"}
-	require.Empty(t, s.EvictionFor("y", running))
+	require.Empty(t, s.EvictionFor("y", running, nil))
 	require.Zero(t, testing.AllocsPerRun(10, func() {
-		s.OnSwapStart("y", running)
+		s.OnSwapStart("y", running, nil)
 	}))
 	// An empty decision must not hide a later change in residents.
-	require.Equal(t, []string{"a"}, s.EvictionFor("y", []string{"a", "x"}))
+	require.Equal(t, []string{"a"}, s.EvictionFor("y", []string{"a", "x"}, nil))
+
+	running = []string{"a", "b"}
+	inFlight := map[string]int{"a": 1}
+	require.Equal(t, []string{"b"}, s.EvictionFor("y", running, inFlight))
+	inFlight["b"] = 1
+	delete(inFlight, "a")
+	require.Equal(t, []string{"a"}, s.EvictionFor("y", running, inFlight))
+	s.OnSwapStart("y", running, inFlight)
+	require.Contains(t, logs.String(), "capacity: model=y evict=[a] pools=map[ram:10]")
 }
 
 // TestCapacity_UnloadAndRestart checks that eviction and explicit unload release
@@ -142,7 +151,7 @@ func BenchmarkCapacity_EvictionFor(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				// Measure the search rather than repeated cache hits.
-				s.evictionFor("x", running)
+				s.evictionFor("x", running, nil)
 			}
 		})
 	}
@@ -154,7 +163,7 @@ func TestCapacity_PendingStartsAndBusyEviction(t *testing.T) {
 	a, b, c := newFakeProcess("a"), newFakeProcess("b"), newFakeProcess("c")
 	a.serveBlock = make(chan struct{})
 	c.autoReady = true
-	r := newTestBase(t, map[string]process.Process{"a": a, "b": b, "c": c}, newCapacityPlanner(10, map[string]int64{"a": 4, "b": 4, "c": 4}, nil))
+	r := newTestBase(t, map[string]process.Process{"a": a, "b": b, "c": c}, newCapacityPlanner(10, map[string]int64{"a": 5, "b": 3, "c": 7}, nil))
 	var release sync.Once
 	t.Cleanup(func() { release.Do(func() { close(a.serveBlock) }) })
 	request := func(id string) <-chan int {
@@ -193,6 +202,31 @@ func TestCapacity_PendingStartsAndBusyEviction(t *testing.T) {
 	require.False(t, a.stoppedWhileServing.Load())
 }
 
+func TestCapacity_PrefersIdleEviction(t *testing.T) {
+	a, b, c := newFakeProcess("a"), newFakeProcess("b"), newFakeProcess("c")
+	a.markReady()
+	b.markReady()
+	c.autoReady = true
+	a.serveBlock = make(chan struct{})
+	planner := newCapacityPlanner(10, map[string]int64{"a": 4, "b": 4, "c": 4}, map[string]int64{"b": 10})
+	r := newTestBase(t, map[string]process.Process{"a": a, "b": b, "c": c}, planner)
+	defer close(a.serveBlock)
+
+	go r.ServeHTTP(httptest.NewRecorder(), newRequest("a"))
+	waitSignal(t, a.serveStarted, "a serving")
+
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		r.ServeHTTP(w, newRequest("c"))
+		close(done)
+	}()
+	waitSignal(t, done, "c served while a remains busy")
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, process.StateReady, a.State())
+	require.Equal(t, process.StateStopped, b.State())
+}
+
 // TestCapacity_NewRejectsInvalidBudget checks constructor validation for callers
 // that supply configuration directly instead of using the config loader.
 func TestCapacity_NewRejectsInvalidBudget(t *testing.T) {
@@ -220,7 +254,7 @@ func TestCapacity_Pools(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &capacitySwapper{capacity: &config.CapacityConfig{Pools: map[string]int64{"ram": 10, "gpu0": 10, "gpu1": 10}}, models: tc.models}
 			require.NoError(t, config.ValidateCapacity(s.capacity, tc.models))
-			require.Equal(t, tc.want, s.EvictionFor("x", tc.running))
+			require.Equal(t, tc.want, s.EvictionFor("x", tc.running, nil))
 		})
 	}
 }
@@ -258,6 +292,15 @@ func TestCapacity_ExhaustiveOracle(t *testing.T) {
 				}
 				s := &capacitySwapper{capacity: &config.CapacityConfig{Pools: pools}, models: models}
 				require.NoError(t, config.ValidateCapacity(s.capacity, models))
+				inFlight := make(map[string]int)
+				for i, id := range running {
+					if (trial+i)%3 == 0 {
+						inFlight[id] = 1
+					}
+				}
+				evictsBusy := func(evict []string) bool {
+					return slices.ContainsFunc(evict, func(id string) bool { return inFlight[id] > 0 })
+				}
 				fits := func(evict []string) bool {
 					for pool, total := range s.capacity.Pools {
 						used := models["x"].Capacities[pool]
@@ -274,6 +317,7 @@ func TestCapacity_ExhaustiveOracle(t *testing.T) {
 				}
 				var want []string
 				var bestCost int64
+				var bestEvictsBusy bool
 				found := false
 				for mask := 0; mask < 1<<len(running); mask++ {
 					var evict []string
@@ -287,19 +331,24 @@ func TestCapacity_ExhaustiveOracle(t *testing.T) {
 					if !fits(evict) {
 						continue
 					}
-					if !found || cost < bestCost || cost == bestCost && (len(evict) < len(want) || len(evict) == len(want) && slices.Compare(evict, want) < 0) {
-						want, bestCost, found = evict, cost, true
+					busy := evictsBusy(evict)
+					if found && busy && !bestEvictsBusy {
+						continue
+					}
+					if !found || busy != bestEvictsBusy || cost < bestCost || cost == bestCost && (len(evict) < len(want) || len(evict) == len(want) && slices.Compare(evict, want) < 0) {
+						want, bestCost, bestEvictsBusy, found = evict, cost, busy, true
 					}
 				}
-				require.Equal(t, want, s.EvictionFor("x", running), "trial %d", trial)
+				require.Equal(t, want, s.EvictionFor("x", running, inFlight), "trial %d", trial)
 				require.False(t, s.searchLimited)
 				// Exhausting the node budget still returns a feasible, deterministic
 				// plan with no victim that could simply have been retained.
 				for _, limit := range []int{1, 3, 17} {
 					s.searchLimit = limit
 					s.lastValid = false
-					actual := s.EvictionFor("x", running)
+					actual := s.EvictionFor("x", running, inFlight)
 					require.True(t, fits(actual), "fallback trial %d", trial)
+					require.Equal(t, bestEvictsBusy, evictsBusy(actual), "fallback trial %d", trial)
 					require.LessOrEqual(t, s.searchNodes, limit)
 					for i := range actual {
 						without := append(slices.Clone(actual[:i]), actual[i+1:]...)
@@ -307,7 +356,7 @@ func TestCapacity_ExhaustiveOracle(t *testing.T) {
 					}
 					s.lastValid = false
 					slices.Reverse(running)
-					require.Equal(t, actual, s.EvictionFor("x", running))
+					require.Equal(t, actual, s.EvictionFor("x", running, inFlight))
 				}
 			}
 		})
@@ -321,7 +370,7 @@ func TestCapacity_SearchCutoffRetainsRedundantVictim(t *testing.T) {
 	// The greedy seed evicts C+D (cost 8). DFS first finds A+B (cost 6)
 	// before the cutoff. A contributes nothing and must still be retained.
 	s.searchLimit = 3
-	require.Equal(t, []string{"b"}, s.EvictionFor("x", []string{"a", "b", "c", "d"}))
+	require.Equal(t, []string{"b"}, s.EvictionFor("x", []string{"a", "b", "c", "d"}, nil))
 	require.True(t, s.searchLimited)
 }
 
