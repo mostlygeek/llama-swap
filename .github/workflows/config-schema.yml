@@ -3,14 +3,14 @@ name: Validate JSON Schema
 on:
   pull_request:
     paths:
-      - "config-schema.json"
+      - "docs/config-schema.json"
       - "config.example.yaml"
       - ".github/workflows/config-schema.yml"
   push:
     branches:
       - main
     paths:
-      - "config-schema.json"
+      - "docs/config-schema.json"
       - "config.example.yaml"
       - ".github/workflows/config-schema.yml"
 
@@ -26,23 +26,23 @@ jobs:
       - name: Validate JSON Schema
         run: |
           # Check if the file is valid JSON
-          if ! jq empty config-schema.json 2>/dev/null; then
-            echo "Error: config-schema.json is not valid JSON"
+          if ! jq empty docs/config-schema.json 2>/dev/null; then
+            echo "Error: docs/config-schema.json is not valid JSON"
             exit 1
           fi
 
           # Validate that it's a valid JSON Schema
           # Check for required $schema field
-          if ! jq -e '."$schema"' config-schema.json > /dev/null; then
-            echo "Warning: config-schema.json should have a \$schema field"
+          if ! jq -e '."$schema"' docs/config-schema.json > /dev/null; then
+            echo "Warning: docs/config-schema.json should have a \$schema field"
           fi
 
           # Check that it has either properties or definitions
-          if ! jq -e '.properties or .definitions or ."$defs"' config-schema.json > /dev/null; then
+          if ! jq -e '.properties or .definitions or ."$defs"' docs/config-schema.json > /dev/null; then
             echo "Warning: JSON Schema should contain properties, definitions, or \$defs"
           fi
 
-          echo "✓ config-schema.json is valid"
+          echo "✓ docs/config-schema.json is valid"
 
       - name: Set up Go
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c #6.4.0

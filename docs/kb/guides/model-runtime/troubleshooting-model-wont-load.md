@@ -100,7 +100,7 @@ This checks the config and exits. Add the schema modeline at the top of your
 file for editor validation as you type:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/mostlygeek/llama-swap/refs/heads/main/config-schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/mostlygeek/llama-swap/refs/heads/main/docs/config-schema.json
 ```
 
 ## Quick reference
