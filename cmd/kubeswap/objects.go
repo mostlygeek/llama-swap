@@ -303,9 +303,14 @@ func (c *serveConfig) renderVolumes() (volumes []corev1.Volume, mounts []corev1.
 				},
 			})
 		case volEmptyDir:
+			emptyDir := &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMedium(v.Medium)}
+			if v.SizeLimit != nil {
+				limit := v.SizeLimit.DeepCopy()
+				emptyDir.SizeLimit = &limit
+			}
 			volumes = append(volumes, corev1.Volume{
 				Name:         name,
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+				VolumeSource: corev1.VolumeSource{EmptyDir: emptyDir},
 			})
 		case volHostPath:
 			volumes = append(volumes, corev1.Volume{
@@ -802,16 +807,30 @@ func volumesEqual(a, b []corev1.Volume) bool {
 			return v.Name + ":unknown-source"
 		}
 	}
-	ma := make(map[string]string, len(a))
+	ma := make(map[string]corev1.Volume, len(a))
 	for _, v := range a {
-		ma[v.Name] = source(v)
+		ma[v.Name] = v
 	}
 	if len(ma) != len(b) {
 		return false
 	}
 	for _, v := range b {
-		if ma[v.Name] != source(v) {
+		have, exists := ma[v.Name]
+		if !exists || source(have) != source(v) {
 			return false
+		}
+		if v.EmptyDir != nil {
+			if have.EmptyDir.Medium != v.EmptyDir.Medium {
+				return false
+			}
+			haveLimit, wantLimit := have.EmptyDir.SizeLimit, v.EmptyDir.SizeLimit
+			if haveLimit == nil || wantLimit == nil {
+				if haveLimit != wantLimit {
+					return false
+				}
+			} else if !haveLimit.Equal(*wantLimit) {
+				return false
+			}
 		}
 	}
 	return true
