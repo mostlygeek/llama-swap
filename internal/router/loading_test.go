@@ -206,6 +206,39 @@ func TestLoadingWriter_SendDataFormat(t *testing.T) {
 	}
 }
 
+// Clients that validate chat.completion.chunk frames, such as LiteLLM, fail on
+// a choice without an index (#1413).
+func TestLoadingWriter_SendDataIsChatCompletionChunk(t *testing.T) {
+	logger := logmon.NewWriter(io.Discard)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	lw := newLoadingWriter(logger, "test-model", w, req)
+	before := w.Body.Len()
+	lw.sendData("hello world")
+	frame := strings.TrimSpace(strings.TrimPrefix(w.Body.String()[before:], "data: "))
+
+	var msg struct {
+		Object  string                       `json:"object"`
+		Choices []map[string]json.RawMessage `json:"choices"`
+	}
+	if err := json.Unmarshal([]byte(frame), &msg); err != nil {
+		t.Fatalf("frame is not JSON: %v (%q)", err, frame)
+	}
+	if msg.Object != "chat.completion.chunk" {
+		t.Errorf("object = %q, want chat.completion.chunk", msg.Object)
+	}
+	if len(msg.Choices) != 1 {
+		t.Fatalf("want 1 choice, got %d: %s", len(msg.Choices), frame)
+	}
+	if got := string(msg.Choices[0]["index"]); got != "0" {
+		t.Errorf("choices[0].index = %q, want 0: %s", got, frame)
+	}
+	if got, ok := msg.Choices[0]["finish_reason"]; !ok || string(got) != "null" {
+		t.Errorf("choices[0].finish_reason = %q (present: %v), want null: %s", got, ok, frame)
+	}
+}
+
 func TestLoadingWriter_SendLine(t *testing.T) {
 	logger := logmon.NewWriter(io.Discard)
 	w := httptest.NewRecorder()
