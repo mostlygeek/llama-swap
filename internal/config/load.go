@@ -284,10 +284,20 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	if config.Routing.Scheduler.Use != "fifo" {
 		return Config{}, fmt.Errorf("routing.scheduler.use: unknown scheduler %q (valid: fifo)", config.Routing.Scheduler.Use)
 	}
-	for modelID := range config.Routing.Scheduler.Settings.Fifo.Priority {
-		if _, found := config.RealModelName(modelID); !found {
-			return Config{}, fmt.Errorf("routing.scheduler.settings.fifo.priority references unknown model %q", modelID)
+	if priority := config.Routing.Scheduler.Settings.Fifo.Priority; len(priority) > 0 {
+		// the scheduler looks up priorities by model ID, so resolve aliases
+		byID := make(map[string]int, len(priority))
+		for modelID, p := range priority {
+			realID, found := config.RealModelName(modelID)
+			if !found {
+				return Config{}, fmt.Errorf("routing.scheduler.settings.fifo.priority references unknown model %q", modelID)
+			}
+			if _, dup := byID[realID]; dup {
+				return Config{}, fmt.Errorf("routing.scheduler.settings.fifo.priority lists model %q more than once (by ID or alias)", realID)
+			}
+			byID[realID] = p
 		}
+		config.Routing.Scheduler.Settings.Fifo.Priority = byID
 	}
 
 	// Clean up hooks preload
