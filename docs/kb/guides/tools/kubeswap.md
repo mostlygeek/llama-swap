@@ -120,7 +120,12 @@ Key flags:
   every node that can run a backend needs NFS client support and access to
   the export, and the export's permissions must allow the pod's uid.
 - `--strict` — a Deployment whose spec drifted from the config is
-  deleted and recreated instead of adopted. This interrupts the backend:
+  deleted and recreated instead of adopted. Before deleting, kubeswap
+  dry-runs creation under the same namespace/name; a validation, admission
+  or API error leaves the existing backend intact. Admission still counts
+  the old Deployment, so a full Deployment count quota can block preflight.
+  Delete/create remains non-atomic after a successful check. Replacement
+  interrupts the backend:
   the old pod is gone before the new one is ready, so in-flight requests
   are dropped and the model reloads from scratch. Enable it only when
   drift is expected (e.g. image bumps) and plan for the downtime.

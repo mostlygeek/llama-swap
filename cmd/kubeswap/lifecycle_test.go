@@ -527,6 +527,10 @@ func TestKubeswap_WaitForPodsGone(t *testing.T) {
 // by a deletion in progress.
 func reserveNameReactor(client *fake.Clientset, name string, fails int) {
 	client.PrependReactor("create", "deployments", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		create := action.(k8stesting.CreateActionImpl)
+		if len(create.GetCreateOptions().DryRun) != 0 {
+			return false, nil, nil
+		}
 		if action.GetResource().Resource == "deployments" && fails > 0 {
 			fails--
 			return true, nil, apierrors.NewAlreadyExists(schema.GroupResource{Group: "apps", Resource: "deployments"}, name)

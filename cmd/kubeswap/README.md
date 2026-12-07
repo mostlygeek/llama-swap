@@ -547,6 +547,15 @@ terminating, and creating against that window would lose the name
 entirely (no replacement, and the next poll would shut the wrapper
 down).
 
+Before deleting a drifted Deployment, `--strict` dry-runs creation of the
+desired replacement under the same namespace and name. Kubernetes validates
+the spec and admission policy; a rejected or unavailable preflight leaves
+the existing backend intact. It uses the existing `create` permission and
+does not persist the dry-run object. Admission sees the old Deployment too:
+a full Deployment count quota can reject this check even if deletion would
+free capacity. A successful check does not make delete/create atomic; the
+API or admission policy can still change before the replacement is created.
+
 ### Backend security contexts
 
 `serve` and `start` accept Kubernetes JSON objects for the backend pod's

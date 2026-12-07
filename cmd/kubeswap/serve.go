@@ -130,6 +130,15 @@ func ensureResources(client kubernetes.Interface, cfg *serveConfig) (*ensureResu
 				return nil, err
 			}
 			if !deploymentSpecMatches(dep, want) {
+				// CREATE validates the desired spec and admission policy before
+				// reporting AlreadyExists. Keep the real name so name-based
+				// policies apply, and leave the live backend intact on rejection.
+				preflightCtx, preflightCancel := context.WithTimeout(ctx, apiCallTimeout)
+				_, err = client.AppsV1().Deployments(cfg.Namespace).Create(preflightCtx, want, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+				preflightCancel()
+				if err != nil && !apierrors.IsAlreadyExists(err) {
+					return nil, fmt.Errorf("validating replacement deployment %s: %w", depName, err)
+				}
 				log.Printf("deployment %s/%s exists but spec drifted; replacing (--strict)", cfg.Namespace, depName)
 				if err := client.AppsV1().Deployments(cfg.Namespace).Delete(ctx, depName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 					return nil, fmt.Errorf("deleting drifted deployment %s: %w", depName, err)
