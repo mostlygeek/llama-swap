@@ -348,6 +348,9 @@ type serveFlags struct {
 	poll                 time.Duration
 	noLogs               bool
 	proxyResponseTimeout time.Duration
+
+	podSecurityContext       *corev1.PodSecurityContext
+	containerSecurityContext *corev1.SecurityContext
 }
 
 // toConfig Builds the fully parsed serveConfig from the serve flags, validating every field.
@@ -480,6 +483,9 @@ func (f *serveFlags) toConfig() (*serveConfig, error) {
 		PVCAccessMode:    f.pvcMode,
 		GraceSeconds:     int64(f.grace / time.Second),
 		Strict:           f.strict,
+
+		PodSecurityContext:       f.podSecurityContext.DeepCopy(),
+		ContainerSecurityContext: f.containerSecurityContext.DeepCopy(),
 	}, nil
 }
 
@@ -508,6 +514,22 @@ func addServeFlags(fs *flag.FlagSet, f *serveFlags) {
 	fs.Var(&f.extraLbls, "label", "extra pod label K=V (repeatable)")
 	fs.Var(&f.annotations, "annotation", "extra pod annotation K=V (repeatable; the value may contain '=')")
 	fs.StringVar(&f.serviceAccount, "service-account", "", "service account for the backend pod (default: the namespace's default)")
+	fs.Func("pod-security-context", "pod securityContext as a Kubernetes JSON object", func(value string) error {
+		var context corev1.PodSecurityContext
+		if err := parseSecurityContext(value, &context); err != nil {
+			return err
+		}
+		f.podSecurityContext = &context
+		return nil
+	})
+	fs.Func("container-security-context", "backend container securityContext as a Kubernetes JSON object", func(value string) error {
+		var context corev1.SecurityContext
+		if err := parseSecurityContext(value, &context); err != nil {
+			return err
+		}
+		f.containerSecurityContext = &context
+		return nil
+	})
 	fs.StringVar(&f.pvcSize, "pvc-size", "1Gi", "size used when kubeswap must create a missing PVC")
 	fs.StringVar(&f.pvcClass, "pvc-class", "", "storage class for created PVCs (default: cluster default)")
 	fs.StringVar(&f.pvcMode, "pvc-access-mode", "rwo", "access mode for created PVCs: rwo or rwx")

@@ -4,7 +4,7 @@ summary: Use the kubeswap wrapper as cmd/cmdStop so llama-swap starts and stops 
 category: guides
 tags: [kubernetes, kubeswap, deployment, k8s, operator, pod, namespace, pvc, gpu, dra, resourceclaim, multi-backend, sd-server, whisper-server, audiocpp_server]
 config_keys: [models.*.cmd, models.*.cmdStop, models.*.proxy, models.*.checkEndpoint, models.*.capabilities, healthCheckTimeout, unloadTimeout, routing]
-updated: 2026-11-04
+updated: 2026-12-07
 ---
 
 # Running inference servers in Kubernetes with kubeswap
@@ -95,6 +95,23 @@ Key flags:
 - `--service-account name` — run the backend pod under a service account
   other than the namespace default (e.g. to read Secrets). The name is
   checked with the API server's object-name rule at flag parse.
+- `--pod-security-context '<JSON>'` / `--container-security-context '<JSON>'`
+  — set Kubernetes security contexts on the backend pod and its `server`
+  container. The head-end's Helm security context is separate. For example:
+
+  ```bash
+  --pod-security-context '{"runAsUser":1000,"runAsGroup":1000,"runAsNonRoot":true,"fsGroup":1000,"supplementalGroups":[44,109],"seccompProfile":{"type":"RuntimeDefault"}}'
+  --container-security-context '{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}'
+  ```
+
+  Choose UID/GID and device groups for the image and nodes. Read-only root
+  filesystems need writable mounts for engine caches and temporary files
+  (e.g. `--volume emptydir:tmp:/tmp`). Unknown fields, wrong JSON types,
+  `null` and trailing JSON fail at flag parse; Kubernetes validates field
+  values and policy when creating resources. `--strict` compares each
+  supplied context in full, including an explicit `{}`; omitted contexts
+  allow existing admission-injected settings. Supplied contexts must agree
+  with mutating admission to avoid repeated replacements.
 - `--volume pvc:name:/mount[:ro]` and `--volume emptydir:/mount` — model
   cache, scratch, slot state.
 - `--volume nfs:server/export:/mount[:ro]` — mounts an NFS export straight

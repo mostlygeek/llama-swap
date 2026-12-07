@@ -547,6 +547,31 @@ terminating, and creating against that window would lose the name
 entirely (no replacement, and the next poll would shut the wrapper
 down).
 
+### Backend security contexts
+
+`serve` and `start` accept Kubernetes JSON objects for the backend pod's
+`securityContext` and the `server` container's `securityContext`:
+
+```bash
+kubeswap start --model example --image <backend image> \
+  --pod-security-context '{"runAsUser":1000,"runAsGroup":1000,"runAsNonRoot":true,"fsGroup":1000,"supplementalGroups":[44,109],"seccompProfile":{"type":"RuntimeDefault"}}' \
+  --container-security-context '{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}' \
+  --volume emptydir:tmp:/tmp
+```
+
+Use the image's supported UID/GID and the node's device groups; the numbers
+above are examples. A read-only root filesystem needs writable mounts for
+the engine's temporary files and caches. These flags affect backend pods;
+the head-end's security context is configured separately in the Helm chart.
+
+Unknown fields, wrong JSON types, `null`, and trailing JSON are rejected
+while parsing flags. Kubernetes validates field values and admission policy
+when creating the Deployment or Pod. Omitting either flag leaves that
+context unset. With `--strict`, each supplied context is compared in full
+(`{}` requests an empty context); omitted contexts are ignored so existing
+admission-injected settings remain adoptable. Supplied contexts must agree
+with mutating admission to avoid repeated strict replacements.
+
 ### Flag reference
 
 `serve` (global `--namespace` default `llama-swap`, `--kubeconfig` default:
@@ -575,6 +600,8 @@ in-cluster config else standard kubeconfig rules):
 | `--label` | — | extra pod label `K=V`, repeatable; `llama-swap.io/managed-by`, `llama-swap.io/model`, `llama-swap.io/deployment` and `app.kubernetes.io/name` are reserved |
 | `--annotation` | — | extra pod annotation `K=V`, repeatable; the value may contain `=`; `llama-swap.io/model-id` is reserved; keys in the `kubernetes.io`/`k8s.io` domains are ignored by `--strict` (reserved for Kubernetes, e.g. the rollout controller's `deployment.kubernetes.io/revision`) |
 | `--service-account` | namespace default | service account for the backend pod |
+| `--pod-security-context` | unset | backend pod `securityContext` as a Kubernetes JSON object |
+| `--container-security-context` | unset | backend `server` container `securityContext` as a Kubernetes JSON object |
 | `--volume` | — | `pvc:name:path[:ro]`, `emptydir:name:path[:ro]` or `hostpath:nodePath:mountPath[:ro]` or `nfs:server/export:mountPath[:ro]`, repeatable |
 | `--pvc-size` | `1Gi` | size for PVCs kubeswap must create |
 | `--pvc-class` | cluster default | StorageClass for created PVCs |
