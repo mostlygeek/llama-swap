@@ -190,8 +190,8 @@ the run-loop goroutine, so no internal locking is needed.
 
 ```go
 type Swapper interface {
-    EvictionFor(target string, running []string) []string
-    OnSwapStart(target string, running []string)
+    EvictionFor(target string, running []string, inFlight map[string]int) []string
+    OnSwapStart(target string, running []string, inFlight map[string]int)
 }
 ```
 
@@ -202,6 +202,10 @@ the scheduler hands it `running` already assembled (every non-stopped process,
 unioned with the targets of in-flight swaps already committed but not yet
 visible in process state). That keeps the swapper a pure function of its inputs,
 with no reference to processes.
+
+The scheduler also supplies read-only in-flight request counts for each model.
+Matrix and capacity use those counts to prefer evictions that preserve busy
+models.
 
 The reason it must not log is that it is a _speculative_ query — "what would we
 evict if we started this swap right now?" — called far more often than swaps
@@ -214,9 +218,8 @@ decisions that never happen — the log would stop meaning "a swap occurred".
 
 `OnSwapStart` is the one place a Swapper may log, because it is called exactly
 once, at the moment a swap is committed. One log line there equals one real swap,
-with the evict set that is genuinely being applied — which is why `matrixSwapper`
-re-solves and logs the full decision (set, DSL, cost) in `OnSwapStart` rather
-than in `EvictionFor`.
+with the evict set that is genuinely being applied. The matrix swapper logs
+the full decision (set, DSL, cost) it just computed.
 
 ### `Effects`
 
@@ -353,7 +356,7 @@ A `Swapper` is a pure decision function plus a logging hook — the easiest of t
    }
    ```
 
-2. **Implement `EvictionFor(target, running)`** as a _pure_ decision:
+2. **Implement `EvictionFor(target, running, inFlight)`** as a _pure_ decision:
    - `running` is the complete live set, already assembled for you: every
      non-stopped process unioned with the targets of in-flight swaps the
      scheduler has committed to. You don't filter process state or fold in
@@ -363,7 +366,7 @@ A `Swapper` is a pure decision function plus a logging hook — the easiest of t
    - Do **not** mutate state here.
    - Do **not** log here. It can be called multiple times per request. Since it is pure function have tests verify the expected behaviour.
 
-3. **Implement `OnSwapStart(target, running)`** — called once when a swap
+3. **Implement `OnSwapStart(target, running, inFlight)`** — called once when a swap
    actually begins, with the same `running` set `EvictionFor` saw. This is the
    right place to log: one call equals one real swap. `matrixSwapper` re-solves
    and logs the chosen set and cost here; `groupSwapper` logs nothing.

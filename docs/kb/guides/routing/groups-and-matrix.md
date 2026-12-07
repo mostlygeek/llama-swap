@@ -107,8 +107,12 @@ How the solver works when a request for model X arrives:
 1. If X is already running, forward the request.
 2. Otherwise collect every set containing X.
 3. For each set, sum the `evict_costs` of running models *not* in that set.
-4. Pick the lowest-cost set, ties broken by definition order.
-5. Evict the models outside it, start X, forward the request.
+4. Prefer sets that keep every running model with requests in flight. Pick the
+   lowest-cost set among those, or among all candidates if none qualify. Break
+   ties by definition order.
+5. If the chosen set requires a busy model to stop, queue X and retry when a
+   model finishes its remaining requests. Otherwise evict the models outside
+   the set, start X, and forward the request.
 
 Two things worth internalising:
 
@@ -212,9 +216,10 @@ A, B and C fit exactly. Requesting D evicts B+C (cost 2), retaining A
 (cost 100). A request that already fits causes no eviction. Only the requested
 model starts. The planner chooses a complete eviction set by:
 
-1. Lowest summed `evict_cost`, like matrix's `evict_costs`.
-2. Fewest models evicted for equal cost.
-3. Lexicographically smaller sorted evicted model IDs for remaining ties.
+1. Prefer plans that keep every model with requests in flight.
+2. Choose the lowest summed `evict_cost`, like matrix's `evict_costs`.
+3. Evict the fewest models for equal cost.
+4. Break remaining ties by lexicographically comparing the sorted evicted model IDs.
 
 `evict_cost` is an optional nonnegative integer, default 0. Higher costs favor
 keeping a model resident, even when that requires more evictions elsewhere.
@@ -234,10 +239,11 @@ configuration errors. Other engines' settings may remain under
 `routing.router.settings`; `use` selects the active engine. Migrate legacy
 top-level `groups`/`matrix` into `routing` before using the new routing block.
 
-Pending starts count against the budget. Eviction waits for active requests to
-finish. TTL and explicit unload release capacity when the process stops;
-preload uses the same router and may evict earlier preloads. Profiles and
-selectors resolve to the concrete model before accounting. Local spillover
+Pending starts count against the budget. If idle models cannot free enough
+capacity across all pools, the request waits and the planner retries when a
+model finishes its remaining requests. TTL and explicit unload release capacity
+when the process stops. Preload uses the same router and may evict earlier
+preloads. Profiles and selectors resolve to the concrete model before accounting. Local spillover
 targets must fit together. Reload builds a fresh router using the new budget,
 and the old server shuts down through the existing reload lifecycle.
 Accounting is per router instance: reload constructs the new server before

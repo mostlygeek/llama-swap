@@ -20,7 +20,7 @@ func TestProgram_OrphansCompileIsolation(t *testing.T) {
 	other := buildModelSet([]string{"b"})
 	require.NotSame(t, root, other)
 	other.children[0].name = "changed"
-	require.Equal(t, []string{"a"}, first.Solve("a", nil, nil).TargetSet)
+	require.Equal(t, []string{"a"}, first.Solve("a", nil, nil, nil).TargetSet)
 
 	// A reload must recompute membership, without modifying the old program.
 	second := compileOrphansTestProgram(t, definitions, []string{"b"})
@@ -60,12 +60,12 @@ func TestProgram_BuildModelSet(t *testing.T) {
 			program := &Program{sets: []compiledSet{{name: "generated", root: root}}}
 			program.computeSupport()
 			for _, model := range tt.models {
-				require.Equal(t, "generated", program.Solve(model, nil, nil).SetName)
+				require.Equal(t, "generated", program.Solve(model, nil, nil, nil).SetName)
 			}
 			if len(tt.models) == 0 {
 				require.Equal(t, nodeEmpty, root.kind)
 				require.Empty(t, program.modelBits)
-				require.Empty(t, program.Solve("unknown", nil, nil).SetName)
+				require.Empty(t, program.Solve("unknown", nil, nil, nil).SetName)
 			}
 		})
 	}

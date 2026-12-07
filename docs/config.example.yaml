@@ -788,8 +788,9 @@ routing:
       # - pools: dictionary of names to positive integer limits
       # - units are operator-chosen per pool, matching models.*.capacities
       # - unknown pools, requirements exceeding a limit, and invalid values fail
-      # - minimizes summed evict_cost, then eviction count, then sorted IDs;
-      #   a bounded search may return a feasible nonoptimal plan
+      # - prefers plans that keep all busy models, then minimizes summed
+      #   evict_cost, eviction count, and sorted IDs in that order
+      # - a bounded search may return a feasible nonoptimal plan
       # - only resident models are searched; only the requested model is started
       # capacity:
       #   pools:
@@ -861,8 +862,7 @@ routing:
 
       # The matrix lists the model combinations that are allowed to run
       # concurrently. When a model is requested, the solver makes room for it
-      # by evicting as few running models as possible, preferring to keep the
-      # costliest ones loaded.
+      # by preferring to evict idle models and minimizing eviction cost.
       #
       # Solver behaviour:
       #   1. A request arrives for model X.
@@ -870,8 +870,11 @@ routing:
       #   3. Collect every set that contains X.
       #   4. For each set, add up the evict_costs of the running models that
       #      are NOT in that set — that is the set's cost.
-      #   5. Choose the lowest-cost set. Break ties by definition order.
-      #   6. Evict the models outside that set, start X, forward the request.
+      #   5. Prefer sets that keep every model with requests in flight.
+      #      Choose the lowest-cost set among those, or among all sets if none
+      #      qualify. Break ties by definition order.
+      #   6. Queue X if a model chosen for eviction is still busy. Otherwise
+      #      evict the models outside the set, start X, and forward the request.
       #
       # Subset semantics: a set [a, b, c] also permits any subset of itself.
       # Only the requested model is started; the others are not preloaded.

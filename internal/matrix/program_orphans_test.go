@@ -26,14 +26,14 @@ func TestProgram_OrphansSynthesis(t *testing.T) {
 	require.Equal(t, "synthesized", mode)
 	require.Equal(t, []string{"b", "c"}, models)
 
-	decision := program.Solve("b", []string{"a"}, nil)
+	decision := program.Solve("b", []string{"a"}, nil, nil)
 	require.Equal(t, "main", decision.SetName)
 	require.Equal(t, []string{"a", "b"}, decision.TargetSet)
 }
 
 func TestProgram_OrphansEmptyUnderAnd(t *testing.T) {
 	program := compileOrphansTestProgram(t, []Definition{{Name: "main", DSL: "a & +auto:orphans"}}, []string{"a"})
-	decision := program.Solve("a", nil, nil)
+	decision := program.Solve("a", nil, nil, nil)
 	require.Equal(t, "main", decision.SetName)
 	require.Equal(t, []string{"a"}, decision.TargetSet)
 }
@@ -43,8 +43,8 @@ func TestProgram_OrphansEmptyOnly(t *testing.T) {
 		{Name: "always", DSL: "a"},
 		{Name: "scratch", DSL: "+auto:orphans"},
 	}, []string{"a"})
-	require.NotPanics(t, func() { program.Solve("a", nil, nil) })
-	require.Equal(t, "always", program.Solve("a", nil, nil).SetName)
+	require.NotPanics(t, func() { program.Solve("a", nil, nil, nil) })
+	require.Equal(t, "always", program.Solve("a", nil, nil, nil).SetName)
 }
 
 func TestProgram_OrphansSharedRef(t *testing.T) {
@@ -54,8 +54,8 @@ func TestProgram_OrphansSharedRef(t *testing.T) {
 	}, []string{"a", "b", "c"})
 	models, _ := program.SynthesizedOrphans()
 	require.Equal(t, []string{"c"}, models)
-	require.Equal(t, []string{"a", "c"}, program.Solve("a", []string{"c"}, nil).TargetSet)
-	require.Equal(t, []string{"b", "c"}, program.Solve("b", []string{"c"}, nil).TargetSet)
+	require.Equal(t, []string{"a", "c"}, program.Solve("a", []string{"c"}, nil, nil).TargetSet)
+	require.Equal(t, []string{"b", "c"}, program.Solve("b", []string{"c"}, nil, nil).TargetSet)
 }
 
 func TestProgram_OrphansTransitiveDrop(t *testing.T) {
@@ -63,8 +63,8 @@ func TestProgram_OrphansTransitiveDrop(t *testing.T) {
 		{Name: "scratch", DSL: "+auto:orphans"},
 		{Name: "outer", DSL: "+scratch & x"},
 	}, []string{"x"})
-	require.Equal(t, "outer", program.Solve("x", nil, nil).SetName)
-	require.Equal(t, []string{"x"}, program.Solve("x", nil, nil).TargetSet)
+	require.Equal(t, "outer", program.Solve("x", nil, nil, nil).SetName)
+	require.Equal(t, []string{"x"}, program.Solve("x", nil, nil, nil).TargetSet)
 }
 
 func TestProgram_OrphansTransitiveChain(t *testing.T) {
@@ -73,8 +73,8 @@ func TestProgram_OrphansTransitiveChain(t *testing.T) {
 		{Name: "a2", DSL: "+a1"},
 		{Name: "a3", DSL: "+a2 & x"},
 	}, []string{"x"})
-	require.Equal(t, "a3", program.Solve("x", nil, nil).SetName)
-	require.Equal(t, []string{"x"}, program.Solve("x", nil, nil).TargetSet)
+	require.Equal(t, "a3", program.Solve("x", nil, nil, nil).SetName)
+	require.Equal(t, []string{"x"}, program.Solve("x", nil, nil, nil).TargetSet)
 }
 
 func TestProgram_OrphansTransitiveNonEmpty(t *testing.T) {
@@ -82,25 +82,25 @@ func TestProgram_OrphansTransitiveNonEmpty(t *testing.T) {
 		{Name: "scratch", DSL: "+auto:orphans"},
 		{Name: "outer", DSL: "+scratch & x"},
 	}, []string{"x", "orphan"})
-	decision := program.Solve("orphan", nil, nil)
+	decision := program.Solve("orphan", nil, nil, nil)
 	require.Contains(t, []string{"outer", "scratch"}, decision.SetName)
 	require.Contains(t, decision.TargetSet, "orphan")
 }
 
 func TestProgram_OrphansNested(t *testing.T) {
 	program := compileOrphansTestProgram(t, []Definition{{Name: "nested", DSL: "(x | +auto:orphans) & y"}}, []string{"x", "y", "z"})
-	require.Equal(t, []string{"y", "z"}, program.Solve("z", nil, nil).TargetSet)
+	require.Equal(t, []string{"y", "z"}, program.Solve("z", nil, nil, nil).TargetSet)
 
 	empty := compileOrphansTestProgram(t, []Definition{{Name: "nested", DSL: "(x & +auto:orphans) | y"}}, []string{"x", "y"})
-	require.Equal(t, []string{"x"}, empty.Solve("x", nil, nil).TargetSet)
-	require.Equal(t, []string{"y"}, empty.Solve("y", nil, nil).TargetSet)
+	require.Equal(t, []string{"x"}, empty.Solve("x", nil, nil, nil).TargetSet)
+	require.Equal(t, []string{"y"}, empty.Solve("y", nil, nil, nil).TargetSet)
 }
 
 func TestProgram_UndefinedBareLeaf(t *testing.T) {
 	program := compileOrphansTestProgram(t, []Definition{{Name: "bare", DSL: "undefined"}}, []string{"undefined"})
 	_, mode := program.SynthesizedOrphans()
 	require.Equal(t, "", mode)
-	require.Equal(t, "bare", program.Solve("undefined", nil, nil).SetName)
+	require.Equal(t, "bare", program.Solve("undefined", nil, nil, nil).SetName)
 
 	_, err := Compile([]Definition{{Name: "bare", DSL: "undefined"}}, func(string) (string, bool) {
 		return "", false
@@ -124,13 +124,13 @@ func TestProgram_OrphansReferenceValidation(t *testing.T) {
 	models, mode := program.SynthesizedOrphans()
 	require.Empty(t, mode)
 	require.Empty(t, models)
-	require.Equal(t, "undefined", program.Solve("a", nil, nil).SetName)
+	require.Equal(t, "undefined", program.Solve("a", nil, nil, nil).SetName)
 }
 
 func TestProgram_OrphansNeverSelectable(t *testing.T) {
 	program := compileOrphansTestProgram(t, []Definition{{Name: "main", DSL: "a & +auto:orphans"}}, []string{"a", "b"})
 	for _, target := range []string{"a", "b"} {
-		require.NotEqual(t, "auto:orphans", program.Solve(target, nil, nil).SetName)
+		require.NotEqual(t, "auto:orphans", program.Solve(target, nil, nil, nil).SetName)
 	}
 }
 
@@ -150,7 +150,7 @@ func TestProgram_OrphansDeterministic(t *testing.T) {
 	require.Equal(t, firstModels, secondModels)
 	require.Equal(t, firstMode, secondMode)
 	for _, target := range []string{"a", "b", "c"} {
-		require.Equal(t, first.Solve(target, nil, nil), second.Solve(target, nil, nil))
+		require.Equal(t, first.Solve(target, nil, nil, nil), second.Solve(target, nil, nil, nil))
 	}
 }
 
@@ -158,10 +158,10 @@ func TestProgram_OrphansShadowed(t *testing.T) {
 	program := compileOrphansTestProgram(t, []Definition{{Name: "auto:orphans", DSL: "a"}, {Name: "scratch", DSL: "+auto:orphans"}}, []string{"a", "b"})
 	_, mode := program.SynthesizedOrphans()
 	require.Equal(t, "user-defined", mode)
-	require.Equal(t, "auto:orphans", program.Solve("a", nil, nil).SetName)
+	require.Equal(t, "auto:orphans", program.Solve("a", nil, nil, nil).SetName)
 }
 
 func TestProgram_OrphansUnreferencedShadowSet(t *testing.T) {
 	program := compileOrphansTestProgram(t, []Definition{{Name: "auto:orphans", DSL: "a"}}, []string{"a"})
-	require.Equal(t, "auto:orphans", program.Solve("a", nil, nil).SetName)
+	require.Equal(t, "auto:orphans", program.Solve("a", nil, nil, nil).SetName)
 }
