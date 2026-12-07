@@ -16,7 +16,7 @@ omitted it is the highest v<number> tag plus one.
 Environment:
   CHANGELOG_MODEL  Model passed to the harness. Defaults to the harness
          specific model (gpt-6-sol for codex, claude-opus-5-5 for claude,
-         qwen-3.8-next for pi). Ignored by opencode.
+         qwen-3.8-next-kyojin for pi). Ignored by opencode.
 EOF
 }
 
@@ -89,7 +89,7 @@ run_pi() {
   local prompt="$1"
 
   pi --print \
-    --model "${CHANGELOG_MODEL:-qwen-3.8-next}" \
+    --model "${CHANGELOG_MODEL:-qwen-3.8-next-kyojin}" \
     -- "$prompt" </dev/null
 }
 
