@@ -127,7 +127,7 @@ success and says nothing about the model.
 5. **Keep only conversations that would pass.** Check each one against the same
    kind of assertions the eval uses: it called the tools, and every config key
    in its answer appeared in a tool result. `filter.py` also validates YAML against
-   `config-schema.json`, and rejects outside URLs no tool returned.
+   `docs/config-schema.json`, and rejects outside URLs no tool returned.
 6. **Keep a validation split of your own** in `data/`, for choosing between
    checkpoints. The eval cases are not for that.
 7. **Keep your own setup out of the data.** `config__get_config` returns the

@@ -40,7 +40,8 @@ NEGATIVE = re.compile(
 # llama-swap's sendLoadingState text, which a peer streams as reasoning.
 LOADING = "llama-swap loading model"
 SCHEMA = json.loads(
-    (pathlib.Path(__file__).resolve().parents[3] / "config-schema.json").read_text()
+    (pathlib.Path(__file__).resolve().parents[3] / "docs" / "config-schema.json")
+    .read_text()
 )
 FENCE = re.compile(r"```\w*\n(.*?)```", re.S)
 YAML_FENCE = re.compile(r"```ya?ml\n(.*?)```", re.S)

@@ -11,11 +11,10 @@ import "embed"
 //go:embed kb config.example.yaml README.md
 var Files embed.FS
 
-// ConfigSchema is the configuration JSON schema.
-//
-// The file people link to stays at the repository root, where go:embed cannot
-// reach it from here, so `go generate ./docs` copies it into this directory.
-// TestDocs_GeneratedFilesAreCurrent fails when the copy is stale.
+// ConfigSchema is the configuration JSON schema. This file is canonical: it
+// is edited here and published at
+// https://raw.githubusercontent.com/mostlygeek/llama-swap/main/docs/config-schema.json
+// for editors that validate config.yaml via a $schema URL.
 //
 //go:embed config-schema.json
 var ConfigSchema []byte

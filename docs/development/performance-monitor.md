@@ -158,7 +158,7 @@ before adding or changing a monitor.
    - Make `monitorAvailable` cheap and side-effect free. The default checks
      for a CLI with the same name as the monitor.
    - Update the doc comment on `Auto` and `auto_test.go`.
-5. `config-schema.json`:
+5. `docs/config-schema.json`:
    - Add the name to the `use` enum.
    - Add an `allOf` if/then entry with its settings and
      `additionalProperties: false`.

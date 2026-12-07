@@ -259,7 +259,7 @@ Constraints to respect while editing:
 
 - `docs/kb/` frontmatter is validated by `TestKB_FrontmatterIsValid`
   (`internal/docagent/golden_test.go`); every `config_keys` entry must resolve
-  in `config-schema.json`. Run `make test-dev`.
+  in `docs/config-schema.json`. Run `make test-dev`.
 - MCP tool names must match `[a-zA-Z0-9_-]{1,64}`. `agentTools.ts` silently
   drops anything else, because these names are forwarded as OpenAI function
   names.

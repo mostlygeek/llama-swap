@@ -10,10 +10,10 @@ import (
 )
 
 // TestConfig_ExampleMatchesSchema validates that docs/config.example.yaml
-// conforms to the root config-schema.json.
+// conforms to docs/config-schema.json.
 func TestConfig_ExampleMatchesSchema(t *testing.T) {
 	const (
-		schemaPath  = "../../config-schema.json"
+		schemaPath  = "../../docs/config-schema.json"
 		examplePath = "../../docs/config.example.yaml"
 	)
 
@@ -62,7 +62,7 @@ func TestConfig_ExampleMatchesSchema(t *testing.T) {
 // TestConfig_SchemaChecksMonitorSettings checks that config-schema.json
 // validates a monitor's settings against the monitor named in `use`.
 func TestConfig_SchemaChecksMonitorSettings(t *testing.T) {
-	schemaBytes, err := os.ReadFile("../../config-schema.json")
+	schemaBytes, err := os.ReadFile("../../docs/config-schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}

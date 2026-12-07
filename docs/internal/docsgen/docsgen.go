@@ -1,6 +1,9 @@
 // Package docsgen builds the files `go generate ./docs` copies into docs/
 // from elsewhere in the repository. The docs package embeds the copies, since
 // go:embed cannot reach files outside its own directory.
+//
+// The config schema is not generated: docs/config-schema.json is the single
+// canonical copy, edited in place.
 package docsgen
 
 import (
@@ -11,16 +14,11 @@ import (
 	"strings"
 )
 
-// Sources, relative to the repository root.
+// PromptSource is relative to the repository root; PromptFile is relative to
+// the docs directory.
 const (
-	SchemaSource = "config-schema.json"
 	PromptSource = "ui/src/lib/prompts/docsAgent.ts"
-)
-
-// Outputs, relative to the docs directory.
-const (
-	SchemaFile = "config-schema.json"
-	PromptFile = "docs-agent-prompt.md"
+	PromptFile   = "docs-agent-prompt.md"
 )
 
 var promptLiteral = regexp.MustCompile("(?s)export const DOCS_AGENT_SYSTEM_PROMPT = `(.*?)`;")
@@ -42,10 +40,6 @@ func Prompt(ts string) (string, error) {
 
 // Build returns the generated files, keyed by their name in docs/.
 func Build(repoRoot string) (map[string][]byte, error) {
-	schema, err := os.ReadFile(filepath.Join(repoRoot, SchemaSource))
-	if err != nil {
-		return nil, err
-	}
 	ts, err := os.ReadFile(filepath.Join(repoRoot, PromptSource))
 	if err != nil {
 		return nil, err
@@ -55,7 +49,6 @@ func Build(repoRoot string) (map[string][]byte, error) {
 		return nil, err
 	}
 	return map[string][]byte{
-		SchemaFile: schema,
 		PromptFile: []byte(prompt),
 	}, nil
 }

@@ -98,8 +98,8 @@ func New(fsys fs.FS) *Docs {
 }
 
 // NewWithSchema indexes fsys, using schema when it is non-empty instead of a
-// config-schema.json file in fsys. This lets the embedded documentation remain
-// self-contained while the public schema stays at the repository root.
+// config-schema.json file in fsys. This lets callers supply the schema from
+// sources other than the documentation tree, such as tests.
 func NewWithSchema(fsys fs.FS, schema []byte) *Docs {
 	if fsys == nil {
 		return &Docs{}

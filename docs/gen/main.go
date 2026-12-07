@@ -1,5 +1,5 @@
-// Command gen copies the config schema and the Docs Agent system prompt into
-// docs/. Run it with `go generate ./docs`.
+// Command gen copies the Docs Agent system prompt into docs/.
+// Run it with `go generate ./docs`.
 package main
 
 import (

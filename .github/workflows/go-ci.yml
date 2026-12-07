@@ -13,8 +13,8 @@ on:
       - "cmd/kubeswap/**"
       - "go.mod"
       - "go.sum"
-      # copied into docs/ by go generate; TestDocs_GeneratedFilesAreCurrent
-      - "config-schema.json"
+      # docs/docs-agent-prompt.md is copied into docs/ by go generate;
+      # TestDocs_GeneratedFilesAreCurrent. docs/config-schema.json is canonical.
       - "ui/src/lib/prompts/docsAgent.ts"
       - "docs/config-schema.json"
       - "docs/docs-agent-prompt.md"
@@ -29,8 +29,8 @@ on:
       - "cmd/kubeswap/**"
       - "go.mod"
       - "go.sum"
-      # copied into docs/ by go generate; TestDocs_GeneratedFilesAreCurrent
-      - "config-schema.json"
+      # docs/docs-agent-prompt.md is copied into docs/ by go generate;
+      # TestDocs_GeneratedFilesAreCurrent. docs/config-schema.json is canonical.
       - "ui/src/lib/prompts/docsAgent.ts"
       - "docs/config-schema.json"
       - "docs/docs-agent-prompt.md"

@@ -60,7 +60,7 @@ updated: 2026-08-25
 | `summary` | yes | one sentence, under 200 characters — this is what the index listing shows |
 | `category` | yes | must match the top-level directory: `guides`, `examples` or `tutorials` |
 | `tags` | no | lowercase keywords, used for filtering and search ranking |
-| `config_keys` | no | config keys the article explains; each must resolve in `config-schema.json` |
+| `config_keys` | no | config keys the article explains; each must resolve in `docs/config-schema.json` |
 | `updated` | no | `YYYY-MM-DD` |
 
 `TestKB_FrontmatterIsValid` in `internal/docagent` enforces all of the above,

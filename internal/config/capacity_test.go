@@ -160,7 +160,7 @@ func TestConfig_CapacitySpillover(t *testing.T) {
 // TestConfig_CapacitySchema checks schema constraints and verifies valid
 // examples also load, including configurations with inactive router settings.
 func TestConfig_CapacitySchema(t *testing.T) {
-	data, err := os.ReadFile("../../config-schema.json")
+	data, err := os.ReadFile("../../docs/config-schema.json")
 	require.NoError(t, err)
 	var schema jsonschema.Schema
 	require.NoError(t, json.Unmarshal(data, &schema))
