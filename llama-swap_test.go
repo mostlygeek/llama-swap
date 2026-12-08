@@ -127,6 +127,10 @@ func TestServeUnixHTTP_SocketLifecycle(t *testing.T) {
 		return resp.StatusCode == http.StatusNoContent
 	}, 5*time.Second, 10*time.Millisecond)
 
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+
 	require.Error(t, serveUnixHTTP(&http.Server{}, path, "", ""))
 	require.NoError(t, srv.Shutdown(t.Context()))
 	require.ErrorIs(t, <-done, http.ErrServerClosed)
@@ -139,8 +143,21 @@ func TestServeUnixHTTP_SocketLifecycle(t *testing.T) {
 	assert.Equal(t, "keep", string(data))
 	require.NoError(t, os.Remove(path))
 
-	require.Error(t, serveUnixHTTP(&http.Server{}, path, "missing.crt", "missing.key"))
-	assert.NoFileExists(t, path)
+	for _, tc := range []struct{ name, cert, key string }{
+		{"missing files", "missing.crt", "missing.key"},
+		{"certificate only", "missing.crt", ""},
+		{"key only", "", "missing.key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &http.Server{}
+			// Bound the test if an incomplete TLS configuration starts an HTTP server.
+			timeout := time.AfterFunc(5*time.Second, func() { srv.Close() })
+			defer timeout.Stop()
+			var fileErr *os.PathError
+			require.ErrorAs(t, serveUnixHTTP(srv, path, tc.cert, tc.key), &fileErr)
+			assert.NoFileExists(t, path)
+		})
+	}
 }
 
 func TestServeUnixHTTP_RequiresAbsolutePath(t *testing.T) {

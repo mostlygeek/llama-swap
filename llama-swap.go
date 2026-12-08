@@ -118,7 +118,10 @@ func serveUnixHTTP(srv *http.Server, path, certFile, keyFile string) error {
 		return err
 	}
 	defer listener.Close() // ServeTLS can fail before it takes ownership of the listener.
-	if certFile != "" {
+	if err := os.Chmod(path, 0600); err != nil {
+		return err
+	}
+	if certFile != "" || keyFile != "" {
 		return srv.ServeTLS(listener, certFile, keyFile)
 	}
 	return srv.Serve(listener)

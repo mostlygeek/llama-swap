@@ -55,6 +55,7 @@ llama-swap -config config.yaml -listen localhost:8080
 
 On Unix, `-listen unix:///absolute/path` serves HTTP over a filesystem
 socket. Keep the absolute path short enough for your operating system.
+llama-swap sets the socket mode to `0600` before serving requests.
 For owner-only access, create a private parent directory with mode
 `0700`. Other users then cannot traverse the directory to reach the socket.
 Grant directory write access only to users you trust to replace the socket.
