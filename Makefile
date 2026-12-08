@@ -55,7 +55,7 @@ test:
 
 # for CI - full test (takes longer)
 test-all:
-	go test -race -count=1 ./internal/... ./docs/... ./docbot/...
+	go test -race -count=1 . ./internal/... ./docs/... ./docbot/...
 
 # Test suites for the cmd utilities (kubeswap, vllm-wrapper). Kept
 # separate from test-all: those packages are unix-only (vllm-wrapper
