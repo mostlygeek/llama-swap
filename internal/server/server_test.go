@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/capcompat"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/docagent"
@@ -113,6 +114,16 @@ func newTestServer(local router.LocalRouter, peer router.PeerRouter) *Server {
 
 // newTestServerWithConfig is newTestServer with a caller-supplied config, for
 // tests that exercise config-driven middleware wiring in routes().
+// mustAuthHooks builds cfg's auth chain the way New does, for tests that
+// assemble a Server by hand.
+func mustAuthHooks(cfg config.Config) []auth.Hook {
+	hooks, err := auth.NewHooks(cfg.EffectiveAuth())
+	if err != nil {
+		panic(err)
+	}
+	return hooks
+}
+
 func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer router.PeerRouter) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := logmon.NewGroup(io.Discard, true, true, true)
@@ -123,6 +134,7 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 	}
 	s := &Server{
 		cfg:         cfg,
+		authHooks:   mustAuthHooks(cfg),
 		logs:        logs,
 		inflight:    newInflightTracker(),
 		metrics:     newMetricsMonitor(proxylog, 0, 0, st),

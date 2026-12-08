@@ -351,12 +351,13 @@ func upstreamMetricsServer(t *testing.T, response string) *Server {
 	logs := logmon.NewGroup(io.Discard, true, true, true)
 	proxylog := logs.ProxyLogs
 	s := &Server{
-		cfg:      cfg,
-		logs:     logs,
-		inflight: newInflightTracker(),
-		metrics:  newTestMetricsMonitor(t, proxylog, 10, 0),
-		local:    newStubRouter([]string{"m1"}, response),
-		peer:     newStubRouter(nil, ""),
+		cfg:       cfg,
+		authHooks: mustAuthHooks(cfg),
+		logs:      logs,
+		inflight:  newInflightTracker(),
+		metrics:   newTestMetricsMonitor(t, proxylog, 10, 0),
+		local:     newStubRouter([]string{"m1"}, response),
+		peer:      newStubRouter(nil, ""),
 	}
 	s.routes()
 	return s
@@ -604,12 +605,13 @@ func upstreamInflightServer(t *testing.T, local *stubRouter, mc config.ModelConf
 	logs := logmon.NewGroup(io.Discard, true, true, true)
 	proxylog := logs.ProxyLogs
 	s := &Server{
-		cfg:      cfg,
-		logs:     logs,
-		inflight: newInflightTracker(),
-		metrics:  newTestMetricsMonitor(t, proxylog, 10, 0),
-		local:    local,
-		peer:     newStubRouter(nil, ""),
+		cfg:       cfg,
+		authHooks: mustAuthHooks(cfg),
+		logs:      logs,
+		inflight:  newInflightTracker(),
+		metrics:   newTestMetricsMonitor(t, proxylog, 10, 0),
+		local:     local,
+		peer:      newStubRouter(nil, ""),
 	}
 	s.routes()
 	return s

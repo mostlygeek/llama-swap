@@ -112,3 +112,58 @@ func TestConfig_SchemaChecksMonitorSettings(t *testing.T) {
 		}
 	}
 }
+
+// TestConfig_SchemaChecksAuthHooks checks that config-schema.json validates
+// an auth hook's settings against the hook named in `use`, and refuses auth
+// next to a non-empty apiKeys.
+func TestConfig_SchemaChecksAuthHooks(t *testing.T) {
+	schemaBytes, err := os.ReadFile("../../docs/config-schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(schemaBytes, &schema); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := schema.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://github.com/mostlygeek/llama-swap/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	validate := func(doc string) error {
+		var instance any
+		if err := json.Unmarshal([]byte(`{"models":{},`+doc+`}`), &instance); err != nil {
+			t.Fatal(err)
+		}
+		return resolved.Validate(instance)
+	}
+
+	for _, ok := range []string{
+		`"auth":[{"use":"allow"}]`,
+		`"auth":[{"use":"apiKeys","settings":{"keys":["k1","${env.KEY}"]}},{"use":"allow"}]`,
+		`"auth":[{"use":"apiKeys","settings":{"keys":["k1"]}}],"apiKeys":[]`,
+		`"apiKeys":["k1"]`,
+		`"auth":null`,
+		`"auth":null,"apiKeys":["k1"]`,
+	} {
+		if err := validate(ok); err != nil {
+			t.Errorf("%s: unexpected error: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		`"auth":[]`,
+		`"auth":[{"use":"oauth"}]`,
+		`"auth":[{"settings":{}}]`,
+		`"auth":[{"use":"allow","settings":{"keys":["k1"]}}]`,
+		`"auth":[{"use":"apiKeys"}]`,
+		`"auth":[{"use":"apiKeys","settings":{"keys":[]}}]`,
+		`"auth":[{"use":"apiKeys","settings":{"keys":["a b"]}}]`,
+		`"auth":[{"use":"keysFromFile","settings":{"path":"/x"}}]`,
+		`"auth":[{"use":"apiKeys","settings":{"keys":["k"],"path":"/x"}}]`,
+		`"auth":[{"use":"allow"}],"apiKeys":["k1"]`,
+	} {
+		if err := validate(bad); err == nil {
+			t.Errorf("%s: expected a validation error", bad)
+		}
+	}
+}
