@@ -488,6 +488,8 @@ literal text.
 
 - `pvc:llama-swap-models:/models:ro` — existing or auto-created PVC
 - `emptydir:slots:/slots` — per-pod scratch (KV slot state)
+- `emptydir:tmp:/tmp:size=128Mi` — scratch with a positive Kubernetes size limit
+- `emptydir:shm:/dev/shm:medium=Memory:size=8Gi` — memory-backed shared scratch
 - `hostpath:/data/models:/models:ro` — path on the scheduled node.
   Hostpath volumes escape the namespace boundary (the pod reads and,
   without `:ro`, writes that part of the node), so kubeswap logs a
@@ -500,6 +502,13 @@ pre-created once, RWX, by the operator); missing ones are created with
 `--pvc-size` (default `1Gi`), `--pvc-class` (default: cluster default) and
 `--pvc-access-mode` (`rwo` or `rwx`). `delete --delete-volumes` only removes
 PVCs kubeswap created itself (labeled); pre-created claims survive.
+
+For `emptydir`, append `:size=<quantity>` and/or `:medium=Memory` in either
+order, optionally with `:ro`. Each option may appear once. Omitted options use
+the node's default storage medium and no explicit size limit. A disk-backed
+limit is enforced by kubelet eviction, not a synchronous write quota;
+memory-backed files count toward the writing container's memory limit.
+With `--strict`, changing the medium or size replaces the backend Deployment.
 
 ### Head-end in a cluster vs on the host
 
@@ -575,7 +584,7 @@ in-cluster config else standard kubeconfig rules):
 | `--label` | — | extra pod label `K=V`, repeatable; `llama-swap.io/managed-by`, `llama-swap.io/model`, `llama-swap.io/deployment` and `app.kubernetes.io/name` are reserved |
 | `--annotation` | — | extra pod annotation `K=V`, repeatable; the value may contain `=`; `llama-swap.io/model-id` is reserved; keys in the `kubernetes.io`/`k8s.io` domains are ignored by `--strict` (reserved for Kubernetes, e.g. the rollout controller's `deployment.kubernetes.io/revision`) |
 | `--service-account` | namespace default | service account for the backend pod |
-| `--volume` | — | `pvc:name:path[:ro]`, `emptydir:name:path[:ro]` or `hostpath:nodePath:mountPath[:ro]` or `nfs:server/export:mountPath[:ro]`, repeatable |
+| `--volume` | — | `kind:name:path[:ro]`; kinds: `pvc`, `emptydir`, `hostpath`, `nfs`. `emptydir` also accepts `:size=<positive quantity>` and `:medium=Memory`; repeatable |
 | `--pvc-size` | `1Gi` | size for PVCs kubeswap must create |
 | `--pvc-class` | cluster default | StorageClass for created PVCs |
 | `--pvc-access-mode` | `rwo` | `rwo` or `rwx` for created PVCs |
