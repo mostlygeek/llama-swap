@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,4 +93,56 @@ models:
 	assert.Equal(t, 0, code)
 	assert.NotEmpty(t, buf.String())
 	assert.Contains(t, buf.String(), "config is valid")
+}
+
+func TestServeUnixHTTP_SocketLifecycle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses Unix filesystem socket semantics")
+	}
+	// t.TempDir includes the test name and can exceed the socket path limit on macOS.
+	dir, err := os.MkdirTemp("", "ls-")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "http.sock")
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	done := make(chan error, 1)
+	go func() { done <- serveUnixHTTP(srv, path, "", "") }()
+	t.Cleanup(func() { srv.Close() })
+
+	client := &http.Client{
+		Timeout: time.Second,
+		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		}},
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	require.Eventually(t, func() bool {
+		resp, err := client.Get("http://localhost/")
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusNoContent
+	}, 5*time.Second, 10*time.Millisecond)
+
+	require.Error(t, serveUnixHTTP(&http.Server{}, path, "", ""))
+	require.NoError(t, srv.Shutdown(t.Context()))
+	require.ErrorIs(t, <-done, http.ErrServerClosed)
+	assert.NoFileExists(t, path)
+
+	require.NoError(t, os.WriteFile(path, []byte("keep"), 0600))
+	require.Error(t, serveUnixHTTP(&http.Server{}, path, "", ""))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(data))
+	require.NoError(t, os.Remove(path))
+
+	require.Error(t, serveUnixHTTP(&http.Server{}, path, "missing.crt", "missing.key"))
+	assert.NoFileExists(t, path)
+}
+
+func TestServeUnixHTTP_RequiresAbsolutePath(t *testing.T) {
+	require.ErrorContains(t, serveUnixHTTP(&http.Server{}, "relative.sock", "", ""), "absolute")
 }

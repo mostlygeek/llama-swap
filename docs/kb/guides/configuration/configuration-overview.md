@@ -4,7 +4,7 @@ summary: Start with one small config.yaml, get the Docs agent running, then grow
 category: guides
 tags: [getting-started, configuration, minimal, docs-agent, cmd]
 config_keys: [models.*.cmd, models.*.capabilities]
-updated: 2026-09-05
+updated: 2026-12-08
 ---
 
 # Configuration overview
@@ -52,6 +52,28 @@ Start llama-swap and open http://localhost:8080:
 ```bash
 llama-swap -config config.yaml -listen localhost:8080
 ```
+
+On Unix, `-listen unix:///absolute/path` serves HTTP over a filesystem
+socket. Keep the absolute path short enough for your operating system.
+For owner-only access, create a private parent directory with mode
+`0700`. Other users then cannot traverse the directory to reach the socket.
+Grant directory write access only to users you trust to replace the socket.
+
+```bash
+mkdir -m 700 "$HOME/llama-swap-run"
+llama-swap -config config.yaml -listen "unix://$HOME/llama-swap-run/http.sock"
+```
+
+From another shell:
+
+```bash
+curl --unix-socket "$HOME/llama-swap-run/http.sock" http://localhost/v1/models
+```
+
+Startup fails if the path already exists. Leave the socket in place while
+llama-swap runs. A graceful shutdown removes the
+socket. After a crash, verify the old process has stopped before removing
+its socket and restarting.
 
 `-validate` checks a config file and exits without starting anything, which
 is useful while you're still getting the YAML right:
