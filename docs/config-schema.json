@@ -1175,7 +1175,54 @@
                 "minLength": 1
             },
             "default": [],
-            "description": "Require an API key when making requests to inference endpoints. When empty, authorization will not be checked. Each key is a non-empty string."
+            "description": "Require an API key when making requests to inference endpoints. When empty, authorization will not be checked. Each key is a non-empty string. Cannot be combined with auth; the same keys go in an apiKeys hook there."
+        },
+        "auth": {
+            "type": ["array", "null"],
+            "minItems": 1,
+            "description": "Ordered chain of auth hooks. Hooks run in order and the first to allow a request ends the chain; a request no hook allows gets a 401. When auth is not set, apiKeys (if any) is used, otherwise every request is allowed. Cannot be combined with apiKeys.",
+            "items": {
+                "type": "object",
+                "required": ["use"],
+                "properties": {
+                    "use": {
+                        "type": "string",
+                        "enum": ["allow", "apiKeys"],
+                        "description": "Auth hook to run: allow (allows every request; must be last), apiKeys (keys listed in the config)."
+                    },
+                    "settings": {
+                        "description": "Settings for the hook named in `use`."
+                    }
+                },
+                "additionalProperties": false,
+                "allOf": [
+                    {
+                        "if": {"properties": {"use": {"const": "allow"}}},
+                        "then": {"properties": {"settings": {"type": "null"}}}
+                    },
+                    {
+                        "if": {"properties": {"use": {"const": "apiKeys"}}},
+                        "then": {
+                            "required": ["settings"],
+                            "properties": {
+                                "settings": {
+                                    "type": "object",
+                                    "required": ["keys"],
+                                    "properties": {
+                                        "keys": {
+                                            "type": "array",
+                                            "minItems": 1,
+                                            "items": {"type": "string", "minLength": 1, "pattern": "^[^ ]+$"},
+                                            "description": "Accepted API keys. Same rules as top-level apiKeys: non-empty, no spaces."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
         },
         "tailcat": {
             "type": "object",
@@ -1550,6 +1597,10 @@
         }
     },
     "allOf": [
+        {
+            "if": {"required": ["auth"], "properties": {"auth": {"type": "array"}}},
+            "then": {"properties": {"apiKeys": {"maxItems": 0}}}
+        },
         {
             "if": {
                 "required": ["routing"],

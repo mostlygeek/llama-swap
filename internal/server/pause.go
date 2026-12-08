@@ -48,7 +48,8 @@ func (p *PauseState) set(paused bool) bool {
 }
 
 // serveLocal dispatches a request to the local router, or rejects it while
-// inference is paused. Every request for a local model goes through here, so
+// inference is paused. Every client request for a local model goes through
+// route and then here, so
 // a paused server turns requests away before they queue. The router's start
 // gate is what guarantees no model starts while paused. Peer models use no
 // local resources and are not affected.

@@ -268,8 +268,13 @@ type Config struct {
 	// present aliases to /v1/models OpenAI API listing
 	IncludeAliasesInList bool `yaml:"includeAliasesInList"`
 
-	// support API keys, see issue #433, #50, #251
+	// support API keys, see issue #433, #50, #251. Read the effective auth
+	// chain with EffectiveAuth rather than this field.
 	RequiredAPIKeys []string `yaml:"apiKeys"`
+
+	// Auth is the ordered chain of auth hooks; nil when not configured. It
+	// cannot be combined with RequiredAPIKeys. See EffectiveAuth.
+	Auth []AuthHook `yaml:"auth"`
 
 	// support remote peers, see issue #433, #296
 	Peers PeerDictionaryConfig `yaml:"peers"`

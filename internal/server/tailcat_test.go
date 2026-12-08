@@ -38,6 +38,7 @@ tailcat:
 	cfg.SetTailcatEnabled(true)
 	s := newTestServer(newStubRouter([]string{"real", "hidden"}, "ok"), newStubRouter(nil, ""))
 	s.cfg = cfg
+	s.authHooks = mustAuthHooks(cfg)
 	s.routes()
 	return s
 }

@@ -313,7 +313,9 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		if strings.Contains(apikey, " ") {
 			return Config{}, fmt.Errorf("apiKeys[%d]: api key cannot contain spaces", i)
 		}
-		config.RequiredAPIKeys[i] = apikey
+	}
+	if err := validateAuth(config); err != nil {
+		return Config{}, err
 	}
 
 	if err := ValidatePeerNamespace(config); err != nil {
