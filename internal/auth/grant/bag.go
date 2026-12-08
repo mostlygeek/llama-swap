@@ -38,6 +38,24 @@ func (b *Bag) Set(g Grant) {
 	b.entries[g.kind] = append(b.entries[g.kind], v)
 }
 
+// Merge sets every grant of o on b. The values are shared rather than
+// compiled again, so a hook can build a bag once and merge it into each
+// request it allows; o must not change afterwards.
+func (b *Bag) Merge(o *Bag) {
+	if b.sealed {
+		panic("grant: Merge on a sealed bag")
+	}
+	if o == nil || len(o.entries) == 0 {
+		return
+	}
+	if b.entries == nil {
+		b.entries = make(map[*kind][]any, len(o.entries))
+	}
+	for k, vs := range o.entries {
+		b.entries[k] = append(b.entries[k], vs...)
+	}
+}
+
 // Has reports whether the bag covers q. Root covers everything.
 func (b *Bag) Has(q Grant) bool {
 	if b == nil || q.kind == nil {

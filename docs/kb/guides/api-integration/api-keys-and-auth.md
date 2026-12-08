@@ -160,7 +160,8 @@ When the file changes:
   not start.
 - **While running**, a change is picked up within about 2 seconds. If the new
   file is missing or invalid, a warning is logged and **every key in it is
-  refused** until it is fixed. The last good keys are not kept, so a key you
+  refused** until it is fixed. The warning gives the line, not the text, so
+  a key in the wrong place stays out of the log. The last good keys are not kept, so a key you
   just removed can't keep working. Hooks after `authFile`, like the `apiKeys`
   above, still run.
 

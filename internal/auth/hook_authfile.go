@@ -1,9 +1,9 @@
 package auth
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -42,7 +42,7 @@ type hookAuthFile struct {
 // or invalid, and every key is refused until it is fixed: keeping the last
 // good keys would keep a key the operator just revoked.
 type authFileState struct {
-	info    os.FileInfo // nil when the file couldn't be opened
+	sum     [sha256.Size]byte // of the content read; zero when it couldn't be
 	entries []authFileEntry
 	err     error
 }
@@ -55,7 +55,7 @@ func newHookAuthFile(s config.AuthHookSettings, log Logger) (authorizer, error) 
 		interval: authFileCheckInterval,
 		now:      time.Now,
 	}
-	st := readAuthFile(h.path)
+	st := readAuthFile(h.path, nil)
 	if st.err != nil {
 		return nil, st.err
 	}
@@ -89,15 +89,13 @@ func (h *hookAuthFile) Auth(r *http.Request, id *Identity) (Decision, error) {
 	e := st.entries[match]
 	id.SetCredential(credentialFrom(src))
 	id.SetSubject(e.name)
-	for _, g := range e.grants {
-		id.Grants().Set(g)
-	}
+	id.Grants().Merge(e.grants)
 	return Allow, nil
 }
 
 // current returns the file's state, re-reading the file when the check
-// interval has passed and it changed or was invalid. A broken file is
-// re-read on every check, so a file caught half written recovers on its own.
+// interval has passed. The content decides whether it changed, not its size
+// or modification time, which an edit can leave as they were.
 func (h *hookAuthFile) current() *authFileState {
 	now := h.now().UnixNano()
 	if now < h.nextCheck.Load() || !h.mu.TryLock() {
@@ -110,13 +108,10 @@ func (h *hookAuthFile) current() *authFileState {
 	}
 	h.nextCheck.Store(now + int64(h.interval))
 
-	if prev.err == nil {
-		if info, err := os.Stat(h.path); err == nil && sameFileVersion(prev.info, info) {
-			return prev
-		}
+	next := readAuthFile(h.path, prev)
+	if next == prev {
+		return prev
 	}
-
-	next := readAuthFile(h.path)
 	h.state.Store(next)
 	switch {
 	case next.err == nil:
@@ -127,33 +122,20 @@ func (h *hookAuthFile) current() *authFileState {
 	return next
 }
 
-// readAuthFile reads and parses the file. The FileInfo comes from the open
-// file, so it describes the content that was read.
-func readAuthFile(path string) *authFileState {
-	f, err := os.Open(path)
+// readAuthFile reads and parses the file. It returns prev when the content
+// is what prev was read from.
+func readAuthFile(path string, prev *authFileState) *authFileState {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return &authFileState{err: fmt.Errorf("auth file: %w", err)}
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return &authFileState{err: fmt.Errorf("auth file: %w", err)}
-	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return &authFileState{info: info, err: fmt.Errorf("auth file: %w", err)}
+	sum := sha256.Sum256(data)
+	if prev != nil && prev.sum == sum {
+		return prev
 	}
 	entries, err := parseAuthFile(data)
 	if err != nil {
-		return &authFileState{info: info, err: fmt.Errorf("auth file %s: %w", path, err)}
+		return &authFileState{sum: sum, err: fmt.Errorf("auth file %s: %w", path, err)}
 	}
-	return &authFileState{info: info, entries: entries}
-}
-
-// sameFileVersion reports whether b is the same file as a, unchanged. A
-// replaced file (an editor's rename, a Kubernetes ConfigMap update) is a
-// different file even if its size and time match.
-func sameFileVersion(a, b os.FileInfo) bool {
-	return a != nil && b != nil && os.SameFile(a, b) &&
-		a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+	return &authFileState{sum: sum, entries: entries}
 }

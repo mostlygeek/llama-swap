@@ -183,7 +183,21 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			modelIDs[alias] = struct{}{}
 		}
 
-		if mc.Unlisted || !s.modelNameGranted(r, id) {
+		if mc.Unlisted {
+			continue
+		}
+		// A profile can pin the model and each alias to a different model,
+		// so each name is checked on its own.
+		listModel := s.modelNameGranted(r, id)
+		var aliases []string
+		if s.cfg.IncludeAliasesInList {
+			for _, alias := range mc.Aliases {
+				if alias := strings.TrimSpace(alias); alias != "" && s.modelNameGranted(r, alias) {
+					aliases = append(aliases, alias)
+				}
+			}
+		}
+		if !listModel && len(aliases) == 0 {
 			continue
 		}
 		status := modelStatus(id)
@@ -198,26 +212,24 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		if upstream != hint.Unknown {
 			internalMetadata["upstream"] = string(upstream)
 		}
-		data = append(data, newRecord(id, mc.Name, mc.Description, mc.Metadata, caps, status, internalMetadata))
+		if listModel {
+			data = append(data, newRecord(id, mc.Name, mc.Description, mc.Metadata, caps, status, internalMetadata))
+		}
 
-		if s.cfg.IncludeAliasesInList {
-			for _, alias := range mc.Aliases {
-				if alias := strings.TrimSpace(alias); alias != "" {
-					aliasMetadata := map[string]any{"type": "alias", "modelID": id}
-					if upstream != hint.Unknown {
-						aliasMetadata["upstream"] = string(upstream)
-					}
-					data = append(data, newRecord(
-						alias,
-						mc.Name,
-						mc.Description,
-						mc.Metadata,
-						caps,
-						status,
-						aliasMetadata,
-					))
-				}
+		for _, alias := range aliases {
+			aliasMetadata := map[string]any{"type": "alias", "modelID": id}
+			if upstream != hint.Unknown {
+				aliasMetadata["upstream"] = string(upstream)
 			}
+			data = append(data, newRecord(
+				alias,
+				mc.Name,
+				mc.Description,
+				mc.Metadata,
+				caps,
+				status,
+				aliasMetadata,
+			))
 		}
 	}
 
@@ -298,7 +310,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			if target == "" {
 				continue
 			}
-			if _, shadowsModel := modelIDs[pin]; shadowsModel || !s.modelNameGranted(r, target) {
+			if _, shadowsModel := modelIDs[pin]; shadowsModel || !s.modelNameGranted(r, pin) {
 				continue
 			}
 			data = append(data, newRecord(
@@ -599,12 +611,22 @@ func peerCatalogRecord(fqn, peerID, modelID string, record map[string]any, creat
 }
 
 // modelNameGranted reports whether r may use the model a client asks for by
-// name, checked against the ID Server.route would check: an alias's model, a
-// peer model's fully qualified name. A selector counts when any of its
-// targets does.
+// name, checked against the ID Server.route would check: the active
+// profile's pin applied, then a selector's, an alias's model, a peer model's
+// fully qualified name. A pin selector always picks its first target; any
+// other selector counts when any of its targets does.
 func (s *Server) modelNameGranted(r *http.Request, name string) bool {
+	if profile, ok := s.cfg.Profiles[s.ActiveProfile()]; ok {
+		if target := profile.Pins[name]; target != "" {
+			name = target
+		}
+	}
 	if selector, ok := s.cfg.Selectors[name]; ok {
-		for _, target := range selector.Targets {
+		targets := selector.Targets
+		if selector.Strategy == config.SelectorStrategyPin && len(targets) > 0 {
+			targets = targets[:1]
+		}
+		for _, target := range targets {
 			if auth.Has(r, grant.Model(s.grantedModelID(target))) {
 				return true
 			}

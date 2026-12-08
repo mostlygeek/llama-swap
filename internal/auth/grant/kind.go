@@ -35,11 +35,12 @@ func (g Grant) Name() string {
 }
 
 // Parse builds the grant a config file names. A flag kind is named alone
-// (value nil); a typed kind needs a value.
+// (value nil); a typed kind needs a value. Errors name only known kinds, never
+// what was written: a key pasted into the wrong place must not reach a log.
 func Parse(name string, value *string) (Grant, error) {
 	k, ok := kinds[name]
 	if !ok {
-		return Grant{}, fmt.Errorf("unknown grant %q, valid grants are: %s", name, kindNames())
+		return Grant{}, fmt.Errorf("unknown grant, valid grants are: %s", kindNames())
 	}
 	if k.parse == nil {
 		if value != nil {

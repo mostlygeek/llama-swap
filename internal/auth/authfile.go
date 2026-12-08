@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
+	"sort"
+	"strings"
 
 	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -28,6 +31,11 @@ import (
 //
 // A key's grants are its own plus those of every role it lists. Grants only
 // add, so a key can't have less than its roles.
+//
+// Errors are logged, so they never quote what the file says, only where:
+// an operator who pastes a key one line off, into roles or grants, must not
+// find it in the log. Role and key names are the exception, once they are
+// valid: they are labels, logged as the request's subject anyway.
 
 type authFileDoc struct {
 	Roles []authFileRole `yaml:"roles"`
@@ -47,10 +55,12 @@ type authFileKey struct {
 }
 
 // authFileEntry is one key of a parsed file with its roles' grants merged in.
+// grants is compiled once per load and shared by every request the key
+// allows, so it must not change.
 type authFileEntry struct {
 	name   string
 	key    []byte
-	grants []grant.Grant
+	grants *grant.Bag
 }
 
 // authFileName limits role and key names to what is safe in logs, metrics
@@ -63,7 +73,7 @@ type grantList []grant.Grant
 
 func (l *grantList) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.SequenceNode {
-		return fmt.Errorf("line %d: grants must be a list", node.Line)
+		return grantError{fmt.Errorf("line %d: grants must be a list", node.Line)}
 	}
 	out := make(grantList, 0, len(node.Content))
 	for _, item := range node.Content {
@@ -80,14 +90,14 @@ func (l *grantList) UnmarshalYAML(node *yaml.Node) error {
 			case v.Kind == yaml.ScalarNode:
 				value = &v.Value
 			default:
-				return fmt.Errorf("line %d: the value of grant %q must be a string", v.Line, name)
+				return grantError{fmt.Errorf("line %d: a grant's value must be a string", v.Line)}
 			}
 		default:
-			return fmt.Errorf("line %d: a grant is a name, like \"- root\", or a name and a value, like \"- model: qwen*\"", item.Line)
+			return grantError{fmt.Errorf("line %d: a grant is a name, like \"- root\", or a name and a value, like \"- model: qwen*\"", item.Line)}
 		}
 		g, err := grant.Parse(name, value)
 		if err != nil {
-			return fmt.Errorf("line %d: %w", item.Line, err)
+			return grantError{fmt.Errorf("line %d: %w", item.Line, err)}
 		}
 		out = append(out, g)
 	}
@@ -105,7 +115,7 @@ func parseAuthFile(data []byte) ([]authFileEntry, error) {
 		if errors.Is(err, io.EOF) {
 			return nil, errors.New("file is empty; use `keys: []` for a file with no keys")
 		}
-		return nil, redactYAMLError(err)
+		return nil, yamlDecodeError(err)
 	}
 	var extra yaml.Node
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
@@ -142,7 +152,7 @@ func parseAuthFile(data []byte) ([]authFileEntry, error) {
 		for j, role := range k.Roles {
 			rg, ok := roles[role]
 			if !ok {
-				return nil, fmt.Errorf("keys[%d] (%s): roles[%d]: unknown role %q", i, k.Name, j, role)
+				return nil, fmt.Errorf("keys[%d] (%s): roles[%d]: unknown role, defined roles are: %s", i, k.Name, j, roleNames(roles))
 			}
 			grants = append(grants, rg...)
 		}
@@ -150,19 +160,84 @@ func parseAuthFile(data []byte) ([]authFileEntry, error) {
 			return nil, fmt.Errorf("keys[%d] (%s): no grants; list roles, grants or both", i, k.Name)
 		}
 		names[k.Name] = struct{}{}
-		entries = append(entries, authFileEntry{name: k.Name, key: []byte(k.Key), grants: grants})
+		bag := &grant.Bag{}
+		for _, g := range grants {
+			bag.Set(g)
+		}
+		entries = append(entries, authFileEntry{name: k.Name, key: []byte(k.Key), grants: bag})
 	}
 	return entries, nil
 }
 
-// yamlQuotedValue matches the values yaml.v3 quotes in its type errors, e.g.
-// "cannot unmarshal !!str `sk-...` into []string".
-var yamlQuotedValue = regexp.MustCompile("`[^`]*`")
+func roleNames(roles map[string][]grant.Grant) string {
+	if len(roles) == 0 {
+		return "none"
+	}
+	names := make([]string, 0, len(roles))
+	for name := range roles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
 
-// redactYAMLError drops the values from a decode error, which is logged: a
-// key written in the wrong place would otherwise end up in the log.
-func redactYAMLError(err error) error {
-	return errors.New(yamlQuotedValue.ReplaceAllString(err.Error(), "<value>"))
+// grantError is an error from decoding grants, which names no value from the
+// file other than known grant kinds.
+type grantError struct{ error }
+
+func (e grantError) Unwrap() error { return e.error }
+
+var (
+	yamlUnknownField = regexp.MustCompile(`^line (\d+): field .* not found in type (\S+)$`)
+	yamlWrongType    = regexp.MustCompile(`^line (\d+): cannot unmarshal (\S+)(?: .*)? into (\S+)$`)
+	yamlDuplicateKey = regexp.MustCompile(`^line (\d+): mapping key .* already defined at line (\d+)$`)
+	yamlLine         = regexp.MustCompile(`^line (\d+):`)
+	yamlQuoted       = regexp.MustCompile("`[^`]*`|'[^']*'|\"[^\"]*\"")
+)
+
+// authFileFields lists each file type's fields by its Go type name, as
+// yaml.v3 names it in "field x not found in type auth.authFileKey".
+var authFileFields = func() map[string]string {
+	m := map[string]string{}
+	for _, v := range []any{authFileDoc{}, authFileRole{}, authFileKey{}} {
+		t := reflect.TypeOf(v)
+		names := make([]string, 0, t.NumField())
+		for i := 0; i < t.NumField(); i++ {
+			names = append(names, t.Field(i).Tag.Get("yaml"))
+		}
+		m[t.String()] = strings.Join(names, ", ")
+	}
+	return m
+}()
+
+// yamlDecodeError rewrites a decode error so it names no value from the file:
+// yaml.v3 quotes values and unknown field names in its messages.
+func yamlDecodeError(err error) error {
+	var ge grantError
+	if errors.As(err, &ge) {
+		return err
+	}
+	var te *yaml.TypeError
+	if !errors.As(err, &te) {
+		// A syntax error. These name characters, not values, but drop
+		// anything quoted in case.
+		return errors.New(yamlQuoted.ReplaceAllString(err.Error(), "<value>"))
+	}
+	msgs := make([]string, 0, len(te.Errors))
+	for _, e := range te.Errors {
+		if m := yamlUnknownField.FindStringSubmatch(e); m != nil {
+			msgs = append(msgs, fmt.Sprintf("line %s: unknown field, valid fields are: %s", m[1], authFileFields[m[2]]))
+		} else if m := yamlWrongType.FindStringSubmatch(e); m != nil {
+			msgs = append(msgs, fmt.Sprintf("line %s: cannot unmarshal %s into %s", m[1], m[2], m[3]))
+		} else if m := yamlDuplicateKey.FindStringSubmatch(e); m != nil {
+			msgs = append(msgs, fmt.Sprintf("line %s: field already set at line %s", m[1], m[2]))
+		} else if m := yamlLine.FindStringSubmatch(e); m != nil {
+			msgs = append(msgs, fmt.Sprintf("line %s: invalid value", m[1]))
+		} else {
+			msgs = append(msgs, "invalid value")
+		}
+	}
+	return errors.New(strings.Join(msgs, "; "))
 }
 
 func checkAuthFileName[V any](name string, seen map[string]V) error {
@@ -170,7 +245,7 @@ func checkAuthFileName[V any](name string, seen map[string]V) error {
 		return errors.New("name is required")
 	}
 	if !authFileName.MatchString(name) {
-		return fmt.Errorf("name %q may only use letters, digits, '.', '_' and '-'", name)
+		return errors.New("name may only use letters, digits, '.', '_' and '-'")
 	}
 	if _, dup := seen[name]; dup {
 		return fmt.Errorf("name %q is used more than once", name)

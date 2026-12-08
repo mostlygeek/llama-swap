@@ -201,3 +201,73 @@ selectors:
 	assert.Equal(t, []string{"a", "alias-a", "b", "remote/x", "remote/y", "sel-b"}, list(grant.Root))
 	assert.Empty(t, list(grant.Inference))
 }
+
+// A name is listed when requesting it would pass the model grant check:
+// requests for a pinned name go to its target, and a pin selector only ever
+// picks its first target.
+func TestServer_ListModelsFollowsPins(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+includeAliasesInList: true
+models:
+  a:
+    cmd: echo ${PORT}
+    aliases: [alias-a]
+  b:
+    cmd: echo ${PORT}
+selectors:
+  first-a:
+    strategy: pin
+    targets: [a, b]
+profiles:
+  p:
+    pins:
+      a: b
+      extra: a
+`))
+	require.NoError(t, err)
+
+	list := func(grants ...grant.Grant) []string {
+		s := grantServer(t, cfg, newStubRouter(nil, ""), grants...)
+		_, err := s.setActiveProfile("p")
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		ids := make([]string, 0, len(resp.Data))
+		for _, m := range resp.Data {
+			ids = append(ids, m.ID)
+		}
+		sort.Strings(ids)
+		return ids
+	}
+
+	// a is pinned to b; alias-a and extra still reach a.
+	assert.Equal(t, []string{"a", "b"}, list(grant.Inference, grant.Model("b")))
+	assert.Equal(t, []string{"alias-a", "extra", "first-a"}, list(grant.Inference, grant.Model("a")))
+}
+
+func TestServer_ConfiguredVoicesNeedModelGrant(t *testing.T) {
+	cfg := config.Config{Models: map[string]config.ModelConfig{
+		"tts": {Capabilities: config.ModelCapConfig{Voices: []string{"voicea"}}},
+	}}
+	voices := func(grants ...grant.Grant) *httptest.ResponseRecorder {
+		s := grantServer(t, cfg, newStubRouter([]string{"tts"}, "upstream"), grants...)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/audio/voices?model=tts", nil))
+		return w
+	}
+
+	w := voices(grant.Inference, grant.Model("other"))
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.NotContains(t, w.Body.String(), "voicea")
+
+	w = voices(grant.Inference, grant.Model("tts"))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), "voicea")
+}

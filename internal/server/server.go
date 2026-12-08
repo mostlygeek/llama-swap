@@ -370,7 +370,10 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.serveConfiguredVoices(w, r, data.ModelID) {
+	// Configured voices are answered here, before route, so they need the
+	// grant route would check; a local model's ID is its own. Without it
+	// route answers the 403.
+	if auth.Has(r, grant.Model(data.ModelID)) && s.serveConfiguredVoices(w, r, data.ModelID) {
 		return
 	}
 

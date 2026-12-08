@@ -44,6 +44,23 @@ func TestGrant_SealedBagPanicsOnSet(t *testing.T) {
 	assert.True(t, b.Has(Model("m")), "sealed bag still answers")
 }
 
+func TestGrant_Merge(t *testing.T) {
+	from := &Bag{}
+	from.Set(Model("qwen*"))
+	from.Set(Inference)
+
+	b := &Bag{}
+	b.Set(Model("llama"))
+	b.Merge(from)
+	assert.True(t, b.Has(Model("qwen-7b")))
+	assert.True(t, b.Has(Model("llama")))
+	assert.True(t, b.Has(Inference))
+	assert.False(t, from.Has(Model("llama")), "merging doesn't change the source")
+
+	b.Seal()
+	assert.Panics(t, func() { b.Merge(from) })
+}
+
 func TestGrant_DuplicateKindPanics(t *testing.T) {
 	assert.Panics(t, func() { flag("root") })
 }

@@ -126,7 +126,9 @@ Rules every hook relies on:
 - **Set the subject on Allow when the hook knows who it is.** `authFile` sets
   the key's name with `id.SetSubject`. It is logged, so never key material.
 - **Never log or store key material**, including on the `Identity` or in a
-  grant.
+  grant. Errors about a key file are logged, so they say where a problem is,
+  never what the file says there: a key pasted into the wrong field would
+  end up in the log.
 - Compare secrets with `crypto/subtle.ConstantTimeCompare` against every
   candidate (see `keySet.check` in `hook_apikeys.go`, which other key-based
   hooks should reuse).
@@ -215,9 +217,12 @@ before the handler runs (`403 forbidden: <grant> not granted`).
 `TestServer_RouteAccess` lists every route with its grant, so adding a route
 means adding it there too.
 
-`/v1/models` lists only what `Model` allows (`Server.modelNameGranted`): an
-alias by its model, a peer model by its fully qualified name, a selector
-when any target is allowed.
+`/v1/models` lists a name only when requesting it would pass the `Model`
+check (`Server.modelNameGranted`): the active profile's pin applied first,
+then an alias by its model, a peer model by its fully qualified name, a
+`pin` selector by its first target and any other selector when any target
+is allowed. Anything answered before `Server.route`, like configured voices,
+must make the same check itself.
 
 `Model` patterns: `*` matches within one `/`-separated segment, `**`
 across segments, everything else is literal. `mysource/qwen*` matches

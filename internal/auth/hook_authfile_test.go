@@ -46,13 +46,7 @@ func TestAuth_AuthFileParse(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 3)
 
-	bag := func(e authFileEntry) *grant.Bag {
-		b := &grant.Bag{}
-		for _, g := range e.grants {
-			b.Set(g)
-		}
-		return b
-	}
+	bag := func(e authFileEntry) *grant.Bag { return e.grants }
 
 	assistant := bag(entries[0])
 	assert.Equal(t, "assistant", entries[0].name)
@@ -76,9 +70,12 @@ func TestAuth_AuthFileParseErrors(t *testing.T) {
 	}{
 		{"empty file", "", "file is empty"},
 		{"two documents", "keys: []\n---\nkeys: []\n", "single YAML document"},
-		{"unknown top-level field", "key: []\n", "field key not found"},
-		{"unknown key field", "keys:\n  - {name: a, key: k, grant: [root]}\n", "field grant not found"},
-		{"unknown grant", "keys:\n  - {name: a, key: k, grants: [admin]}\n", `unknown grant "admin"`},
+		{"unknown top-level field", "key: []\n", "line 1: unknown field, valid fields are: roles, keys"},
+		{"unknown key field", "keys:\n  - {name: a, key: k, grant: [root]}\n", "line 2: unknown field, valid fields are: name, key, roles, grants"},
+		{"wrong type", "keys:\n  - {name: a, key: k, roles: coder}\n", "line 2: cannot unmarshal !!str into []string"},
+		{"field twice", "keys:\n  - {name: a, key: k, grants: [root], name: b}\n", "line 2: field already set at line 2"},
+		{"syntax error", "keys: [\n", "yaml: line 1:"},
+		{"unknown grant", "keys:\n  - {name: a, key: k, grants: [admin]}\n", "line 2: unknown grant, valid grants are:"},
 		{"flag with value", "keys:\n  - {name: a, key: k, grants: [{root: yes}]}\n", `grant "root" takes no value`},
 		{"typed without value", "keys:\n  - {name: a, key: k, grants: [model]}\n", `grant "model" needs a value`},
 		{"empty pattern", "keys:\n  - {name: a, key: k, grants: [{model: \"\"}]}\n", "model pattern cannot be empty"},
@@ -91,7 +88,7 @@ func TestAuth_AuthFileParseErrors(t *testing.T) {
 		{"key with space", "keys:\n  - {name: a, key: k k, grants: [root]}\n", "cannot contain spaces"},
 		{"duplicate key", "keys:\n  - {name: a, key: k, grants: [root]}\n  - {name: b, key: k, grants: [root]}\n", `keys[1] (b): key: same key as "a"`},
 		{"no grants", "keys:\n  - {name: a, key: k}\n", "keys[0] (a): no grants"},
-		{"unknown role", "keys:\n  - {name: a, key: k, roles: [coder]}\n", `keys[0] (a): roles[0]: unknown role "coder"`},
+		{"unknown role", "roles:\n  - {name: r, grants: [root]}\nkeys:\n  - {name: a, key: k, roles: [coder]}\n", "keys[0] (a): roles[0]: unknown role, defined roles are: r"},
 		{"role without grants", "roles:\n  - {name: coder}\nkeys: []\n", "roles[0] (coder): grants: at least one grant is required"},
 		{"role name duplicate", "roles:\n  - {name: r, grants: [root]}\n  - {name: r, grants: [root]}\n", `roles[1]: name "r" is used more than once`},
 	}
@@ -103,10 +100,28 @@ func TestAuth_AuthFileParseErrors(t *testing.T) {
 	}
 }
 
+// A key pasted into the wrong place must not reach the log through the error.
 func TestAuth_AuthFileParseErrorsHideValues(t *testing.T) {
-	_, err := parseAuthFile([]byte("keys:\n  - {name: a, key: k, roles: sk-secret-value}\n"))
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "sk-secret-value")
+	const secret = "sk-secret-value"
+	files := map[string]string{
+		"scalar roles":    "keys:\n  - {name: a, key: k, roles: sk-secret-value}\n",
+		"role reference":  "keys:\n  - {name: a, key: k, roles: [sk-secret-value]}\n",
+		"grant name":      "keys:\n  - {name: a, key: k, grants: [sk-secret-value]}\n",
+		"grant mapping":   "keys:\n  - {name: a, key: k, grants: [{sk-secret-value: x}]}\n",
+		"grant value":     "keys:\n  - {name: a, key: k, grants: [{sk-secret-value: [x]}]}\n",
+		"field name":      "keys:\n  - {name: a, sk-secret-value: k, grants: [root]}\n",
+		"top-level field": "sk-secret-value: []\n",
+		"invalid name":    "keys:\n  - {name: \"sk-secret-value!\", key: k, grants: [root]}\n",
+		"duplicate field": "keys:\n  - {name: a, key: k, grants: [root], sk-secret-value: 1, sk-secret-value: 2}\n",
+		"syntax error":    "keys:\n  - {name: a, key: 'sk-secret-value\n",
+	}
+	for name, file := range files {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseAuthFile([]byte(file))
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), secret)
+		})
+	}
 }
 
 // recordLogger keeps every message, by level.
@@ -240,6 +255,20 @@ func TestAuth_AuthFileReload(t *testing.T) {
 		writeAuthFile(t, path, "keys:\n  - {name: new, key: key-new, grants: [root]}\n")
 		assert.Equal(t, Allow, decide("key-new"))
 	})
+}
+
+func TestAuth_AuthFileSeesEditsThatKeepSizeAndTime(t *testing.T) {
+	h, path := newTestAuthFileHook(t, "keys:\n  - {name: a, key: key-old, grants: [root]}\n", &recordLogger{})
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(path, []byte("keys:\n  - {name: a, key: key-new, grants: [root]}\n"), 0o600))
+	require.NoError(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+
+	d, _ := h.Auth(authFileRequest("key-old"), &Identity{})
+	assert.Equal(t, Deny, d)
+	d, _ = h.Auth(authFileRequest("key-new"), &Identity{})
+	assert.Equal(t, Allow, d)
 }
 
 func TestAuth_AuthFileChecksAtMostEveryInterval(t *testing.T) {

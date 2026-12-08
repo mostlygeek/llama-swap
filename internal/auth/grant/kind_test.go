@@ -32,7 +32,7 @@ func TestGrant_Parse(t *testing.T) {
 		value *string
 		want  string
 	}{
-		{"modle", str("x"), `unknown grant "modle"`},
+		{"modle", str("x"), "unknown grant, valid grants are: inference, model, operator, root, upstream"},
 		{"root", str("yes"), `grant "root" takes no value`},
 		{"model", nil, `grant "model" needs a value`},
 		{"model", str(" "), "model pattern cannot be empty"},
@@ -41,6 +41,9 @@ func TestGrant_Parse(t *testing.T) {
 		_, err := Parse(c.name, c.value)
 		assert.ErrorContains(t, err, c.want, c.name)
 	}
+
+	_, err = Parse("sk-secret-value", nil)
+	assert.NotContains(t, err.Error(), "sk-secret-value")
 }
 
 func TestGrant_AccessFlagsAreSeparate(t *testing.T) {
