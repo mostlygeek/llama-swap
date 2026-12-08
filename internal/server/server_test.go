@@ -117,7 +117,7 @@ func newTestServer(local router.LocalRouter, peer router.PeerRouter) *Server {
 // mustAuthHooks builds cfg's auth chain the way New does, for tests that
 // assemble a Server by hand.
 func mustAuthHooks(cfg config.Config) []auth.Hook {
-	hooks, err := auth.NewHooks(cfg.EffectiveAuth())
+	hooks, err := auth.NewHooks(cfg.EffectiveAuth(), nil)
 	if err != nil {
 		panic(err)
 	}

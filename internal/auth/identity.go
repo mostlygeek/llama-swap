@@ -46,6 +46,7 @@ func credentialFrom(src swaputil.KeySource) Credential {
 // never holds key material.
 type Identity struct {
 	credential Credential
+	subject    string
 	grants     grant.Bag
 	sealed     bool
 }
@@ -60,6 +61,19 @@ func (i *Identity) SetCredential(c Credential) {
 		panic("auth: SetCredential on a sealed Identity")
 	}
 	i.credential = c
+}
+
+// Subject names who the accepted credential belongs to, such as a key's name
+// in an authFile; empty when the hook doesn't know.
+func (i *Identity) Subject() string { return i.subject }
+
+// SetSubject panics once the Identity is sealed (see NewContext). The subject
+// is shown in logs, so it must never be key material.
+func (i *Identity) SetSubject(s string) {
+	if i.sealed {
+		panic("auth: SetSubject on a sealed Identity")
+	}
+	i.subject = s
 }
 
 // Grants is what the request may do. A hook sets grants on it before

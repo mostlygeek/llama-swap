@@ -1,6 +1,7 @@
 package grant
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -11,8 +12,15 @@ import (
 // before routing. In a pattern, * matches within one /-separated segment and
 // ** across segments; everything else is literal. Model("**") matches every
 // model.
-var Model = newKind("model", compileModelPattern,
+var Model = newKind("model", parseModelPattern, compileModelPattern,
 	func(have modelPattern, want string) bool { return have.match(want) })
+
+func parseModelPattern(p string) (string, error) {
+	if strings.TrimSpace(p) == "" {
+		return "", errors.New("model pattern cannot be empty")
+	}
+	return p, nil
+}
 
 type modelPattern struct {
 	exact string         // a pattern without '*'

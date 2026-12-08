@@ -45,12 +45,12 @@ const websocketGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 // deferRealtimeModel wraps the /v1/realtime handler. Requests that name their
 // model in the query, and anything that is not a websocket upgrade, go
-// straight to next. auth guards the deferred path, which otherwise would
-// accept the websocket before any middleware in next has seen it.
-func deferRealtimeModel(auth func(http.Handler) http.Handler, next http.Handler) http.Handler {
-	deferred := auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// straight to next. It must sit behind the auth chain: the deferred path
+// accepts the websocket before any middleware in next has seen it.
+func deferRealtimeModel(next http.Handler) http.Handler {
+	deferred := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveRealtimeDeferred(w, r, next)
-	}))
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !swaputil.IsWebSocketUpgrade(r) || r.URL.Query().Get("model") != "" {
 			next.ServeHTTP(w, r)

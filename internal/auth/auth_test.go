@@ -23,7 +23,7 @@ func TestAuth_NewHooksNamesByPosition(t *testing.T) {
 	hooks, err := NewHooks([]config.AuthHook{
 		{Use: config.AuthHookAPIKeys, Settings: &config.AuthAPIKeysSettings{Keys: []string{"k"}}},
 		{Use: config.AuthHookAllow},
-	})
+	}, nil)
 	require.NoError(t, err)
 	require.Len(t, hooks, 2)
 	assert.Equal(t, "auth[0]:apiKeys", hooks[0].Name())
@@ -31,7 +31,7 @@ func TestAuth_NewHooksNamesByPosition(t *testing.T) {
 }
 
 func TestAuth_Allow(t *testing.T) {
-	hooks, err := NewHooks([]config.AuthHook{{Use: config.AuthHookAllow}})
+	hooks, err := NewHooks([]config.AuthHook{{Use: config.AuthHookAllow}}, nil)
 	require.NoError(t, err)
 	id := &Identity{}
 	d, err := hooks[0].Auth(httptest.NewRequest(http.MethodGet, "/", nil), id)
@@ -45,7 +45,7 @@ func TestAuth_APIKeys(t *testing.T) {
 	hooks, err := NewHooks([]config.AuthHook{{
 		Use:      config.AuthHookAPIKeys,
 		Settings: &config.AuthAPIKeysSettings{Keys: []string{"key1", "key2"}},
-	}})
+	}}, nil)
 	require.NoError(t, err)
 	h := hooks[0]
 

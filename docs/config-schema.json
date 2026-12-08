@@ -1187,8 +1187,8 @@
                 "properties": {
                     "use": {
                         "type": "string",
-                        "enum": ["allow", "apiKeys"],
-                        "description": "Auth hook to run: allow (allows every request; must be last), apiKeys (keys listed in the config)."
+                        "enum": ["allow", "apiKeys", "authFile"],
+                        "description": "Auth hook to run: allow (allows every request; must be last), apiKeys (keys listed in the config), authFile (keys and their grants in a YAML file that is re-read when it changes)."
                     },
                     "settings": {
                         "description": "Settings for the hook named in `use`."
@@ -1214,6 +1214,26 @@
                                             "minItems": 1,
                                             "items": {"type": "string", "minLength": 1, "pattern": "^[^ ]+$"},
                                             "description": "Accepted API keys. Same rules as top-level apiKeys: non-empty, no spaces."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "if": {"properties": {"use": {"const": "authFile"}}},
+                        "then": {
+                            "required": ["settings"],
+                            "properties": {
+                                "settings": {
+                                    "type": "object",
+                                    "required": ["path"],
+                                    "properties": {
+                                        "path": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "description": "Absolute path to the YAML file of roles and keys. A missing or invalid file stops llama-swap from starting; changes are picked up within about 2 seconds without a config reload, and while the file is invalid every key in it is refused."
                                         }
                                     },
                                     "additionalProperties": false

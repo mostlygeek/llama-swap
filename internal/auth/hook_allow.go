@@ -11,7 +11,7 @@ import (
 // neither auth nor apiKeys is configured.
 type hookAllow struct{}
 
-func newHookAllow(config.AuthHookSettings) (authorizer, error) {
+func newHookAllow(config.AuthHookSettings, Logger) (authorizer, error) {
 	return hookAllow{}, nil
 }
 

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -12,8 +13,9 @@ import (
 type AuthHookName string
 
 const (
-	AuthHookAllow   AuthHookName = "allow"
-	AuthHookAPIKeys AuthHookName = "apiKeys"
+	AuthHookAllow    AuthHookName = "allow"
+	AuthHookAPIKeys  AuthHookName = "apiKeys"
+	AuthHookAuthFile AuthHookName = "authFile"
 )
 
 // AuthHookSettings is one auth hook's settings. The concrete type depends on
@@ -33,8 +35,9 @@ type AuthHook struct {
 // A nil constructor means the hook takes no settings. Adding a hook type
 // means adding a line here and a matching constructor in internal/auth.
 var authHookSettings = map[AuthHookName]func() AuthHookSettings{
-	AuthHookAllow:   nil,
-	AuthHookAPIKeys: func() AuthHookSettings { return &AuthAPIKeysSettings{} },
+	AuthHookAllow:    nil,
+	AuthHookAPIKeys:  func() AuthHookSettings { return &AuthAPIKeysSettings{} },
+	AuthHookAuthFile: func() AuthHookSettings { return &AuthAuthFileSettings{} },
 }
 
 // AuthHookNames lists the known auth hooks, sorted.
@@ -57,15 +60,33 @@ func (s *AuthAPIKeysSettings) Validate() error {
 		return fmt.Errorf("settings.keys: at least one key is required")
 	}
 	for i, key := range s.Keys {
-		if err := validateAPIKey(key); err != nil {
+		if err := ValidateAPIKey(key); err != nil {
 			return fmt.Errorf("settings.keys[%d]: %w", i, err)
 		}
 	}
 	return nil
 }
 
-// validateAPIKey checks one API key.
-func validateAPIKey(key string) error {
+// AuthAuthFileSettings are the settings of the authFile hook.
+type AuthAuthFileSettings struct {
+	// Path is the YAML file of roles and keys. It is read at startup and
+	// re-read when it changes, without a config reload.
+	Path string `yaml:"path"`
+}
+
+func (s *AuthAuthFileSettings) Validate() error {
+	if s.Path == "" {
+		return fmt.Errorf("settings.path: a path to the auth file is required")
+	}
+	if !filepath.IsAbs(s.Path) {
+		return fmt.Errorf("settings.path: %q must be an absolute path", s.Path)
+	}
+	return nil
+}
+
+// ValidateAPIKey checks one API key. The authFile hook uses it for the keys
+// in its file, so both hooks accept the same keys.
+func ValidateAPIKey(key string) error {
 	if key == "" {
 		return fmt.Errorf("api key cannot be empty")
 	}

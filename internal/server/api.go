@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hint"
@@ -116,7 +118,8 @@ func contains(ss []string, s string) bool {
 }
 
 // handleListModels serves the OpenAI-compatible model listing: local models
-// (with optional aliases) plus peer models.
+// (with optional aliases) plus peer models. It lists only what the request's
+// model grants let it use, so a client's model picker matches its key.
 func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	created := time.Now().Unix()
 	data := make([]modelRecord, 0, len(s.cfg.Models)+len(s.cfg.Selectors))
@@ -180,7 +183,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			modelIDs[alias] = struct{}{}
 		}
 
-		if mc.Unlisted {
+		if mc.Unlisted || !s.modelNameGranted(r, id) {
 			continue
 		}
 		status := modelStatus(id)
@@ -226,6 +229,9 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 				resolvedPeer == peerID && resolvedModel == modelID {
 				modelIDs[modelID] = struct{}{}
 			}
+			if !s.modelNameGranted(r, fqn) {
+				continue
+			}
 			if record, ok := s.cfg.PeerModelRecord(peerID, modelID); ok {
 				if rec, ok := peerCatalogRecord(fqn, peerID, modelID, record, created); ok {
 					data = append(data, rec)
@@ -249,7 +255,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		modelIDs[selectorID] = struct{}{}
-		if selector.Unlisted {
+		if selector.Unlisted || !s.modelNameGranted(r, selectorID) {
 			continue
 		}
 		status := "unloaded"
@@ -292,7 +298,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			if target == "" {
 				continue
 			}
-			if _, shadowsModel := modelIDs[pin]; shadowsModel {
+			if _, shadowsModel := modelIDs[pin]; shadowsModel || !s.modelNameGranted(r, target) {
 				continue
 			}
 			data = append(data, newRecord(
@@ -590,4 +596,30 @@ func peerCatalogRecord(fqn, peerID, modelID string, record map[string]any, creat
 	}
 	rec.Meta["llamaswap"] = llamaSwap
 	return rec, true
+}
+
+// modelNameGranted reports whether r may use the model a client asks for by
+// name, checked against the ID Server.route would check: an alias's model, a
+// peer model's fully qualified name. A selector counts when any of its
+// targets does.
+func (s *Server) modelNameGranted(r *http.Request, name string) bool {
+	if selector, ok := s.cfg.Selectors[name]; ok {
+		for _, target := range selector.Targets {
+			if auth.Has(r, grant.Model(s.grantedModelID(target))) {
+				return true
+			}
+		}
+		return false
+	}
+	return auth.Has(r, grant.Model(s.grantedModelID(name)))
+}
+
+func (s *Server) grantedModelID(name string) string {
+	if real, ok := s.cfg.RealModelName(name); ok {
+		return real
+	}
+	if peerID, peerModel, ok := s.cfg.ResolvePeerModel(name); ok {
+		return config.PeerModelFQN(peerID, peerModel)
+	}
+	return name
 }
