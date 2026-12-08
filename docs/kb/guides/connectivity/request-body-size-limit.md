@@ -4,7 +4,7 @@ summary: Raise maxRequestBodyMB when large audio uploads or base64 images fail w
 category: guides
 tags: [413, request-entity-too-large, chunked, upload, body-size, audio, images, base64, limit]
 config_keys: [maxRequestBodyMB]
-updated: 2026-10-20
+updated: 2026-12-07
 ---
 
 # Request body size limit
@@ -24,6 +24,15 @@ request never reaches the model and no model is loaded for it.
 The limit counts the bytes actually received, so it also applies to chunked
 uploads that send no `Content-Length` header. A request with a
 `Content-Length` over the limit is rejected before any of the body is read.
+
+Passthrough routes (`/upstream/<model>/...`, `/comfyui/...`, `/audiocpp/...`)
+are not capped. For a local model, llama-swap reads an HTTP/1.x body up to
+the limit before forwarding it, so a request that waits for its model is
+dropped if its client hangs up. A larger body is streamed to the model as it
+arrives instead; if its client hangs up while the model loads, the request is
+still forwarded. HTTP/2 needs no such read to notice a hangup, so its bodies
+are always streamed. Requests for a peer model are streamed to the peer as
+they arrive.
 
 ## What goes wrong
 
