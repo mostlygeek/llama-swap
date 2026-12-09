@@ -707,3 +707,68 @@ func TestServer_MeteredTask(t *testing.T) {
 		assert.Equal(t, tt.want, task, "task %s", tt.path)
 	}
 }
+
+func TestRoutePatternMatches(t *testing.T) {
+	tests := []struct {
+		pattern string
+		path    string
+		want    bool
+	}{
+		{"/v1/videos/{video_id}", "/v1/videos/video-123", true},
+		{"/v1/videos/{video_id}", "/v1/videos/video-123/content", false},
+		{"/v1/videos/{video_id}/content", "/v1/videos/video-123/content", true},
+		{"/v1/videos", "/v1/videos", true},
+		{"/v1/videos", "/v1/videos/video-123", false},
+		{"/v1/chat/completions", "/v1/chat/completions", true},
+		{"/v1/chat/completions", "/v1/chat", false},
+		{"/v1/videos/{video_id}", "/v1/images/abc", false},
+	}
+	for _, tt := range tests {
+		if got := routePatternMatches(tt.pattern, tt.path); got != tt.want {
+			t.Errorf("routePatternMatches(%q, %q) = %v, want %v", tt.pattern, tt.path, got, tt.want)
+		}
+	}
+}
+
+func TestIsTailcatInferenceRequest_VideoPatterns(t *testing.T) {
+	tests := []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		{http.MethodPost, "/v1/videos", true},
+		{http.MethodPost, "/v1/videos/sync", true},
+		{http.MethodGet, "/v1/videos/video-123", true},
+		{http.MethodGet, "/v1/videos/video-123/content", true},
+		{http.MethodDelete, "/v1/videos/video-123", true},
+		{http.MethodDelete, "/v1/videos", false},
+		{http.MethodGet, "/v1/videos", true},
+		{http.MethodPost, "/v1/videos/video-123", false},
+	}
+	for _, tt := range tests {
+		r := httptest.NewRequest(tt.method, tt.path, nil)
+		if got := isTailcatInferenceRequest(r); got != tt.want {
+			t.Errorf("isTailcatInferenceRequest(%s %s) = %v, want %v", tt.method, tt.path, got, tt.want)
+		}
+	}
+}
+
+func TestIsModelDispatchedRequest_VideoPatterns(t *testing.T) {
+	tests := []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		{http.MethodPost, "/v1/videos", true},
+		{http.MethodPost, "/v1/videos/sync", true},
+		{http.MethodGet, "/v1/videos/video-123", true},
+		{http.MethodGet, "/v1/videos/video-123/content", true},
+		{http.MethodDelete, "/v1/videos/video-123", true},
+		{http.MethodDelete, "/v1/videos", false},
+	}
+	for _, tt := range tests {
+		if got := isModelDispatchedRequest(tt.method, tt.path); got != tt.want {
+			t.Errorf("isModelDispatchedRequest(%s %s) = %v, want %v", tt.method, tt.path, got, tt.want)
+		}
+	}
+}

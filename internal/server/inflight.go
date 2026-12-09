@@ -445,18 +445,24 @@ func isModelDispatchedRequest(method, path string) bool {
 	switch method {
 	case http.MethodPost:
 		for _, p := range modelPostJSONRoutes {
-			if p == path {
+			if routePatternMatches(p, path) {
 				return true
 			}
 		}
 		for _, p := range modelPostFormRoutes {
-			if p == path {
+			if routePatternMatches(p, path) {
 				return true
 			}
 		}
 	case http.MethodGet:
 		for _, p := range modelGetRoutes {
-			if p == path {
+			if routePatternMatches(p, path) {
+				return true
+			}
+		}
+	case http.MethodDelete:
+		for _, p := range modelDeleteRoutes {
+			if routePatternMatches(p, path) {
 				return true
 			}
 		}
