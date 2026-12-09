@@ -258,6 +258,20 @@ apiKeys:
   - "${env.API_KEY_1}"
   - "${env.API_KEY_2}"
 
+# auth: the longer form of apiKeys, an ordered chain of auth hooks
+# - optional, cannot be combined with apiKeys
+# - hooks run in order; the first one to allow a request ends the chain
+#   and a request no hook allows gets a 401
+# - hooks:
+#   - apiKeys: allows keys listed in settings.keys
+#   - allow: allows every request; must be the last hook
+# - kept commented because this example sets apiKeys above
+#
+# auth:
+#   - use: apiKeys
+#     settings:
+#       keys: ["${env.API_KEY_1}"]
+
 # security: settings that control who may talk to llama-swap
 # - optional, omit the whole block to allow any origin (the legacy default)
 # - llama-swap only sends Access-Control-* headers when the request carries an

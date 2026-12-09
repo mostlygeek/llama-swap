@@ -5,42 +5,50 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
-// CreateAuthMiddleware returns middleware that validates API keys when the
-// config declares any. It accepts the key via Authorization: Bearer,
-// Authorization: Basic (password field), or x-api-key. When no keys are
-// configured the middleware is a pass-through.
-func CreateAuthMiddleware(cfg config.Config) chain.Middleware {
-	keys := cfg.RequiredAPIKeys
+// CreateAuthMiddleware returns middleware that runs the auth hooks in order.
+// The first hook to allow the request lets it through, carrying that hook's
+// Identity, grants included. A request no hook allows gets a 401, and a hook error a 500.
+//
+// Each hook gets its own Identity, so what a hook that didn't allow the
+// request recorded, grants included, never reaches the handlers.
+//
+// After a hook allows a request with a Basic credential, the cross-site
+// check below still applies: the browser may have attached that credential
+// to a request another site started.
+func CreateAuthMiddleware(hooks []auth.Hook, logger *logmon.Monitor) chain.Middleware {
 	return func(next http.Handler) http.Handler {
-		if len(keys) == 0 {
-			return next
-		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			provided := swaputil.ExtractAPIKey(r)
-
-			valid := false
-			for _, key := range keys {
-				if provided == key {
-					valid = true
-					break
+			for _, h := range hooks {
+				id := &auth.Identity{}
+				d, err := h.Auth(r, id)
+				if err != nil {
+					logger.Errorf("auth.%s failed on %s %s: %v", h.Name(), r.Method, r.URL.Path, err)
+					swaputil.SendResponse(w, r, http.StatusInternalServerError, "internal error: auth check failed")
+					return
 				}
-			}
-			if !valid {
-				w.Header().Set("WWW-Authenticate", `Basic realm="llama-swap"`)
-				swaputil.SendResponse(w, r, http.StatusUnauthorized, "unauthorized: invalid or missing API key")
-				return
-			}
-			if isCrossSiteBasicAuth(r) {
-				swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: cross-site request with browser credentials")
+				if d != auth.Allow {
+					logger.Debugf("auth.%s: %s %s %s", h.Name(), d, r.Method, r.URL.Path)
+					continue
+				}
+				logger.Debugf("auth.%s: allow %s %s (credential: %s, grants: %s)", h.Name(), r.Method, r.URL.Path, id.Credential(), id.Grants())
+				if id.Credential() == auth.CredentialBasic && isCrossSiteBasicAuth(r) {
+					swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: cross-site request with browser credentials")
+					return
+				}
+				next.ServeHTTP(w, r.WithContext(auth.NewContext(r.Context(), id)))
 				return
 			}
 
-			next.ServeHTTP(w, r)
+			logger.Infof("unauthorized: %s %s from %s", r.Method, r.URL.Path, r.RemoteAddr)
+			w.Header().Set("WWW-Authenticate", `Basic realm="llama-swap"`)
+			swaputil.SendResponse(w, r, http.StatusUnauthorized, "unauthorized: invalid or missing API key")
 		})
 	}
 }

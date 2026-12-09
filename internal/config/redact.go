@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -18,6 +19,10 @@ const RedactedPlaceholder = "[REDACTED]"
 var secretKeyHints = []string{
 	"apikey", "api_key", "token", "secret", "password", "passwd", "credential", "bearer",
 }
+
+// secretKeyNames are mapping keys that hold secrets but are too generic to
+// match as substrings: auth[].settings.keys.
+var secretKeyNames = []string{"keys"}
 
 // secretValuePatterns match well-known credential formats wherever they land --
 // inside a cmd string, an env entry, a macro, or free-form metadata -- so a
@@ -223,6 +228,9 @@ func isSecretKey(key string) bool {
 		return false
 	}
 	lower := strings.ToLower(key)
+	if slices.Contains(secretKeyNames, lower) {
+		return true
+	}
 	for _, hint := range secretKeyHints {
 		if strings.Contains(lower, hint) {
 			return true

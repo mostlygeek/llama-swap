@@ -1,10 +1,10 @@
 ---
 title: API keys, access control, and keeping secrets out of your config
-summary: apiKeys authentication has no per-key rate limits or user permissions; use env macros for secrets.
+summary: Require API keys with apiKeys or an auth hook chain; no per-key limits or permissions; use env macros for secrets.
 category: guides
 tags: [security, api-keys, auth, secrets, env, rate-limit, users, permissions, access-control]
-config_keys: [apiKeys, macros, peers.*.apiKey, models.*.env]
-updated: 2026-11-27
+config_keys: [apiKeys, auth, macros, peers.*.apiKey, models.*.env]
+updated: 2026-12-05
 ---
 
 # API keys and keeping secrets out of your config
@@ -45,6 +45,37 @@ front of llama-swap when you need those controls.
 **`apiKeys` is not a substitute for a firewall.** llama-swap starts processes
 on your machine. Do not expose it to the internet on the strength of a bearer
 token alone.
+
+## The auth chain
+
+`auth` is the longer form of `apiKeys`. It is an ordered list of hooks.
+llama-swap runs them in order until one allows the request. If none does,
+the request gets a `401`.
+
+```yaml
+auth:
+  - use: apiKeys
+    settings:
+      keys: ["${env.LLAMA_SWAP_KEY}"]
+```
+
+The hooks:
+
+- `apiKeys`: allows a request whose key is in `settings.keys`.
+- `allow`: allows every request. It must be the last hook. On its own it is
+  the same as setting no auth at all.
+
+`apiKeys: [...]` at the top level means exactly the same as an `auth` list
+with one `apiKeys` hook. You can't set both: config loading fails with
+`apiKeys and auth cannot both be set`. With neither, every request is
+allowed.
+
+With `-config-dir`, `auth` lists from several files are joined in filename
+order. So an `allow` in an early file followed by hooks in a later one fails
+with `must be the last hook`.
+
+Set `logLevel: debug` to see which hook allowed, denied or passed each
+request. Refused requests are logged at info level.
 
 ## Basic auth is refused on cross-site requests
 

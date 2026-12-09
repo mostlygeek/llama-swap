@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"io"
 	"net/http"
 	"strings"
@@ -65,7 +64,7 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 					if buffered, err := io.ReadAll(r.Body); err == nil {
 						reqBody = buffered
 						r.Body.Close()
-						r.Body = io.NopCloser(bytes.NewReader(reqBody))
+						r.Body = newMemBody(reqBody)
 					}
 				}
 				if cf&captureReqHeaders != 0 {

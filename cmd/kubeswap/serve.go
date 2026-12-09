@@ -519,7 +519,7 @@ func addServeFlags(fs *flag.FlagSet, f *serveFlags) {
 	fs.Var(&f.resourceClaims, "resource-claim", "existing DRA ResourceClaim to attach, name=claim (repeatable)")
 	fs.Var(&f.nodeSel, "node-selector", "node selector K=V (repeatable)")
 	fs.Var(&f.tols, "toleration", "toleration key:operator:value:effect (repeatable)")
-	fs.Var(&f.volumes, "volume", "volume pvc|emptydir|hostpath|nfs:name:path[:ro] (repeatable)")
+	fs.Var(&f.volumes, "volume", "volume kind:name:path[:ro]; emptydir also accepts :size=quantity and :medium=Memory (repeatable)")
 	fs.Var(&f.extraLbls, "label", "extra pod label K=V (repeatable)")
 	fs.Var(&f.annotations, "annotation", "extra pod annotation K=V (repeatable; the value may contain '=')")
 	fs.StringVar(&f.serviceAccount, "service-account", "", "service account for the backend pod (default: the namespace's default)")

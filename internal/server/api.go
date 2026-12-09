@@ -424,6 +424,8 @@ func (s *Server) startPreload() {
 			}
 			req = req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: modelID, ModelID: modelID, Metadata: make(map[string]string)}))
 
+			// Not through route: preload is internal and carries no
+			// auth.Identity, so the grant check would refuse it.
 			dw := &discardResponseWriter{status: http.StatusOK}
 			s.local.ServeHTTP(dw, req)
 
@@ -532,14 +534,7 @@ func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
 		break
 	}
 
-	switch {
-	case s.local.Handles(modelID):
-		s.serveLocal(w, r)
-	case s.peer.Handles(modelID):
-		s.peer.ServeHTTP(w, r)
-	default:
-		swaputil.SendResponse(w, r, http.StatusNotFound, "no router for model "+modelID)
-	}
+	s.routePassthrough(w, r, modelID)
 }
 
 // peerCatalogRecord builds the /v1/models entry for a peer model from the

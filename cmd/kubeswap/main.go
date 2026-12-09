@@ -400,12 +400,14 @@ const (
 	volNFS      volumeKind = "nfs"
 )
 
-// volumeSpec is one parsed --volume entry: kind:name:path[:ro].
+// volumeSpec is one parsed --volume entry, including emptyDir-specific options.
 type volumeSpec struct {
-	Kind     volumeKind
-	Name     string
-	Path     string
-	ReadOnly bool
+	Kind      volumeKind
+	Name      string
+	Path      string
+	ReadOnly  bool
+	Medium    string
+	SizeLimit *resource.Quantity
 }
 
 // parseVolumes parses "kind:name:path[:ro]" entries. kind is pvc, emptydir,
@@ -415,7 +417,7 @@ func parseVolumes(entries []string) ([]volumeSpec, error) {
 	out := make([]volumeSpec, 0, len(entries))
 	for _, e := range entries {
 		fields := strings.Split(e, ":")
-		if len(fields) < 3 || len(fields) > 4 {
+		if len(fields) < 3 {
 			return nil, fmt.Errorf("invalid --volume %q (want pvc|emptydir|hostpath|nfs:name:path[:ro])", e)
 		}
 		kind := volumeKind(fields[0])
@@ -433,11 +435,21 @@ func parseVolumes(entries []string) ([]volumeSpec, error) {
 			}
 		}
 		spec := volumeSpec{Kind: kind, Name: fields[1], Path: fields[2]}
-		if len(fields) == 4 {
-			if fields[3] != "ro" {
-				return nil, fmt.Errorf("invalid --volume %q (access mode must be 'ro')", e)
+		for _, option := range fields[3:] {
+			switch {
+			case option == "ro" && !spec.ReadOnly:
+				spec.ReadOnly = true
+			case strings.HasPrefix(option, "size=") && kind == volEmptyDir && spec.SizeLimit == nil:
+				quantity, err := resource.ParseQuantity(strings.TrimPrefix(option, "size="))
+				if err != nil || quantity.Sign() <= 0 {
+					return nil, fmt.Errorf("invalid --volume %q (emptydir size must be a positive Kubernetes quantity)", e)
+				}
+				spec.SizeLimit = &quantity
+			case option == "medium=Memory" && kind == volEmptyDir && spec.Medium == "":
+				spec.Medium = "Memory"
+			default:
+				return nil, fmt.Errorf("invalid --volume %q (unknown, repeated or unsupported option %q)", e, option)
 			}
-			spec.ReadOnly = true
 		}
 		out = append(out, spec)
 	}

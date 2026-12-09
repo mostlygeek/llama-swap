@@ -112,8 +112,14 @@ Key flags:
   supplied context in full, including an explicit `{}`; omitted contexts
   allow existing admission-injected settings. Supplied contexts must agree
   with mutating admission to avoid repeated replacements.
-- `--volume pvc:name:/mount[:ro]` and `--volume emptydir:/mount` — model
-  cache, scratch, slot state.
+- `--volume pvc:name:/mount[:ro]` and `--volume emptydir:name:/mount[:ro]` — model
+  cache, scratch, slot state. For bounded scratch, use
+  `--volume emptydir:tmp:/tmp:size=128Mi`. For shared memory, use
+  `--volume emptydir:shm:/dev/shm:medium=Memory:size=8Gi`.
+  The size must be positive; omitted options retain default storage and no
+  explicit limit. Disk limits can cause kubelet eviction, while memory-backed
+  files count toward container memory. `--strict` replaces a backend when
+  its emptyDir medium or size changes.
 - `--volume nfs:server/export:/mount[:ro]` — mounts an NFS export straight
   into the pod, with no PersistentVolume, PVC or CSI driver, e.g.
   `--volume nfs:nas.lan/export/models:/models:ro`. The node mounts it, so

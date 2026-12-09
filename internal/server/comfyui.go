@@ -89,5 +89,5 @@ func (s *Server) handleComfyUI(w http.ResponseWriter, r *http.Request) {
 		ModelID:  config.ComfyUIModelID,
 		Metadata: make(map[string]string),
 	}))
-	s.serveLocal(w, r)
+	s.routePassthrough(w, r, config.ComfyUIModelID)
 }

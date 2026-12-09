@@ -2,12 +2,17 @@ package server
 
 import (
 	"encoding/base64"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/logmon"
 )
 
 func TestServer_RequestContextMiddleware(t *testing.T) {
@@ -44,44 +49,135 @@ func TestServer_RequestContextMiddleware(t *testing.T) {
 	})
 }
 
+// stubHook is an auth.Hook with a fixed answer that counts its calls and
+// sets the given grants whatever it decides.
+type stubHook struct {
+	decision auth.Decision
+	err      error
+	grants   []grant.Grant
+	calls    int
+}
+
+func (h *stubHook) Name() string { return "stub" }
+
+func (h *stubHook) Auth(_ *http.Request, id *auth.Identity) (auth.Decision, error) {
+	h.calls++
+	for _, g := range h.grants {
+		id.Grants().Set(g)
+	}
+	return h.decision, h.err
+}
+
 func TestServer_AuthMiddleware(t *testing.T) {
 	final := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-
-	t.Run("no keys configured passes through", func(t *testing.T) {
-		mw := CreateAuthMiddleware(config.Config{})
+	logger := logmon.NewWriter(io.Discard)
+	serve := func(hooks []auth.Hook, r *http.Request) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		mw(final).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
-		if w.Code != http.StatusOK {
+		CreateAuthMiddleware(hooks, logger)(final).ServeHTTP(w, r)
+		return w
+	}
+	withKey := func(key string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		if key != "" {
+			r.Header.Set("Authorization", "Bearer "+key)
+		}
+		return r
+	}
+
+	t.Run("no auth configured passes through", func(t *testing.T) {
+		if w := serve(mustAuthHooks(config.Config{}), withKey("")); w.Code != http.StatusOK {
 			t.Errorf("status = %d, want 200", w.Code)
 		}
 	})
 
-	cfg := config.Config{RequiredAPIKeys: []string{"secret"}}
+	apiKeys := mustAuthHooks(config.Config{RequiredAPIKeys: []string{"secret"}})
 
 	t.Run("valid key", func(t *testing.T) {
-		mw := CreateAuthMiddleware(cfg)
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		r.Header.Set("Authorization", "Bearer secret")
-		w := httptest.NewRecorder()
-		mw(final).ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
+		if w := serve(apiKeys, withKey("secret")); w.Code != http.StatusOK {
 			t.Errorf("status = %d, want 200", w.Code)
 		}
 	})
 
 	t.Run("invalid key", func(t *testing.T) {
-		mw := CreateAuthMiddleware(cfg)
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		r.Header.Set("Authorization", "Bearer wrong")
-		w := httptest.NewRecorder()
-		mw(final).ServeHTTP(w, r)
+		w := serve(apiKeys, withKey("wrong"))
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("status = %d, want 401", w.Code)
 		}
 		if w.Header().Get("WWW-Authenticate") == "" {
 			t.Error("missing WWW-Authenticate header")
+		}
+	})
+
+	t.Run("deny and pass move on to the next hook", func(t *testing.T) {
+		deny, pass, allow := &stubHook{decision: auth.Deny}, &stubHook{decision: auth.Pass}, &stubHook{decision: auth.Allow}
+		if w := serve([]auth.Hook{deny, pass, allow}, withKey("")); w.Code != http.StatusOK {
+			t.Errorf("status = %d, want 200", w.Code)
+		}
+		if deny.calls != 1 || pass.calls != 1 || allow.calls != 1 {
+			t.Errorf("calls = %d/%d/%d, want 1/1/1", deny.calls, pass.calls, allow.calls)
+		}
+	})
+
+	t.Run("first allow ends the chain", func(t *testing.T) {
+		allow, after := &stubHook{decision: auth.Allow}, &stubHook{decision: auth.Allow}
+		serve([]auth.Hook{allow, after}, withKey(""))
+		if after.calls != 0 {
+			t.Errorf("hook after allow ran %d times", after.calls)
+		}
+	})
+
+	t.Run("only the allowing hook's grants reach the handler", func(t *testing.T) {
+		var root, model bool
+		check := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			root, model = auth.Has(r, grant.Root), auth.Has(r, grant.Model("m"))
+		})
+		hooks := []auth.Hook{
+			&stubHook{decision: auth.Pass, grants: []grant.Grant{grant.Root}},
+			&stubHook{decision: auth.Allow, grants: []grant.Grant{grant.Model("m")}},
+		}
+		CreateAuthMiddleware(hooks, logger)(check).ServeHTTP(httptest.NewRecorder(), withKey(""))
+		if root || !model {
+			t.Errorf("root = %v, model = %v; want false, true", root, model)
+		}
+	})
+
+	t.Run("end of chain is a 401", func(t *testing.T) {
+		hooks := []auth.Hook{&stubHook{decision: auth.Deny}, &stubHook{decision: auth.Pass}}
+		if w := serve(hooks, withKey("")); w.Code != http.StatusUnauthorized {
+			t.Errorf("status = %d, want 401", w.Code)
+		}
+	})
+
+	t.Run("hook error is a 500 and stops the chain", func(t *testing.T) {
+		after := &stubHook{decision: auth.Allow}
+		hooks := []auth.Hook{&stubHook{err: errors.New("boom")}, after}
+		if w := serve(hooks, withKey("")); w.Code != http.StatusInternalServerError {
+			t.Errorf("status = %d, want 500", w.Code)
+		}
+		if after.calls != 0 {
+			t.Errorf("hook after the error ran %d times", after.calls)
+		}
+	})
+
+	t.Run("cross-site Basic check", func(t *testing.T) {
+		crossSiteBasic := func() *http.Request {
+			r := httptest.NewRequest(http.MethodGet, "/unload", nil)
+			r.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("user:secret")))
+			r.Header.Set("Sec-Fetch-Site", "cross-site")
+			return r
+		}
+		for name, c := range map[string]struct {
+			hooks []auth.Hook
+			want  int
+		}{
+			"apiKeys": {apiKeys, http.StatusForbidden},
+			"allow":   {mustAuthHooks(config.Config{}), http.StatusOK},
+		} {
+			if w := serve(c.hooks, crossSiteBasic()); w.Code != c.want {
+				t.Errorf("%s: status = %d, want %d", name, w.Code, c.want)
+			}
 		}
 	})
 }
