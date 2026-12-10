@@ -1,12 +1,12 @@
 import type { SdApiTxt2ImgRequest, SdApiResponse, SdApiLora } from "./types";
 import { playgroundSessionHeaders } from "./playgroundSession";
-import { apiUrl } from "./apiPath";
+import { apiFetch } from "./uiAuth";
 
 export async function generateSdImage(
   request: SdApiTxt2ImgRequest,
   signal?: AbortSignal
 ): Promise<SdApiResponse> {
-  const response = await fetch(apiUrl("/sdapi/v1/txt2img"), {
+  const response = await apiFetch("/sdapi/v1/txt2img", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -28,8 +28,8 @@ export async function fetchSdLoras(
   model: string,
   signal?: AbortSignal
 ): Promise<SdApiLora[]> {
-  const response = await fetch(
-    apiUrl(`/sdapi/v1/loras?model=${encodeURIComponent(model)}`),
+  const response = await apiFetch(
+    `/sdapi/v1/loras?model=${encodeURIComponent(model)}`,
     { headers: playgroundSessionHeaders, signal }
   );
 

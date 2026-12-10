@@ -1,5 +1,5 @@
 import "./index.css";
-import App from "./App.svelte";
+import Root from "./Root.svelte";
 import { mount } from "svelte";
 
 // After llama-swap is upgraded, a tab that was left open still references the
@@ -27,7 +27,7 @@ window.addEventListener("unhandledrejection", (event) => {
   }
 });
 
-const app = mount(App, {
+const app = mount(Root, {
   target: document.getElementById("app")!,
 });
 

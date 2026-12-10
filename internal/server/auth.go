@@ -25,9 +25,16 @@ import (
 func CreateAuthMiddleware(hooks []auth.Hook, logger *logmon.Monitor) chain.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A deferred realtime connection re-enters the model chain
+			// after its handshake has already authenticated this request.
+			if auth.FromRequest(r) != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			r, credentials := uiSessionAuthRequests(r)
 			for _, h := range hooks {
 				id := &auth.Identity{}
-				d, err := h.Auth(r, id)
+				d, err := h.Auth(credentials, id)
 				if err != nil {
 					logger.Errorf("auth.%s failed on %s %s: %v", h.Name(), r.Method, r.URL.Path, err)
 					swaputil.SendResponse(w, r, http.StatusInternalServerError, "internal error: auth check failed")
@@ -47,7 +54,13 @@ func CreateAuthMiddleware(hooks []auth.Hook, logger *logmon.Monitor) chain.Middl
 			}
 
 			logger.Infof("unauthorized: %s %s from %s", r.Method, r.URL.Path, r.RemoteAddr)
-			w.Header().Set("WWW-Authenticate", `Basic realm="llama-swap"`)
+			challenge := `Basic realm="llama-swap"`
+			if r.Header.Get(uiRequestHeader) == "1" || r.URL.Path == uiSessionPath ||
+				r.Header.Get("Sec-Fetch-Mode") != "" ||
+				(r.Header.Get("Origin") != "" && swaputil.IsWebSocketUpgrade(r)) {
+				challenge = `Bearer realm="llama-swap"`
+			}
+			w.Header().Set("WWW-Authenticate", challenge)
 			swaputil.SendResponse(w, r, http.StatusUnauthorized, "unauthorized: invalid or missing API key")
 		})
 	}

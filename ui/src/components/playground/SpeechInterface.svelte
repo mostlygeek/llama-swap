@@ -1,6 +1,6 @@
 <script lang="ts">
   import { hasListedModels } from "../../stores/api";
-  import { apiUrl } from "../../lib/apiPath";
+  import { apiFetch } from "../../lib/uiAuth";
   import { persistentStore } from "../../stores/persistent";
   import { createPlaygroundInterface } from "../../lib/playgroundInterface";
   import { generateSpeech } from "../../lib/speechApi";
@@ -101,7 +101,7 @@
     isLoadingVoices = true;
 
     try {
-      const response = await fetch(apiUrl(`/v1/audio/voices?model=${encodeURIComponent(model)}`), {
+      const response = await apiFetch(`/v1/audio/voices?model=${encodeURIComponent(model)}`, {
         cache: "no-store",
         headers: playgroundSessionHeaders,
       });

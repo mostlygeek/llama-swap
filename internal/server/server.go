@@ -521,19 +521,8 @@ func (s *Server) routes() {
 	mux.HandleFunc("/ui", func(w http.ResponseWriter, r *http.Request) {
 		redirectRelative(w, "ui/", http.StatusPermanentRedirect)
 	})
-	mux.Handle("GET /ui/", chain.New(authMW).ThenFunc(s.handleUI))
-	// The browser fetches the web app manifest - and the icons it references -
-	// itself while deciding whether to offer installing the PWA, and it has no
-	// way to attach an API key to those requests. Serve them without auth so
-	// the install prompt isn't silently lost behind a 401 when apiKeys is set
-	// (issue #1175).
-	for _, name := range []string{
-		"site.webmanifest",
-		"web-app-manifest-192x192.png",
-		"web-app-manifest-512x512.png",
-	} {
-		mux.HandleFunc("GET /ui/"+name, s.handleUI)
-	}
+	mux.HandleFunc("GET /ui/", s.handleUI)
+	mux.Handle(uiSessionPath, newUISessionHandler(authMW))
 	mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
 
 	// Prometheus metrics (wrapped by apiChain, matches the legacy endpoint).

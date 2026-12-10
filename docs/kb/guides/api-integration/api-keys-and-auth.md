@@ -11,23 +11,23 @@ updated: 2026-12-05
 
 ## Requiring a key
 
-By default llama-swap is unauthenticated. Add `apiKeys` and every request needs
-one:
+By default llama-swap allows requests without credentials. To require a key
+for API requests, add `apiKeys`:
 
 ```yaml
 apiKeys:
   - "sk-hunter2"
 ```
 
-Clients may present it as `Authorization: Bearer <key>`, `x-api-key: <key>`, or
-HTTP Basic. The web UI and everything under `/api/` are covered too.
+API clients may present it as `Authorization: Bearer <key>`, `x-api-key: <key>`, or
+the password in HTTP Basic.
 
-A handful of static files stay reachable without a key regardless:
-`/favicon.ico`, `/ui/site.webmanifest`, and the two icons it references
-(`/ui/web-app-manifest-192x192.png`, `/ui/web-app-manifest-512x512.png`).
-Browsers fetch all of these themselves — the favicon for the tab, the
-manifest and its icons to decide whether to offer installing llama-swap as a
-PWA — and have no way to attach your API key to those requests.
+Open `/ui/` and enter your API key in the sign-in form. Your password manager
+can fill the key as a password. The browser keeps an encrypted session cookie.
+llama-swap checks the key against the current config on each request. If the
+key is removed or the server restarts, sign in again. The UI can load its
+sign-in page and static assets before authentication. If sign-in reports too
+many attempts, wait a moment and try again.
 
 Generate a real one:
 
@@ -79,15 +79,10 @@ request. Refused requests are logged at info level.
 
 ## Basic auth is refused on cross-site requests
 
-When you log in to the UI through the browser's password prompt, the browser
-remembers that Basic login and sends it with every request to llama-swap,
-including ones another web page starts (an image tag or a form post). So that
-another site can't unload models or start generations with your login,
-llama-swap answers `403 forbidden: cross-site request with browser
-credentials` when a Basic-authenticated request is marked cross-site or
-same-site by the browser (`Sec-Fetch-Site`), or, for browsers without that
-header, carries an `Origin` whose host differs from `Host` on a non-GET
-request. A plain link from another site to `/ui/` still works.
+Browsers may automatically attach cached HTTP Basic credentials to requests.
+llama-swap rejects Basic-authenticated requests that browser fetch metadata
+marks cross-origin, or whose `Origin` host differs from `Host` on a
+non-GET request from a browser without fetch metadata.
 
 Bearer and `x-api-key` credentials are not affected, nor are non-browser
 clients. If a browser app on another origin gets that 403, have it send

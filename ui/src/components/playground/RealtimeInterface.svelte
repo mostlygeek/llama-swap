@@ -3,6 +3,7 @@
   import { get } from "svelte/store";
   import { hasListedModels } from "../../stores/api";
   import { apiUrl } from "../../lib/apiPath";
+  import { checkSession } from "../../lib/uiAuth";
   import { persistentStore } from "../../stores/persistent";
   import { playgroundStores } from "../../stores/playgroundActivity";
   import {
@@ -197,6 +198,8 @@
     socket.onerror = () => {
       if (ws !== socket) return;
       statusDetail = "websocket error";
+      // WebSocket failures do not expose their HTTP status in the browser.
+      void checkSession().catch(() => {});
     };
     socket.onclose = (e) => {
       if (ws !== socket) return;
