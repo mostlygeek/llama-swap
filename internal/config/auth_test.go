@@ -73,7 +73,7 @@ func TestConfig_AuthLoadErrors(t *testing.T) {
 	}{
 		{"both apiKeys and auth", "apiKeys: [k1]\nauth:\n  - use: allow\n", "apiKeys and auth cannot both be set"},
 		{"empty list", "auth: []\n", "auth: must list at least one hook"},
-		{"unknown hook", "auth:\n  - use: oauth\n", `unknown auth hook "oauth", valid hooks are: allow, apiKeys`},
+		{"unknown hook", "auth:\n  - use: oauth\n", `unknown auth hook "oauth", valid hooks are: allow, apiKeys, authFile`},
 		{"missing use", "auth:\n  - settings: {keys: [k1]}\n", "auth hook is missing `use`"},
 		{"unknown hook key", "auth:\n  - use: allow\n    setting: {}\n", "unknown auth hook key \"setting\""},
 		{"not a mapping", "auth:\n  - allow\n", "an auth hook must be a mapping"},
@@ -82,6 +82,9 @@ func TestConfig_AuthLoadErrors(t *testing.T) {
 		{"apiKeys without settings", "auth:\n  - use: apiKeys\n", "auth[0] (apiKeys): settings.keys: at least one key is required"},
 		{"apiKeys empty key", "auth:\n  - use: apiKeys\n    settings: {keys: [k1, \"\"]}\n", "auth[0] (apiKeys): settings.keys[1]: api key cannot be empty"},
 		{"apiKeys key with space", "auth:\n  - use: apiKeys\n    settings: {keys: [\"a b\"]}\n", "auth[0] (apiKeys): settings.keys[0]: api key cannot contain spaces"},
+		{"authFile without settings", "auth:\n  - use: authFile\n", "auth[0] (authFile): settings.path: a path to the auth file is required"},
+		{"authFile relative path", "auth:\n  - use: authFile\n    settings: {path: keys.yaml}\n", `auth[0] (authFile): settings.path: "keys.yaml" must be an absolute path`},
+		{"authFile unknown setting", "auth:\n  - use: authFile\n    settings: {file: /k.yaml}\n", "field file not found"},
 		{"allow before other hooks", "auth:\n  - use: allow\n  - use: apiKeys\n    settings: {keys: [k1]}\n", "auth[0] (allow): must be the last hook"},
 	}
 	for _, tt := range tests {

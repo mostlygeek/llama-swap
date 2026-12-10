@@ -145,6 +145,7 @@ func TestConfig_SchemaChecksAuthHooks(t *testing.T) {
 		`"apiKeys":["k1"]`,
 		`"auth":null`,
 		`"auth":null,"apiKeys":["k1"]`,
+		`"auth":[{"use":"authFile","settings":{"path":"/etc/llama-swap/auth.yaml"}},{"use":"apiKeys","settings":{"keys":["k1"]}}]`,
 	} {
 		if err := validate(ok); err != nil {
 			t.Errorf("%s: unexpected error: %v", ok, err)
@@ -161,6 +162,10 @@ func TestConfig_SchemaChecksAuthHooks(t *testing.T) {
 		`"auth":[{"use":"keysFromFile","settings":{"path":"/x"}}]`,
 		`"auth":[{"use":"apiKeys","settings":{"keys":["k"],"path":"/x"}}]`,
 		`"auth":[{"use":"allow"}],"apiKeys":["k1"]`,
+		`"auth":[{"use":"authFile"}]`,
+		`"auth":[{"use":"authFile","settings":{}}]`,
+		`"auth":[{"use":"authFile","settings":{"path":""}}]`,
+		`"auth":[{"use":"authFile","settings":{"path":"/x","keys":["k"]}}]`,
 	} {
 		if err := validate(bad); err == nil {
 			t.Errorf("%s: expected a validation error", bad)

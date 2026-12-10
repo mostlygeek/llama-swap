@@ -50,6 +50,15 @@ type Hook interface {
 	Auth(r *http.Request, id *Identity) (Decision, error)
 }
 
+// Logger is where hooks report what happens outside a single request, such
+// as a file they read changing. NewHooks prefixes each message with the
+// hook's name.
+type Logger interface {
+	Debugf(format string, args ...any)
+	Infof(format string, args ...any)
+	Warnf(format string, args ...any)
+}
+
 // authorizer is what a hook implementation provides; NewHooks adds the name.
 type authorizer interface {
 	Auth(r *http.Request, id *Identity) (Decision, error)
@@ -59,28 +68,53 @@ type authorizer interface {
 // Each constructor asserts its own settings type: config decodes settings
 // into the type it registers for the same name, so a mismatch is a bug in
 // these two tables, which TestAuth_ConstructorsMatchConfig guards.
-var constructors = map[config.AuthHookName]func(config.AuthHookSettings) (authorizer, error){
-	config.AuthHookAllow:   newHookAllow,
-	config.AuthHookAPIKeys: newHookAPIKeys,
+var constructors = map[config.AuthHookName]func(config.AuthHookSettings, Logger) (authorizer, error){
+	config.AuthHookAllow:    newHookAllow,
+	config.AuthHookAPIKeys:  newHookAPIKeys,
+	config.AuthHookAuthFile: newHookAuthFile,
 }
 
 // NewHooks builds the chain from a validated config, typically
 // config.Config.EffectiveAuth(). Its errors are the ones config validation
-// can't catch, such as a file a hook reads being unreadable.
-func NewHooks(hooks []config.AuthHook) ([]Hook, error) {
+// can't catch, such as a file a hook reads being unreadable. log may be nil.
+func NewHooks(hooks []config.AuthHook, log Logger) ([]Hook, error) {
 	out := make([]Hook, 0, len(hooks))
 	for i, h := range hooks {
 		build, ok := constructors[h.Use]
 		if !ok {
 			return nil, fmt.Errorf("auth[%d]: unknown hook %q", i, h.Use)
 		}
-		a, err := build(h.Settings)
+		name := fmt.Sprintf("auth[%d]:%s", i, h.Use)
+		a, err := build(h.Settings, prefixLogger{log: log, prefix: "auth." + name + ": "})
 		if err != nil {
 			return nil, fmt.Errorf("auth[%d] (%s): %w", i, h.Use, err)
 		}
-		out = append(out, namedHook{authorizer: a, name: fmt.Sprintf("auth[%d]:%s", i, h.Use)})
+		out = append(out, namedHook{authorizer: a, name: name})
 	}
 	return out, nil
+}
+
+type prefixLogger struct {
+	log    Logger
+	prefix string
+}
+
+func (l prefixLogger) Debugf(format string, args ...any) {
+	if l.log != nil {
+		l.log.Debugf(l.prefix+format, args...)
+	}
+}
+
+func (l prefixLogger) Infof(format string, args ...any) {
+	if l.log != nil {
+		l.log.Infof(l.prefix+format, args...)
+	}
+}
+
+func (l prefixLogger) Warnf(format string, args ...any) {
+	if l.log != nil {
+		l.log.Warnf(l.prefix+format, args...)
+	}
 }
 
 type namedHook struct {

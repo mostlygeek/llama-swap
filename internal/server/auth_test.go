@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +167,17 @@ func TestServer_AuthMiddleware(t *testing.T) {
 	})
 
 	t.Run("cross-site Basic check", func(t *testing.T) {
+		authFile := filepath.Join(t.TempDir(), "auth.yaml")
+		if err := os.WriteFile(authFile, []byte("keys:\n  - {name: u, key: secret, grants: [root]}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		authFileHooks, err := auth.NewHooks([]config.AuthHook{{
+			Use:      config.AuthHookAuthFile,
+			Settings: &config.AuthAuthFileSettings{Path: authFile},
+		}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		crossSiteBasic := func() *http.Request {
 			r := httptest.NewRequest(http.MethodGet, "/unload", nil)
 			r.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("user:secret")))
@@ -175,8 +188,9 @@ func TestServer_AuthMiddleware(t *testing.T) {
 			hooks []auth.Hook
 			want  int
 		}{
-			"apiKeys": {apiKeys, http.StatusForbidden},
-			"allow":   {mustAuthHooks(config.Config{}), http.StatusOK},
+			"apiKeys":  {apiKeys, http.StatusForbidden},
+			"authFile": {authFileHooks, http.StatusForbidden},
+			"allow":    {mustAuthHooks(config.Config{}), http.StatusOK},
 		} {
 			if w := serve(c.hooks, crossSiteBasic()); w.Code != c.want {
 				t.Errorf("%s: status = %d, want %d", name, w.Code, c.want)

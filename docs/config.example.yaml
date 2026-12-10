@@ -263,11 +263,17 @@ apiKeys:
 # - hooks run in order; the first one to allow a request ends the chain
 #   and a request no hook allows gets a 401
 # - hooks:
-#   - apiKeys: allows keys listed in settings.keys
+#   - apiKeys: allows keys listed in settings.keys, with full access
+#   - authFile: allows keys listed in a YAML file at settings.path (absolute),
+#     each with its own grants; the file is re-read when it changes, without
+#     a config reload. See the API keys and auth guide for the file format.
 #   - allow: allows every request; must be the last hook
 # - kept commented because this example sets apiKeys above
 #
 # auth:
+#   - use: authFile
+#     settings:
+#       path: /etc/llama-swap/auth.yaml
 #   - use: apiKeys
 #     settings:
 #       keys: ["${env.API_KEY_1}"]

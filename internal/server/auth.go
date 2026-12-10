@@ -25,12 +25,6 @@ import (
 func CreateAuthMiddleware(hooks []auth.Hook, logger *logmon.Monitor) chain.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// A deferred realtime connection re-enters the model chain
-			// after its handshake has already authenticated this request.
-			if auth.FromRequest(r) != nil {
-				next.ServeHTTP(w, r)
-				return
-			}
 			r, credentials := uiSessionAuthRequests(r)
 			for _, h := range hooks {
 				id := &auth.Identity{}
@@ -44,7 +38,7 @@ func CreateAuthMiddleware(hooks []auth.Hook, logger *logmon.Monitor) chain.Middl
 					logger.Debugf("auth.%s: %s %s %s", h.Name(), d, r.Method, r.URL.Path)
 					continue
 				}
-				logger.Debugf("auth.%s: allow %s %s (credential: %s, grants: %s)", h.Name(), r.Method, r.URL.Path, id.Credential(), id.Grants())
+				logger.Debugf("auth.%s: allow %s %s (credential: %s, subject: %q, grants: %s)", h.Name(), r.Method, r.URL.Path, id.Credential(), id.Subject(), id.Grants())
 				if id.Credential() == auth.CredentialBasic && isCrossSiteBasicAuth(r) {
 					swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: cross-site request with browser credentials")
 					return

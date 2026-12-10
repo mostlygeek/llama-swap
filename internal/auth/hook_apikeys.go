@@ -15,7 +15,7 @@ type hookAPIKeys struct {
 	keys keySet
 }
 
-func newHookAPIKeys(s config.AuthHookSettings) (authorizer, error) {
+func newHookAPIKeys(s config.AuthHookSettings, _ Logger) (authorizer, error) {
 	settings := s.(*config.AuthAPIKeysSettings)
 	return hookAPIKeys{keys: keySet(settings.Keys)}, nil
 }
