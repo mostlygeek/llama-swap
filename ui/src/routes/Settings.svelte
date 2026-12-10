@@ -6,6 +6,29 @@
   import * as Select from "$lib/components/ui/select/index.js";
   import * as Switch from "$lib/components/ui/switch/index.js";
   import * as Label from "$lib/components/ui/label/index.js";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { checkForUpdates, projectURL, releasesURL, type ReleaseCheck } from "../lib/releases";
+
+  let checking = $state(false);
+  let release = $state<ReleaseCheck | null>(null);
+  let checkedVersion = $state<string | undefined>();
+  let updateError = $state("");
+
+  async function checkUpdates() {
+    if (checking) return;
+    checking = true;
+    release = null;
+    updateError = "";
+    checkedVersion = $versionInfo?.version;
+    try {
+      release = await checkForUpdates(checkedVersion);
+    } catch (error) {
+      updateError = error instanceof Error && error.name !== "TypeError" && error.name !== "TimeoutError"
+        ? error.message : "Could not reach GitHub. Check your connection and try again.";
+    } finally {
+      checking = false;
+    }
+  }
 
   const modes: { value: ThemeMode; label: string }[] = [
     { value: "light", label: "Light" },
@@ -92,7 +115,11 @@
   </div>
 
   <div class="rounded-lg border p-4 space-y-2 max-w-md">
-    <h4 class="text-sm font-semibold text-muted-foreground">Build Information</h4>
+    <h4 class="text-sm font-semibold text-muted-foreground">About llama-swap</h4>
+    <nav aria-label="Project links" class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+      <a class="text-primary underline-offset-4 hover:underline" href={projectURL} target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="text-primary underline-offset-4 hover:underline" href={releasesURL} target="_blank" rel="noopener noreferrer">Releases</a>
+    </nav>
     <dl class="text-sm space-y-1">
       <div class="flex justify-between gap-4">
         <dt class="text-muted-foreground">Event Stream</dt>
@@ -111,5 +138,29 @@
         <dd class="font-medium">{$versionInfo?.build_date ?? "unknown"}</dd>
       </div>
     </dl>
+    <div class="border-t pt-3 space-y-2">
+      <Button variant="outline" size="sm" onclick={checkUpdates} disabled={checking}>
+        {checking ? "Checking…" : "Check for updates"}
+      </Button>
+      <p class="text-xs text-muted-foreground">Contacts GitHub only when you check. Updates are installed manually.</p>
+      <div role="status" aria-live="polite" class="text-sm">
+        {#if updateError}
+          <p class="text-destructive">{updateError}</p>
+        {:else if release && checkedVersion === $versionInfo?.version}
+          <p>
+            {#if release.status === "available"}
+              Update available:
+            {:else if release.status === "current"}
+              You are up to date:
+            {:else if release.status === "newer"}
+              Your build is newer than the latest release:
+            {:else}
+              Cannot compare this build. Latest release:
+            {/if}
+            <a class="text-primary underline underline-offset-4" href={release.url} target="_blank" rel="noopener noreferrer">{release.tag}</a>
+          </p>
+        {/if}
+      </div>
+    </div>
   </div>
 </div>
