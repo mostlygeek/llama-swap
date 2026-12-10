@@ -197,6 +197,19 @@ func (mp *metricsMonitor) getCaptureByID(id string) *ReqRespCapture {
 	return capture
 }
 
+// deleteCaptureByID removes a stored capture. Deleting a capture that does not
+// exist is not an error. Returns false without touching the store when
+// captures are disabled.
+func (mp *metricsMonitor) deleteCaptureByID(ctx context.Context, id string) (bool, error) {
+	if !mp.enableCaptures {
+		return false, nil
+	}
+	if err := mp.store.Captures().Delete(ctx, id); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // sensitiveHeaders lists headers that are redacted in captures.
 var sensitiveHeaders = map[string]bool{
 	"authorization":       true,

@@ -1,9 +1,10 @@
 <script lang="ts">
   import type { ActivityLogEntry, InflightRequestEntry, ReqRespCapture } from "../lib/types";
-  import { cancelInflightRequest, getCapture, uiConfig } from "../stores/api";
+  import { cancelInflightRequest, deleteCapture, getCapture, uiConfig } from "../stores/api";
   import { persistentStore } from "../stores/persistent";
   import { flip } from "svelte/animate";
   import { tick } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import CaptureDialog from "./CaptureDialog.svelte";
   import {
     type ColumnDef,
@@ -315,6 +316,18 @@
     dialogOpen = true;
   }
 
+  // Rows come from the parent and refresh on their own schedule, so hide a
+  // deleted capture's View button here until the next refresh drops it.
+  const deletedCaptureIds = new SvelteSet<string>();
+
+  async function deleteSelectedCapture() {
+    const id = selectedActivity?.capture_id;
+    if (!id) return;
+    await deleteCapture(id);
+    deletedCaptureIds.add(id);
+    closeDialog();
+  }
+
   function closeDialog() {
     dialogOpen = false;
     selectedCapture = null;
@@ -520,7 +533,9 @@
         enableSorting: false,
         cell: ({ row }) =>
           renderComponent(ViewCaptureButton, {
-            hasCapture: row.original.has_capture,
+            hasCapture:
+              row.original.has_capture &&
+              !deletedCaptureIds.has(row.original.capture_id ?? ""),
             loading: loadingCaptureId === row.original.id,
             onclick: () => viewCapture(row.original),
           }),
@@ -1085,6 +1100,7 @@
   activity={selectedActivity}
   open={dialogOpen}
   onclose={closeDialog}
+  ondelete={deleteSelectedCapture}
 />
 
 <ExportDialog
