@@ -2033,3 +2033,46 @@ routing:
 	require.NoError(t, err)
 	assert.Equal(t, 5, cfg.Routing.Scheduler.Settings.Fifo.Priority["gemma"])
 }
+
+func TestConfig_Routing_FifoPriorityAlias(t *testing.T) {
+	yaml := `
+models:
+  gemma:
+    cmd: echo gemma
+    proxy: http://localhost:8080
+    aliases: [g]
+  qwen:
+    cmd: echo qwen
+    proxy: http://localhost:8081
+routing:
+  scheduler:
+    settings:
+      fifo:
+        priority:
+          g: 5
+`
+	cfg, err := LoadConfigFromReader(strings.NewReader(yaml))
+	require.NoError(t, err)
+	// the scheduler looks up priorities by model ID, not by alias
+	assert.Equal(t, map[string]int{"gemma": 5}, cfg.Routing.Scheduler.Settings.Fifo.Priority)
+}
+
+func TestConfig_Routing_FifoPriorityAliasAndModel(t *testing.T) {
+	yaml := `
+models:
+  gemma:
+    cmd: echo gemma
+    proxy: http://localhost:8080
+    aliases: [g]
+routing:
+  scheduler:
+    settings:
+      fifo:
+        priority:
+          g: 5
+          gemma: 1
+`
+	_, err := LoadConfigFromReader(strings.NewReader(yaml))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "more than once")
+}

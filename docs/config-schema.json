@@ -1515,7 +1515,7 @@
                                     "properties": {
                                         "priority": {
                                             "type": "object",
-                                            "description": "Per-model priority. Keys are model IDs, values are integers (default 0). Higher values are serviced first.",
+                                            "description": "Per-model priority. Keys are model IDs or aliases (each model at most once), values are integers (default 0). Higher values are serviced first.",
                                             "additionalProperties": {
                                                 "type": "integer"
                                             }

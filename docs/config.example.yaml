@@ -958,7 +958,8 @@ routing:
     use: fifo
     settings:
       fifo:
-        # priority: a dictionary of model ID -> priority
+        # priority: a dictionary of model ID or alias -> priority
+        # - an alias applies to the model it resolves to; list each model once
         # - optional, default: empty dictionary
         # - models default to priority 0
         # - higher priority requests are serviced first in the queue
