@@ -7,7 +7,7 @@
  * server still sees /api/... and /v1/..., but the browser must request
  * /asubpath/llama-swap/api/...; root-anchored URLs would resolve against the
  * origin root and escape the proxy's location block. Every same-origin fetch
- * and EventSource URL funnels through apiUrl() so the prefix is re-attached.
+ * and event stream URL funnels through apiUrl() so the prefix is re-attached.
  *
  * The UI uses hash routing (svelte-spa-router), so the document path is the
  * static mount point ending in "/ui" (or "/ui/") and the prefix is whatever

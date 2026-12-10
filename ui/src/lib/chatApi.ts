@@ -1,6 +1,6 @@
 import type { ChatMessage, ContentPart } from "./types";
 import { playgroundSessionHeaders } from "./playgroundSession";
-import { apiUrl } from "./apiPath";
+import { apiFetch } from "./uiAuth";
 
 export type Endpoint = "v1/chat/completions" | "v1/messages" | "v1/responses";
 
@@ -539,7 +539,7 @@ export async function* streamChatCompletion(
   const endpoint = options?.endpoint ?? "v1/chat/completions";
   const send = (timingsPerToken: boolean) => {
     const { url, body } = buildRequest(endpoint, model, messages, { ...options, timingsPerToken });
-    return fetch(apiUrl(url), {
+    return apiFetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

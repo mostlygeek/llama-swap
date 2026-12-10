@@ -92,7 +92,8 @@ for each hook:
                    request is cross-site → 403; else next handler with
                    auth.NewContext(id) (sealed); stop
     Deny / Pass  → DEBUG log, try the next hook
-end of chain     → INFO log, 401 with WWW-Authenticate: Basic realm="llama-swap"
+end of chain     → INFO log, 401 with a Bearer challenge for the UI and browser requests
+                   and a Basic challenge for other clients
 ```
 
 Each hook gets its own `Identity`, so a credential or grant set by a hook
@@ -133,9 +134,15 @@ Building:
   hot reload keeps the old server running and logs the error.
 - Files a hook reads are read in its constructor, so they change only on a
   config reload.
-- Routes outside the chain: `/health`, `/wol-health`, `/favicon.ico`,
-  `/ui/site.webmanifest` and its two icons. Everything else, including
-  Tailcat requests, goes through it.
+- The health checks and static UI assets are outside the chain. The UI checks
+  access with `GET /api/ui/session`, which reads the session cookie, and
+  submits a Bearer key to `POST /api/ui/session`. The POST sets an encrypted, HttpOnly, SameSite=Strict
+  session cookie for same-origin requests. Sign-in attempts are limited
+  to two per second with a burst of ten per direct peer IP (or IPv6 /64).
+  Clients connected through the same reverse proxy share its allowance.
+  Auth middleware checks the key in the cookie through the current hook chain and strips the cookie before the
+  request goes downstream. Explicit API credentials take precedence. The
+  encryption key is process-local and survives a config reload.
 
 ## Grants
 

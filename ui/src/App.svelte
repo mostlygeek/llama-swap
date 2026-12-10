@@ -23,7 +23,7 @@
     setActiveProfile,
     pendingProfileSwitch,
   } from "./stores/api";
-  import { initScreenWidth, initSystemThemeListener, isDarkMode, themeName, appTitle, connectionState } from "./stores/theme";
+  import { initScreenWidth } from "./stores/theme";
   import { currentRoute } from "./stores/route";
   import { selectedPlaygroundTab, playgroundTabs } from "./stores/playground";
   import { sidebarOpen, sidebarWidth } from "./stores/sidebar";
@@ -122,21 +122,6 @@
     currentRoute.set(loc ?? (typeof route === "string" ? route : "/"));
   }
 
-  $effect(() => {
-    document.documentElement.classList.toggle("dark", $isDarkMode);
-  });
-
-  $effect(() => {
-    const el = document.documentElement;
-    if ($themeName === "default") el.removeAttribute("data-theme");
-    else el.setAttribute("data-theme", $themeName);
-  });
-
-  $effect(() => {
-    const icon = $connectionState === "connecting" ? "\u{1F7E1}" : $connectionState === "connected" ? "\u{1F7E2}" : "\u{1F534}";
-    document.title = `${icon} ${$appTitle}`;
-  });
-
   // Playground and Help are always mounted (rather than routed) so they keep
   // their state when the user navigates away -- a chat that is still streaming
   // survives a look at the logs. Both are still lazy-loaded on app start so
@@ -152,7 +137,6 @@
 
   onMount(() => {
     const cleanupScreenWidth = initScreenWidth();
-    const cleanupSystemTheme = initSystemThemeListener();
     enableAPIEvents(true);
     checkPerformanceEnabled();
     import("./routes/Playground.svelte").then((m) => {
@@ -164,7 +148,6 @@
 
     return () => {
       cleanupScreenWidth();
-      cleanupSystemTheme();
       enableAPIEvents(false);
     };
   });

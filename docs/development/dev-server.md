@@ -108,12 +108,9 @@ they are not on it (`hostname -I` for candidates):
 Include any credentials the config needs (API keys, etc.) and one example
 curl for the feature under test.
 
-**Auth caveat:** the UI never sends an API key, so with an auth chain in
-the config its proxied calls get 401. Verify auth behavior with curl, and
-for UI-centric work use a keyless config (or a chain ending in `allow`).
-Both services listen on all interfaces, so that gives anyone who can reach
-the machine Root: they can run inference and unload models. Use it only on
-a trusted network, and tell the user it is open.
+With API-key auth enabled, enter the configured key in the Vite UI's sign-in
+form. Keep the development services on a trusted network when using an open
+config.
 
 ## 5. Stop everything when you exit
 
