@@ -309,6 +309,11 @@
     loadingCaptureId = entry.id;
     const capture = await getCapture(entry.capture_id);
     loadingCaptureId = null;
+    if (!capture) {
+      // Pruned, or deleted from another tab since this row was fetched.
+      deletedCaptureIds.add(entry.capture_id);
+      return;
+    }
     // The dialog's Summary tab reads the activity record; keep the row that was
     // clicked rather than re-looking it up, since rows refresh underneath.
     selectedActivity = entry;
@@ -325,7 +330,9 @@
     if (!id) return;
     await deleteCapture(id);
     deletedCaptureIds.add(id);
-    closeDialog();
+    // The user may have closed this dialog and opened another capture while
+    // the delete was in flight.
+    if (selectedActivity?.capture_id === id) closeDialog();
   }
 
   function closeDialog() {

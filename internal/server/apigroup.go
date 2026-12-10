@@ -489,9 +489,7 @@ func (s *Server) handleAPIDeleteCapture(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	enabled, err := s.metrics.deleteCaptureByID(ctx, id)
+	enabled, err := s.metrics.deleteCaptureByID(id)
 	if err != nil {
 		s.logs.ProxyLogs.Warnf("failed to delete capture %s: %v", id, err)
 		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to delete capture")

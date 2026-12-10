@@ -31,15 +31,18 @@
 
   async function confirmDelete() {
     if (!ondelete) return;
+    const target = capture;
     deleting = true;
     deleteError = "";
     try {
       await ondelete();
     } catch (e) {
-      deleteError = e instanceof Error ? e.message : String(e);
+      if (capture === target) deleteError = e instanceof Error ? e.message : String(e);
     } finally {
-      deleting = false;
-      confirmingDelete = false;
+      if (capture === target) {
+        deleting = false;
+        confirmingDelete = false;
+      }
     }
   }
 
@@ -61,6 +64,7 @@
     if (capture) {
       dialogTab = "summary";
       confirmingDelete = false;
+      deleting = false;
       deleteError = "";
       const reqCt = getContentType(capture.req_headers);
       const respCt = getContentType(capture.resp_headers);
