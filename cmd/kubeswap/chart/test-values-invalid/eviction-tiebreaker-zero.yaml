@@ -1,0 +1,25 @@
+# A number is falsy for Go templates too: same silent-drop hazard as the
+# boolean fixture. The values schema rejects it (type: string) before the
+# template's 'with' guard can skip it.
+config:
+  top:
+    healthCheckTimeout: 600
+  matrix:
+    builder: gpu-budget
+    budget: 2
+    eviction_tiebreaker: 0
+  defaults:
+    image: ghcr.io/mostlygeek/llama-swap:unified-vulkan
+    command: llama-server
+    gpu: [amd.com/gpu=1]
+    volumes:
+      - pvc:model-cache:/models
+  models:
+    - id: llm-a
+      args: --model /models/a.gguf
+    - id: llm-b
+      args: --model /models/b.gguf
+    - id: asr
+      gpu: []
+      command: whisper-server
+      args: --model /models/d.bin

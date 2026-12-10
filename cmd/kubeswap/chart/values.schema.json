@@ -1,0 +1,22 @@
+{
+    "$schema": "https://json-schema.org/draft-07/schema#",
+    "description": "Pre-render values validation for the kubeswap chart. Targeted on purpose: only keys whose values Go templates cannot see get schema coverage — template 'with' blocks skip falsy values (false, 0, \"\", null), so a non-string eviction_tiebreaker would silently drop the knob instead of reaching the template's enum check. Everything else stays unconstrained here and is validated by the chart's template guards.",
+    "properties": {
+        "config": {
+            "properties": {
+                "matrix": {
+                    "properties": {
+                        "eviction_tiebreaker": {
+                            "type": "string",
+                            "enum": [
+                                "lexical",
+                                "lru"
+                            ],
+                            "description": "How the matrix solver orders candidate sets that score the same eviction cost. lexical (the default) keeps the first candidate in evaluation order (referenced sets are evaluated before their referrers; the traversal can pull a later-defined set ahead of earlier, unrelated ones); lru evicts the longest-idle running model. The chart passes the value through to the generated settings.matrix block and enum-validates it at render time; llama-swap validates it again at startup. Omit the key to use the default."
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
