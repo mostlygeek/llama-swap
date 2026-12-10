@@ -10,11 +10,28 @@ import (
 
 var varKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9.-]{1,32}$`)
 
+// Eviction tie-breaker policies for candidate sets that score the same
+// eviction cost. The constants mirror the matrix package so config
+// validation and the solver share one vocabulary.
+const (
+	// EvictionTieBreakerLexical keeps the first candidate in evaluation
+	// order (referenced sets are evaluated before their referrers).
+	// This is the historical behaviour and the default.
+	EvictionTieBreakerLexical = matrixdsl.TieBreakerLexical
+	// EvictionTieBreakerLRU prefers the candidate that evicts the
+	// longest-idle running model.
+	EvictionTieBreakerLRU = matrixdsl.TieBreakerLRU
+)
+
 // MatrixConfig represents the swap matrix configuration block.
 type MatrixConfig struct {
 	Var        map[string]string `yaml:"vars"`
 	EvictCosts map[string]int    `yaml:"evict_costs"`
 	Sets       OrderedSets       `yaml:"sets"`
+
+	// EvictionTieBreaker is normalized to a non-empty value by
+	// ValidateMatrix; empty means EvictionTieBreakerLexical.
+	EvictionTieBreaker string `yaml:"eviction_tiebreaker"`
 
 	program *matrixdsl.Program
 }
@@ -83,6 +100,16 @@ func ValidateMatrix(matrix *MatrixConfig, models map[string]ModelConfig) error {
 				return fmt.Errorf("evict_costs: unknown var or model %q", key)
 			}
 		}
+	}
+
+	// Normalize the eviction tie-breaker so consumers never see the empty
+	// string.
+	switch matrix.EvictionTieBreaker {
+	case "":
+		matrix.EvictionTieBreaker = EvictionTieBreakerLexical
+	case EvictionTieBreakerLexical, EvictionTieBreakerLRU:
+	default:
+		return fmt.Errorf("eviction_tiebreaker must be %q or %q, got %q", EvictionTieBreakerLexical, EvictionTieBreakerLRU, matrix.EvictionTieBreaker)
 	}
 
 	definitions := make([]matrixdsl.Definition, 0, len(matrix.Sets))

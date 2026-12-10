@@ -35,9 +35,13 @@ func groupRouting(groups map[string]config.GroupConfig) config.RoutingConfig {
 type fakeProcess struct {
 	id string
 
-	mu          sync.Mutex
-	state       process.ProcessState
-	readySince  time.Time
+	mu         sync.Mutex
+	state      process.ProcessState
+	readySince time.Time
+	// lastUse mirrors ProcessCommand's idle-window baseline: refreshed
+	// when the process becomes ready. Tests age it to drive idle-ordered
+	// eviction decisions.
+	lastUse     time.Time
 	readyCh     chan struct{}
 	stopCh      chan struct{}
 	runStarted  chan struct{} // closed on the first Run/EnsureReady call that starts
@@ -116,6 +120,9 @@ func (f *fakeProcess) setStateLocked(s process.ProcessState) {
 		f.readySince = time.Time{}
 	} else if f.state != process.StateReady {
 		f.readySince = time.Now()
+		// A newly ready process starts a fresh idle window, mirroring
+		// ProcessCommand.
+		f.lastUse = time.Now()
 	}
 	f.state = s
 	switch s {
@@ -151,6 +158,21 @@ func (f *fakeProcess) Status() process.Status {
 }
 
 func (f *fakeProcess) markReady() { f.setState(process.StateReady) }
+
+// LastUse returns the fake's idle-window baseline.
+func (f *fakeProcess) LastUse() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastUse
+}
+
+// ageLastUse backdates the idle-window baseline by d, standing in for a
+// process that finished its last request d ago.
+func (f *fakeProcess) ageLastUse(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastUse = time.Now().Add(-d)
+}
 
 func (f *fakeProcess) Run(_ time.Duration) error {
 	f.runCalls.Add(1)

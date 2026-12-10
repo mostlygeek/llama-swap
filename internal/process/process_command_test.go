@@ -876,3 +876,49 @@ func TestProcessCommand_ConcurrentRunStop(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessCommand_LastUse(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+
+	cmd, port := simpleResponderCmd(t, "-silent", "-respond hello")
+	p := newProcessCommand(t, config.ModelConfig{
+		Cmd:                cmd,
+		Proxy:              fmt.Sprintf("http://127.0.0.1:%d", port),
+		CheckEndpoint:      "/health",
+		HealthCheckTimeout: 10,
+	})
+	t.Cleanup(func() { p.Stop(testStopTimeout) }) //nolint: errcheck
+
+	// Before ready: the idle window has not started.
+	if !p.LastUse().IsZero() {
+		t.Fatalf("LastUse() before ready = %v, want zero", p.LastUse())
+	}
+
+	req := httptest.NewRequest("GET", "/test", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := p.EnsureReady(ctx, testStartTimeout); err != nil {
+		t.Fatalf("EnsureReady: %v", err)
+	}
+
+	// Once ready: the baseline is the moment the process became ready.
+	baseline := p.LastUse()
+	if baseline.IsZero() {
+		t.Fatal("LastUse() after ready = zero, want the ready moment")
+	}
+	if d := time.Since(baseline); d < -time.Second || d > testStartTimeout {
+		t.Fatalf("LastUse() after ready is %v old, want approximately now", d)
+	}
+
+	// After a completed request: the baseline advances.
+	time.Sleep(20 * time.Millisecond)
+	rr := httptest.NewRecorder()
+	p.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("ServeHTTP: status %d", rr.Code)
+	}
+	if !p.LastUse().After(baseline) {
+		t.Fatalf("LastUse() = %v, want it to advance past %v after a completed request",
+			p.LastUse(), baseline)
+	}
+}

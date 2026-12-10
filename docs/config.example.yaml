@@ -920,6 +920,17 @@ routing:
           v: 50 # vllm backend, slow cold start
           llama-70B: 30 # 70B weights, slow to load
 
+        # eviction_tiebreaker: how the solver orders candidate sets that
+        # cost exactly the same (default: "lexical")
+        # - "lexical": the first candidate in evaluation order wins
+        #   (dependencies are evaluated before their referrers)
+        # - "lru": the candidate evicting the longest-idle model wins
+        #   (idle = time since the model became ready or finished its last
+        #   request); a model with requests in flight is never idle.
+        #   The tie-breaker only reorders candidates that tie on busy
+        #   preference and eviction cost.
+        # eviction_tiebreaker: lru
+
         # sets: named combinations of models that may run together.
         # Each value is an expression built from these operators:
         #   &     AND   (models run together)

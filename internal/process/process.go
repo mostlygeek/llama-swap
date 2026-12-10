@@ -81,6 +81,13 @@ type Process interface {
 	// became ready, read together as one snapshot.
 	Status() Status
 
+	// LastUse returns the baseline of the process's current idle window:
+	// the moment the process became ready, updated after each completed
+	// request. The time elapsed since LastUse is how long the process has
+	// gone without finishing a request. It is zero until the process has
+	// been ready at least once.
+	LastUse() time.Time
+
 	// ServeHTTP forwards requests to the underlying process
 	// Calling it when the process is not ready will result in a
 	// 503 response with an error body identifying llama-swap as the source

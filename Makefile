@@ -98,6 +98,11 @@ test-chart:
 			echo "chart: correctly rejected: $$f"; \
 		fi; \
 	done
+	@helm template llama-swap cmd/kubeswap/chart -n llama-swap \
+		-f cmd/kubeswap/chart/test-values/structured-gpu-budget-lru.yaml \
+		| grep -q "eviction_tiebreaker: lru" \
+		&& echo "chart: eviction_tiebreaker knob renders into the config" \
+		|| { echo "chart: eviction_tiebreaker knob missing from rendered config"; exit 1; }
 
 # Stamp file so the install re-runs whenever the dependencies change. The
 # ui/node_modules directory itself can't be the target because make treats an
