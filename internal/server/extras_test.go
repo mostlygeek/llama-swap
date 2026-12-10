@@ -279,6 +279,42 @@ func TestServer_HandleAPIUnloadModel(t *testing.T) {
 	})
 }
 
+func TestServer_HandleAPIDeleteCapture(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	s.metrics = newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 100, 5)
+	captureID := s.metrics.newCaptureID(testClock)
+	if !s.metrics.addCapture(captureID, ReqRespCapture{ID: 42, ReqPath: "/v1/chat/completions"}) {
+		t.Fatal("addCapture failed")
+	}
+
+	for range 2 {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/captures/"+captureID, nil))
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("status = %d, want 204", w.Code)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/captures/"+captureID, nil))
+	if w.Code != http.StatusNotFound {
+		t.Errorf("get after delete: status = %d, want 404", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/captures/abc", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("invalid id: status = %d, want 400", w.Code)
+	}
+
+	s.metrics.enableCaptures = false
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/captures/"+captureID, nil))
+	if w.Code != http.StatusNotFound {
+		t.Errorf("captures disabled: status = %d, want 404", w.Code)
+	}
+}
+
 func TestServer_HandleAPICapture(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
 	s.metrics = newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 100, 5)

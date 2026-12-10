@@ -480,6 +480,28 @@ func (s *Server) handleAPICapture(w http.ResponseWriter, r *http.Request) {
 	w.Write(jsonBytes)
 }
 
+// handleAPIDeleteCapture deletes a capture by ID. It is idempotent: deleting
+// a capture that was already pruned or deleted still returns 204.
+func (s *Server) handleAPIDeleteCapture(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !store.ValidCaptureID(id) {
+		swaputil.SendResponse(w, r, http.StatusBadRequest, "invalid capture ID")
+		return
+	}
+
+	enabled, err := s.metrics.deleteCaptureByID(id)
+	if err != nil {
+		s.logs.ProxyLogs.Warnf("failed to delete capture %s: %v", id, err)
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to delete capture")
+		return
+	}
+	if !enabled {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "captures are disabled")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleAPICancelInflight cancels an active model-dispatched request by its
 // inflight ID. Normal request cleanup removes the row and emits the update.
 func (s *Server) handleAPICancelInflight(w http.ResponseWriter, r *http.Request) {

@@ -551,6 +551,15 @@ export async function getCapture(captureId: string): Promise<ReqRespCapture | nu
   }
 }
 
+export async function deleteCapture(captureId: string): Promise<void> {
+  const response = await fetch(apiUrl(`/api/captures/${encodeURIComponent(captureId)}`), {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to delete capture: ${response.status}`);
+  }
+}
+
 export async function checkPerformanceEnabled(): Promise<void> {
   try {
     const response = await fetch(apiUrl("/api/performance"));

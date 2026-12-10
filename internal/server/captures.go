@@ -197,6 +197,26 @@ func (mp *metricsMonitor) getCaptureByID(id string) *ReqRespCapture {
 	return capture
 }
 
+// deleteCaptureByID removes a stored capture. Deleting a capture that does not
+// exist is not an error. Returns false without touching the store when
+// captures are disabled.
+//
+// It does not take the request context: the repository only updates its
+// in-memory size total after the delete returns, so a client hanging up
+// mid-delete could remove the row yet leave its bytes counted, and the pruner
+// would then delete captures that should have been kept.
+func (mp *metricsMonitor) deleteCaptureByID(id string) (bool, error) {
+	if !mp.enableCaptures {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mp.store.Captures().Delete(ctx, id); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // sensitiveHeaders lists headers that are redacted in captures.
 var sensitiveHeaders = map[string]bool{
 	"authorization":       true,
