@@ -162,3 +162,37 @@ func TestConfig_ConfigTopLevelKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestConfig_RedactedYAML_RedactsURLPassword(t *testing.T) {
+	const yml = `
+models:
+  remote:
+    cmd: "llama-server --port ${PORT}"
+    proxy: "http://admin:hunter2pass@10.0.0.9:8080"
+peers:
+  upstream1:
+    proxy: "https://svc:peerpass99@llm.example.com"
+    models: ["remote-model"]
+`
+	cfg, err := LoadConfigFromReader(strings.NewReader(yml))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+	out, _, err := cfg.RedactedYAML("")
+	if err != nil {
+		t.Fatalf("RedactedYAML: %v", err)
+	}
+	for _, leak := range []string{"hunter2pass", "peerpass99"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("redacted config still contains URL password %q:\n%s", leak, out)
+		}
+	}
+	for _, kept := range []string{
+		"http://admin:" + RedactedPlaceholder + "@10.0.0.9:8080",
+		"https://svc:" + RedactedPlaceholder + "@llm.example.com",
+	} {
+		if !strings.Contains(out, kept) {
+			t.Errorf("expected %q in redacted config:\n%s", kept, out)
+		}
+	}
+}

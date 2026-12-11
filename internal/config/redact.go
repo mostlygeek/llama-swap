@@ -44,6 +44,10 @@ var cmdSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*(?:bearer|basic)\s+)(\S+)`),
 }
 
+// urlUserinfoPassword matches the password in a URL's userinfo, as in
+// http://user:pass@host, keeping the scheme, user name and "@" around it.
+var urlUserinfoPassword = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*:)[^/\s@]+@`)
+
 // envSecretName matches the NAME half of a NAME=VALUE env entry whose value
 // should be blanked.
 var envSecretName = regexp.MustCompile(`(?i)(key|token|secret|password|passwd|credential)`)
@@ -220,7 +224,7 @@ func scrubTokens(s string) string {
 	for _, re := range secretValuePatterns {
 		s = re.ReplaceAllString(s, RedactedPlaceholder)
 	}
-	return s
+	return urlUserinfoPassword.ReplaceAllString(s, "${1}"+RedactedPlaceholder+"@")
 }
 
 func isSecretKey(key string) bool {
