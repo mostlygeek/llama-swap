@@ -54,6 +54,20 @@ describe("activity source export", () => {
 });
 
 describe("summarizeActivity", () => {
+  it("does not subtract unreported counters from other requests", () => {
+    const known = entry();
+    Object.assign(known.tokens, {
+      cache_tokens: 3, input_tokens: 8, output_tokens: 5, draft_tokens: 4, draft_acc_tokens: 2,
+    });
+    const unknown = entry();
+    Object.assign(unknown.tokens, {
+      cache_tokens: -1, input_tokens: -1, output_tokens: -1, draft_tokens: -1, draft_acc_tokens: -1,
+    });
+    expect(summarizeActivity([known, unknown])).toMatchObject({
+      cacheTokens: 3, inputTokens: 8, outputTokens: 5, draftTokens: 4, draftAccTokens: 2,
+    });
+  });
+
   it("returns zeroed totals and unknown speeds for no rows", () => {
     expect(summarizeActivity([])).toEqual({
       durationMs: 0,

@@ -95,11 +95,12 @@ export function summarizeActivity(rows: ActivityLogEntry[]): ActivitySummary {
     }
 
     summary.durationMs += row.duration_ms;
-    summary.cacheTokens += row.tokens.cache_tokens;
-    summary.inputTokens += row.tokens.input_tokens;
-    summary.outputTokens += row.tokens.output_tokens;
-    summary.draftTokens += row.tokens.draft_tokens;
-    summary.draftAccTokens += row.tokens.draft_acc_tokens;
+    // Unreported counters are -1; they must not reduce totals from other rows.
+    summary.cacheTokens += Math.max(0, row.tokens.cache_tokens);
+    summary.inputTokens += Math.max(0, row.tokens.input_tokens);
+    summary.outputTokens += Math.max(0, row.tokens.output_tokens);
+    summary.draftTokens += Math.max(0, row.tokens.draft_tokens);
+    summary.draftAccTokens += Math.max(0, row.tokens.draft_acc_tokens);
     // Per-round ratios must use token totals from the same rows as the round
     // count: rows that never reported rounds would add tokens to the numerator
     // without ever adding a round to the denominator.
