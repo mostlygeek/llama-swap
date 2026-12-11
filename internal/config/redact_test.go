@@ -196,3 +196,19 @@ peers:
 		}
 	}
 }
+
+func TestScrubTokens_URLPasswordEdgeCases(t *testing.T) {
+	for in, want := range map[string]string{
+		// net/url takes the last "@" as the host separator.
+		"http://user:first@second@host:8080/v1": "http://user:" + RedactedPlaceholder + "@host:8080/v1",
+		// An "@" in the query is not userinfo.
+		"http://host:8080?x=a@b":  "http://host:8080?x=a@b",
+		"http://host:8080#frag@x": "http://host:8080#frag@x",
+		// Two URLs on one line are redacted separately.
+		"a http://u:p1@h1 b http://v:p2@h2": "a http://u:" + RedactedPlaceholder + "@h1 b http://v:" + RedactedPlaceholder + "@h2",
+	} {
+		if got := scrubTokens(in); got != want {
+			t.Errorf("scrubTokens(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

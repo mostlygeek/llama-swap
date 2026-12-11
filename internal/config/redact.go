@@ -46,7 +46,10 @@ var cmdSecretPatterns = []*regexp.Regexp{
 
 // urlUserinfoPassword matches the password in a URL's userinfo, as in
 // http://user:pass@host, keeping the scheme, user name and "@" around it.
-var urlUserinfoPassword = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*:)[^/\s@]+@`)
+// The password runs to the last "@" before the path, query or fragment, as in
+// net/url, so a raw "@" inside it is hidden too; stopping at "?" and "#" keeps
+// a "host:port?q=a@b" query from being read as userinfo.
+var urlUserinfoPassword = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]*:)[^/\s?#]+@`)
 
 // envSecretName matches the NAME half of a NAME=VALUE env entry whose value
 // should be blanked.
