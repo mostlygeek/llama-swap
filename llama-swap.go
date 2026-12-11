@@ -127,10 +127,6 @@ func serveUnixHTTP(srv *http.Server, path, certFile, keyFile string) error {
 	return srv.Serve(listener)
 }
 
-// runValidate loads the configuration from the given sources and prints a
-// short human-readable result to out. It returns 0 when the config loads
-// without error and 1 otherwise. It does not start the server, detect
-// hardware, or open a listener.
 // listenURL formats a listen address as a URL for the startup log. An empty
 // host (the ":8080" default listens on every interface) would print
 // "http://:8080", which is not a valid URL, so it is shown as localhost.
@@ -145,6 +141,10 @@ func listenURL(scheme, addr string) string {
 	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
+// runValidate loads the configuration from the given sources and prints a
+// short human-readable result to out. It returns 0 when the config loads
+// without error and 1 otherwise. It does not start the server, detect
+// hardware, or open a listener.
 func runValidate(configPath, configDir string, out io.Writer) int {
 	cfg, err := config.LoadConfigSources(configPath, configDir)
 	if err != nil {
