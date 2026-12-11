@@ -404,7 +404,10 @@ func replaceMultipartModel(form *multipart.Form, replacement string) ([]byte, st
 
 	for key, headers := range form.File {
 		for _, fh := range headers {
-			part, err := mw.CreateFormFile(key, fh.Filename)
+			// Reuse the part's original headers: CreateFormFile would replace
+			// the client's Content-Type (e.g. image/png) with
+			// application/octet-stream, which some upstreams reject.
+			part, err := mw.CreatePart(fh.Header)
 			if err != nil {
 				return nil, "", fmt.Errorf("error recreating form file %s: %w", key, err)
 			}
