@@ -618,7 +618,7 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, s
 	// internal/event already has a 50K event buffer
 	// a 1K message buffer should be enough, watch the logs for the warning that the sendBuffer is full
 	sendBuffer := make(chan messageEnvelope, 1024)
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := uiSessionStreamContext(r)
 	defer cancel()
 
 	// Dropped messages are counted and reported at most once per interval.
@@ -661,7 +661,7 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, s
 
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-s.shutdownCtx.Done():
 			return

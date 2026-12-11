@@ -245,3 +245,23 @@ func TestScrubTokens_URLPasswordEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+// TestConfig_RedactedYAML_RedactsUISessionSecret pins that ui.session.secret,
+// which seals every browser session, stays out of the redacted config the
+// Help agent can read.
+func TestConfig_RedactedYAML_RedactsUISessionSecret(t *testing.T) {
+	const secret = "a-distinct-session-secret-0123456789"
+	cfg, err := LoadConfigFromReader(strings.NewReader("ui:\n  session:\n    secret: " + secret + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"", "ui.session"} {
+		out, _, err := cfg.RedactedYAML(path)
+		if err != nil {
+			t.Fatalf("RedactedYAML(%q): %v", path, err)
+		}
+		if strings.Contains(out, secret) || !strings.Contains(out, "[REDACTED]") {
+			t.Errorf("RedactedYAML(%q) does not redact the session secret:\n%s", path, out)
+		}
+	}
+}

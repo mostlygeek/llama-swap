@@ -1,6 +1,7 @@
 <script lang="ts">
   import { link } from "svelte-spa-router";
-  import { FerrisWheel, Boxes, Activity, Cat, ScrollText, Gauge, Cpu, Sun, Moon, Monitor, ChevronRight, Settings, CircleQuestionMark, Network } from "@lucide/svelte";
+  import { FerrisWheel, Boxes, Activity, Cat, ScrollText, Gauge, Cpu, Sun, Moon, Monitor, ChevronRight, Settings, CircleQuestionMark, Network, LogOut } from "@lucide/svelte";
+  import { signOut, signedIn } from "$lib/uiAuth";
   import * as Sidebar from "$lib/components/ui/sidebar/index.js";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
@@ -34,6 +35,12 @@
   function handleBlur(e: FocusEvent): void {
     const target = e.currentTarget as HTMLElement;
     handleTitleChange(target.textContent || "(set title)");
+  }
+
+  let signOutError = $state("");
+
+  async function handleSignOut(): Promise<void> {
+    signOutError = (await signOut()) ?? "";
   }
 
   function isActive(path: string, current: string): boolean {
@@ -425,21 +432,32 @@
           </a>
         {/snippet}
       </Sidebar.MenuButton>
-      <Button
-        variant="ghost"
-        size="icon"
-        onclick={toggleTheme}
-        title="Toggle theme (current: {$themeMode})"
-      >
-        {#if $themeMode === "system"}
-          <Monitor />
-        {:else if $themeMode === "light"}
-          <Sun />
-        {:else}
-          <Moon />
+      <div class="flex items-center gap-1 group-data-[collapsible=icon]:flex-col-reverse">
+        <Button
+          variant="ghost"
+          size="icon"
+          onclick={toggleTheme}
+          title="Toggle theme (current: {$themeMode})"
+        >
+          {#if $themeMode === "system"}
+            <Monitor />
+          {:else if $themeMode === "light"}
+            <Sun />
+          {:else}
+            <Moon />
+          {/if}
+          <span class="sr-only">Toggle theme</span>
+        </Button>
+        {#if $signedIn}
+          <Button variant="ghost" size="icon" onclick={handleSignOut} title="Sign out">
+            <LogOut />
+            <span class="sr-only">Sign out</span>
+          </Button>
         {/if}
-        <span class="sr-only">Toggle theme</span>
-      </Button>
+      </div>
+      {#if signOutError}
+        <p class="text-destructive px-2 text-xs" role="alert">{signOutError}</p>
+      {/if}
     </div>
   </Sidebar.Footer>
   <Sidebar.Rail />

@@ -3,7 +3,7 @@ title: API keys, access control, and keeping secrets out of your config
 summary: Require API keys with apiKeys or an auth hook chain, limit keys with authFile grants, store keys as hashes, add grants by source IP or key name.
 category: guides
 tags: [security, api-keys, auth, authfile, grants, roles, grant-hooks, source-ip, lan, no-capture, skip-capture, secrets, env, rate-limit, users, permissions, access-control, hash, sha256]
-config_keys: [apiKeys, auth, grants, macros, peers.*.apiKey, peers.*.enablePassthroughAuth, models.*.env, models.*.disablePassthroughAuth]
+config_keys: [apiKeys, auth, grants, macros, peers.*.apiKey, peers.*.enablePassthroughAuth, models.*.env, models.*.disablePassthroughAuth, ui.session, ui.session.ttl, ui.session.maxLifetime, ui.session.secret]
 updated: 2026-12-17
 ---
 
@@ -25,9 +25,49 @@ the password in HTTP Basic.
 Open `/ui/` and enter your API key in the sign-in form. Your password manager
 can fill the key as a password. The browser keeps an encrypted session cookie.
 llama-swap checks the key against the current config on each request. If the
-key is removed or the server restarts, sign in again. The UI can load its
-sign-in page and static assets before authentication. If sign-in reports too
-many attempts, wait a moment and try again.
+key is removed, sign in again. The UI can load its sign-in page and static
+assets before authentication. If sign-in reports too many attempts, wait a
+moment and try again.
+
+A session ends once it goes unused for a week, and 30 days after sign-in at
+the latest. Loading the UI, clicking or typing in it renews the session, at
+most once a minute; requests a page makes in the background do not, so a tab
+left open still signs out, and its live log and event views stop then too.
+Working only in an upstream's own web UI through llama-swap, such as ComfyUI
+or llama-server's, doesn't renew it either. While someone is using the UI,
+its live log and event views reconnect about once per `ttl`, which briefly
+refreshes the page they are on; with a short `ttl` that happens often. A
+restart signs everyone out, unless `ui.session.secret` is set:
+
+```yaml
+ui:
+  session:
+    ttl: 168h                                 # idle timeout; 0s for none
+    maxLifetime: 720h                         # from sign-in; 0s for no cap
+    secret: "${env.LLAMA_SWAP_UI_SECRET}"     # 32+ characters
+```
+
+`ttl` and `maxLifetime` are `0s` or at least `5m`, and a bare `0` without a
+unit is refused. When both are set, `maxLifetime` can't be shorter than
+`ttl`, including the 168h default, so `maxLifetime: 24h` on its own is
+refused: set a `ttl` of 24h or less with it. A `secret` that is set but
+empty, such as an env macro whose variable is empty, is an error rather than
+no secret; keep the macro in quotes as above, since unquoted an empty value
+reads as no secret at all. Instances with the same secret and keys share a
+sign-in when the browser reaches them at the same host name and path, such
+as behind one load balancer, since the cookie belongs to that host and the
+UI's path. Lowering `ttl` or `maxLifetime` applies to sessions already
+signed in: one ends once unused for the new `ttl`, or the new `maxLifetime`
+after sign-in.
+
+The sign-out button at the bottom of the sidebar ends the session in that
+browser. Close the UI's other tabs first: one renewing the session at that
+moment can sign the browser back in, and if one did, sign out again.
+Sessions are not stored on the server, so sign-out can't end a copy of the
+cookie taken earlier, which lasts until it expires, or, with both `ttl` and
+`maxLifetime` at `0s`, until the secret or the key changes. To end every
+session, change `secret` (or restart without one); to end one key's
+sessions, remove the key.
 
 Generate a real one:
 
