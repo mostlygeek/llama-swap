@@ -32,6 +32,7 @@ var secretValuePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`hf_[A-Za-z0-9]{16,}`),          // Hugging Face
 	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),        // OpenAI and lookalikes
 	regexp.MustCompile(`gh[oprsu]_[A-Za-z0-9]{20,}`),   // GitHub tokens
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`), // GitHub fine-grained tokens
 	regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), // Slack
 	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),             // AWS access key id
 }
