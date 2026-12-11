@@ -3,11 +3,84 @@ package sqlite
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/store"
 )
+
+func TestStore_ActivityOverview(t *testing.T) {
+	ctx := context.Background()
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	rows := []struct {
+		at                      int64
+		model, peer             string
+		status, in, out, cached int
+	}{
+		{3599, "a", "", 200, 900, 12, 0},
+		{3600, "a", "", 200, 100, 30, 40},
+		{3800, "org/b", "other/host", 500, -1, -1, -1},
+		{4000, "org/b", "", 200, 500, 30, 0},
+		{10801, "other/host/org/b", "other/host", 200, 60, 10, 20},
+		{10802, "a", "", 200, 900, 12, 0},
+	}
+	for _, row := range rows {
+		_, err := st.Activity().Insert(ctx, store.ActivityLogEntry{
+			Timestamp: time.Unix(row.at, 0), Model: row.model, PeerID: row.peer, RespStatusCode: row.status,
+			Tokens: store.TokenMetrics{InputTokens: row.in, OutputTokens: row.out, CachedTokens: row.cached},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	overview, err := st.Activity().Overview(ctx, store.ActivityFilter{
+		Start: time.Unix(3600, 0), End: time.Unix(10801, 0), ModelScope: []string{"a", "other/host/org/b"},
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []store.ActivityUsageBucket{
+		{Start: 3600, ActivityUsage: store.ActivityUsage{Requests: 2, HTTPError: 1, InputTokens: 100, OutputTokens: 30, CacheTokens: 40}},
+		{Start: 7200},
+		{Start: 10800, ActivityUsage: store.ActivityUsage{Requests: 1, InputTokens: 60, OutputTokens: 10, CacheTokens: 20}},
+	}
+	if !slices.Equal(overview.Buckets, want) {
+		t.Fatalf("buckets = %+v, want %+v", overview.Buckets, want)
+	}
+	if !slices.Equal(overview.RecordedModels, []store.RecordedActivityModel{{ID: "a"}, {ID: "org/b"}, {ID: "other/host/org/b", PeerID: "other/host"}}) {
+		t.Fatalf("recorded models = %v", overview.RecordedModels)
+	}
+	if len(overview.Models) != 2 || overview.Models[1].Model != "other/host/org/b" || overview.Models[1].Requests != 2 {
+		t.Fatalf("model totals = %+v", overview.Models)
+	}
+	page, err := st.Activity().List(ctx, store.ActivityQuery{
+		ActivityFilter: store.ActivityFilter{ModelScope: []string{"other/host/org/b"}},
+	})
+	if err != nil || page.Total != 2 {
+		t.Fatalf("peer model page = %+v, err = %v", page, err)
+	}
+
+	hourly, err := st.Activity().Overview(ctx, store.ActivityFilter{
+		Start: time.Unix(3600, 0), End: time.Unix(10801, 0), ModelScope: []string{"a", "other/host/org/b"},
+	}, 3*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(hourly.HourlyTokens, want) {
+		t.Fatalf("heatmap buckets = %+v, want %+v", hourly.HourlyTokens, want)
+	}
+	if len(hourly.Buckets) != 2 || hourly.Buckets[0].ActivityUsage != want[0].ActivityUsage ||
+		hourly.Buckets[1].ActivityUsage != want[2].ActivityUsage {
+		t.Fatalf("rolled-up buckets = %+v", hourly.Buckets)
+	}
+}
 
 func TestStore_InsertListAndFilterActivity(t *testing.T) {
 	ctx := context.Background()

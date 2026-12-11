@@ -210,23 +210,72 @@ export interface APIEventEnvelope {
   data: string;
 }
 
-export interface HistogramData {
-  bins: number[];
-  min: number;
-  max: number;
-  binSize: number;
-  p99: number;
-  p95: number;
-  p50: number;
+export type ActivityWindow = "1h" | "12h" | "24h" | "7d" | "30d";
+
+export interface ActivityUsage {
+  requests: number;
+  http_errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_tokens: number;
 }
 
-export interface ActivityStatsData {
-  total_requests: number;
-  total_input_tokens: number;
-  total_output_tokens: number;
-  total_cache_tokens: number;
-  prompt_histogram: HistogramData | null;
-  gen_histogram: HistogramData | null;
+export interface RecordedActivityModel {
+  id: string;
+  peer_id?: string;
+}
+
+export interface ActivityOverview {
+  start: number;
+  end: number;
+  bucket_seconds: number;
+  buckets: (ActivityUsage & { start: number })[];
+  hourly_tokens?: (ActivityUsage & { start: number })[];
+  models: (ActivityUsage & { model: string })[];
+  recorded_models: RecordedActivityModel[];
+}
+
+export interface ActivityTokenRatio {
+  numerator: number;
+  denominator: number;
+}
+
+export interface ActivityLatency {
+  samples: number;
+  p50_ms: number;
+  p95_ms: number;
+}
+
+export interface ActivityDiagnosticValues {
+  cache: ActivityTokenRatio;
+  draft: ActivityTokenRatio;
+  reasoning: ActivityTokenRatio;
+  latency: ActivityLatency | null;
+}
+
+export interface ActivitySpeed {
+  samples: number;
+  p10: number;
+  p50: number;
+  p90: number;
+}
+
+export interface ActivityStatusGroup {
+  label: string;
+  requests: number;
+  errors: Record<string, number>;
+}
+
+export interface ActivityDiagnostics {
+  start: number;
+  end: number;
+  bucket_seconds: number;
+  buckets: (ActivityDiagnosticValues & { start: number })[];
+  models: (ActivityDiagnosticValues & { model: string })[];
+  prompt_sizes: { min_tokens: number; prefill: ActivitySpeed; decode: ActivitySpeed }[];
+  routes: ActivityStatusGroup[];
+  tasks: ActivityStatusGroup[];
+  recorded_models: RecordedActivityModel[];
 }
 
 export interface VersionInfo {

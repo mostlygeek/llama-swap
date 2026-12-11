@@ -2,7 +2,9 @@ import { writable, derived, get } from "svelte/store";
 import type {
   Model,
   ActivityPage,
-  ActivityStatsData,
+  ActivityDiagnostics,
+  ActivityOverview,
+  ActivityWindow,
   VersionInfo,
   APIEventEnvelope,
   ReqRespCapture,
@@ -355,6 +357,7 @@ export function fetchPlaygroundModels(): Promise<Model[]> {
 
 export async function getActivity(params: {
   model?: string;
+  modelScope?: string[];
   page?: number;
   limit?: number;
   sort?: string;
@@ -363,15 +366,13 @@ export async function getActivity(params: {
   srcPrefix?: string;
 } = {}): Promise<ActivityPage> {
   const query = new URLSearchParams();
-  if (params.model) query.set("model", params.model);
+  if (params.model) query.append("model", params.model);
+  for (const model of params.modelScope ?? []) query.append("model_scope", model);
   if (params.page) query.set("page", String(params.page));
   if (params.limit) query.set("limit", String(params.limit));
   if (params.sort) query.set("sort", params.sort);
   if (params.order) query.set("order", params.order);
   if (params.srcPrefix) query.set("src_prefix", params.srcPrefix);
-  // Drawer filters only ever add id bounds, so they never conflict with a
-  // model pinned above. The API also accepts repeated "model" params and
-  // start/end timestamps, which no UI control currently produces.
   if (params.filters) appendActivityFilters(query, params.filters);
   const url = query.size > 0 ? `/api/metrics/activity?${query}` : "/api/metrics/activity";
 
@@ -422,14 +423,20 @@ export async function refreshPeer(peerID: string): Promise<PeerStatus> {
   return await response.json() as PeerStatus;
 }
 
-export async function getActivityStats(model?: string): Promise<ActivityStatsData> {
-  const query = new URLSearchParams();
-  if (model) query.set("model", model);
-  const url = query.size > 0 ? `/api/metrics/stats?${query}` : "/api/metrics/stats";
+export async function getActivityOverview(window: ActivityWindow, models: string[]): Promise<ActivityOverview> {
+  return getActivityGraphData("overview", window, models);
+}
 
-  const response = await apiFetch(url);
+export async function getActivityDiagnostics(window: ActivityWindow, models: string[]): Promise<ActivityDiagnostics> {
+  return getActivityGraphData("diagnostics", window, models);
+}
+
+async function getActivityGraphData<T>(view: "overview" | "diagnostics", window: ActivityWindow, models: string[]): Promise<T> {
+  const query = new URLSearchParams({ window });
+  for (const model of models) query.append("model", model);
+  const response = await apiFetch(`/api/metrics/${view}?${query}`);
   if (!response.ok) {
-    throw new Error(`Failed to fetch activity stats: ${response.status}`);
+    throw new Error(`Failed to fetch activity ${view}: ${response.status}`);
   }
   return await response.json();
 }

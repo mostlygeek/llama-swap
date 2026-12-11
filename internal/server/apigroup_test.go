@@ -375,6 +375,31 @@ func TestServer_APIMetricsActivity_Empty(t *testing.T) {
 	}
 }
 
+func TestServer_ActivityGraphShortWindows(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	for _, window := range []struct {
+		name            string
+		length, seconds int64
+	}{{"1h", 3600, 300}, {"12h", 43200, 1800}} {
+		for _, endpoint := range []string{"overview", "diagnostics"} {
+			t.Run(endpoint+"/"+window.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/metrics/"+endpoint+"?window="+window.name, nil))
+				if w.Code != http.StatusOK {
+					t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+				}
+				var got store.ActivityOverview
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.End-got.Start != window.length || got.BucketSeconds != window.seconds {
+					t.Fatalf("window length = %d, bucket seconds = %d", got.End-got.Start, got.BucketSeconds)
+				}
+			})
+		}
+	}
+}
+
 func TestServer_APIMetricsActivity(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
 	s.metrics.enableCaptures = true

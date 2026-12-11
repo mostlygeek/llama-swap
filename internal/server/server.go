@@ -564,6 +564,8 @@ func (s *Server) routes() {
 	rt.handleFunc("GET /api/events/logs", grant.Operator, s.handleAPILogEvents)
 	rt.handleFunc("GET /api/metrics/activity", grant.Operator, s.handleAPIActivity)
 	rt.handleFunc("GET /api/metrics/stats", grant.Operator, s.handleAPIActivityStats)
+	rt.handleFunc("GET /api/metrics/overview", grant.Operator, s.handleAPIActivityOverview)
+	rt.handleFunc("GET /api/metrics/diagnostics", grant.Operator, s.handleAPIActivityDiagnostics)
 	rt.handleFunc("GET /api/performance", grant.Operator, s.handleAPIPerformance)
 	rt.handleFunc("GET /api/version", grant.Operator, s.handleAPIVersion)
 	rt.handleFunc("GET /api/hardware", grant.Operator, s.handleAPIHardware)
