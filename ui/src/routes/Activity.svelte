@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { ActivityLogEntry, ActivityStatsData } from "../lib/types";
-  import { activityRevision, getActivity, getActivityStats, inflightRequestEntries } from "../stores/api";
+  import { activityRevision, getActivity, getActivityStats, inflightRequestEntries, models } from "../stores/api";
   import { connectionState } from "../stores/theme";
   import { persistentStore } from "../stores/persistent";
   import {
@@ -9,6 +9,7 @@
     normalizeActivityFilters,
     type ActivityFilters,
   } from "../lib/activityFilters";
+  import { createActivityRefresher } from "../lib/activityRefresh";
   import ActivityStats from "../components/ActivityStats.svelte";
   import ActivityTable from "../components/ActivityTable.svelte";
 
@@ -17,9 +18,11 @@
     "activity-filters",
     emptyActivityFilters()
   );
+  const storedStatsModel = persistentStore<string>("activity-stats-model", "");
 
   let rows = $state<ActivityLogEntry[]>([]);
   let stats = $state<ActivityStatsData | null>(null);
+  let statsError = $state(false);
   let page = $state(1);
   let limit = $state($storedPageSize);
   let sort = $state("id");
@@ -28,9 +31,38 @@
   let totalPages = $state(0);
   // svelte-ignore state_referenced_locally
   let filters = $state<ActivityFilters>(normalizeActivityFilters($storedFilters));
-  let requestID = 0;
+  // svelte-ignore state_referenced_locally
+  let statsModel = $state<string>($storedStatsModel);
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRefresh = 0;
+
+  const refresher = createActivityRefresher({
+    getActivity,
+    getActivityStats,
+    onTableUpdate: (activity) => {
+      rows = activity.data;
+      total = activity.total;
+      totalPages = activity.total_pages;
+    },
+    onStatsState: (state) => {
+      stats = state.stats;
+      statsError = state.error;
+    },
+    onTableError: (error) => {
+      console.error("Failed to refresh activity:", error);
+    },
+    onStatsError: (error) => {
+      console.error("Failed to refresh activity stats:", error);
+    },
+  });
+
+  let modelOptions = $derived.by(() => {
+    const ids = $models.map((m) => m.id);
+    if (statsModel && !ids.includes(statsModel)) {
+      return [statsModel, ...ids];
+    }
+    return ids;
+  });
 
   async function refreshActivity() {
     if (refreshTimer !== null) {
@@ -38,22 +70,7 @@
       refreshTimer = null;
     }
     lastRefresh = Date.now();
-    const id = ++requestID;
-    try {
-      const [activity, activityStats] = await Promise.all([
-        getActivity({ page, limit, sort, order, filters }),
-        // Stats stay unfiltered: the cards describe all recorded activity, not
-        // the current table view.
-        getActivityStats(),
-      ]);
-      if (id !== requestID) return;
-      rows = activity.data;
-      total = activity.total;
-      totalPages = activity.total_pages;
-      stats = activityStats;
-    } catch (error) {
-      console.error("Failed to refresh activity:", error);
-    }
+    await refresher.refreshActivity({ page, limit, sort, order, filters }, statsModel);
   }
 
   function setPage(nextPage: number) {
@@ -76,6 +93,15 @@
     filters = nextFilters;
     page = 1;
     storedFilters.set(nextFilters);
+  }
+
+  function setStatsModel(nextModel: string) {
+    statsModel = nextModel;
+    storedStatsModel.set(nextModel);
+    refresher.invalidateStats();
+    if ($connectionState === "connected") {
+      void refresher.refreshStats(nextModel);
+    }
   }
 
   // scheduleRefresh throttles SSE-driven refreshes to one per second; a
@@ -125,7 +151,30 @@
 
 <div class="p-2">
   <div class="mt-4 mb-4">
-    <ActivityStats {stats} />
+    <div class="mb-2 flex justify-end">
+      <select
+        aria-label="Filter activity stats by model"
+        class="border-border bg-card text-foreground rounded-md border px-2.5 py-1 text-sm"
+        value={statsModel}
+        onchange={(e) => setStatsModel((e.currentTarget as HTMLSelectElement).value)}
+      >
+        <option value="">All Models</option>
+        {#each modelOptions as modelId (modelId)}
+          <option value={modelId}>{modelId}</option>
+        {/each}
+      </select>
+    </div>
+    {#if stats}
+      <ActivityStats {stats} />
+    {:else}
+      <p role="status" class="text-muted-foreground py-4 text-sm">
+        {#if $connectionState !== "connected" || statsError}
+          Activity statistics are unavailable.
+        {:else}
+          Loading activity statistics…
+        {/if}
+      </p>
+    {/if}
   </div>
 
   <ActivityTable

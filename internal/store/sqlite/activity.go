@@ -142,14 +142,17 @@ func (r *activityRepository) List(ctx context.Context, query store.ActivityQuery
 }
 
 func (r *activityRepository) Stats(ctx context.Context, query store.ActivityStatsQuery) (store.ActivityStats, error) {
-	filter := store.ActivityFilter{}
+	requestCount := "COALESCE(MAX(id), 0)"
+	var where string
+	var args []any
 	if model := strings.TrimSpace(query.Model); model != "" {
-		filter.Models = []string{model}
+		requestCount = "COUNT(*)"
+		where = " WHERE (model_id = ? OR (peer_id != '' AND instr(model_id, peer_id || '/') != 1 AND peer_id || '/' || model_id = ?))"
+		args = []any{model, model}
 	}
-	where, args := activityWhere(filter)
 	row := r.db.QueryRowContext(ctx, `
 		SELECT
-			COALESCE(MAX(id), 0),
+			`+requestCount+`,
 			COALESCE(SUM(input_tokens), 0),
 			COALESCE(SUM(output_tokens), 0),
 			COALESCE(SUM(CASE WHEN cache_tokens > 0 THEN cache_tokens ELSE 0 END), 0)

@@ -318,14 +318,24 @@ func TestStore_ActivityStats(t *testing.T) {
 		{
 			Timestamp: time.Unix(3, 0),
 			Model:     "m2",
+			PeerID:    "peer/team",
 			Tokens: store.TokenMetrics{
 				InputTokens:     7,
 				OutputTokens:    9,
 				PromptPerSecond: 300,
 			},
 		},
+		{
+			Timestamp: time.Unix(4, 0),
+			Model:     "p/m",
+			PeerID:    "p",
+			Tokens: store.TokenMetrics{
+				InputTokens:  3,
+				OutputTokens: 4,
+			},
+		},
 	}
-	for _, entry := range entries {
+	for _, entry := range []store.ActivityLogEntry{entries[0], entries[2], entries[1], entries[3]} {
 		if _, err := st.Activity().Insert(ctx, entry); err != nil {
 			t.Fatalf("InsertActivity: %v", err)
 		}
@@ -340,6 +350,30 @@ func TestStore_ActivityStats(t *testing.T) {
 	}
 	if stats.PromptHistogram == nil || stats.GenerationHistogram == nil {
 		t.Fatalf("expected histograms: %+v", stats)
+	}
+
+	peerStats, err := st.Activity().Stats(ctx, store.ActivityStatsQuery{Model: "peer/team/m2"})
+	if err != nil {
+		t.Fatalf("ActivityStats for peer: %v", err)
+	}
+	if peerStats.TotalRequests != 1 || peerStats.TotalInputTokens != 7 {
+		t.Fatalf("peer stats = %+v", peerStats)
+	}
+
+	qualifiedStats, err := st.Activity().Stats(ctx, store.ActivityStatsQuery{Model: "p/m"})
+	if err != nil {
+		t.Fatalf("ActivityStats for qualified peer model: %v", err)
+	}
+	if qualifiedStats.TotalRequests != 1 || qualifiedStats.TotalInputTokens != 3 {
+		t.Fatalf("qualified peer stats = %+v", qualifiedStats)
+	}
+
+	doublePrefixedStats, err := st.Activity().Stats(ctx, store.ActivityStatsQuery{Model: "p/p/m"})
+	if err != nil {
+		t.Fatalf("ActivityStats for double-prefixed peer model: %v", err)
+	}
+	if doublePrefixedStats.TotalRequests != 0 || doublePrefixedStats.TotalInputTokens != 0 {
+		t.Fatalf("double-prefixed peer stats = %+v", doublePrefixedStats)
 	}
 }
 
@@ -381,8 +415,8 @@ func TestStore_PruneActivity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("model ActivityStats: %v", err)
 	}
-	if modelStats.TotalRequests != 5 {
-		t.Fatalf("model total requests after prune = %d, want 5", modelStats.TotalRequests)
+	if modelStats.TotalRequests != 2 {
+		t.Fatalf("model total requests after prune = %d, want 2", modelStats.TotalRequests)
 	}
 }
 
