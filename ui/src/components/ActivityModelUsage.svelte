@@ -9,6 +9,7 @@
   const integer = new Intl.NumberFormat();
   const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
   const palette = ["#448ce9", "#d98b3e", "#24aa93", "#8e7be8", "#d671a6", "#a3b848"];
+  const otherColor = "#768499";
   const ranked = $derived(models.map((model) => ({
     id: model.model,
     label: model.model || "Unknown model",
@@ -19,17 +20,18 @@
   const shares = $derived.by(() => {
     const rankedShares = ranked.slice(0, palette.length).map((row, i) => ({ ...row, color: palette[i] }));
     const other = total - rankedShares.reduce((sum, row) => sum + row.tokens, 0);
-    if (other > 0) rankedShares.push({ id: "", label: "Other", tokens: other, color: "#768499" });
+    if (other > 0) rankedShares.push({ id: "", label: "Other", tokens: other, color: otherColor });
     return rankedShares;
   });
-  const gradient = $derived.by(() => {
-    let used = 0;
-    return `conic-gradient(${shares.map((row, i) => {
-      const start = used / total * 100;
-      used += row.tokens;
-      const end = i === shares.length - 1 ? 100 : used / total * 100;
-      return `${row.color} ${start}% ${end}%`;
-    }).join(", ")})`;
+  const segments = $derived.by(() => {
+    let position = 0;
+    return Array.from({ length: palette.length + 1 }, (_, i) => {
+      const row = shares[i];
+      const length = row ? row.tokens / total * 100 : 0;
+      const segment = { length, offset: -position };
+      position += length;
+      return segment;
+    });
   });
 
   function shareLabel(tokens: number) {
@@ -43,19 +45,32 @@
     <h2 class="pb-0 text-base font-semibold">Model usage</h2>
     <p class="text-muted-foreground mt-0.5 text-sm">Share of input and output tokens</p>
   </div>
-  {#if total > 0}
-    <div class="flex min-w-0 flex-wrap items-center justify-center gap-x-5 gap-y-4">
-      <div
-        role="img"
-        aria-label={`Model usage donut chart, ${integer.format(total)} total tokens`}
-        class="relative grid size-32 shrink-0 place-items-center rounded-full"
-        style:background-image={gradient}
-      >
-        <div class="bg-card flex size-24 flex-col items-center justify-center rounded-full">
-          <span class="text-xl font-semibold tabular-nums">{compact.format(total)}</span>
-          <span class="text-muted-foreground text-[10px]">tokens</span>
-        </div>
+  <div class="flex min-w-0 flex-wrap items-center justify-center gap-x-5 gap-y-4">
+    <div
+      role="img"
+      aria-label={`Model usage donut chart, ${integer.format(total)} total tokens`}
+      class="relative grid size-32 shrink-0 place-items-center"
+    >
+      <svg viewBox="0 0 128 128" class="pointer-events-none absolute inset-0 size-full" aria-hidden="true">
+        <circle cx="64" cy="64" r="56" fill="none" stroke="var(--muted)" stroke-width="16" />
+        <g transform="rotate(-90 64 64)">
+          {#each segments as segment, i (i)}
+            <circle
+              class="donut-segment"
+              cx="64" cy="64" r="56" pathLength="100"
+              fill="none" stroke={palette[i] ?? otherColor} stroke-width="16"
+              style:--dash={`${segment.length} 100`}
+              style:stroke-dashoffset={segment.offset}
+            />
+          {/each}
+        </g>
+      </svg>
+      <div class="flex flex-col items-center justify-center">
+        <span class="text-xl font-semibold tabular-nums">{compact.format(total)}</span>
+        <span class="text-muted-foreground text-[10px]">tokens</span>
       </div>
+    </div>
+    {#if total > 0}
       <ul aria-label="Token share by model" class="divide-border min-w-0 flex-1 basis-40 divide-y">
         {#each shares as row, i (i)}
           <li class="grid grid-cols-[0.5rem_minmax(0,1fr)_auto] items-baseline gap-x-2 py-1 text-xs">
@@ -66,8 +81,25 @@
           </li>
         {/each}
       </ul>
-    </div>
-  {:else}
-    <p class="text-muted-foreground py-4 text-sm">No token usage was reported in this window.</p>
-  {/if}
+    {:else}
+      <p class="text-muted-foreground flex-1 basis-40 text-sm">No token usage was reported in this window.</p>
+    {/if}
+  </div>
 </Card.Root>
+
+<style>
+  .donut-segment {
+    stroke-dasharray: var(--dash);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .donut-segment {
+      transition: stroke-dasharray 280ms ease-out, stroke-dashoffset 280ms ease-out;
+    }
+    @starting-style {
+      .donut-segment {
+        stroke-dasharray: 0 100;
+      }
+    }
+  }
+</style>

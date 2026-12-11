@@ -70,8 +70,8 @@
     <button
       type="button"
       data-bucket={bucket.start}
-      class="h-4 w-full min-w-0 rounded-[3px] outline-none hover:ring-1 hover:ring-inset hover:ring-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground"
-      style:background-color={color(level(bucket))}
+      class="heatmap-cell h-4 w-full min-w-0 rounded-[3px] outline-none hover:ring-1 hover:ring-inset hover:ring-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground"
+      style:--bucket-color={color(level(bucket))}
       tabindex={active?.start === bucket.start ? 0 : -1}
       aria-label={`${bucketTime(bucket)}: ${number.format(value(bucket))} ${modes[mode].label.toLowerCase()} tokens`}
       onpointerenter={() => activeStart = bucket.start}
@@ -147,3 +147,20 @@
     {/if}
   </div>
 </Card.Root>
+
+<style>
+  .heatmap-cell {
+    background-color: var(--bucket-color);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .heatmap-cell {
+      transition: background-color 280ms ease-out;
+    }
+    @starting-style {
+      .heatmap-cell {
+        background-color: var(--muted);
+      }
+    }
+  }
+</style>

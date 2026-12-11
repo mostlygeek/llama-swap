@@ -28,7 +28,7 @@
       </div>
       <div class="bg-muted mt-1 flex h-1.5 overflow-hidden rounded-full" aria-hidden="true">
         {#each row.bars as bar}
-          <span class="h-full shrink-0" style:width={`${bar.value / scale * 100}%`} style:background={bar.color}></span>
+          <span class="h-full shrink-0 motion-safe:transition-[width] motion-safe:duration-300" style:width={`${bar.value / scale * 100}%`} style:background={bar.color}></span>
         {/each}
       </div>
       {#if row.detail}

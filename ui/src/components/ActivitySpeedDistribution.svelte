@@ -49,10 +49,10 @@
         <span aria-hidden="true" class="border-border/75 absolute inset-y-0 border-l" style:left={position(tick)}></span>
       {/each}
       {#if speed.samples}
-        <span class="absolute h-0.5 opacity-70" style:left={position(speed.p10)} style:width={position(speed.p90 - speed.p10)} style:background-color={color}></span>
-        <span class="absolute h-2 w-px opacity-70" style:left={position(speed.p10)} style:background-color={color}></span>
-        <span class="absolute h-2 w-px opacity-70" style:left={position(speed.p90)} style:background-color={color}></span>
-        <span class="border-card absolute size-2.5 -translate-x-1/2 rounded-full border" style:left={position(speed.p50)} style:background-color={color}></span>
+        <span class="absolute h-0.5 opacity-70 motion-safe:transition-[left,width] motion-safe:duration-300" style:left={position(speed.p10)} style:width={position(speed.p90 - speed.p10)} style:background-color={color}></span>
+        <span class="absolute h-2 w-px opacity-70 motion-safe:transition-[left] motion-safe:duration-300" style:left={position(speed.p10)} style:background-color={color}></span>
+        <span class="absolute h-2 w-px opacity-70 motion-safe:transition-[left] motion-safe:duration-300" style:left={position(speed.p90)} style:background-color={color}></span>
+        <span class="border-card absolute size-2.5 -translate-x-1/2 rounded-full border motion-safe:transition-[left] motion-safe:duration-300" style:left={position(speed.p50)} style:background-color={color}></span>
       {:else}
         <span aria-hidden="true" class="text-muted-foreground px-2 text-[10px]">No data</span>
       {/if}

@@ -74,46 +74,43 @@
     {/each}
   </div>
 
-  {#if totals.requests === 0}
-    <Card.Root class="text-muted-foreground p-6 text-sm">No activity for this time window and model selection.</Card.Root>
-  {:else}
-    <div class="grid gap-4" class:xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]={showModelBreakdown}>
-      <Card.Root class="gap-4 p-4 sm:p-5">
-        <div class="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 class="pb-0 text-base font-semibold">Token usage</h2>
-            <p class="text-muted-foreground mt-0.5 text-sm">
-              {usageMode ? "Average tokens/sec across completed requests in each time bucket" : `Tokens per ${bucketLabel}`}
-            </p>
-          </div>
-          <SegmentedControl items={usageModes} selected={usageMode} onSelect={(i) => usageMode = i} />
+  <div class="grid gap-4" class:xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]={showModelBreakdown}>
+    <Card.Root class="gap-4 p-4 sm:p-5">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="pb-0 text-base font-semibold">Token usage</h2>
+          <p class="text-muted-foreground mt-0.5 text-sm">
+            {usageMode ? "Average tokens/sec across completed requests in each time bucket" : `Tokens per ${bucketLabel}`}
+          </p>
         </div>
-        <ActivityTimeline
-          label={usageMode ? "Token throughput by time" : "Token usage by time"}
-          {starts}
-          from={overview.start}
-          to={overview.end}
-          interval={overview.bucket_seconds}
-          series={tokenSeries}
-          format={usageMode ? formatThroughput : undefined}
-          height={172}
-        />
-      </Card.Root>
-      {#if showModelBreakdown}
-        <ActivityModelUsage models={overview.models} />
-      {/if}
-    </div>
-
-    <ActivityTokenHeatmap {overview} />
-
-    <Card.Root class="min-w-0 gap-4 p-4 sm:p-5">
-      <div>
-        <h2 class="pb-0 text-base font-semibold">Request volume</h2>
-        <p class="text-muted-foreground mt-0.5 text-sm">Requests per {bucketLabel}</p>
+        <SegmentedControl items={usageModes} selected={usageMode} onSelect={(i) => usageMode = i} />
       </div>
-      <ActivityTimeline label="Request volume by time" {starts} from={overview.start} to={overview.end} interval={overview.bucket_seconds} series={requestSeries} height={125} />
+      <ActivityTimeline
+        label={usageMode ? "Token throughput by time" : "Token usage by time"}
+        {starts}
+        from={overview.start}
+        to={overview.end}
+        interval={overview.bucket_seconds}
+        series={tokenSeries}
+        format={usageMode ? formatThroughput : undefined}
+        height={172}
+        emptyMessage={totals.requests === 0 ? "No activity for this time window and model selection." : undefined}
+      />
     </Card.Root>
-  {/if}
+    {#if showModelBreakdown}
+      <ActivityModelUsage models={overview.models} />
+    {/if}
+  </div>
+
+  <ActivityTokenHeatmap {overview} />
+
+  <Card.Root class="min-w-0 gap-4 p-4 sm:p-5">
+    <div>
+      <h2 class="pb-0 text-base font-semibold">Request volume</h2>
+      <p class="text-muted-foreground mt-0.5 text-sm">Requests per {bucketLabel}</p>
+    </div>
+    <ActivityTimeline label="Request volume by time" {starts} from={overview.start} to={overview.end} interval={overview.bucket_seconds} series={requestSeries} height={125} />
+  </Card.Root>
 </div>
 
 <style>

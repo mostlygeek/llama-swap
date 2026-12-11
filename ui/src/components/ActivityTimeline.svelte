@@ -17,17 +17,25 @@
     interval: number;
     series: TimelineSeries[];
     height?: number;
-    grouped?: boolean;
     maximum?: number;
     format?: (value: number) => string;
     notes?: string[];
-    showZero?: boolean;
+    emptyMessage?: string;
+    trend?: "line" | "band";
   }
 
-  let { label, starts, from, to, interval, series, height = 158, grouped = false, maximum, format, notes, showZero = false }: Props = $props();
+  let { label, starts, from, to, interval, series, height = 158, maximum, format, notes, emptyMessage, trend }: Props = $props();
   let active = $state<number | null>(null);
   let keyboardIndex = $state(0);
-  const peak = $derived(Math.max(...starts.map((_, i) => grouped
+  let bucketSlots = $state(0);
+  const cursor = $derived(Math.min(keyboardIndex, starts.length - 1));
+  const slots = $derived(Array.from({ length: bucketSlots }, (_, i) => i));
+
+  $effect(() => {
+    // Keep surplus slots alive so their bars can shrink when the window changes.
+    bucketSlots = Math.max(bucketSlots, starts.length);
+  });
+  const peak = $derived(Math.max(...starts.map((_, i) => trend
     ? Math.max(...series.map((item) => item.values[i] ?? 0))
     : series.reduce((sum, item) => sum + (item.values[i] ?? 0), 0))));
   const max = $derived(maximum ?? Math.ceil(niceMax(peak / 4)) * 4);
@@ -57,9 +65,30 @@
   function readout(value: number | null) {
     return value === null ? "No data" : (format ?? number.format)(value);
   }
+
+  const trendX = (index: number) => 1000 * (Math.max(0, index) + 0.5) / starts.length;
+  const trendY = (value: number | null | undefined) => 100 - 100 * (value ?? 0) / max;
+
+  const trendSegments = $derived(slots.map((offset) => {
+    const index = starts.length - 1 - offset;
+    const x = trendX(index);
+    const previousX = trendX(index - 1);
+    const points = series.map((item) => {
+      const current = item.values[index];
+      const previous = item.values[index - 1];
+      return {
+        y: trendY(current),
+        previousY: trendY(previous),
+        visible: index >= 0 && current != null,
+        joinsPrevious: index > 0 && current != null && previous != null,
+      };
+    });
+    return { x, previousX, points };
+  }));
 </script>
 
 <div>
+  {#if series.length > 1}
   <div class="text-muted-foreground mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
     {#each series as item (item.label)}
       <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -67,6 +96,7 @@
       </span>
     {/each}
   </div>
+  {/if}
 
   <div class="grid grid-cols-[2.65rem_minmax(0,1fr)] gap-x-2">
     <div class="text-muted-foreground -my-1.5 flex flex-col justify-between text-right text-[10px] tabular-nums" aria-hidden="true">
@@ -80,10 +110,10 @@
         type="range"
         min="0"
         max={starts.length - 1}
-        value={keyboardIndex}
+        value={cursor}
         aria-label={label}
-        aria-valuetext={[`${detail(keyboardIndex)}.`, ...series.map((item) => `${item.label}: ${readout(item.values[keyboardIndex])}`), notes?.[keyboardIndex]].filter(Boolean).join(" ")}
-        onfocus={() => active = keyboardIndex}
+        aria-valuetext={[`${detail(cursor)}.`, ...series.map((item) => `${item.label}: ${readout(item.values[cursor])}`), notes?.[cursor]].filter(Boolean).join(" ")}
+        onfocus={() => active = cursor}
         onblur={() => active = null}
         oninput={(event) => {
           keyboardIndex = event.currentTarget.valueAsNumber;
@@ -96,7 +126,7 @@
         {/each}
       </div>
       <div
-        class="relative flex h-full px-0.5"
+        class="relative h-full overflow-hidden"
         aria-hidden="true"
         onpointermove={(event) => {
           const bounds = event.currentTarget.getBoundingClientRect();
@@ -104,20 +134,58 @@
         }}
         onpointerleave={() => active = null}
       >
-        {#each starts as start, i (start)}
-          <div class="relative flex min-w-0 flex-1 px-px sm:px-[2px]" class:items-end={grouped} class:flex-col-reverse={!grouped} class:bg-accent={inspected === i}>
-            {#each series as item (item.label)}
-              {@const value = item.values[i]}
-              <span
-                class="block" class:flex-1={grouped}
-                style:height={`${(value ?? 0) / max * 100}%`}
-                style:min-height={showZero && value === 0 ? "1px" : undefined}
-                style:background={item.color}
-              ></span>
+        {#if trend}
+          <svg viewBox="0 0 1000 100" preserveAspectRatio="none" class="absolute inset-0 size-full overflow-visible">
+            {#if trend === "band"}
+              {#each trendSegments as segment, i (i)}
+                {@const [lower, upper] = segment.points}
+                {@const path = `M${segment.previousX},${lower.previousY} L${segment.x},${lower.y} L${segment.x},${upper.y} L${segment.previousX},${upper.previousY} Z`}
+                <path class="trend-segment" d={path} style:--trend-path={`path("${path}")`}
+                  fill={series[1].color} style:opacity={lower.joinsPrevious && upper.joinsPrevious ? 0.18 : 0} />
+              {/each}
+            {/if}
+            {#each series as item, line (item.label)}
+              {#each trendSegments as segment, i (i)}
+                {@const point = segment.points[line]}
+                {@const path = `M${segment.previousX},${point.previousY} L${segment.x},${point.y}`}
+                <path class="trend-segment" d={path} style:--trend-path={`path("${path}")`}
+                  fill="none" stroke={item.color} stroke-width="1.75" vector-effect="non-scaling-stroke"
+                  style:opacity={point.joinsPrevious ? 1 : 0} />
+                {@const dot = `M${segment.x},${point.y} h0.01`}
+                <path class="trend-segment" d={dot} style:--trend-path={`path("${dot}")`}
+                  stroke={item.color} stroke-linecap="round" stroke-width="4" vector-effect="non-scaling-stroke"
+                  style:opacity={point.visible ? 1 : 0} />
+              {/each}
             {/each}
-          </div>
-        {/each}
+          </svg>
+          {#if inspected !== null}
+            <div class="border-muted-foreground/70 pointer-events-none absolute inset-y-0 border-l border-dashed"
+              style:left={`${trendX(inspected) / 10}%`}></div>
+          {/if}
+        {:else}
+          {#each slots as offset (offset)}
+            {@const i = starts.length - 1 - offset}
+            <div
+              class="timeline-bucket absolute inset-y-0 flex min-w-0 flex-col-reverse overflow-hidden px-px sm:px-[2px]"
+              class:bg-accent={i >= 0 && inspected === i}
+              style:left={`${Math.max(0, i) / starts.length * 100}%`}
+              style:width={i >= 0 ? `${100 / starts.length}%` : "0%"}
+            >
+              {#each series as item (item.label)}
+                {@const value = i >= 0 ? item.values[i] : null}
+                <span
+                  class="timeline-bar block"
+                  style:--bar-height={`${(value ?? 0) / max * 100}%`}
+                  style:background={item.color}
+                ></span>
+              {/each}
+            </div>
+          {/each}
+        {/if}
       </div>
+      {#if emptyMessage}
+        <p class="text-muted-foreground pointer-events-none absolute inset-0 grid place-items-center px-2 text-center text-xs">{emptyMessage}</p>
+      {/if}
       {#if inspected !== null}
         <div
           class="border-border bg-popover text-popover-foreground pointer-events-none absolute top-2 z-10 min-w-36 rounded-lg border px-3 py-2 text-xs shadow-md"
@@ -142,3 +210,33 @@
     </div>
   </div>
 </div>
+
+<style>
+  .timeline-bar {
+    height: var(--bar-height);
+  }
+
+  .trend-segment {
+    d: var(--trend-path);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .timeline-bucket {
+      transition: left 280ms ease-out, width 280ms ease-out;
+    }
+    .timeline-bar {
+      transition: height 280ms ease-out;
+    }
+    .trend-segment {
+      transition: d 280ms ease-out, opacity 280ms ease-out;
+    }
+    @starting-style {
+      .timeline-bar {
+        height: 0;
+      }
+      .trend-segment {
+        opacity: 0;
+      }
+    }
+  }
+</style>

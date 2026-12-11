@@ -42,6 +42,7 @@
   let diagnostics = $state<ActivityDiagnostics | null>(null);
   let recordedModels = $state<RecordedActivityModel[]>([]);
   let graphError = $state(false);
+  let graphPending = $state(false);
   let rows = $state<ActivityLogEntry[]>([]);
   let page = $state(1);
   let limit = $state($storedPageSize);
@@ -66,6 +67,7 @@
     const id = ++requestID;
 
     if (tab !== "table") {
+      graphPending = true;
       try {
         const data = tab === "diagnostics"
           ? await getActivityDiagnostics(selectedWindow, modelScope)
@@ -79,6 +81,8 @@
         if (id !== requestID) return;
         graphError = true;
         console.error("Failed to refresh activity graphs:", error);
+      } finally {
+        if (id === requestID) graphPending = false;
       }
       return;
     }
@@ -106,8 +110,6 @@
     const showingGraphs = tab !== "table";
     if (showingGraphs) {
       selectedWindow;
-      overview = null;
-      diagnostics = null;
       graphError = false;
     } else {
       page;
@@ -120,6 +122,7 @@
     const timer = showingGraphs ? setInterval(scheduleRefresh, 60_000) : undefined;
     return () => {
       requestID++;
+      graphPending = false;
       cancelScheduledRefresh();
       clearInterval(timer);
     };
@@ -163,7 +166,7 @@
     </div>
   </div>
 
-  <Tabs.Content value="graphs">
+  <Tabs.Content value="graphs" aria-busy={graphPending}>
     {#if overview}
       {#if graphError || $connectionState !== "connected"}
         <p class="text-muted-foreground mb-3 text-sm" role="status">Showing the last available activity data.</p>
@@ -176,7 +179,7 @@
     {/if}
   </Tabs.Content>
 
-  <Tabs.Content value="diagnostics">
+  <Tabs.Content value="diagnostics" aria-busy={graphPending}>
     {#if diagnostics}
       {#if graphError || $connectionState !== "connected"}
         <p class="text-muted-foreground mb-3 text-sm" role="status">Showing the last available activity data.</p>
