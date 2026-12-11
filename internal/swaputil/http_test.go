@@ -95,6 +95,26 @@ func TestReplaceRequestModel(t *testing.T) {
 		assertContextInvalidated(t, updated)
 	})
 
+	t.Run("urlencoded model is extracted again after replace", func(t *testing.T) {
+		form := url.Values{"model": {"public"}, "prompt": {"hello"}}
+		r := withContext(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form.Encode())))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		updated, err := ReplaceRequestModel(r, "public", "target")
+		if err != nil {
+			t.Fatalf("ReplaceRequestModel: %v", err)
+		}
+		got, err := ExtractModel(updated)
+		if err != nil {
+			t.Fatalf("ExtractModel: %v", err)
+		}
+		if got != "target" {
+			t.Fatalf("ExtractModel after replace = %q, want target", got)
+		}
+		if got := updated.FormValue("prompt"); got != "hello" {
+			t.Fatalf("prompt = %q, want hello", got)
+		}
+	})
+
 	for _, tc := range []struct {
 		name        string
 		contentType string
