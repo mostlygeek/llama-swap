@@ -39,21 +39,21 @@
     1800: "30 minutes",
     3600: "hour",
     10800: "3 hours",
-    86400: "day (UTC)",
+    86400: "day",
   };
   const bucketLabel = $derived(bucketLabels[overview.bucket_seconds] ?? `${overview.bucket_seconds / 60} minutes`);
   const formatThroughput = (value: number) => `${compact.format(value)} t/s`;
 
-  function tokenValue(tokens: number, start: number) {
+  function tokenValue(tokens: number, index: number) {
     if (usageMode === 0) return tokens;
-    const seconds = Math.min(overview.end, start + overview.bucket_seconds) - Math.max(overview.start, start);
+    const seconds = (starts[index + 1] ?? overview.end) - Math.max(overview.start, starts[index]);
     return tokens / Math.max(1, seconds);
   }
 
   const tokenSeries: TimelineSeries[] = $derived([
-    { label: "Uncached input", color: colors.prompt, values: overview.buckets.map((b) => tokenValue(b.input_tokens - b.cache_tokens, b.start)) },
-    { label: "Cached input", color: colors.cache, values: overview.buckets.map((b) => tokenValue(b.cache_tokens, b.start)) },
-    { label: "Output", color: colors.output, values: overview.buckets.map((b) => tokenValue(b.output_tokens, b.start)) },
+    { label: "Uncached input", color: colors.prompt, values: overview.buckets.map((b, i) => tokenValue(b.input_tokens - b.cache_tokens, i)) },
+    { label: "Cached input", color: colors.cache, values: overview.buckets.map((b, i) => tokenValue(b.cache_tokens, i)) },
+    { label: "Output", color: colors.output, values: overview.buckets.map((b, i) => tokenValue(b.output_tokens, i)) },
   ]);
   const requestSeries: TimelineSeries[] = $derived([
     { label: "Requests without HTTP errors", color: colors.requests, values: overview.buckets.map((b) => b.requests - b.http_errors) },
@@ -102,15 +102,17 @@
     {/if}
   </div>
 
-  <ActivityTokenHeatmap {overview} />
+  <div class="grid items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    <ActivityTokenHeatmap {overview} />
 
-  <Card.Root class="min-w-0 gap-4 p-4 sm:p-5">
-    <div>
-      <h2 class="pb-0 text-base font-semibold">Request volume</h2>
-      <p class="text-muted-foreground mt-0.5 text-sm">Requests per {bucketLabel}</p>
-    </div>
-    <ActivityTimeline label="Request volume by time" {starts} from={overview.start} to={overview.end} interval={overview.bucket_seconds} series={requestSeries} height={125} />
-  </Card.Root>
+    <Card.Root class="min-w-0 gap-4 p-4 sm:p-5">
+      <div>
+        <h2 class="pb-0 text-base font-semibold">Request volume</h2>
+        <p class="text-muted-foreground mt-0.5 text-sm">Requests per {bucketLabel}</p>
+      </div>
+      <ActivityTimeline label="Request volume by time" {starts} from={overview.start} to={overview.end} interval={overview.bucket_seconds} series={requestSeries} height={125} />
+    </Card.Root>
+  </div>
 </div>
 
 <style>

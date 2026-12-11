@@ -8,6 +8,7 @@
 
 <script lang="ts">
   import { niceMax } from "../lib/perfData";
+  import { formatActivityRange } from "../lib/activityTime";
 
   interface Props {
     label: string;
@@ -42,22 +43,18 @@
   const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
   const number = new Intl.NumberFormat();
   const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-  const utcDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
   const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-  const dateTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const tickIndexes = $derived(Array.from({ length: 5 }, (_, i) => Math.round(i * (starts.length - 1) / 4)));
 
   function tickLabel(i: number) {
     const t = starts[i] * 1000;
     if (interval <= 3600) return time.format(t);
-    return interval === 86400 ? utcDate.format(t) : date.format(t);
+    return date.format(t);
   }
 
   function detail(i: number) {
     const start = Math.max(from, starts[i]);
-    const end = Math.min(to, starts[i] + interval);
-    if (interval === 86400 && start === starts[i] && end - start === interval) return `${tickLabel(i)} UTC`;
-    return dateTime.formatRange(start * 1000, end * 1000);
+    return formatActivityRange(start, starts[i + 1] ?? to);
   }
 
   const inspected = $derived(active !== null && active < starts.length ? active : null);

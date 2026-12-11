@@ -61,13 +61,14 @@ type ActivityLogEntry struct {
 // ActivityFilter narrows which activity rows a query matches. The zero value
 // matches every row, and each field is independent: set fields are ANDed.
 type ActivityFilter struct {
-	Models     []string  // model IN (...); blank entries are ignored, empty matches all models
-	ModelScope []string  // same filter using qualified peer model IDs
-	Start      time.Time // inclusive lower bound on Timestamp; zero is unbounded
-	End        time.Time // inclusive upper bound on Timestamp; zero is unbounded
-	MinID      int       // inclusive lower bound on ID; 0 is unbounded
-	MaxID      int       // inclusive upper bound on ID; 0 is unbounded
-	SrcPrefix  string    // literal source prefix; empty matches every source
+	Models     []string       // model IN (...); blank entries are ignored, empty matches all models
+	ModelScope []string       // same filter using qualified peer model IDs
+	Start      time.Time      // inclusive lower bound on Timestamp; zero is unbounded
+	End        time.Time      // inclusive upper bound on Timestamp; zero is unbounded
+	BucketZone *time.Location // graph bucket alignment; nil uses UTC
+	MinID      int            // inclusive lower bound on ID; 0 is unbounded
+	MaxID      int            // inclusive upper bound on ID; 0 is unbounded
+	SrcPrefix  string         // literal source prefix; empty matches every source
 }
 
 // ActivityQuery selects one page of activity rows.

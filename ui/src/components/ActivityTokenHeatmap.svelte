@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ActivityOverview } from "../lib/types";
   import * as Card from "$lib/components/ui/card/index.js";
+  import { formatActivityRange } from "$lib/activityTime";
   import SegmentedControl from "./SegmentedControl.svelte";
 
   type Bucket = ActivityOverview["buckets"][number];
@@ -11,31 +12,39 @@
   let activeStart = $state<number | undefined>(undefined);
   let grid = $state<HTMLDivElement | null>(null);
   const hour = 3600;
-  const day = 24 * hour;
   const number = new Intl.NumberFormat();
   const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
   const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-  const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
-  const localDateTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  const utcDateTime = new Intl.DateTimeFormat(undefined, {
-    month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC",
-  });
+  const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
   const calendar = $derived(Boolean(overview.hourly_tokens?.length));
   const buckets = $derived(overview.hourly_tokens ?? overview.buckets);
   const interval = $derived(calendar ? hour : overview.bucket_seconds);
-  const byStart = $derived(new Map(buckets.map((bucket) => [bucket.start, bucket])));
-  const days = $derived.by(() => {
-    const first = Math.floor(overview.start / day);
-    const last = Math.floor(overview.end / day);
-    return Array.from({ length: last - first + 1 }, (_, i) => (first + i) * day);
-  });
+  const byStart = $derived(new Map(buckets.map((bucket, index) => [bucket.start, index])));
   const hours = Array.from({ length: 24 }, (_, i) => i);
-  const ticks = $derived(Array.from({ length: 5 }, (_, i) => Math.round(i * (buckets.length - 1) / 4)));
+  const layout = $derived.by(() => {
+    const dates = new Map<string, { index: number; date: Date; hours: Bucket[][] }>();
+    const positions = new Map<number, { day: number; hour: number }>();
+    for (const bucket of buckets) {
+      const date = new Date(bucket.start * 1000);
+      const key = `${date.getFullYear()}/${date.getMonth()}/${date.getDate()}`;
+      let day = dates.get(key);
+      if (!day) {
+        day = { index: dates.size, date, hours: hours.map(() => []) };
+        dates.set(key, day);
+      }
+      const hour = date.getHours();
+      day.hours[hour].push(bucket);
+      positions.set(bucket.start, { day: day.index, hour });
+    }
+    return { days: [...dates.values()], positions };
+  });
+  const ticks = $derived(new Set(Array.from({ length: 5 }, (_, i) =>
+    Math.round(i * ((calendar ? layout.days.length : buckets.length) - 1) / 4))));
   const value = (bucket: Bucket) => mode === 1 ? bucket.input_tokens : mode === 2
     ? bucket.output_tokens : bucket.input_tokens + bucket.output_tokens;
   const ceiling = $derived(Math.max(0, ...buckets.map(value)));
-  const active = $derived(byStart.get(activeStart ?? -1) ??
+  const active = $derived(buckets[byStart.get(activeStart ?? -1) ?? -1] ??
     buckets.findLast((bucket) => value(bucket) > 0) ?? buckets.at(-1));
   const shades = [0, 22, 42, 65, 85, 100];
 
@@ -49,28 +58,41 @@
   }
 
   function bucketTime(bucket: Bucket) {
-    const start = Math.max(overview.start, bucket.start) * 1000;
-    const end = Math.min(overview.end, bucket.start + interval) * 1000;
-    return calendar ? `${utcDateTime.formatRange(start, end)} UTC` : localDateTime.formatRange(start, end);
+    const index = byStart.get(bucket.start)!;
+    const position = layout.positions.get(bucket.start)!;
+    const repeatedHour = calendar && layout.days[position.day].hours[position.hour].length > 1;
+    return formatActivityRange(Math.max(overview.start, bucket.start), buckets[index + 1]?.start ?? overview.end, repeatedHour);
   }
 
   function handleKeys(event: KeyboardEvent, bucket: Bucket) {
-    const shifts: Record<string, number> = calendar
-      ? { ArrowLeft: -hour, ArrowRight: hour, ArrowUp: -day, ArrowDown: day }
-      : { ArrowLeft: -interval, ArrowRight: interval };
-    if (!(event.key in shifts)) return;
+    const dx = Number(event.key === "ArrowRight") - Number(event.key === "ArrowLeft");
+    const dy = calendar ? Number(event.key === "ArrowDown") - Number(event.key === "ArrowUp") : 0;
+    if (!dx && !dy) return;
     event.preventDefault();
-    const next = bucket.start + shifts[event.key];
-    grid?.querySelector<HTMLButtonElement>(`[data-bucket="${next}"]`)?.focus();
+    let next: Bucket | undefined;
+    if (calendar) {
+      let { day, hour } = layout.positions.get(bucket.start)!;
+      const cell = layout.days[day].hours[hour];
+      if (dy) next = cell[cell.indexOf(bucket) + dy];
+      while (!next) {
+        day += dx;
+        hour += dy;
+        const candidates = layout.days[day]?.hours[hour];
+        if (!candidates) break;
+        next = dy < 0 ? candidates.at(-1) : candidates[0];
+      }
+    } else {
+      next = buckets[byStart.get(bucket.start)! + dx];
+    }
+    if (next) grid?.querySelector<HTMLButtonElement>(`[data-bucket="${next.start}"]`)?.focus();
   }
 </script>
 
-{#snippet cell(bucket: Bucket | undefined)}
-  {#if bucket}
+{#snippet cell(bucket: Bucket)}
     <button
       type="button"
       data-bucket={bucket.start}
-      class="heatmap-cell h-4 w-full min-w-0 rounded-[3px] outline-none hover:ring-1 hover:ring-inset hover:ring-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground"
+      class="heatmap-cell h-full min-w-0 flex-1 rounded-[2px] outline-none hover:ring-1 hover:ring-inset hover:ring-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground"
       style:--bucket-color={color(level(bucket))}
       tabindex={active?.start === bucket.start ? 0 : -1}
       aria-label={`${bucketTime(bucket)}: ${number.format(value(bucket))} ${modes[mode].label.toLowerCase()} tokens`}
@@ -79,17 +101,14 @@
       onclick={() => activeStart = bucket.start}
       onkeydown={(event) => handleKeys(event, bucket)}
     ></button>
-  {:else}
-    <span class="h-4" aria-hidden="true"></span>
-  {/if}
 {/snippet}
 
-<Card.Root class="min-w-0 gap-4 p-4 sm:p-5">
+<Card.Root class="min-w-0 gap-3 p-4 sm:p-5">
   <div class="flex flex-wrap items-start justify-between gap-3">
     <div>
       <h2 class="pb-0 text-base font-semibold">Token heatmap</h2>
       <p class="text-muted-foreground mt-0.5 text-sm">
-        {calendar ? "Tokens by date and hour (UTC)" : `Tokens per ${interval === hour ? "hour" : `${interval / 60} minutes`}`}
+        {calendar ? "Tokens by date and local hour" : `Tokens per ${interval === hour ? "hour" : `${interval / 60} minutes`}`}
       </p>
     </div>
     <SegmentedControl items={modes} selected={mode} onSelect={(i) => mode = i} />
@@ -98,30 +117,33 @@
   <div bind:this={grid} class="overflow-x-auto" role="group" aria-label="Token heatmap time buckets">
     {#if calendar}
       <div
-        class="grid items-center gap-x-1 gap-y-0.5"
-        style:grid-template-columns="3.4rem repeat(24, minmax(9px, 1fr))"
+        class="grid items-center gap-px"
+        style:grid-template-columns={`2.3rem repeat(${layout.days.length}, minmax(7px, 1fr))`}
       >
         <span></span>
-        {#each hours as time (time)}
-          <span class="text-muted-foreground whitespace-nowrap text-[10px] tabular-nums" aria-hidden="true">
-            {#if time % 4 === 0}{String(time).padStart(2, "0")}:00{/if}
+        {#each layout.days as day, i (day.date.getTime())}
+          <span class="text-muted-foreground mb-1 flex h-3 items-center whitespace-nowrap text-[10px] tabular-nums"
+            class:justify-end={i === layout.days.length - 1} aria-hidden="true">
+            {#if ticks.has(i)}{shortDate.format(day.date)}{/if}
           </span>
         {/each}
-        {#each days as date (date)}
-          <span class="text-muted-foreground truncate text-[10px] tabular-nums">
-            {shortDate.format(date * 1000)}
+        {#each hours as time (time)}
+          <span class="text-muted-foreground flex h-[7px] items-center text-[10px] tabular-nums" aria-hidden="true">
+            {#if time % 4 === 0}{String(time).padStart(2, "0")}:00{/if}
           </span>
-          {#each hours as time (time)}
-            {@render cell(byStart.get(date + time * hour))}
+          {#each layout.days as day (day.date.getTime())}
+            <div class="flex h-[7px] gap-px">
+              {#each day.hours[time] as bucket (bucket.start)}{@render cell(bucket)}{/each}
+            </div>
           {/each}
         {/each}
       </div>
     {:else}
-      <div class="grid gap-0.5" style:grid-template-columns={`repeat(${buckets.length}, minmax(0, 1fr))`}>
+      <div class="flex h-3 gap-0.5">
         {#each buckets as bucket (bucket.start)}{@render cell(bucket)}{/each}
       </div>
       <div class="text-muted-foreground mt-1.5 flex justify-between text-[10px] tabular-nums" aria-hidden="true">
-        {#each ticks as index, key (key)}
+        {#each ticks as index (index)}
           <span>{clock.format(buckets[index].start * 1000)}</span>
         {/each}
       </div>

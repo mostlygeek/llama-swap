@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
@@ -270,8 +271,16 @@ func activityGraphWindow(r *http.Request) (store.ActivityFilter, time.Duration, 
 		return store.ActivityFilter{}, 0, fmt.Errorf("window must be 1h, 12h, 24h, 7d, or 30d")
 	}
 
-	end := time.Now().UTC().Truncate(time.Second)
-	return store.ActivityFilter{Start: end.Add(-span), End: end, ModelScope: r.URL.Query()["model"]}, bucket, nil
+	zone := time.UTC
+	if name := r.URL.Query().Get("timezone"); name != "" {
+		var err error
+		zone, err = time.LoadLocation(name)
+		if err != nil || name == "Local" {
+			return store.ActivityFilter{}, 0, fmt.Errorf("invalid timezone")
+		}
+	}
+	end := time.Now().Truncate(time.Second)
+	return store.ActivityFilter{Start: end.Add(-span), End: end, BucketZone: zone, ModelScope: r.URL.Query()["model"]}, bucket, nil
 }
 
 func (s *Server) handleAPIActivityOverview(w http.ResponseWriter, r *http.Request) {

@@ -182,25 +182,34 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 		return store.ActivityOverview{}, fmt.Errorf("invalid activity overview window")
 	}
 
+	starts := activityBucketStarts(start, end, seconds, filter.BucketZone)
 	overview := store.ActivityOverview{
 		Start: start, End: end, BucketSeconds: seconds,
-		Buckets: activityUsageBuckets(start, end, seconds),
+		Buckets: activityUsageBuckets(starts),
 		Models:  []store.ActivityModelUsage{}, RecordedModels: []store.RecordedActivityModel{},
 	}
-	queryBucket := seconds
+	queryStarts := starts
 	hour := int64(time.Hour / time.Second)
 	if seconds > hour && seconds%hour == 0 {
-		queryBucket = hour
-		overview.HourlyTokens = activityUsageBuckets(start, end, hour)
+		queryStarts = activityBucketStarts(start, end, hour, filter.BucketZone)
+		overview.HourlyTokens = activityUsageBuckets(queryStarts)
+	}
+	bounds, err := json.Marshal(append(queryStarts, end+1))
+	if err != nil {
+		return store.ActivityOverview{}, err
 	}
 
 	where, args := activityWhere(filter)
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT ts_created / ? AS bucket, (`+activityModelID+`) AS qualified_model, COUNT(*),
+		WITH bounds AS (
+			SELECT key AS bucket, value AS lo, LEAD(value) OVER (ORDER BY key) AS hi
+			FROM json_each(?)
+		)
+		SELECT bucket, (`+activityModelID+`) AS qualified_model, COUNT(*),
 		       SUM(resp_status_code >= 400), SUM(MAX(input_tokens, 0)),
 		       SUM(MAX(output_tokens, 0)), SUM(MAX(MIN(cache_tokens, input_tokens), 0))
-		FROM activity`+where+`
-		GROUP BY bucket, qualified_model`, append([]any{queryBucket}, args...)...)
+		FROM bounds CROSS JOIN activity ON ts_created >= lo AND ts_created < hi`+where+`
+		GROUP BY bucket, qualified_model`, append([]any{string(bounds)}, args...)...)
 	if err != nil {
 		return store.ActivityOverview{}, err
 	}
@@ -208,16 +217,16 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 
 	byModel := make(map[string]store.ActivityUsage)
 	for rows.Next() {
-		var bucketIndex int64
+		var bucketIndex int
 		var model string
 		var usage store.ActivityUsage
 		if err := rows.Scan(&bucketIndex, &model, &usage.Requests, &usage.HTTPError,
 			&usage.InputTokens, &usage.OutputTokens, &usage.CacheTokens); err != nil {
 			return store.ActivityOverview{}, err
 		}
-		overview.Buckets[bucketIndex*queryBucket/seconds-start/seconds].Add(usage)
+		overview.Buckets[activityBucketIndex(starts, max(start, queryStarts[bucketIndex]))].Add(usage)
 		if len(overview.HourlyTokens) > 0 {
-			overview.HourlyTokens[bucketIndex-start/hour].Add(usage)
+			overview.HourlyTokens[bucketIndex].Add(usage)
 		}
 		total := byModel[model]
 		total.Add(usage)
@@ -237,13 +246,54 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 	return overview, err
 }
 
-func activityUsageBuckets(start, end, seconds int64) []store.ActivityUsageBucket {
-	first := start / seconds
-	buckets := make([]store.ActivityUsageBucket, end/seconds-first+1)
-	for i := range buckets {
-		buckets[i].Start = (first + int64(i)) * seconds
+func activityUsageBuckets(starts []int64) []store.ActivityUsageBucket {
+	buckets := make([]store.ActivityUsageBucket, len(starts))
+	for i, start := range starts {
+		buckets[i].Start = start
 	}
 	return buckets
+}
+
+func activityBucketStarts(start, end, seconds int64, zone *time.Location) []int64 {
+	if zone == nil {
+		zone = time.UTC
+	}
+	const day = int64(24 * time.Hour / time.Second)
+	var starts []int64
+	// Start before the window so its first partial bucket keeps its local boundary.
+	cursor := start - seconds
+	if seconds == day {
+		cursor -= day
+	}
+	for cursor <= end {
+		local := time.Unix(cursor, 0).In(zone)
+		_, offset := local.Zone()
+		wall := cursor + int64(offset)
+		remainder := (wall%seconds + seconds) % seconds
+		first, last := local.ZoneBounds()
+		boundary := remainder == 0
+		if !first.IsZero() && cursor == first.Unix() {
+			// A clock change can split an hour, but only starts a new day if the date changed.
+			previous := local.Add(-time.Second)
+			boundary = seconds != day || previous.YearDay() != local.YearDay()
+		}
+		if boundary {
+			if cursor <= start {
+				starts = starts[:0]
+			}
+			starts = append(starts, cursor)
+		}
+		next := cursor + seconds - remainder
+		if !last.IsZero() && last.Unix() > cursor {
+			next = min(next, last.Unix())
+		}
+		cursor = next
+	}
+	return starts
+}
+
+func activityBucketIndex(starts []int64, timestamp int64) int {
+	return sort.Search(len(starts), func(i int) bool { return starts[i] > timestamp }) - 1
 }
 
 func (r *activityRepository) activityRecordedModels(ctx context.Context) ([]store.RecordedActivityModel, error) {

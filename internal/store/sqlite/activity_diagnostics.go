@@ -46,8 +46,8 @@ func (r *activityRepository) Diagnostics(ctx context.Context, filter store.Activ
 	if seconds < 1 || filter.Start.IsZero() || filter.End.IsZero() || end < start {
 		return store.ActivityDiagnostics{}, fmt.Errorf("invalid activity diagnostics window")
 	}
-	first := start / seconds * seconds
-	totals := make([]activityDiagnosticTotals, (end-first)/seconds+1)
+	starts := activityBucketStarts(start, end, seconds, filter.BucketZone)
+	totals := make([]activityDiagnosticTotals, len(starts))
 	byModel := make(map[string]*activityDiagnosticTotals)
 	routes := make(map[string]*store.ActivityStatusGroup)
 	tasks := make(map[string]*store.ActivityStatusGroup)
@@ -77,7 +77,7 @@ func (r *activityRepository) Diagnostics(ctx context.Context, filter store.Activ
 			&sample.accepted, &sample.duration, &prefill, &decode); err != nil {
 			return store.ActivityDiagnostics{}, err
 		}
-		totals[timestamp/seconds-first/seconds].add(sample)
+		totals[activityBucketIndex(starts, timestamp)].add(sample)
 		modelTotals := byModel[model]
 		if modelTotals == nil {
 			modelTotals = &activityDiagnosticTotals{}
@@ -126,7 +126,7 @@ func (r *activityRepository) Diagnostics(ctx context.Context, filter store.Activ
 	}
 	for i := range totals {
 		result.Buckets[i] = store.ActivityDiagnosticBucket{
-			Start: first + int64(i)*seconds, ActivityDiagnosticValues: totals[i].values(),
+			Start: starts[i], ActivityDiagnosticValues: totals[i].values(),
 		}
 	}
 	for model, aggregate := range byModel {

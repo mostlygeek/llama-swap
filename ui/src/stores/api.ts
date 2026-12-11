@@ -432,7 +432,7 @@ export async function getActivityDiagnostics(window: ActivityWindow, models: str
 }
 
 async function getActivityGraphData<T>(view: "overview" | "diagnostics", window: ActivityWindow, models: string[]): Promise<T> {
-  const query = new URLSearchParams({ window });
+  const query = new URLSearchParams({ window, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
   for (const model of models) query.append("model", model);
   const response = await apiFetch(`/api/metrics/${view}?${query}`);
   if (!response.ok) {

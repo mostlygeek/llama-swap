@@ -82,6 +82,69 @@ func TestStore_ActivityOverview(t *testing.T) {
 	}
 }
 
+func TestStore_ActivityGraphTimeZone(t *testing.T) {
+	ctx := context.Background()
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	for _, tc := range []struct {
+		name, zone string
+		midnight   time.Time
+		dayHours   int
+	}{
+		{"fractional offset", "Asia/Kathmandu", time.Date(2026, 6, 1, 18, 15, 0, 0, time.UTC), 24},
+		{"spring forward", "America/New_York", time.Date(2026, 3, 8, 5, 0, 0, 0, time.UTC), 23},
+		{"fall back", "America/New_York", time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC), 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			zone, err := time.LoadLocation(tc.zone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := tc.midnight.Add(time.Duration(tc.dayHours) * time.Hour)
+			filter := store.ActivityFilter{Start: tc.midnight.Add(-time.Minute), End: next, BucketZone: zone}
+			for _, timestamp := range []time.Time{tc.midnight.Add(-time.Second), tc.midnight, next.Add(-time.Second), next} {
+				_, err := st.Activity().Insert(ctx, store.ActivityLogEntry{
+					Timestamp: timestamp, Model: "a", DurationMs: 10,
+					Tokens: store.TokenMetrics{InputTokens: 1},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			overview, err := st.Activity().Overview(ctx, filter, 24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(overview.Buckets) != 3 || overview.Buckets[1].Start != tc.midnight.Unix() ||
+				overview.Buckets[2].Start != next.Unix() || overview.Buckets[0].Requests != 1 ||
+				overview.Buckets[1].Requests != 2 || overview.Buckets[2].Requests != 1 {
+				t.Fatalf("unexpected daily usage: %+v", overview.Buckets)
+			}
+			if len(overview.HourlyTokens) != tc.dayHours+2 {
+				t.Fatalf("got %d hourly buckets, want %d", len(overview.HourlyTokens), tc.dayHours+2)
+			}
+			for i, bucket := range overview.HourlyTokens {
+				want := tc.midnight.Add(time.Duration(i-1) * time.Hour).Unix()
+				if bucket.Start != want {
+					t.Fatalf("hour %d starts at %d, want %d", i, bucket.Start, want)
+				}
+			}
+			diagnostics, err := st.Activity().Diagnostics(ctx, filter, 24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(diagnostics.Buckets) != 3 || diagnostics.Buckets[1].Start != tc.midnight.Unix() ||
+				diagnostics.Buckets[1].Latency == nil || diagnostics.Buckets[1].Latency.Samples != 2 {
+				t.Fatalf("unexpected daily diagnostics: %+v", diagnostics.Buckets)
+			}
+		})
+	}
+}
+
 func TestStore_InsertListAndFilterActivity(t *testing.T) {
 	ctx := context.Background()
 	st, err := New("", "")
