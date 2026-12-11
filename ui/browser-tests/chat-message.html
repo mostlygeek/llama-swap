@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chat message editor test</title>
+  </head>
+  <body>
+    <main></main>
+    <output></output>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import ChatMessage from "../src/components/playground/ChatMessage.svelte";
+      import { initScreenWidth } from "../src/stores/theme";
+
+      initScreenWidth();
+      mount(ChatMessage, {
+        target: document.querySelector("main"),
+        props: {
+          role: "user",
+          content: "A long editable message.\n".repeat(300) + "Last line",
+          onEdit: (text) => { document.querySelector("output").textContent = text; },
+        },
+      });
+    </script>
+  </body>
+</html>

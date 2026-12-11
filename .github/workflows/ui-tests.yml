@@ -31,3 +31,11 @@ jobs:
 
     - name: Run UI tests
       run: make test-ui
+
+    - name: Install Chromium for browser tests
+      working-directory: ui
+      run: npx playwright install --with-deps --only-shell chromium
+
+    - name: Run browser tests
+      working-directory: ui
+      run: npm run test:browser

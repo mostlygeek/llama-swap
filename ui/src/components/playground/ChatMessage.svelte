@@ -110,10 +110,6 @@
   let showRaw = $state(false);
   let isEditing = $state(false);
   let editContent = $state("");
-  // In-place editing suits a mouse and a wide page. On a phone the on-screen
-  // keyboard covers half the screen, so the edit opens in a sheet that
-  // tracks the keyboard instead.
-  let editInDialog = $derived($screenWidth === "xs" || $screenWidth === "sm");
   let showEditDialog = $state(false);
   let showReasoning = $state(false);
   let modalImageUrl = $state<string | null>(null);
@@ -126,7 +122,8 @@
   }
 
   function startEdit() {
-    if (editInDialog) {
+    // A keyboard can shrink the visual viewport on wide touch screens too.
+    if ($screenWidth === "xs" || $screenWidth === "sm" || window.matchMedia("(pointer: coarse)").matches) {
       showEditDialog = true;
       return;
     }
@@ -374,7 +371,12 @@
     <div class="group flex min-w-0 flex-col items-end {isEditing ? 'w-full sm:w-4/5' : 'max-w-[85%]'}">
       {#if isEditing}
         <div class="flex w-full flex-col gap-2">
-          <Textarea class="resize-none" rows={3} bind:value={editContent} onkeydown={handleKeyDown} />
+          <Textarea
+            class="max-h-[min(24rem,50dvh)] resize-none overflow-y-auto"
+            rows={3}
+            bind:value={editContent}
+            onkeydown={handleKeyDown}
+          />
           <div class="flex justify-end gap-1">
             <Button variant="ghost" size="sm" onclick={cancelEdit} title="Cancel">
               <X />
@@ -418,7 +420,7 @@
             cached={stats?.cachedTokens}
           />
           <div
-            class="-mr-1 flex items-center gap-0.5 transition-opacity md:focus-within:opacity-100 md:group-hover:opacity-100 {copied ? 'md:opacity-100' : 'md:opacity-0'}"
+            class="-mr-1 flex items-center gap-0.5 transition-opacity md:pointer-fine:focus-within:opacity-100 md:pointer-fine:group-hover:opacity-100 {copied ? '' : 'md:pointer-fine:opacity-0'}"
           >
             {#if hasMessageText}
               <Button
