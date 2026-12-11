@@ -61,12 +61,14 @@ type ActivityLogEntry struct {
 // ActivityFilter narrows which activity rows a query matches. The zero value
 // matches every row, and each field is independent: set fields are ANDed.
 type ActivityFilter struct {
-	Models    []string  // model IN (...); blank entries are ignored, empty matches all models
-	Start     time.Time // inclusive lower bound on Timestamp; zero is unbounded
-	End       time.Time // inclusive upper bound on Timestamp; zero is unbounded
-	MinID     int       // inclusive lower bound on ID; 0 is unbounded
-	MaxID     int       // inclusive upper bound on ID; 0 is unbounded
-	SrcPrefix string    // literal source prefix; empty matches every source
+	Models     []string       // model IN (...); blank entries are ignored, empty matches all models
+	ModelScope []string       // same filter using qualified peer model IDs
+	Start      time.Time      // inclusive lower bound on Timestamp; zero is unbounded
+	End        time.Time      // inclusive upper bound on Timestamp; zero is unbounded
+	BucketZone *time.Location // graph bucket alignment; nil uses UTC
+	MinID      int            // inclusive lower bound on ID; 0 is unbounded
+	MaxID      int            // inclusive upper bound on ID; 0 is unbounded
+	SrcPrefix  string         // literal source prefix; empty matches every source
 }
 
 // ActivityQuery selects one page of activity rows.
@@ -163,6 +165,49 @@ type ActivityStats struct {
 	TotalCacheTokens    int            `json:"total_cache_tokens"`
 	PromptHistogram     *HistogramData `json:"prompt_histogram"`
 	GenerationHistogram *HistogramData `json:"gen_histogram"`
+}
+
+// ActivityUsage sums the reported token counts and counts recorded requests.
+// Cached tokens are included in input tokens.
+type ActivityUsage struct {
+	Requests     int64 `json:"requests"`
+	HTTPError    int64 `json:"http_errors"`
+	InputTokens  int64 `json:"input_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
+	CacheTokens  int64 `json:"cache_tokens"`
+}
+
+func (u *ActivityUsage) Add(other ActivityUsage) {
+	u.Requests += other.Requests
+	u.HTTPError += other.HTTPError
+	u.InputTokens += other.InputTokens
+	u.OutputTokens += other.OutputTokens
+	u.CacheTokens += other.CacheTokens
+}
+
+type ActivityUsageBucket struct {
+	Start int64 `json:"start"` // unix seconds
+	ActivityUsage
+}
+
+type ActivityModelUsage struct {
+	Model string `json:"model"`
+	ActivityUsage
+}
+
+type RecordedActivityModel struct {
+	ID     string `json:"id"`
+	PeerID string `json:"peer_id,omitempty"`
+}
+
+type ActivityOverview struct {
+	Start          int64                   `json:"start"` // unix seconds
+	End            int64                   `json:"end"`
+	BucketSeconds  int64                   `json:"bucket_seconds"`
+	Buckets        []ActivityUsageBucket   `json:"buckets"`
+	HourlyTokens   []ActivityUsageBucket   `json:"hourly_tokens,omitempty"`
+	Models         []ActivityModelUsage    `json:"models"`
+	RecordedModels []RecordedActivityModel `json:"recorded_models"`
 }
 
 // HistogramData is a binned distribution with percentile summaries.

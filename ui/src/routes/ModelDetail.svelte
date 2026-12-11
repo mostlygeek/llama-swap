@@ -8,7 +8,7 @@
   import * as Card from "$lib/components/ui/card/index.js";
   import { Tabs, TabsList, TabsTrigger, TabsContent } from "$lib/components/ui/tabs/index.js";
   import { ExternalLink } from "@lucide/svelte";
-  import ModelActivityTab from "../components/model/ModelActivityTab.svelte";
+  import ActivityView from "../components/ActivityView.svelte";
   import ModelLogsTab from "../components/model/ModelLogsTab.svelte";
   import ModelDetailsTab from "../components/model/ModelDetailsTab.svelte";
   import { modelServerPath } from "../lib/modelUtils";
@@ -137,7 +137,9 @@
 
       <!-- Activity -->
       <TabsContent value="activity">
-        <ModelActivityTab modelId={resolvedId} />
+        {#key resolvedId}
+          <ActivityView modelId={resolvedId} />
+        {/key}
       </TabsContent>
 
       <!-- Logs -->

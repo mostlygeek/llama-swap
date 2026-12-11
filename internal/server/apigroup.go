@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
@@ -253,6 +254,65 @@ func (s *Server) handleAPIActivityStats(w http.ResponseWriter, r *http.Request) 
 	json.NewEncoder(w).Encode(stats)
 }
 
+func activityGraphWindow(r *http.Request) (store.ActivityFilter, time.Duration, error) {
+	var span, bucket time.Duration
+	switch r.URL.Query().Get("window") {
+	case "1h":
+		span, bucket = time.Hour, 5*time.Minute
+	case "12h":
+		span, bucket = 12*time.Hour, 30*time.Minute
+	case "24h":
+		span, bucket = 24*time.Hour, time.Hour
+	case "", "7d":
+		span, bucket = 7*24*time.Hour, 3*time.Hour
+	case "30d":
+		span, bucket = 30*24*time.Hour, 24*time.Hour
+	default:
+		return store.ActivityFilter{}, 0, fmt.Errorf("window must be 1h, 12h, 24h, 7d, or 30d")
+	}
+
+	zone := time.UTC
+	if name := r.URL.Query().Get("timezone"); name != "" {
+		var err error
+		zone, err = time.LoadLocation(name)
+		if err != nil || name == "Local" {
+			return store.ActivityFilter{}, 0, fmt.Errorf("invalid timezone")
+		}
+	}
+	end := time.Now().Truncate(time.Second)
+	return store.ActivityFilter{Start: end.Add(-span), End: end, BucketZone: zone, ModelScope: r.URL.Query()["model"]}, bucket, nil
+}
+
+func (s *Server) handleAPIActivityOverview(w http.ResponseWriter, r *http.Request) {
+	filter, bucket, err := activityGraphWindow(r)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	overview, err := s.store.Activity().Overview(r.Context(), filter, bucket)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to get activity overview")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(overview)
+}
+
+func (s *Server) handleAPIActivityDiagnostics(w http.ResponseWriter, r *http.Request) {
+	filter, bucket, err := activityGraphWindow(r)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	diagnostics, err := s.store.Activity().Diagnostics(r.Context(), filter, bucket)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to get activity diagnostics")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(diagnostics)
+}
+
 func parseActivityLimit(raw string) (int, error) {
 	limit, err := strconv.Atoi(raw)
 	if err != nil {
@@ -301,6 +361,7 @@ func parseActivityQuery(r *http.Request) (store.ActivityQuery, error) {
 		Page:  1,
 	}
 	query.SrcPrefix = r.URL.Query().Get("src_prefix")
+	query.ModelScope = r.URL.Query()["model_scope"]
 
 	// model repeats to filter on several models at once (?model=a&model=b).
 	// A single ?model=x stays a plain exact match.

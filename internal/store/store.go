@@ -4,7 +4,10 @@
 // interfaces here so a backend can be swapped or faked without touching them.
 package store
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Store is the root of data access. It groups one repository per kind of
 // persisted data and owns the lifecycle of the databases behind them.
@@ -40,6 +43,12 @@ type ActivityRepository interface {
 
 	// Stats aggregates totals and speed histograms over the matching entries.
 	Stats(ctx context.Context, query ActivityStatsQuery) (ActivityStats, error)
+
+	// Overview groups activity over a bounded time window by bucket and model.
+	Overview(ctx context.Context, filter ActivityFilter, bucket time.Duration) (ActivityOverview, error)
+
+	// Diagnostics summarizes performance and reporting coverage for the same window.
+	Diagnostics(ctx context.Context, filter ActivityFilter, bucket time.Duration) (ActivityDiagnostics, error)
 
 	// Prune deletes all but the newest maxRows entries. A maxRows of zero or
 	// less is a no-op.
