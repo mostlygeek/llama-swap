@@ -104,7 +104,7 @@
     <div class="min-h-0 flex-1 p-3 sm:p-4">
       <Textarea
         bind:ref={textarea}
-        class="h-full resize-none"
+        class="h-full min-h-0 resize-none overflow-y-auto"
         {placeholder}
         bind:value={draft}
         onkeydown={handleKeyDown}
