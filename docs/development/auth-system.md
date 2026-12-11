@@ -15,8 +15,9 @@ hook, or checking or adding a grant.
   - `context.go`: `NewContext`, `FromRequest` and `Has`, how handlers read
     the allowing hook's `Identity` and grants.
   - `hook_<name>.go`: one file per hook, e.g. `hook_apikeys.go`.
-  - `authfile.go`: the `authFile` format (roles, keys, grant lists) and its
-    checks; `hook_authfile.go` is the hook that reads and re-reads it.
+  - `authfile.go`: the `authFile` format (roles, keys or their hashes, grant
+    lists) and its checks; `hook_authfile.go` is the hook that reads and
+    re-reads it.
   - `grant/`: what an allowed request may do (authorization).
     - `kind.go`: `Grant`, `Kind[T]`, and `flag`/`newKind` for declaring
       kinds.
@@ -131,7 +132,8 @@ Rules every hook relies on:
   end up in the log.
 - Compare secrets with `crypto/subtle.ConstantTimeCompare` against every
   candidate (see `keySet.check` in `hook_apikeys.go`, which other key-based
-  hooks should reuse).
+  hooks should reuse). `authFile` keeps every key as its SHA-256, so it
+  hashes the presented key once and compares digests.
 - `Auth` returns only a decision; it cannot write a response, redirect or set
   cookies. A browser login flow (OAuth) does not fit this interface and needs
   its own design.

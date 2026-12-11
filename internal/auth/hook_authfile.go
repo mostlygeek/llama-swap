@@ -75,11 +75,12 @@ func (h *hookAuthFile) Auth(r *http.Request, id *Identity) (Decision, error) {
 		h.log.Debugf("refusing key: %v", st.err)
 		return Deny, nil
 	}
+	digest := sha256.Sum256([]byte(key))
 	match := -1
 	for i := range st.entries {
 		// Compare against every key so the time taken doesn't reveal which
 		// one, or how much of one, matched.
-		if subtle.ConstantTimeCompare([]byte(key), st.entries[i].key) == 1 {
+		if subtle.ConstantTimeCompare(digest[:], st.entries[i].digest[:]) == 1 {
 			match = i
 		}
 	}

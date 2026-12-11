@@ -1,10 +1,10 @@
 ---
 title: API keys, access control, and keeping secrets out of your config
-summary: Require API keys with apiKeys or an auth hook chain, limit keys to models and endpoints with authFile, keep secrets in env macros.
+summary: Require API keys with apiKeys or an auth hook chain, limit keys to models and endpoints with authFile, store keys as hashes, keep secrets in env macros.
 category: guides
-tags: [security, api-keys, auth, authfile, grants, roles, secrets, env, rate-limit, users, permissions, access-control]
+tags: [security, api-keys, auth, authfile, grants, roles, secrets, env, rate-limit, users, permissions, access-control, hash, sha256]
 config_keys: [apiKeys, auth, macros, peers.*.apiKey, models.*.env]
-updated: 2026-12-08
+updated: 2026-12-11
 ---
 
 # API keys and keeping secrets out of your config
@@ -115,7 +115,8 @@ roles:
 
 keys:
   - name: laptop
-    key: sk-laptop-...
+    # the hash of the key sk-laptop-..., see Hashed keys below
+    key: sha256:e1cdd657f6ab8a651e522c5c778af8b584b32f3a4bebd49bdec10d7f5fbc0ee9
     roles: [chat]
   - name: assistant
     key: sk-assistant-...
@@ -151,8 +152,33 @@ Grants only add: a key can never have less than its roles.
 - Every `name` is required, unique within its list, and may use letters,
   digits, `.`, `_` and `-`. The key's name, never the key, is what the logs
   show.
-- The file holds literal keys. `${env.*}` is not expanded. Keep it readable
-  only by llama-swap, e.g. `chmod 600`.
+- `key` is the key as clients send it, or [its hash](#hashed-keys).
+  `${env.*}` is not expanded. A key that contains `:` is written as
+  `plain:<key>`, e.g. `plain:abc:def` for `abc:def`.
+- Keep the file readable only by llama-swap, e.g. `chmod 600`. Even with
+  hashes, it says which keys exist and what each may do.
+
+### Hashed keys
+
+`key` takes `sha256:` and the key's SHA-256 in hex in place of the key, so
+the file holds no key. Clients still send the key itself.
+
+```sh
+KEY="sk-$(head -c 48 /dev/urandom | base64)"    # give this to the client
+printf %s "$KEY" | openssl dgst -sha256 -r | sed 's/^/sha256:/; s/ .*//'
+```
+
+The second line prints the `key` value. What goes wrong:
+
+- **Use `printf %s`, not `echo`.** `echo` adds a newline, so the hash is of
+  a different key and the key is refused with a 401.
+- **Generate keys; don't choose them.** A hash only hides a key that can't
+  be guessed: anyone who can read the file can test guesses against it
+  without ever contacting llama-swap.
+- **Hashing an unset `$KEY`** gives the hash of an empty key, or with `echo`
+  of a lone newline. Either makes the file invalid.
+- **Keep the `sha256:` prefix.** Without it, the hash is taken as a plain
+  key: the real key is refused, and the hash works as a key.
 
 When the file changes:
 
@@ -166,9 +192,11 @@ When the file changes:
   above, still run.
 
 Any of these makes the file invalid: an unknown field or grant, a key or
-role without a name, a duplicate name or key, a role without grants, a key
-with no grants from either `grants` or `roles`, or a role name that doesn't
-exist. `keys: []` is valid and lets no key in.
+role without a name, a duplicate name or key (also between a key and its
+hash), a `key` whose part before the first `:` isn't `sha256` or `plain`, a
+`sha256:` key that isn't 64 hex digits or is the hash of an empty key, a
+role without grants, a key with no grants from either `grants` or `roles`,
+or a role name that doesn't exist. `keys: []` is valid and lets no key in.
 
 What the errors mean:
 
