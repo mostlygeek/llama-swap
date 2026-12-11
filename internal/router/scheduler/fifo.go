@@ -91,8 +91,10 @@ func NewFIFO(name string, logger *logmon.Monitor, planner Swapper, cfg config.Fi
 //  2. A swap to the same model is already in flight — attach this waiter so
 //     one swap serves all callers that asked for the same model.
 //  3. Fast path — the target process is already ready, the planner sees
-//     nothing to evict, and no in-flight swap is evicting it. Hand back its
-//     ServeHTTP immediately.
+//     nothing to evict, no in-flight swap is evicting it, and no higher-or-equal
+//     priority queued request would evict it. Hand back its ServeHTTP immediately.
+//     If an earlier queued request would evict it, park behind that request so
+//     continuous traffic cannot starve the queued swap.
 //  4. Would collide with an in-flight swap (we'd stop their target, or they're
 //     stopping us) — park in the queue for OnSwapDone to drain.
 //  5. Would evict a process that is still handling requests — park in the
@@ -124,6 +126,11 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 
 	// (3) Fast path: ready, nothing to evict, and nobody is evicting us.
 	if state == process.StateReady && len(evict) == 0 && !collidesWith(req.Model, evict, s.active) {
+		if s.queuedEvicts(req.Model, s.queued) {
+			s.logger.Debugf("%s: queuing request for model %s (queued swap would evict it)", s.name, req.Model)
+			s.enqueue(req)
+			return
+		}
 		s.logger.Debugf("%s: fast-path serving model %s (already ready)", s.name, req.Model)
 		s.grantHandler(req, req.Model)
 		return
@@ -155,6 +162,7 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 // starting a model load for a caller that is no longer there.
 func (s *FIFO) OnCancel(req HandlerReq) {
 	removed := false
+	removedFromQueue := false
 
 	// Prune from the queue.
 	if len(s.queued) > 0 {
@@ -162,6 +170,7 @@ func (s *FIFO) OnCancel(req HandlerReq) {
 		for _, q := range s.queued {
 			if q.Respond == req.Respond {
 				removed = true
+				removedFromQueue = true
 				s.release(q.Model)
 				continue
 			}
@@ -186,7 +195,13 @@ func (s *FIFO) OnCancel(req HandlerReq) {
 
 	if removed {
 		s.logger.Debugf("%s: cancelled request for model %s pruned from scheduler", s.name, req.Model)
-		broadcastQueuePositions(s.queued)
+		if removedFromQueue {
+			// A queued request may have been blocking fast-path serving for a
+			// ready model behind it; retry the remaining queue now.
+			s.drainQueue()
+		} else {
+			broadcastQueuePositions(s.queued)
+		}
 	}
 }
 
@@ -460,6 +475,10 @@ func (s *FIFO) drainQueue() {
 		running := s.runningSet(req.Model)
 		evict := s.planner.EvictionFor(req.Model, running, s.inFlight)
 		if state == process.StateReady && len(evict) == 0 && !collidesWith(req.Model, evict, s.active) {
+			if s.queuedEvicts(req.Model, remaining) {
+				remaining = append(remaining, req)
+				continue
+			}
 			s.logger.Debugf("%s: queued request for model %s now served fast-path", s.name, req.Model)
 			s.grantHandler(req, req.Model)
 			continue
@@ -477,6 +496,32 @@ func (s *FIFO) drainQueue() {
 	}
 	s.queued = remaining
 	broadcastQueuePositions(s.queued)
+}
+
+// queuedEvicts reports whether any request in queue with priority >= target's
+// would evict target if it started now.
+func (s *FIFO) queuedEvicts(target string, queue []HandlerReq) bool {
+	if len(queue) == 0 {
+		return false
+	}
+	targetPri := s.cfg.Priority[target]
+	var seen map[string]struct{}
+	for _, q := range queue {
+		if q.Model == target || s.cfg.Priority[q.Model] < targetPri {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[string]struct{}, 4)
+		} else if _, ok := seen[q.Model]; ok {
+			continue
+		}
+		seen[q.Model] = struct{}{}
+		evict := s.planner.EvictionFor(q.Model, s.runningSet(q.Model), s.inFlight)
+		if containsString(evict, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // runningSet is the live model set handed to the Swapper: every process the
