@@ -227,6 +227,9 @@ export interface ActivityStatsData {
   total_cache_tokens: number;
   prompt_histogram: HistogramData | null;
   gen_histogram: HistogramData | null;
+  /** re-binned over only the values up to the full histogram's p99 */
+  prompt_histogram_trimmed: HistogramData | null;
+  gen_histogram_trimmed: HistogramData | null;
 }
 
 export interface VersionInfo {

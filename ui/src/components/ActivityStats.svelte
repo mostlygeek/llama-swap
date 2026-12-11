@@ -2,7 +2,7 @@
   import type { ActivityStatsData } from "../lib/types";
   import { persistentStore } from "../stores/persistent";
   import TokenHistogram from "./TokenHistogram.svelte";
-  import { ChevronDown, X } from "@lucide/svelte";
+  import { ChevronDown, X, FunnelPlus, FunnelX } from "@lucide/svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
 
@@ -22,22 +22,41 @@
     { label: "Generated", value: stats?.total_output_tokens ?? 0, unit: "tokens" },
   ]);
   const histogramCollapsed = persistentStore<boolean>("activity-histogram-collapsed", false);
+  // one toggle drives both histograms on this card
+  const excludeOutliers = persistentStore<boolean>("activity-histogram-exclude-outliers", false);
 </script>
 
 <Card.Root class="relative p-3">
-  <Button
-    variant="ghost"
-    size="icon-xs"
-    class="text-muted-foreground absolute right-2 top-2 rounded-full"
-    onclick={() => ($histogramCollapsed = !$histogramCollapsed)}
-    title={$histogramCollapsed ? "Show histograms" : "Hide histograms"}
-  >
-    {#if $histogramCollapsed}
-      <ChevronDown />
-    {:else}
-      <X />
-    {/if}
-  </Button>
+  <!-- same corner cluster as the in-flight group: control then hide button -->
+  <div class="absolute right-2 top-2 flex items-center gap-1">
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      class={$excludeOutliers ? "text-primary rounded-full" : "text-muted-foreground rounded-full"}
+      onclick={() => excludeOutliers.set(!$excludeOutliers)}
+      title="Exclude outliers: re-bin both histograms over only the values up to p99"
+      aria-pressed={$excludeOutliers}
+    >
+      {#if $excludeOutliers}
+        <FunnelX class="size-4" />
+      {:else}
+        <FunnelPlus class="size-4" />
+      {/if}
+    </Button>
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      class="text-muted-foreground rounded-full"
+      onclick={() => ($histogramCollapsed = !$histogramCollapsed)}
+      title={$histogramCollapsed ? "Show histograms" : "Hide histograms"}
+    >
+      {#if $histogramCollapsed}
+        <ChevronDown />
+      {:else}
+        <X />
+      {/if}
+    </Button>
+  </div>
   {#if !$histogramCollapsed}
     <div class="mb-3 flex flex-col gap-6 sm:flex-row">
       <div class="w-full min-w-0 sm:w-1/2">
@@ -45,6 +64,8 @@
         {#if stats?.prompt_histogram}
           <TokenHistogram
             data={stats.prompt_histogram}
+            trimmed={stats.prompt_histogram_trimmed}
+            excludeOutliers={excludeOutliers}
             unit="prompt tokens/sec"
             colorClass="text-amber-500 dark:text-amber-400"
           />
@@ -55,7 +76,12 @@
       <div class="w-full min-w-0 sm:w-1/2">
         <div class="text-muted-foreground mb-1 text-sm font-medium">Token Generation</div>
         {#if stats?.gen_histogram}
-          <TokenHistogram data={stats.gen_histogram} unit="tokens/sec" />
+          <TokenHistogram
+            data={stats.gen_histogram}
+            trimmed={stats.gen_histogram_trimmed}
+            excludeOutliers={excludeOutliers}
+            unit="tokens/sec"
+          />
         {:else}
           <div class="text-muted-foreground py-6 text-center text-sm">No generation speed data yet</div>
         {/if}
