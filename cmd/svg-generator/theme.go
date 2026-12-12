@@ -163,11 +163,7 @@ func (b *builder) crt() string {
 	b.addCSS("hum", "@keyframes hum{from{transform:translateY(-200px)}to{transform:translateY(760px)}}.hum{animation:hum 7s linear infinite}")
 	s := fmt.Sprintf(`<rect width="%s" height="%s" fill="url(#grille)" opacity=".07" pointer-events="none"/>`, n(W), n(H))
 	s += fmt.Sprintf(`<rect class="hum" width="%s" height="160" fill="url(#hum)" pointer-events="none"/>`, n(W))
-	var bl []frame
-	for i := 0; i <= 100; i++ {
-		bl = append(bl, FE(float64(i)*0.6, "steps(1,end)", "opacity", fmt.Sprint((i+1)%2)))
-	}
-	s += g(text(W-236, 40, "▶ PLAY", 18, th.FG, 800, "end", false, ""), b.anim(bl...))
+	s += text(W-236, 40, "▶ PLAY", 18, th.FG, 800, "end", false, "")
 	tc := make([]string, int(Play))
 	for i := range tc {
 		tc[i] = fmt.Sprintf("SP 00:%02d:%02d", i/60, i%60)

@@ -274,11 +274,6 @@ func (b *builder) counter(x, y float64, values []string, t0, dt, size float64, f
 	return out.String()
 }
 
-func (b *builder) flash(t, peak, d float64, color string) string {
-	c := b.anim(FE(t-0.01, LIN, "opacity", "0"), FE(t, "ease-out", "opacity", n(peak)), F(t+d, "opacity", "0"))
-	return fmt.Sprintf(`<rect class="%s" width="%s" height="%s" fill="%s" pointer-events="none"/>`, c, n(W), n(H), color)
-}
-
 // punch is a slow camera push-in over a scene.
 func (b *builder) punch(t0, t1, amount float64) string {
 	return b.anim(FE(t0, LIN, "transform", "scale(1)"), F(t1, "transform", "scale("+n(amount)+")"))
