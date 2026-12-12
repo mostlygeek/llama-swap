@@ -145,6 +145,15 @@
                         "minimum": 1
                     }
                 },
+                "eviction_tiebreaker": {
+                    "type": "string",
+                    "enum": [
+                        "lexical",
+                        "lru"
+                    ],
+                    "default": "lexical",
+                    "description": "How the solver orders candidate sets that score the same eviction cost. lexical keeps the first candidate in evaluation order (referenced sets are evaluated before their referrers; the traversal can pull a later-defined set ahead of earlier, unrelated ones). lru prefers the candidate that evicts the longest-idle running model (time since it became ready or finished its last request); models with requests in flight are never treated as idle."
+                },
                 "sets": {
                     "type": "object",
                     "description": "Named sets of concurrent model combinations. Values are DSL strings using & (AND), | (OR), () (grouping), +ref (inline another set), and +auto:orphans (each model that is not a leaf in a set). Definition order is used for tie-breaking.",

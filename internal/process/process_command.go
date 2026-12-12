@@ -863,6 +863,18 @@ func (p *ProcessCommand) State() ProcessState {
 	return p.Status().State
 }
 
+// LastUse exposes the idle-window baseline (lastUse), which the run loop
+// sets when the process becomes ready and ServeHTTP refreshes after each
+// completed request. It returns the zero time until the process has been
+// ready at least once — note that time.Unix(0, 0) is not the zero time,
+// so the raw nanoseconds must be checked before converting.
+func (p *ProcessCommand) LastUse() time.Time {
+	if ns := p.lastUse.Load(); ns != 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
+}
+
 func (p *ProcessCommand) Status() Status {
 	st := Status{State: StateStopped}
 	if loaded := p.status.Load(); loaded != nil {

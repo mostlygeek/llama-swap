@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	matrixdsl "github.com/mostlygeek/llama-swap/internal/matrix"
 )
 
 func makeModels(names ...string) map[string]ModelConfig {
@@ -40,12 +42,12 @@ func TestValidateMatrix_Basic(t *testing.T) {
 	err := ValidateMatrix(&matrix, models)
 	require.NoError(t, err)
 
-	result := matrix.Program().Solve("gemma", []string{"voxtral"}, matrix.ResolvedEvictCosts(), nil)
+	result := matrix.Program().Solve("gemma", []string{"voxtral"}, matrixdsl.SolveOptions{EvictCosts: matrix.ResolvedEvictCosts()})
 	assert.Equal(t, "standard", result.SetName)
 	assert.Equal(t, []string{"gemma", "voxtral"}, result.TargetSet)
 	assert.Empty(t, result.Evict)
 
-	result = matrix.Program().Solve("llama70B", []string{"voxtral"}, matrix.ResolvedEvictCosts(), nil)
+	result = matrix.Program().Solve("llama70B", []string{"voxtral"}, matrixdsl.SolveOptions{EvictCosts: matrix.ResolvedEvictCosts()})
 	assert.Equal(t, "full", result.SetName)
 	assert.Equal(t, []string{"llama70B"}, result.TargetSet)
 	assert.Equal(t, []string{"voxtral"}, result.Evict)
@@ -72,7 +74,7 @@ func TestValidateMatrix_WithRef(t *testing.T) {
 	err := ValidateMatrix(&matrix, models)
 	require.NoError(t, err)
 
-	result := matrix.Program().Solve("reranker", []string{"gemma", "voxtral"}, nil, nil)
+	result := matrix.Program().Solve("reranker", []string{"gemma", "voxtral"}, matrixdsl.SolveOptions{})
 	assert.Equal(t, "mega", result.SetName)
 	assert.Equal(t, []string{"gemma", "reranker", "voxtral"}, result.TargetSet)
 	assert.Empty(t, result.Evict)
@@ -88,7 +90,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 
 		err := ValidateMatrix(&matrix, models)
 		require.NoError(t, err)
-		result := matrix.Program().Solve("gemma", []string{"voxtral"}, nil, nil)
+		result := matrix.Program().Solve("gemma", []string{"voxtral"}, matrixdsl.SolveOptions{})
 		assert.Equal(t, []string{"gemma", "voxtral"}, result.TargetSet)
 	})
 
@@ -103,7 +105,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 
 		err := ValidateMatrix(&matrix, models)
 		require.NoError(t, err)
-		result := matrix.Program().Solve("qwen", []string{"voxtral"}, nil, nil)
+		result := matrix.Program().Solve("qwen", []string{"voxtral"}, matrixdsl.SolveOptions{})
 		assert.Equal(t, "combo", result.SetName)
 		assert.Equal(t, []string{"qwen", "voxtral"}, result.TargetSet)
 	})
@@ -116,7 +118,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 
 		err := ValidateMatrix(&matrix, models)
 		require.NoError(t, err)
-		result := matrix.Program().Solve("gemma", nil, nil, nil)
+		result := matrix.Program().Solve("gemma", nil, matrixdsl.SolveOptions{})
 		assert.Equal(t, []string{"gemma"}, result.TargetSet)
 	})
 
@@ -128,7 +130,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 
 		err := ValidateMatrix(&matrix, models)
 		require.NoError(t, err)
-		result := matrix.Program().Solve("gemma", nil, nil, nil)
+		result := matrix.Program().Solve("gemma", nil, matrixdsl.SolveOptions{})
 		assert.Equal(t, []string{"gemma"}, result.TargetSet)
 	})
 }
@@ -350,4 +352,37 @@ matrix:
 	assert.Same(t, cfg.Matrix.Program(), cfg.Routing.Router.Settings.Matrix.Program())
 	// Groups should be empty when matrix is used
 	assert.Empty(t, cfg.Groups)
+}
+
+func TestValidateMatrix_EvictionTieBreaker(t *testing.T) {
+	models := makeModels("gemma")
+
+	t.Run("empty normalizes to lexical", func(t *testing.T) {
+		matrix := MatrixConfig{
+			Sets: OrderedSets{{Name: "s", DSL: "gemma"}},
+		}
+		require.NoError(t, ValidateMatrix(&matrix, models))
+		assert.Equal(t, EvictionTieBreakerLexical, matrix.EvictionTieBreaker)
+	})
+
+	t.Run("valid values accepted", func(t *testing.T) {
+		for _, v := range []string{EvictionTieBreakerLexical, EvictionTieBreakerLRU} {
+			matrix := MatrixConfig{
+				EvictionTieBreaker: v,
+				Sets:               OrderedSets{{Name: "s", DSL: "gemma"}},
+			}
+			require.NoError(t, ValidateMatrix(&matrix, models))
+			assert.Equal(t, v, matrix.EvictionTieBreaker)
+		}
+	})
+
+	t.Run("invalid value rejected", func(t *testing.T) {
+		matrix := MatrixConfig{
+			EvictionTieBreaker: "random",
+			Sets:               OrderedSets{{Name: "s", DSL: "gemma"}},
+		}
+		err := ValidateMatrix(&matrix, models)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "eviction_tiebreaker must be")
+	})
 }

@@ -1,0 +1,25 @@
+# A YAML boolean is falsy for Go templates: the chart's 'with' guard would
+# skip it and silently drop the knob without reaching the enum check. The
+# values schema must reject the non-string before rendering (type: string).
+config:
+  top:
+    healthCheckTimeout: 600
+  matrix:
+    builder: gpu-budget
+    budget: 2
+    eviction_tiebreaker: false
+  defaults:
+    image: ghcr.io/mostlygeek/llama-swap:unified-vulkan
+    command: llama-server
+    gpu: [amd.com/gpu=1]
+    volumes:
+      - pvc:model-cache:/models
+  models:
+    - id: llm-a
+      args: --model /models/a.gguf
+    - id: llm-b
+      args: --model /models/b.gguf
+    - id: asr
+      gpu: []
+      command: whisper-server
+      args: --model /models/d.bin

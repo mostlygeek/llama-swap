@@ -4,7 +4,7 @@ summary: A verified llama-swap config that runs llama-server, sd-server, whisper
 category: examples
 tags: [kubeswap, kubernetes, multi-backend, sd-server, whisper-server, audiocpp_server, llama-server, pvc, gpu, exclusive-group, helm]
 config_keys: [models.*.cmd, models.*.cmdStop, models.*.proxy, models.*.capabilities, healthCheckTimeout, unloadTimeout, routing]
-updated: 2026-11-04
+updated: 2026-12-10
 ---
 
 # kubeswap: a complete multi-engine Kubernetes configuration
@@ -416,14 +416,17 @@ replace the `routing:` block under `config.top` with:
             evict_costs:
               krea2-turbo: 10     # image models load 10-16GB of weights -
               ideogram4: 10       # the router evicts them last
+            eviction_tiebreaker: lru  # equal costs: turn over the
+                                      # longest-idle model
             sets:
               gpu: (lfm25-230m | krea2-turbo | ideogram4)
               all: "+gpu & distil-whisper-lgv3 & qwen3-tts-06b"
 ```
 
 Any one of the three GPU models, plus both CPU models. Requesting a second
-GPU model evicts the cheapest running one (`evict_costs` breaks the tie;
-default 1).
+GPU model evicts the cheapest running one (`evict_costs`, default 1); when
+costs tie, `eviction_tiebreaker: lru` turns over the longest-idle model
+instead of picking by evaluation order.
 
 ### Matrix builder
 
@@ -439,6 +442,7 @@ models `amd.com/gpu=1`, and the two audio models set `gpu: []`. Delete the
     evict_costs:
       krea2-turbo: 10
       ideogram4: 10
+    eviction_tiebreaker: lru
 ```
 
 which renders the `routing` section above: `gpu_pool` from the three `gpu`
