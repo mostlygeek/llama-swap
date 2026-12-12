@@ -3,7 +3,6 @@
 - Run `gofmt -w <file>` before committing to fix any formatting
 - When referencing issues use "fix: #123", "update: #123"
 - Use "fix" when the branch resolves an issue or update when the branch only contributes to it
-- Hardwrap commit messages to 80 characters wide
 
 Use this format for commit messages:
 
