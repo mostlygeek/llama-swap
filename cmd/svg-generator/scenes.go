@@ -26,7 +26,7 @@ type caption struct {
 
 var captions = []caption{
 	{0.2, 1.0, "6 models."}, {1.0, 1.7, "*1* GPU."}, {1.7, 3.0, "And a port for *every single one.*"},
-	{3.9, 5.6, "One endpoint. *Every model.*"}, {5.6, 7.0, "60 seconds. *Don't skip #3.*"},
+	{3.9, 5.6, "One endpoint. *Every model.*"}, {5.6, 7.0, "2 minutes. *Don't skip #3.*"},
 	{7.9, 9.9, "Install it. Point it at *one YAML file.*"}, {9.9, 12.3, "That's it. *Zero dependencies.*"},
 	{12.45, 14.2, "Your app asks for *gemma-3*…"}, {14.2, 16.2, "llama-swap *swaps it in.* Automatically."},
 	{16.2, 18.0, "No restarts. *No port juggling.*"},
@@ -206,7 +206,7 @@ func (b *builder) sceneHook() string {
 	tease := fmt.Sprintf(`<g class="%s"><rect width="%s" height="%s" fill="%s"/>`, tz, n(W), n(H), th.BG) + b.backdrop(0.45, 160)
 	tease += g(text(640, 250, "5 REASONS", 120, th.FG, 900, "middle", false, `letter-spacing="-3"`),
 		b.anim(F(5.6, "transform", "scale(1.4)", "opacity", "0"), F(5.8, "transform", "scale(1)", "opacity", "1")))
-	tease += g(text(640, 320, "60 SECONDS", 54, th.Teal, 900, "middle", false, `letter-spacing="6"`),
+	tease += g(text(640, 320, "2 MINUTES", 54, th.Teal, 900, "middle", false, `letter-spacing="6"`),
 		b.life(5.75, 7.0, L{Fi: 0.15, Enter: "translateY(20px)"}))
 	for i, l := range []string{"deploy", "any server", "metrics", "playground", "install"} {
 		x := 260 + float64(i)*190

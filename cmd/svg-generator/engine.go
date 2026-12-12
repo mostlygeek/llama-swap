@@ -9,11 +9,13 @@ import (
 	"strings"
 )
 
-// Every animation is a CSS keyframe on one shared clock of length T seconds,
-// so the whole SVG can be scrubbed frame by frame with
-// document.getAnimations() to render video (see frames.mjs).
+// Every animation is a CSS keyframe on one shared clock, so the whole SVG
+// can be scrubbed frame by frame with document.getAnimations() to render
+// video (see frames.mjs). Scenes are timed in timeline units from 0 to T;
+// the clock plays them over Play seconds, so Play/T slows everything evenly.
 const (
 	T    = 60.0
+	Play = 120.0
 	W    = 1280.0
 	H    = 720.0
 	HZ   = 455.0 // horizon line of the backdrop
@@ -114,7 +116,7 @@ func (b *builder) animO(origin, ease string, frames ...frame) string {
 	}
 	b.css = append(b.css, fmt.Sprintf("@keyframes %s{%s}", name, body.String()))
 	b.css = append(b.css, fmt.Sprintf(".%s{animation:%s %ss infinite both;transform-box:fill-box;transform-origin:%s}",
-		name, name, n(T), origin))
+		name, name, n(Play), origin))
 	return name
 }
 

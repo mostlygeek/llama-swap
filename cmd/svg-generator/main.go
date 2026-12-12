@@ -11,7 +11,8 @@ import (
 	"strings"
 )
 
-// stillAt is where the reduced motion still is paused: the end card.
+// stillAt is where the reduced motion still is paused, in timeline units:
+// the end card.
 const stillAt = 57.6
 
 func build(th theme, still bool) string {
@@ -44,14 +45,14 @@ func build(th theme, still bool) string {
 	fmt.Fprintf(&body, `<rect width="%s" height="%s" fill="url(#scan)" pointer-events="none"/>`, n(W), n(H))
 
 	style := "text{white-space:pre;font-family:" + th.Font + "}" +
-		"@media (prefers-reduced-motion:reduce){*{animation-play-state:paused!important;animation-delay:-58s!important}}" +
+		fmt.Sprintf("@media (prefers-reduced-motion:reduce){*{animation-play-state:paused!important;animation-delay:-%ss!important}}", n(58*Play/T)) +
 		strings.Join(b.css, "") + strings.Join(b.rawCSS, "")
 	if still {
-		style += fmt.Sprintf("*{animation-play-state:paused!important;animation-delay:-%ss!important}", n(stillAt))
+		style += fmt.Sprintf("*{animation-play-state:paused!important;animation-delay:-%ss!important}", n(stillAt*Play/T))
 	}
 	return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%s" height="%s" viewBox="0 0 %s %s" role="img" xml:space="preserve" aria-labelledby="t d">`,
 		n(W), n(H), n(W), n(H)) +
-		`<title id="t">llama-swap in 60 seconds</title>` +
+		`<title id="t">llama-swap in 2 minutes</title>` +
 		`<desc id="d">Five reasons to use llama-swap: one binary and one config file, works with any local AI server, ` +
 		`metrics and request captures, a built-in playground, and installs with Homebrew, WinGet or Docker.</desc>` +
 		"<style>" + style + "</style>" + b.defs(city) + body.String() + "</svg>"

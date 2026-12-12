@@ -1,6 +1,6 @@
 # svg-generator
 
-`svg-generator` writes the animated 60 second tour at the top of the README,
+`svg-generator` writes the animated 2 minute tour at the top of the README,
 `docs/assets/ui-tour.svg`, and the still frame shown when a reader prefers
 reduced motion, `docs/assets/ui-tour-still.svg`.
 
@@ -10,7 +10,7 @@ The tour is about 430KB of generated SVG. Editing it by hand is impractical, so
 change the script here and regenerate. The SVG uses only CSS animation, so it
 plays on GitHub without scripts.
 
-Every animation runs on one shared 60 second clock. Pausing all animations and
+Every animation runs on one shared clock. Pausing all animations and
 seeking them (`document.getAnimations()`) renders any frame exactly, which is
 how `frames.mjs` turns the SVG into video.
 
@@ -41,7 +41,9 @@ go run ./cmd/svg-generator -theme laser -o build/tour-laser.svg -still ""
 ## Editing the tour
 
 - `scenes.go` holds the timeline: the chapters, the captions and one function
-  per scene. Times are seconds on the 60 second clock.
+  per scene. Times are timeline units from 0 to `T` (60). The clock plays
+  them over `Play` seconds (120), so change `Play` in `engine.go` to make the
+  whole tour faster or slower.
 - `engine.go` has the helpers. `life(t0, t1, ...)` fades an element in and
   out, `anim(...)` takes raw keyframes, `typed` and `counter` do typewriter
   text and counting numbers.

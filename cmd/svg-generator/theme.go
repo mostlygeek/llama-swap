@@ -168,11 +168,11 @@ func (b *builder) crt() string {
 		bl = append(bl, FE(float64(i)*0.6, "steps(1,end)", "opacity", fmt.Sprint((i+1)%2)))
 	}
 	s += g(text(W-236, 40, "▶ PLAY", 18, th.FG, 800, "end", false, ""), b.anim(bl...))
-	tc := make([]string, 60)
+	tc := make([]string, int(Play))
 	for i := range tc {
-		tc[i] = fmt.Sprintf("SP 00:00:%02d", i)
+		tc[i] = fmt.Sprintf("SP 00:%02d:%02d", i/60, i%60)
 	}
-	s += b.counter(W-40, 40, tc, 0, 1, 18, th.FG, 700, "end", T)
+	s += b.counter(W-40, 40, tc, 0, T/Play, 18, th.FG, 700, "end", T)
 	glass := fmt.Sprintf("M48 8H%sQ%s 10 %s 48V%sQ%s %s %s %sH48Q6 %s 8 %sV48Q6 10 48 8Z",
 		n(W-48), n(W-6), n(W-8), n(H-48), n(W-6), n(H-6), n(W-48), n(H-8), n(H-6), n(H-48))
 	s += fmt.Sprintf(`<path fill-rule="evenodd" fill="#000" pointer-events="none" d="M-5 -5H%sV%sH-5Z %s"/>`, n(W+5), n(H+5), glass)
