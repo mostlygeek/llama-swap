@@ -79,25 +79,21 @@ Built in Go for performance and simplicity, llama-swap has zero dependencies and
 
 ### Web UI
 
-llama-swap includes a real time web interface with a playground for testing out all sorts of local models:
+One binary and one config file give you a web interface at `/ui/`. Swap compatible inference servers on demand, try models in Playground, inspect request metrics and captures, and route requests with profiles, selectors, and peers.
 
-<img width="1094" height="667" alt="image" src="https://github.com/user-attachments/assets/a79b3cea-5ee1-45f1-8db9-5f5331690e64" />
+<details open>
+<summary>60-second animated UI tour</summary>
 
-View detailed token metrics:
+<a href="#installation">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/ui-tour-still.svg">
+    <img src="docs/assets/ui-tour.svg" alt="llama-swap in 60 seconds: easy to deploy, works with any local AI server, metrics and captures, Playground, and install">
+  </picture>
+</a>
 
-<img width="1090" height="672" alt="image" src="https://github.com/user-attachments/assets/145f4ece-af2f-4a45-a3c1-45ae5d3c7e7f" />
+</details>
 
-Inspect request and responses:
-
-<img width="1078" height="668" alt="image" src="https://github.com/user-attachments/assets/947cda4f-9aa1-4fa5-a550-5c469968c1d9" />
-
-Manually load and unload models:
-
-<img width="1088" height="659" alt="image" src="https://github.com/user-attachments/assets/b6b850f3-c5b0-4c14-ba90-be2de25b51c7" />
-
-Real time log streaming:
-
-<img width="1087" height="668" alt="image" src="https://github.com/user-attachments/assets/9bb0c362-862c-4e68-820c-4c977fc9de4e" />
+[Install llama-swap](#installation)
 
 ## Installation
 
