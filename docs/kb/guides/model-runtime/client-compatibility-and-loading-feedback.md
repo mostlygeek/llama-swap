@@ -4,7 +4,7 @@ summary: Let clients discover models and handle loading responses instead of tre
 category: guides
 tags: [clients, loading, models, api]
 config_keys: [includeAliasesInList, sendLoadingState, models.*.aliases]
-updated: 2026-11-18
+updated: 2026-12-12
 ---
 
 # Client compatibility and loading feedback
@@ -22,8 +22,7 @@ includeAliasesInList: true
 This changes feedback, not loading speed. Keep the client timeout longer than
 the model's startup time and use a client that understands the selected API.
 
-Aliases must differ from their own model ID and be unique across the config.
-For example:
+Each alias must be unique and must differ from every local model ID.
 
 ```yaml
 models:
@@ -32,5 +31,5 @@ models:
     aliases: [chat]
 ```
 
-An alias of `local-chat` on that same model causes config loading to fail.
-Remove the redundant alias; clients can already use the model ID directly.
+If you add a model named `chat`, the config fails to load. Rename or remove
+the `chat` alias on `local-chat`. Clients can always use the model ID directly.
