@@ -263,11 +263,13 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 				prevSet[member] = true
 
 				// groups are keyed by model ID; an alias member would leave its
-				// model in the default group without an error
+				// model in the default group without an error, and any other
+				// unknown member would stop the group router at startup
 				if _, isModel := config.Models[member]; !isModel {
 					if realName, isAlias := config.RealModelName(member); isAlias {
 						return Config{}, fmt.Errorf("model member %s in group %s is an alias of %s, use the model ID", member, groupID, realName)
 					}
+					return Config{}, fmt.Errorf("model member %s in group %s is not a defined model", member, groupID)
 				}
 
 				if existingGroup, exists := memberUsage[member]; exists {

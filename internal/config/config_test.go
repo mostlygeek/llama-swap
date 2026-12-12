@@ -87,6 +87,40 @@ routing:
 	}
 }
 
+func TestConfig_GroupMemberIsDefined(t *testing.T) {
+	models := `
+models:
+  model1:
+    cmd: path/to/cmd --arg1 one
+    proxy: "http://localhost:8080"
+`
+	tests := map[string]string{
+		"top-level groups": `
+groups:
+  group1:
+    members: ["model1", "modle1"]
+`,
+		"routing groups": `
+routing:
+  router:
+    use: group
+    settings:
+      groups:
+        group1:
+          members: ["model1", "modle1"]
+`,
+	}
+	for name, groups := range tests {
+		t.Run(name, func(t *testing.T) {
+			// the group router creates a process for every member and stops
+			// with "no model config" at startup, so -validate must catch it
+			_, err := LoadConfigFromReader(strings.NewReader(models + groups))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "model member modle1 in group group1 is not a defined model")
+		})
+	}
+}
+
 func TestConfig_ModelAliasesAreUnique(t *testing.T) {
 	content := `
 models:
