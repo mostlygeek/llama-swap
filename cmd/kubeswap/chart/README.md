@@ -149,7 +149,7 @@ tracks them, so `helm uninstall` removes them too.
 Any of the four engine families works in `config.inline`; a complete
 verified config (llama-server, sd-server, whisper-server,
 audiocpp_server, six models across exclusive swap groups) is
-[the kubeswap examples article](../../../../docs/kb/examples/kubeswap-kubernetes.md).
+[the kubeswap examples article](../../../docs/kb/examples/kubeswap-kubernetes.md).
 Replace the demo `smollm2` model with entries like:
 
 ```yaml
