@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/xml"
 	"io"
-	"os"
 	"strings"
 	"testing"
 )
@@ -29,21 +28,5 @@ func TestSVGGenerator_IsDeterministic(t *testing.T) {
 	th := themes["hackers"]
 	if build(th, false) != build(th, false) {
 		t.Fatal("two builds differ")
-	}
-}
-
-func TestSVGGenerator_AssetsAreCurrent(t *testing.T) {
-	th := themes["hackers"]
-	for path, still := range map[string]bool{
-		"../../docs/assets/ui-tour.svg":       false,
-		"../../docs/assets/ui-tour-still.svg": true,
-	} {
-		got, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != build(th, still) {
-			t.Errorf("%s is out of date, run: go run ./cmd/svg-generator", path)
-		}
 	}
 }

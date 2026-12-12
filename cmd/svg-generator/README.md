@@ -22,16 +22,17 @@ From the repository root:
 go run ./cmd/svg-generator
 ```
 
-That regenerates both files in `docs/assets/`. Commit them with your change;
-`TestSVGGenerator_AssetsAreCurrent` fails until you do.
+That writes `build/ui-tour.svg` and `build/ui-tour-still.svg`. Check the
+result in a browser, then copy them over the files in `docs/assets/` when you
+want to update the README.
 
 | flag | default | meaning |
 | --- | --- | --- |
 | `-theme` | `hackers` | `hackers` (green phosphor, CRT) or `laser` (synthwave) |
-| `-o` | `docs/assets/ui-tour.svg` | animated SVG output |
-| `-still` | `docs/assets/ui-tour-still.svg` | reduced motion still, empty to skip |
+| `-o` | `build/ui-tour.svg` | animated SVG output |
+| `-still` | `build/ui-tour-still.svg` | reduced motion still, empty to skip |
 
-Try the other theme without touching the committed files:
+Try the other theme:
 
 ```bash
 go run ./cmd/svg-generator -theme laser -o build/tour-laser.svg -still ""
@@ -54,7 +55,7 @@ browsers redraw slowly and the tour stutters.
 Needs Node with the `ui/` dependencies installed, and ffmpeg.
 
 ```bash
-node cmd/svg-generator/frames.mjs docs/assets/ui-tour.svg build/tour-frames
+node cmd/svg-generator/frames.mjs build/ui-tour.svg build/tour-frames
 ffmpeg -framerate 30 -i build/tour-frames/f%05d.png -c:v libx264 -pix_fmt yuv420p \
   -movflags +faststart -crf 25 build/tour.mp4
 ```

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -63,8 +64,8 @@ func main() {
 	}
 	sort.Strings(names)
 	themeName := flag.String("theme", "hackers", "visual theme: "+strings.Join(names, ", "))
-	out := flag.String("o", "docs/assets/ui-tour.svg", "animated SVG output path")
-	stillOut := flag.String("still", "docs/assets/ui-tour-still.svg", "reduced motion still output path, empty to skip")
+	out := flag.String("o", "build/ui-tour.svg", "animated SVG output path")
+	stillOut := flag.String("still", "build/ui-tour-still.svg", "reduced motion still output path, empty to skip")
 	flag.Parse()
 
 	th, ok := themes[*themeName]
@@ -73,6 +74,10 @@ func main() {
 		os.Exit(2)
 	}
 	write := func(path string, still bool) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		data := build(th, still)
 		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, err)
