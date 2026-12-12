@@ -46,6 +46,10 @@ var activitySortColumns = map[string]string{
 	// sort as 0, the same value the UI shows as a dash.
 	"draft_acc_per_round": "CASE WHEN draft_rounds > 0 THEN CAST(draft_acc_tokens AS REAL) / draft_rounds ELSE 0 END",
 	"draft_per_round":     "CASE WHEN draft_rounds > 0 THEN CAST(draft_tokens AS REAL) / draft_rounds ELSE 0 END",
+	"prompt_ms":           "prompt_ms",
+	"decode_ms":           "decode_ms",
+	"queue_ms":            "queue_ms",
+	"cache_restore_ms":    "cache_restore_ms",
 	"prompt_speed":        "prompt_per_second",
 	"gen_speed":           "tokens_per_second",
 	"duration":            "duration_ms",
@@ -64,9 +68,9 @@ func (r *activityRepository) Insert(ctx context.Context, entry store.ActivityLog
 		INSERT INTO activity (
 			ts_created, src, model_id, req_path, resp_content_type, resp_status_code,
 			cache_tokens, draft_tokens, draft_acc_tokens, draft_rounds, input_tokens, output_tokens,
-			prompt_per_second, tokens_per_second, duration_ms, error_msg, metadata_json,
+			prompt_ms, decode_ms, queue_ms, cache_restore_ms, prompt_per_second, tokens_per_second, duration_ms, error_msg, metadata_json,
 			task, route, peer_id, reasoning_tokens, capture_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.Timestamp.Unix(),
 		entry.Src,
 		entry.Model,
@@ -79,6 +83,10 @@ func (r *activityRepository) Insert(ctx context.Context, entry store.ActivityLog
 		entry.Tokens.DraftRounds,
 		entry.Tokens.InputTokens,
 		entry.Tokens.OutputTokens,
+		entry.Tokens.PromptMs,
+		entry.Tokens.DecodeMs,
+		entry.Tokens.QueueMs,
+		entry.Tokens.CacheRestoreMs,
 		entry.Tokens.PromptPerSecond,
 		entry.Tokens.TokensPerSecond,
 		entry.DurationMs,
@@ -115,7 +123,7 @@ func (r *activityRepository) List(ctx context.Context, query store.ActivityQuery
 		SELECT
 			id, ts_created, src, model_id, req_path, resp_content_type, resp_status_code,
 			cache_tokens, draft_tokens, draft_acc_tokens, draft_rounds, input_tokens, output_tokens,
-			prompt_per_second, tokens_per_second, duration_ms, error_msg, metadata_json,
+			prompt_ms, decode_ms, queue_ms, cache_restore_ms, prompt_per_second, tokens_per_second, duration_ms, error_msg, metadata_json,
 			task, route, peer_id, reasoning_tokens, capture_id
 		FROM activity`+where+activityOrderBy(query)+`
 		LIMIT ? OFFSET ?`,
@@ -470,6 +478,10 @@ func scanActivity(scanner activityScanner) (store.ActivityLogEntry, error) {
 		&entry.Tokens.DraftRounds,
 		&entry.Tokens.InputTokens,
 		&entry.Tokens.OutputTokens,
+		&entry.Tokens.PromptMs,
+		&entry.Tokens.DecodeMs,
+		&entry.Tokens.QueueMs,
+		&entry.Tokens.CacheRestoreMs,
 		&entry.Tokens.PromptPerSecond,
 		&entry.Tokens.TokensPerSecond,
 		&entry.DurationMs,

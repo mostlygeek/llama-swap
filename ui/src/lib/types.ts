@@ -73,6 +73,12 @@ export interface TokenMetrics {
   draft_rounds: number;
   input_tokens: number;
   output_tokens: number;
+  /** Server-reported phase durations in ms (-1 unknown). */
+  prompt_ms: number;
+  decode_ms: number;
+  /** Server-side queue wait and KV-cache restore in ms (gufo only, -1 unknown). */
+  queue_ms: number;
+  cache_restore_ms: number;
   prompt_per_second: number;
   tokens_per_second: number;
 }

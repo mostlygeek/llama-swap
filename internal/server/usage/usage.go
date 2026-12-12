@@ -195,6 +195,10 @@ func (a apiUsage) toUsage(start time.Time) Usage {
 			DraftTokens:     -1,
 			DraftAccTokens:  -1,
 			DraftRounds:     -1,
+			PromptMs:        -1,
+			DecodeMs:        -1,
+			QueueMs:         -1,
+			CacheRestoreMs:  -1,
 		},
 		DurationMs: int(time.Since(start).Milliseconds()),
 	}

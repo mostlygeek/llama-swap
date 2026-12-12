@@ -53,8 +53,9 @@ func lastArrayElement(ev gjson.Result) gjson.Result {
 // the whole prompt is prompt_n + cache_n (the same number usage.prompt_tokens
 // reports). predicted_n is the output count, prompt_per_second and
 // predicted_per_second the rates, prompt_ms + predicted_ms the duration
-// (when longer than wall time), and draft_n / draft_n_accepted the
-// speculative decoding counters.
+// (when longer than wall time, and stored per phase as PromptMs and
+// DecodeMs), and draft_n / draft_n_accepted the speculative decoding
+// counters.
 func applyTimings(u *Usage, timings gjson.Result) {
 	if !timings.Exists() {
 		return
@@ -82,6 +83,14 @@ func applyTimings(u *Usage, timings gjson.Result) {
 	}
 	if cached.Exists() {
 		u.Tokens.CachedTokens = int(cached.Int())
+	}
+	// Store the phase durations themselves, so the activity table can show
+	// prefill and decode time. Negative values stay unknown.
+	if ms := timings.Get("prompt_ms"); ms.Type == gjson.Number && ms.Float() >= 0 {
+		u.Tokens.PromptMs = int(ms.Float())
+	}
+	if ms := timings.Get("predicted_ms"); ms.Type == gjson.Number && ms.Float() >= 0 {
+		u.Tokens.DecodeMs = int(ms.Float())
 	}
 	if drafted, accepted := timings.Get("draft_n"), timings.Get("draft_n_accepted"); drafted.Exists() && accepted.Exists() {
 		u.Tokens.DraftTokens = int(drafted.Int())

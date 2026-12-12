@@ -168,3 +168,44 @@ func TestUsage_RealtimeJSON(t *testing.T) {
 	assert.Equal(t, 8, u.Tokens.OutputTokens)
 	assert.Equal(t, 10, u.Tokens.CachedTokens)
 }
+
+// TestUsage_UnknownTimingDefaults pins the shared initialization invariant:
+// a response without mapped timing fields must leave every timing metric
+// unknown (-1) for every extractor, never a zero that looks measured. The
+// auto-parity test cannot catch a shared-init regression because both sides
+// would go wrong together.
+func TestUsage_UnknownTimingDefaults(t *testing.T) {
+	for _, upstream := range []hint.Upstream{
+		hint.LlamaServer,
+		hint.Gufo,
+		hint.Halogen,
+		hint.Kyojin,
+		hint.Radiance,
+		hint.VLLM,
+		hint.TensorFold,
+		hint.TabbyAPI,
+		hint.OMLX,
+		hint.Hipfire,
+		hint.FastFlowLM,
+		hint.OpenAI,
+		hint.Anthropic,
+		hint.OpenRouter,
+		hint.OpenAICompatible,
+		hint.LlamaSwap,
+		hint.Unknown,
+	} {
+		t.Run(string(upstream), func(t *testing.T) {
+			u := parseUsageJSON(t, upstream, "/v1/chat/completions",
+				`{"usage":{"prompt_tokens":12,"completion_tokens":8}}`)
+
+			assert.True(t, u.Found)
+			assert.Equal(t, 12, u.Tokens.InputTokens)
+			assert.Equal(t, 8, u.Tokens.OutputTokens)
+
+			assert.Equal(t, -1, u.Tokens.PromptMs)
+			assert.Equal(t, -1, u.Tokens.DecodeMs)
+			assert.Equal(t, -1, u.Tokens.QueueMs)
+			assert.Equal(t, -1, u.Tokens.CacheRestoreMs)
+		})
+	}
+}
