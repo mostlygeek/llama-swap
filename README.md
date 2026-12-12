@@ -93,8 +93,6 @@ One binary and one config file give you a web interface at `/ui/`. Swap compatib
 
 </details>
 
-[Install llama-swap](#installation)
-
 ## Installation
 
 llama-swap can be installed in multiple ways
