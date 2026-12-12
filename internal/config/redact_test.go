@@ -60,6 +60,39 @@ func TestConfig_RedactedYAML_RemovesEveryCredential(t *testing.T) {
 	}
 }
 
+func TestConfig_RedactedYAML_RedactsGitHubFineGrainedToken(t *testing.T) {
+	const token = "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"
+	const yml = `
+macros:
+  repo: "https://x:` + token + `@github.com/org/repo.git"
+models:
+  m:
+    cmd: "llama-server --port ${PORT}"
+    env:
+      - "GITHUB_PAT_FILE=/run/pat"
+      - "GH=` + token + `"
+`
+	cfg, err := LoadConfigFromReader(strings.NewReader(yml))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+	out, _, err := cfg.RedactedYAML("")
+	if err != nil {
+		t.Fatalf("RedactedYAML: %v", err)
+	}
+	if strings.Contains(out, "github_pat_11ABC") {
+		t.Errorf("redacted config still contains a fine-grained GitHub token:\n%s", out)
+	}
+
+	// A token whose random body contains "hf_" must not be split by the
+	// Hugging Face pattern, leaving its first characters behind.
+	const hfLike = "github_pat_11ABCDEFG012345678hf_abcdefghijklmnopqrstuvwxyz0123"
+	got := scrubTokens("GH=" + hfLike)
+	if got != "GH="+RedactedPlaceholder {
+		t.Errorf("scrubTokens(%q) = %q, want the whole token redacted", hfLike, got)
+	}
+}
+
 func TestConfig_RedactedYAML_KeepsHarmlessValues(t *testing.T) {
 	out, _, err := loadRedactFixture(t).RedactedYAML("")
 	if err != nil {

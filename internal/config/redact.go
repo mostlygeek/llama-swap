@@ -29,6 +29,9 @@ var secretKeyNames = []string{"keys"}
 // secret is caught even when the key holding it looks innocent. Each pattern is
 // specific enough that a model path or ordinary flag will not trip it.
 var secretValuePatterns = []*regexp.Regexp{
+	// First: its body may contain "hf_" or "sk-", which a later pattern would
+	// otherwise replace partway, leaving the start of the token visible.
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`), // GitHub fine-grained tokens
 	regexp.MustCompile(`hf_[A-Za-z0-9]{16,}`),          // Hugging Face
 	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),        // OpenAI and lookalikes
 	regexp.MustCompile(`gh[oprsu]_[A-Za-z0-9]{20,}`),   // GitHub tokens
