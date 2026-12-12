@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mostlygeek/llama-swap/docs"
+	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/docagent"
 	"github.com/mostlygeek/llama-swap/internal/event"
@@ -143,12 +144,18 @@ func listenURL(scheme, addr string) string {
 
 // runValidate loads the configuration from the given sources and prints a
 // short human-readable result to out. It returns 0 when the config loads
-// without error and 1 otherwise. It does not start the server, detect
+// without error and 1 otherwise. It also builds the auth hooks, as startup
+// does, since a hook such as authFile reads its own file and stops startup
+// when that file is missing or invalid. It does not start the server, detect
 // hardware, or open a listener.
 func runValidate(configPath, configDir string, out io.Writer) int {
 	cfg, err := config.LoadConfigSources(configPath, configDir)
 	if err != nil {
 		fmt.Fprintf(out, "config validation failed: %v\n", err)
+		return 1
+	}
+	if _, err := auth.NewHooks(cfg.EffectiveAuth(), nil); err != nil {
+		fmt.Fprintf(out, "config validation failed: building auth hooks: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "config is valid: %d model(s), %d peer(s)\n", len(cfg.Models), len(cfg.Peers))
