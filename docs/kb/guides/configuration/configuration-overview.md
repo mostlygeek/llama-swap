@@ -4,7 +4,7 @@ summary: Start with one small config.yaml, get the Docs agent running, then grow
 category: guides
 tags: [getting-started, configuration, minimal, docs-agent, cmd]
 config_keys: [models.*.cmd, models.*.capabilities]
-updated: 2026-12-08
+updated: 2026-12-12
 ---
 
 # Configuration overview
@@ -77,7 +77,9 @@ socket. After a crash, verify the old process has stopped before removing
 its socket and restarting.
 
 `-validate` checks a config file and exits without starting anything, which
-is useful while you're still getting the YAML right:
+is useful while you're still getting the YAML right. It also reads any file
+an `auth` hook uses, such as an `authFile`, so a broken one fails here
+rather than at startup:
 
 ```bash
 llama-swap -config config.yaml -validate

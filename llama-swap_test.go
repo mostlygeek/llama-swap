@@ -95,6 +95,48 @@ models:
 	assert.Contains(t, buf.String(), "config is valid")
 }
 
+// TestRunValidate_AuthFile pins that -validate reads an authFile the config
+// uses, as startup does, so a file llama-swap would refuse to start with fails
+// validation too. A valid one keeps the usual one-line output.
+func TestRunValidate_AuthFile(t *testing.T) {
+	dir := t.TempDir()
+	authPath := filepath.Join(dir, "auth.yaml")
+	configPath := filepath.Join(dir, "config.yml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+auth:
+  - use: authFile
+    settings:
+      path: `+authPath+`
+models:
+  model1:
+    cmd: server --port ${PORT}
+    proxy: http://localhost:8080
+`), 0644))
+
+	for name, c := range map[string]struct{ file, want string }{
+		"missing file":  {"", "auth[0] (authFile): auth file:"},
+		"invalid YAML":  {"keys: [\n", "auth[0] (authFile): auth file"},
+		"unknown grant": {"keys:\n  - {name: a, key: k, grants: [admin]}\n", "unknown grant"},
+		"bad hash":      {"keys:\n  - {name: a, key: \"sha256:abc\", grants: [root]}\n", "SHA-256 in hex, 64 digits"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			os.Remove(authPath)
+			if c.file != "" {
+				require.NoError(t, os.WriteFile(authPath, []byte(c.file), 0600))
+			}
+			var buf strings.Builder
+			assert.Equal(t, 1, runValidate(configPath, "", &buf))
+			assert.Contains(t, buf.String(), "config validation failed")
+			assert.Contains(t, buf.String(), c.want)
+		})
+	}
+
+	require.NoError(t, os.WriteFile(authPath, []byte("keys:\n  - {name: a, key: k, grants: [root]}\n"), 0600))
+	var buf strings.Builder
+	assert.Equal(t, 0, runValidate(configPath, "", &buf))
+	assert.Equal(t, "config is valid: 1 model(s), 0 peer(s)\n", buf.String())
+}
+
 func TestServeUnixHTTP_SocketLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses Unix filesystem socket semantics")
