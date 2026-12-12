@@ -254,11 +254,16 @@ function asNumber(value: unknown): number | undefined {
  * the three places the endpoints put it. Returns undefined when neither
  * token count is present.
  */
-function parseUsageObject(usage: unknown): StreamUsage | undefined {
+function parseUsageObject(usage: unknown, endpoint: Endpoint): StreamUsage | undefined {
   if (!usage || typeof usage !== "object") return undefined;
   const u = usage as Record<string, unknown>;
   const out: StreamUsage = {};
-  const prompt = asNumber(u.prompt_tokens) ?? asNumber(u.input_tokens);
+  const wholePrompt = asNumber(u.prompt_tokens);
+  let prompt = wholePrompt ?? asNumber(u.input_tokens);
+  // Unlike Responses, Messages excludes cache reads and writes from input_tokens.
+  if (endpoint === "v1/messages" && wholePrompt === undefined && prompt !== undefined) {
+    prompt += (asNumber(u.cache_read_input_tokens) ?? 0) + (asNumber(u.cache_creation_input_tokens) ?? 0);
+  }
   const completion = asNumber(u.completion_tokens) ?? asNumber(u.output_tokens);
   if (prompt !== undefined) out.prompt_tokens = prompt;
   if (completion !== undefined) out.completion_tokens = completion;
@@ -351,7 +356,7 @@ export function parseChatCompletionsLine(line: string): StreamChunk | null {
     const reasoning_content = delta?.reasoning_content || delta?.reasoning || "";
     const tool_calls = Array.isArray(delta?.tool_calls) ? (delta.tool_calls as ToolCallDelta[]) : undefined;
     const finish_reason = choice?.finish_reason || undefined;
-    const usageFields = parseUsageObject(parsed.usage);
+    const usageFields = parseUsageObject(parsed.usage, "v1/chat/completions");
     const timingFields = parseTimingsObject(parsed.timings);
     // usage wins for the token counts (its prompt_tokens is always the whole
     // prompt); timings supply everything else.
@@ -441,7 +446,7 @@ async function* parseMessagesStream(
         // Input tokens arrive on message_start; output tokens and the stop
         // reason on message_delta.
         if (parsed.event === "message_start" || parsed.event === "message_delta") {
-          const usage = parseUsageObject(parsed.event === "message_start" ? json.message?.usage : json.usage);
+          const usage = parseUsageObject(parsed.event === "message_start" ? json.message?.usage : json.usage, "v1/messages");
           const finish_reason =
             parsed.event === "message_delta" ? normalizeAnthropicStopReason(json.delta?.stop_reason) : undefined;
           if (usage || finish_reason) yield { content: "", usage, finish_reason, done: false };
@@ -487,7 +492,7 @@ async function* parseResponsesStream(
           parsed.event === "response.incomplete" ||
           parsed.event === "response.failed"
         ) {
-          const usage = parseUsageObject(json.response?.usage);
+          const usage = parseUsageObject(json.response?.usage, "v1/responses");
           const finish_reason = normalizeResponsesStop(parsed.event, json.response);
           if (usage || finish_reason) yield { content: "", usage, finish_reason, done: false };
           yield { content: "", done: true };
