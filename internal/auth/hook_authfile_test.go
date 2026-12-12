@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -88,6 +89,31 @@ func TestAuth_AuthFileParseErrors(t *testing.T) {
 		{"key with space", "keys:\n  - {name: a, key: k k, grants: [root]}\n", "cannot contain spaces"},
 		{"duplicate key", "keys:\n  - {name: a, key: k, grants: [root]}\n  - {name: b, key: k, grants: [root]}\n", `keys[1] (b): key: same key as "a"`},
 		{"no grants", "keys:\n  - {name: a, key: k}\n", "keys[0] (a): no grants"},
+		{"plain key empty", "keys:\n  - {name: a, key: \"plain:\", grants: [root]}\n", "keys[0] (a): key: api key cannot be empty"},
+		{"plain key with space", "keys:\n  - {name: a, key: \"plain:k k\", grants: [root]}\n", "keys[0] (a): key: api key cannot contain spaces"},
+		{"unknown prefix", "keys:\n  - {name: a, key: \"abc:def\", grants: [root]}\n", `keys[0] (a): key: the part before ":" is not sha256 or plain; write a key that contains ":" as plain:<key>`},
+		{"prefix in upper case", "keys:\n  - {name: a, key: \"SHA256:" + sha256Hex("k") + "\", grants: [root]}\n", "is not sha256 or plain"},
+		{"another hash", "keys:\n  - {name: a, key: \"sha384:" + strings.Repeat("0", 96) + "\", grants: [root]}\n", "is not sha256 or plain"},
+		{"space before prefix", "keys:\n  - {name: a, key: \" sha256:" + sha256Hex("k") + "\", grants: [root]}\n", "is not sha256 or plain"},
+		{"space after prefix", "keys:\n  - {name: a, key: \"sha256 :" + sha256Hex("k") + "\", grants: [root]}\n", "is not sha256 or plain"},
+		{"empty prefix", "keys:\n  - {name: a, key: \":k\", grants: [root]}\n", "is not sha256 or plain"},
+		{"sha256 not hex", "keys:\n  - {name: a, key: \"sha256:" + strings.Repeat("g", 64) + "\", grants: [root]}\n", `keys[0] (a): key: after "sha256:" comes the key's SHA-256 in hex, 64 digits`},
+		{"sha256 short", "keys:\n  - {name: a, key: \"sha256:" + strings.Repeat("0", 62) + "\", grants: [root]}\n", "SHA-256 in hex, 64 digits"},
+		{"sha256 long", "keys:\n  - {name: a, key: \"sha256:" + strings.Repeat("0", 66) + "\", grants: [root]}\n", "SHA-256 in hex, 64 digits"},
+		{"sha256 trailing character", "keys:\n  - {name: a, key: \"sha256:" + sha256Hex("k") + "x\", grants: [root]}\n", "SHA-256 in hex, 64 digits"},
+		{"sha256 two hashes", "keys:\n  - {name: a, key: \"sha256:" + sha256Hex("k") + sha256Hex("j") + "\", grants: [root]}\n", "SHA-256 in hex, 64 digits"},
+		{"sha256 a SHA-384", "keys:\n  - {name: a, key: \"sha256:" + strings.Repeat("0", 96) + "\", grants: [root]}\n", "SHA-256 in hex, 64 digits"},
+		{"sha256 in base64", "keys:\n  - {name: a, key: \"sha256:32zNzby4m9zubSASwUCBzDyGzuOAeLfgF4RQ1pYyOvE=\", grants: [root]}\n", "SHA-256 in hex, 64 digits"},
+		{"sha256 with shasum's file name", "keys:\n  - {name: a, key: \"sha256:" + sha256Hex("k") + "  -\", grants: [root]}\n", "SHA-256 in hex, 64 digits"},
+		{"sha256 of a key", "keys:\n  - {name: a, key: \"sha256:sk-" + strings.Repeat("0", 61) + "\", grants: [root]}\n", "SHA-256 in hex, 64 digits"},
+		{"sha256 of an empty key", "keys:\n  - {name: a, key: \"sha256:" + sha256Hex("") + "\", grants: [root]}\n", "keys[0] (a): key: is the hash of an empty key or a line ending alone"},
+		{"sha256 of an empty key, upper case", "keys:\n  - {name: a, key: \"sha256:" + strings.ToUpper(sha256Hex("")) + "\", grants: [root]}\n", "is the hash of an empty key"},
+		{"sha256 of echo's newline", "keys:\n  - {name: a, key: \"sha256:" + sha256Hex("\n") + "\", grants: [root]}\n", "is the hash of an empty key or a line ending alone"},
+		{"sha256 of a CRLF", "keys:\n  - {name: a, key: \"sha256:" + sha256Hex("\r\n") + "\", grants: [root]}\n", "is the hash of an empty key or a line ending alone"},
+		{"duplicate hash", "keys:\n  - {name: a, key: \"sha256:" + sha256Hex("k") + "\", grants: [root]}\n  - {name: b, key: \"sha256:" + strings.ToUpper(sha256Hex("k")) + "\", grants: [root]}\n", `keys[1] (b): key: same key as "a"`},
+		{"duplicate key after its hash", "keys:\n  - {name: a, key: \"sha256:" + sha256Hex("k") + "\", grants: [root]}\n  - {name: b, key: k, grants: [root]}\n", `keys[1] (b): key: same key as "a"`},
+		{"duplicate hash after its key", "keys:\n  - {name: a, key: k, grants: [root]}\n  - {name: b, key: \"sha256:" + sha256Hex("k") + "\", grants: [root]}\n", `keys[1] (b): key: same key as "a"`},
+		{"duplicate plain: form", "keys:\n  - {name: a, key: k, grants: [root]}\n  - {name: b, key: \"plain:k\", grants: [root]}\n", `keys[1] (b): key: same key as "a"`},
 		{"unknown role", "roles:\n  - {name: r, grants: [root]}\nkeys:\n  - {name: a, key: k, roles: [coder]}\n", "keys[0] (a): roles[0]: unknown role, defined roles are: r"},
 		{"role without grants", "roles:\n  - {name: coder}\nkeys: []\n", "roles[0] (coder): grants: at least one grant is required"},
 		{"role name duplicate", "roles:\n  - {name: r, grants: [root]}\n  - {name: r, grants: [root]}\n", `roles[1]: name "r" is used more than once`},
@@ -114,6 +140,9 @@ func TestAuth_AuthFileParseErrorsHideValues(t *testing.T) {
 		"invalid name":    "keys:\n  - {name: \"sk-secret-value!\", key: k, grants: [root]}\n",
 		"duplicate field": "keys:\n  - {name: a, key: k, grants: [root], sk-secret-value: 1, sk-secret-value: 2}\n",
 		"syntax error":    "keys:\n  - {name: a, key: 'sk-secret-value\n",
+		"unknown prefix":  "keys:\n  - {name: a, key: \"sk-secret-value:x\", grants: [root]}\n",
+		"sha256 value":    "keys:\n  - {name: a, key: \"sha256:sk-secret-value\", grants: [root]}\n",
+		"plain value":     "keys:\n  - {name: a, key: \"plain:sk-secret-value x\", grants: [root]}\n",
 	}
 	for name, file := range files {
 		t.Run(name, func(t *testing.T) {
@@ -123,6 +152,10 @@ func TestAuth_AuthFileParseErrorsHideValues(t *testing.T) {
 		})
 	}
 }
+
+// sha256Hex gives key's SHA-256 in hex, as the guide's recipe prints it
+// after "sha256:".
+func sha256Hex(key string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(key))) }
 
 // recordLogger keeps every message, by level.
 type recordLogger struct {
@@ -200,6 +233,56 @@ func TestAuth_AuthFile(t *testing.T) {
 
 	d, _ = h.Auth(authFileRequest(""), &Identity{})
 	assert.Equal(t, Pass, d)
+}
+
+func TestAuth_AuthFileKeyForms(t *testing.T) {
+	// flipped returns key's sha256: form with one byte changed, so a
+	// comparison that stops short of either end would still match it.
+	flipped := func(key string, i int) string {
+		d := sha256.Sum256([]byte(key))
+		d[(i+len(d))%len(d)] ^= 1
+		return fmt.Sprintf("sha256:%x", d)
+	}
+	file := "keys:\n" +
+		"  - {name: hashed, key: sha256:" + sha256Hex("key-hashed") + ", grants: [inference]}\n" +
+		"  - {name: upper, key: sha256:" + strings.ToUpper(sha256Hex("key-upper")) + ", grants: [inference]}\n" +
+		"  - {name: plain, key: key-plain, grants: [root]}\n" +
+		"  - {name: colon, key: \"plain:abc:def\", grants: [inference]}\n" +
+		"  - {name: first, key: " + flipped("key-first", 0) + ", grants: [root]}\n" +
+		"  - {name: last, key: " + flipped("key-last", -1) + ", grants: [root]}\n"
+	h, _ := newTestAuthFileHook(t, file, &recordLogger{})
+	decide := func(key string) (Decision, *Identity) {
+		id := &Identity{}
+		d, err := h.Auth(authFileRequest(key), id)
+		require.NoError(t, err)
+		return d, id
+	}
+
+	d, id := decide("key-hashed")
+	assert.Equal(t, Allow, d)
+	assert.Equal(t, "hashed", id.Subject())
+	assert.True(t, id.Grants().Has(grant.Inference))
+	assert.False(t, id.Grants().Has(grant.Operator))
+
+	d, id = decide("key-upper")
+	assert.Equal(t, Allow, d, "upper-case hex digits")
+	assert.Equal(t, "upper", id.Subject())
+
+	d, id = decide("key-plain")
+	assert.Equal(t, Allow, d, "a plain key in the same file")
+	assert.Equal(t, "plain", id.Subject())
+	assert.True(t, id.Grants().Has(grant.Operator))
+
+	d, id = decide("abc:def")
+	assert.Equal(t, Allow, d, "a key with a colon, written as plain:")
+	assert.Equal(t, "colon", id.Subject())
+
+	hash := "sha256:" + sha256Hex("key-hashed")
+	for _, wrong := range []string{"key-nope", hash, sha256Hex("key-hashed"), "plain:abc:def", "key-first", "key-last"} {
+		d, id = decide(wrong)
+		assert.Equal(t, Deny, d, wrong)
+		assert.Equal(t, "", id.Subject(), wrong)
+	}
 }
 
 func TestAuth_AuthFileConstructorErrors(t *testing.T) {

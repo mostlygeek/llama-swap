@@ -84,8 +84,8 @@ func (s *AuthAuthFileSettings) Validate() error {
 	return nil
 }
 
-// ValidateAPIKey checks one API key. The authFile hook uses it for the keys
-// in its file, so both hooks accept the same keys.
+// ValidateAPIKey checks one API key. The authFile hook uses it for the plain
+// keys in its file, so both hooks accept the same keys from clients.
 func ValidateAPIKey(key string) error {
 	if key == "" {
 		return fmt.Errorf("api key cannot be empty")
