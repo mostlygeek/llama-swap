@@ -9,11 +9,13 @@ import (
 	"strings"
 )
 
-// Every animation is a CSS keyframe on one shared clock of length T seconds,
-// so the whole SVG can be scrubbed frame by frame with
-// document.getAnimations() to render video (see frames.mjs).
+// Every animation is a CSS keyframe on one shared clock, so the whole SVG
+// can be scrubbed frame by frame with document.getAnimations() to render
+// video (see frames.mjs). Scenes are timed in timeline units from 0 to T;
+// the clock plays them over Play seconds, so Play/T slows everything evenly.
 const (
 	T    = 60.0
+	Play = 120.0
 	W    = 1280.0
 	H    = 720.0
 	HZ   = 455.0 // horizon line of the backdrop
@@ -114,7 +116,7 @@ func (b *builder) animO(origin, ease string, frames ...frame) string {
 	}
 	b.css = append(b.css, fmt.Sprintf("@keyframes %s{%s}", name, body.String()))
 	b.css = append(b.css, fmt.Sprintf(".%s{animation:%s %ss infinite both;transform-box:fill-box;transform-origin:%s}",
-		name, name, n(T), origin))
+		name, name, n(Play), origin))
 	return name
 }
 
@@ -270,11 +272,6 @@ func (b *builder) counter(x, y float64, values []string, t0, dt, size float64, f
 		out.WriteString(g(text(x, y, v, size, fill, weight, anchor, false, ""), b.onoff(a, e)))
 	}
 	return out.String()
-}
-
-func (b *builder) flash(t, peak, d float64, color string) string {
-	c := b.anim(FE(t-0.01, LIN, "opacity", "0"), FE(t, "ease-out", "opacity", n(peak)), F(t+d, "opacity", "0"))
-	return fmt.Sprintf(`<rect class="%s" width="%s" height="%s" fill="%s" pointer-events="none"/>`, c, n(W), n(H), color)
 }
 
 // punch is a slow camera push-in over a scene.

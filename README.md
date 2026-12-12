@@ -82,12 +82,12 @@ Built in Go for performance and simplicity, llama-swap has zero dependencies and
 One binary and one config file give you a web interface at `/ui/`. Swap compatible inference servers on demand, try models in Playground, inspect request metrics and captures, and route requests with profiles, selectors, and peers.
 
 <details open>
-<summary>60-second animated UI tour</summary>
+<summary>2 minute animated UI tour</summary>
 
 <a href="#installation">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/ui-tour-still.svg">
-    <img src="docs/assets/ui-tour.svg" alt="llama-swap in 60 seconds: easy to deploy, works with any local AI server, metrics and captures, Playground, and install">
+    <img src="docs/assets/ui-tour.svg" alt="llama-swap in 2 minutes: easy to deploy, works with any local AI server, metrics and captures, Playground, and install">
   </picture>
 </a>
 

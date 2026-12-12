@@ -1,7 +1,7 @@
 // Render frames of an animated SVG by pausing every animation and seeking
 // it, so frames are exact no matter how slow the machine is.
 //
-// usage: node cmd/svg-generator/frames.mjs <svg> <outdir> [fps=30] [seconds=60]
+// usage: node cmd/svg-generator/frames.mjs <svg> <outdir> [fps=30] [seconds=120]
 //
 // Uses the playwright install from ui/ (cd ui && npm ci && npx playwright
 // install chromium). Set CHROME to use another Chromium binary.
@@ -14,9 +14,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(join(here, "../../ui/package.json"));
 const { chromium } = require("playwright");
 
-const [svg, out, fps = "30", seconds = "60"] = process.argv.slice(2);
+const [svg, out, fps = "30", seconds = "120"] = process.argv.slice(2);
 if (!svg || !out) {
-  console.error("usage: node cmd/svg-generator/frames.mjs <svg> <outdir> [fps=30] [seconds=60]");
+  console.error("usage: node cmd/svg-generator/frames.mjs <svg> <outdir> [fps=30] [seconds=120]");
   process.exit(2);
 }
 mkdirSync(out, { recursive: true });

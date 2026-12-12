@@ -26,7 +26,7 @@ type caption struct {
 
 var captions = []caption{
 	{0.2, 1.0, "6 models."}, {1.0, 1.7, "*1* GPU."}, {1.7, 3.0, "And a port for *every single one.*"},
-	{3.9, 5.6, "One endpoint. *Every model.*"}, {5.6, 7.0, "60 seconds. *Don't skip #3.*"},
+	{3.9, 5.6, "One endpoint. *Every model.*"}, {5.6, 7.0, "2 minutes. *Don't skip #3.*"},
 	{7.9, 9.9, "Install it. Point it at *one YAML file.*"}, {9.9, 12.3, "That's it. *Zero dependencies.*"},
 	{12.45, 14.2, "Your app asks for *gemma-3*…"}, {14.2, 16.2, "llama-swap *swaps it in.* Automatically."},
 	{16.2, 18.0, "No restarts. *No port juggling.*"},
@@ -106,7 +106,7 @@ func (b *builder) chapterSlam(t float64, num int, title string) string {
 	s += g(`<rect x="440" y="495" width="400" height="8" rx="4" fill="`+color+`"/>`, bar)
 	s += text(640, 545, fmt.Sprintf("%d / 5", num), 22, th.Muted, 700, "middle", true, "")
 	s += "</g>"
-	return s + b.flash(t, 0.35, 0.16, "#fff")
+	return s
 }
 
 // uiFrame recreates the llama-swap web UI shell in dark mode.
@@ -161,12 +161,10 @@ func (b *builder) sceneHook() string {
 		d := fmt.Sprintf("M300 348 C 520 %s, 600 %s, 850 %s", n(348+(fi-2.5)*70), n(cy-(fi-2.5)*60), n(cy))
 		draw := b.anim(F(1.55+fi*0.07, "stroke-dashoffset", "1"), F(1.95+fi*0.07, "stroke-dashoffset", "0"))
 		fade := b.lf(1.55, 3.85, 0.01, 0.25)
-		blink := b.anim(FE(2.2+fi*.05, LIN, "opacity", "1"), FE(2.32+fi*.05, LIN, "opacity", ".25"),
-			FE(2.44+fi*.05, LIN, "opacity", "1"), FE(2.56+fi*.05, LIN, "opacity", ".25"), F(2.68+fi*.05, "opacity", "1"))
 		red.WriteString(g(b.drawPath(d, draw, th.Red, 3), fade))
 		badge := g(rect(760, y+12, 70, 32, "#2e0a1c", 8, th.Red, 1.2, "")+text(795, y+34, m[1], 16, "#ff8fb1", 800, "middle", true, ""),
 			b.lf(1.7+fi*0.07, 3.85, 0.1, 0.2))
-		red.WriteString(g(badge, blink))
+		red.WriteString(badge)
 		d2 := fmt.Sprintf("M760 348 C 800 348, 800 %s, 850 %s", n(cy), n(cy))
 		draw2 := b.anim(F(4.05+fi*0.05, "stroke-dashoffset", "1"), F(4.45+fi*0.05, "stroke-dashoffset", "0"))
 		clean.WriteString(g(b.drawPath(d2, draw2, th.Teal, 2.5), b.life(4.0, end, L{Fi: 0.01})))
@@ -199,14 +197,14 @@ func (b *builder) sceneHook() string {
 	if th.Name == "hackers" {
 		stop += b.glitch(3.0, 0.6, text(640, 360, "STOP", 210, th.Pink, 900, "middle", false, `letter-spacing="-6"`))
 	}
-	out += stop + b.flash(3.0, 0.6, 0.12, th.Pink)
+	out += stop
 
 	// Open loop tease: "don't skip #3".
 	tz := b.lf(5.6, 7.0, 0.15, 0.12)
 	tease := fmt.Sprintf(`<g class="%s"><rect width="%s" height="%s" fill="%s"/>`, tz, n(W), n(H), th.BG) + b.backdrop(0.45, 160)
 	tease += g(text(640, 250, "5 REASONS", 120, th.FG, 900, "middle", false, `letter-spacing="-3"`),
 		b.anim(F(5.6, "transform", "scale(1.4)", "opacity", "0"), F(5.8, "transform", "scale(1)", "opacity", "1")))
-	tease += g(text(640, 320, "60 SECONDS", 54, th.Teal, 900, "middle", false, `letter-spacing="6"`),
+	tease += g(text(640, 320, "2 MINUTES", 54, th.Teal, 900, "middle", false, `letter-spacing="6"`),
 		b.life(5.75, 7.0, L{Fi: 0.15, Enter: "translateY(20px)"}))
 	for i, l := range []string{"deploy", "any server", "metrics", "playground", "install"} {
 		x := 260 + float64(i)*190
@@ -224,7 +222,7 @@ func (b *builder) sceneHook() string {
 		F(6.6, "transform", "translateY(-8px)"), F(6.75, "transform", "translateY(0px)"), F(6.9, "transform", "translateY(-8px)"))
 	tease += g(text(640, 540, "▲ don't skip this one", 22, th.Amber, 800, "middle", false, ""), arrow)
 	tease += "</g>"
-	return out + tease + b.flash(5.6, 0.3, 0.16, "#fff")
+	return out + tease
 }
 
 func (b *builder) sceneDeploy() string {
@@ -266,7 +264,6 @@ func (b *builder) sceneDeploy() string {
 			b.life(10.2+float64(i)*0.32, a1, L{Fi: 0.16, Enter: "scale(1.8)", Mid: "scale(1)"}))
 	}
 	out := g(sa, b.punch(t0, a1, 1.03))
-	out += b.flash(10.2, 0.18, 0.16, "#fff") + b.flash(10.52, 0.18, 0.16, "#fff") + b.flash(10.84, 0.25, 0.16, "#fff")
 
 	// B: the swap
 	const b0 = 12.45
@@ -299,7 +296,7 @@ func (b *builder) sceneDeploy() string {
 	sb += g(text(300, 495, "Same URL. Different model.", 34, th.FG, 900, "middle", false, ""),
 		b.life(16.3, t1, L{Fi: 0.2, Enter: "translateY(30px)"}))
 	out += g(sb, b.punch(b0, t1, 1.04))
-	return out + b.flash(b0, 0.2, 0.16, "#fff")
+	return out
 }
 
 func (b *builder) sceneServers() string {
@@ -339,7 +336,7 @@ func (b *builder) sceneServers() string {
 	s += g(rect(330, 530, 620, 60, "#000", 30, th.Teal, 2, "")+
 		text(640, 568, "OpenAI API ✓    Anthropic API ✓", 26, th.FG, 900, "middle", false, ""),
 		b.life(22.5, a1, L{Fi: 0.15, Enter: "scale(1.6)"}))
-	out := g(s, b.punch(t0, a1, 1.05)) + b.flash(22.5, 0.25, 0.16, "#fff")
+	out := g(s, b.punch(t0, a1, 1.05))
 
 	eps := []string{"/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/embeddings", "/v1/audio/speech",
 		"/v1/audio/transcriptions", "/v1/images/generations", "/v1/rerank", "/v1/realtime", "/sdapi/v1/txt2img",
@@ -367,7 +364,7 @@ func (b *builder) sceneRehook() string {
 		g(text(640, 400, "actually doing?", 96, th.Amber, 900, "middle", false, `letter-spacing="-3"`),
 			b.life(27.45, t1, L{Fi: 0.12, Enter: "scale(1.5)"})), z)
 	s += "</g>"
-	return s + b.flash(27.45, 0.3, 0.1, th.Amber)
+	return s
 }
 
 func (b *builder) sceneMetrics() string {
@@ -531,7 +528,7 @@ func (b *builder) sceneMetrics() string {
 	pop := b.life(b1, t1, L{Fi: 0.22, Enter: "scale(.85) translateY(40px)"})
 	body := base + g(sa, b.lf(29.95, a1, 0.15, 0)) + g(sb, b.lf(a1, t1, 0.2, 0)) + g(sc, pop)
 	out := g(g(body, b.punch(t0, t1, 1.03)), b.life(t0, t1, L{Fi: 0.25, Enter: "scale(.92)"}))
-	return out + b.flash(a1, 0.18, 0.16, "#fff") + b.flash(b1, 0.2, 0.16, "#fff")
+	return out
 }
 
 func (b *builder) scenePlayground() string {
@@ -544,7 +541,7 @@ func (b *builder) scenePlayground() string {
 	for i, tb := range []string{"Chat", "Images", "Speech", "Transcription", "Realtime", "Rerank", "Load Test"} {
 		s += text(mx+20+float64(i)*tw+tw/2, Y+86, tb, 15, ternary(i == 0, th.FG, th.Muted), 600, "middle", false, "")
 	}
-	// The underline hops across the tabs while their names flash up.
+	// The underline hops across the tabs while their names pop up.
 	uf := []frame{F(t0, "transform", "translateX(0px)")}
 	for i := 1; i < 7; i++ {
 		tt := 46.9 + float64(i-1)*0.45
@@ -612,9 +609,6 @@ func (b *builder) sceneInstall() string {
 	}
 	s += g(text(640, 560, "one binary, one config file, done", 22, th.Muted, 600, "middle", true, ""), b.lf(53.2, t1, 0.2, 0))
 	out := g(g(s, b.punch(t0, t1, 1.04)), b.life(t0, t1, L{Fi: 0.2, Enter: "scale(.92)"}))
-	for i := 0; i < 6; i++ {
-		out += b.flash(51.1+float64(i)*0.28, 0.12, 0.16, "#fff")
-	}
 
 	// End card, then a fade to the first frame so the loop is seamless.
 	const e0 = 56.0
@@ -635,7 +629,7 @@ func (b *builder) sceneInstall() string {
 	ec += g(rect(440, 430, 400, 76, "url(#btn)", 38, "", 0, "")+text(640, 478, "Install llama-swap  →", 30, darkInk, 900, "middle", false, ""), b.anim(pul...))
 	ec += g(text(640, 548, "github.com/mostlygeek/llama-swap", 20, th.Muted, 600, "middle", true, ""), b.lf(e0+1.3, T, 0.3, 0))
 	endfade := b.anim(FE(59.55, LIN, "opacity", "0"), F(60, "opacity", "1"))
-	out += g(ec, b.life(e0, T, L{Fi: 0.2})) + b.flash(e0, 0.4, 0.16, "#fff")
+	out += g(ec, b.life(e0, T, L{Fi: 0.2}))
 	out += fmt.Sprintf(`<rect class="%s" width="%s" height="%s" fill="%s"/>`, endfade, n(W), n(H), th.BG)
 	return out
 }
