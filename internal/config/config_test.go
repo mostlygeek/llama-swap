@@ -44,6 +44,49 @@ groups:
 	assert.Contains(t, err.Error(), "model member model2 is used in multiple groups:")
 }
 
+func TestConfig_GroupMemberIsNotAlias(t *testing.T) {
+	models := `
+models:
+  model1:
+    cmd: path/to/cmd --arg1 one
+    proxy: "http://localhost:8080"
+    aliases:
+      - m1
+  model2:
+    cmd: path/to/cmd --arg1 one
+    proxy: "http://localhost:8081"
+`
+	tests := map[string]string{
+		"top-level groups": `
+groups:
+  group1:
+    swap: false
+    exclusive: false
+    members: ["m1"]
+`,
+		"routing groups": `
+routing:
+  router:
+    use: group
+    settings:
+      groups:
+        group1:
+          swap: false
+          exclusive: false
+          members: ["m1"]
+`,
+	}
+	for name, groups := range tests {
+		t.Run(name, func(t *testing.T) {
+			// groups are keyed by model ID: an alias member would leave model1
+			// in the default group and group1's settings would never apply
+			_, err := LoadConfigFromReader(strings.NewReader(models + groups))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "model member m1 in group group1 is an alias of model1")
+		})
+	}
+}
+
 func TestConfig_ModelAliasesAreUnique(t *testing.T) {
 	content := `
 models:
