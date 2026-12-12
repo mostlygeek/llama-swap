@@ -121,6 +121,18 @@ models:
 	require.EqualError(t, err, "model self-alias-demo alias must not equal its own model ID")
 }
 
+func TestConfig_ModelAliasConflictsWithAnotherModelID(t *testing.T) {
+	_, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  local-chat:
+    proxy: "http://127.0.0.1:8080"
+    aliases: [chat]
+  chat:
+    proxy: "http://127.0.0.1:8081"
+`))
+	require.EqualError(t, err, `model local-chat alias "chat" conflicts with an existing model ID`)
+}
+
 func TestConfig_StorePath(t *testing.T) {
 	t.Run("path accepted in writable directory", func(t *testing.T) {
 		dir := t.TempDir()

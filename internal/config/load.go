@@ -127,6 +127,9 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 			if alias == modelName {
 				return Config{}, fmt.Errorf("model %s alias must not equal its own model ID", modelName)
 			}
+			if _, found := config.Models[alias]; found {
+				return Config{}, fmt.Errorf("model %s alias %q conflicts with an existing model ID", modelName, alias)
+			}
 			if _, found := config.aliases[alias]; found {
 				return Config{}, fmt.Errorf("duplicate alias %s found in model: %s", alias, modelName)
 			}
