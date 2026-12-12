@@ -101,6 +101,17 @@ describe("streamChatCompletion", () => {
 describe("stop reasons on the other endpoints", () => {
   const event = (name: string, data: object) => [`event: ${name}`, `data: ${JSON.stringify(data)}`, ""];
 
+  it.each([
+    ["v1/messages", "content_block_delta", { delta: { type: "text_delta", text: "hi" } }, "message_stop"],
+    ["v1/responses", "response.output_text.delta", { delta: "hi" }, "response.completed"],
+  ] as const)("reads CRLF-delimited events from %s", async (endpoint, deltaEvent, delta, stopEvent) => {
+    const lines = [...event(deltaEvent, delta), ...event(stopEvent, {})];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(sseResponse(lines.map((line) => line + "\r"))));
+    const chunks = await collect({ endpoint });
+    expect(chunks[0]?.content).toBe("hi");
+    expect(chunks.at(-1)?.done).toBe(true);
+  });
+
   it("reads usage and a normalized stop reason from an Anthropic stream", async () => {
     vi.stubGlobal(
       "fetch",
