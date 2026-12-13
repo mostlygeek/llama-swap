@@ -1952,6 +1952,68 @@ peers:
 	assert.Equal(t, 90, peerConfig.Timeouts.IdleConn)
 }
 
+func TestConfig_TimeoutsNotNegative(t *testing.T) {
+	tests := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name: "model connect",
+			yaml: `
+models:
+  model1:
+    cmd: test-server --port ${PORT}
+    timeouts:
+      connect: -1
+`,
+			wantErr: "model model1: timeouts.connect must be >= 0",
+		},
+		{
+			name: "model tlsHandshake",
+			yaml: `
+models:
+  model1:
+    cmd: test-server --port ${PORT}
+    timeouts:
+      tlsHandshake: -1
+`,
+			wantErr: "model model1: timeouts.tlsHandshake must be >= 0",
+		},
+		{
+			name: "peer connect",
+			yaml: `
+peers:
+  peer1:
+    proxy: http://example.com
+    models: [model1]
+    timeouts:
+      connect: -1
+`,
+			wantErr: "timeouts.connect must be >= 0",
+		},
+		{
+			name: "peer tlsHandshake",
+			yaml: `
+peers:
+  peer1:
+    proxy: https://example.com
+    models: [model1]
+    timeouts:
+      tlsHandshake: -1
+`,
+			wantErr: "timeouts.tlsHandshake must be >= 0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadConfigFromReader(strings.NewReader(tt.yaml))
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
 // twoModels is a minimal models block reused by the routing tests below.
 const twoModels = `
 models:
