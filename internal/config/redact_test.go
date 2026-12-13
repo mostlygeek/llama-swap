@@ -119,6 +119,16 @@ models:
 			t.Errorf("redacted config still contains %q:\n%s", leak, out)
 		}
 	}
+	// A Google key whose body contains another token format (here "sk-") is
+	// redacted whole, not cut where the other pattern matched.
+	const googleWithSK = "AIzaSy" + "sk-" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	if got := scrubTokens("GEMINI=" + googleWithSK + " next"); got != "GEMINI="+RedactedPlaceholder+" next" {
+		t.Errorf("scrubTokens(%q) = %q, want the whole key redacted", googleWithSK, got)
+	}
+	// Two separate tokens stay two placeholders with the text between them.
+	if got := scrubTokens("a " + googleKey + " b " + awsTempKeyID + " c"); got != "a "+RedactedPlaceholder+" b "+RedactedPlaceholder+" c" {
+		t.Errorf("scrubTokens kept or merged the wrong text: %q", got)
+	}
 	// An "AIza" prefix alone, or one too short to be a key, is left alone.
 	for _, keep := range []string{"AIza", "AIzaShort"} {
 		if got := scrubTokens(keep); got != keep {
