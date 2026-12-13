@@ -655,8 +655,8 @@ models:
     # - set any value to 0 to disable that timeout (not recommended)
     timeouts:
       connect: 30
-      keepalive: 0
-      responseHeader: 60
+      keepalive: 30
+      responseHeader: 0
       tlsHandshake: 10
       idleConn: 90
 
