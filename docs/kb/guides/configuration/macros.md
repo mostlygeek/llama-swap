@@ -4,7 +4,7 @@ summary: Global and per-model macros, environment variable macros, and the order
 category: guides
 tags: [macros, env, dry, substitution]
 config_keys: [macros, models.*.macros]
-updated: 2026-08-25
+updated: 2026-12-12
 ---
 
 # Reusing configuration with macros
@@ -78,6 +78,10 @@ models:
 
 This matters for `metadata` and `filters.setParams`, where a stringified number
 may not be what the upstream expects.
+
+Quote model IDs that YAML reads as numbers or booleans. For example, use
+`"007":` under `models` and `members: ["007"]` in a group. This keeps both
+leading zeros in `${MODEL_ID}`.
 
 ## Environment variable macros
 
