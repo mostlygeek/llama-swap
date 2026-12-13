@@ -3,7 +3,7 @@
   import { active, progressLabel, taskStates } from "$lib/manager";
   import { useManager } from "$lib/managerStore.svelte";
   const m = useManager();
-  const kinds = { move: "Move", download: "Download", delete: "Delete", settings: "Settings", routing: "Routing" };
+  const kinds = { edit: "Edit", move: "Move", download: "Download", delete: "Delete", settings: "Settings", routing: "Routing" };
 </script>
 
 <div class="divide-y rounded-lg border">

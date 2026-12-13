@@ -9,6 +9,8 @@
   import RepoPanel from "../components/manager/RepoPanel.svelte";
   import LocalPanel from "../components/manager/LocalPanel.svelte";
   import TasksPanel from "../components/manager/TasksPanel.svelte";
+  import ModelEditor from "../components/manager/ModelEditor.svelte";
+  import RegisteredPanel from "../components/manager/RegisteredPanel.svelte";
   import Message from "../components/manager/Message.svelte";
 
   const m = provideManager(new ManagerStore());
@@ -39,20 +41,23 @@
       <Button disabled={m.loading} onclick={() => (m.login = true)}><KeyRound />Sign in</Button>
     {/if}
   </header>
-  {#if !m.login && !m.action}<Message />{/if}
+  {#if !m.login && !m.action && !m.editor}<Message />{/if}
   {#if m.status}
     <Tabs bind:value={m.tab}>
-      <TabsList variant="line">
+      <TabsList variant="line" class="h-auto flex-wrap">
         <TabsTrigger value="search">Hugging Face</TabsTrigger>
         <TabsTrigger value="local">Local ({m.models.length})</TabsTrigger>
+        <TabsTrigger value="registered">Registered</TabsTrigger>
         <TabsTrigger value="tasks">Tasks {m.running.length ? "(" + m.running.length + ")" : ""}</TabsTrigger>
       </TabsList>
       <TabsContent value="search" class="mt-4">
         {#if m.repo}<RepoPanel repo={m.repo} />{:else}<SearchPanel />{/if}
       </TabsContent>
       <TabsContent value="local" class="mt-4"><LocalPanel /></TabsContent>
+      <TabsContent value="registered" class="mt-4"><RegisteredPanel /></TabsContent>
       <TabsContent value="tasks" class="mt-4"><TasksPanel /></TabsContent>
     </Tabs>
   {/if}
 </div>
 {#if m.login}<LoginDialog />{/if}
+{#if m.editor}{#key m.editor}<ModelEditor form={m.editor} />{/key}{/if}

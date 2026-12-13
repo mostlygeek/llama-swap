@@ -286,12 +286,13 @@ func groupsError(groups map[string]groupSpec, cfg config.Config) error {
 
 type routingRequest struct {
 	commands  map[string]string
-	ConfigSHA string                      `json:"configSha"`
-	Use       string                      `json:"use"` // group | capacity; "" keeps the router
-	Pools     map[string]int64            `json:"pools"`
-	Models    map[string]map[string]int64 `json:"models"` // id -> {vram, ram, evictCost}, each optional
-	Groups    map[string]groupSpec        `json:"groups"` // nil keeps the groups as they are
-	TTLs      map[string]int              `json:"ttls"`   // id -> seconds; -1 removes ttl (globalTTL)
+	fields    map[string]map[string]string // internal, validated model edits only
+	ConfigSHA string                       `json:"configSha"`
+	Use       string                       `json:"use"` // group | capacity; "" keeps the router
+	Pools     map[string]int64             `json:"pools"`
+	Models    map[string]map[string]int64  `json:"models"` // id -> {vram, ram, evictCost}, each optional
+	Groups    map[string]groupSpec         `json:"groups"` // nil keeps the groups as they are
+	TTLs      map[string]int               `json:"ttls"`   // id -> seconds; -1 removes ttl (globalTTL)
 }
 
 func (m *Manager) handleRoutingPost(w http.ResponseWriter, r *http.Request, actor string) {
@@ -559,6 +560,9 @@ func setRouting(raw []byte, req routingRequest) ([]byte, error) {
 			}
 			keys["capacities"] = strings.TrimSpace(string(encoded))
 		}
+		for name, value := range req.fields[k.Value] {
+			keys[name] = value
+		}
 		if len(keys) == 0 {
 			continue
 		}
@@ -584,7 +588,7 @@ func setRouting(raw []byte, req routingRequest) ([]byte, error) {
 			end--
 		}
 		ind := strings.Repeat(" ", v.Content[0].Column-1)
-		for _, name := range []string{"capacities", "evict_cost", "ttl", "cmd"} {
+		for _, name := range []string{"capacities", "evict_cost", "ttl", "name", "description", "aliases", "env", "cmd", "capabilities", "unlisted", "concurrencyLimit"} {
 			if val := keys[name]; val != "" {
 				inserts[end] += ind + name + ": " + val + "\n"
 			}

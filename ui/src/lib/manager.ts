@@ -6,6 +6,7 @@ export const managerKeyPath = apiUrl("/api/manager/key");
 export type Disk = { id: string; label: string; path: string; freeBytes: number; totalBytes: number; error?: string };
 export type Template = { name: string; group: string; defaultCtx: number; maxCtx: number; kvTypes: string[] };
 export type Status = {
+  registered?: string[];
   dirs: Disk[] | null;
   templates: Template[] | null;
   allowedFlags: string[] | null;
@@ -60,7 +61,7 @@ export type Task = {
   id: string;
   title: string;
   committing?: boolean;
-  kind: "move" | "download" | "delete" | "settings" | "routing";
+  kind: "move" | "download" | "delete" | "settings" | "routing" | "edit";
   path?: string;
   result?: { path: string; models?: string[] | null; backup?: string };
   state: "queued" | "running" | "done" | "failed" | "cancelled";
