@@ -334,11 +334,11 @@ export function normalizeResponsesStop(event: string, response: unknown): string
 // Exported for tests.
 export function parseChatCompletionsLine(line: string): StreamChunk | null {
   const trimmed = line.trim();
-  if (!trimmed || !trimmed.startsWith("data: ")) {
+  if (!trimmed.startsWith("data:")) {
     return null;
   }
 
-  const data = trimmed.slice(6);
+  const data = trimmed.slice(5).trimStart();
   if (data === "[DONE]") {
     return { content: "", done: true };
   }
