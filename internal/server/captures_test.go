@@ -227,6 +227,11 @@ func TestServer_CaptureFieldsFor(t *testing.T) {
 	if got := captureFieldsFor("/v1/audio/speech"); got != captureReqAll|captureRespHeaders {
 		t.Fatalf("/v1/audio/speech = %b", got)
 	}
+	for _, path := range []string{"/v1/audio/music", "/v1/audio/sound-effects", "/v1/images/upscale", "/v1/3d/generations"} {
+		if got := captureFieldsFor(path); got != captureReqHeaders|captureRespHeaders {
+			t.Fatalf("%s = %b, want captureReqHeaders|captureRespHeaders", path, got)
+		}
+	}
 }
 
 // jsonBody builds an embeddings-style JSON body of roughly n bytes.

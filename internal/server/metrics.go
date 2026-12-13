@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"strings"
@@ -233,8 +234,8 @@ func activitySource(r *http.Request) string {
 }
 
 // record parses a completed response body and stores/emits an activity entry.
-// Successful requests store a zstd+CBOR capture (when enabled) with cf
-// controlling which parts are retained. Failed (non-200) requests capture the
+// Successful (2xx) requests store a zstd+CBOR capture (when enabled) with cf
+// controlling which parts are retained. Failed (non-2xx) requests capture the
 // request only and set ErrorMsg to a description of the failure, so the error
 // can be inspected without storing unreadable raw response bytes. reqBody and
 // reqHeaders are the request data buffered before dispatch. task is the kind
@@ -316,8 +317,8 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 		return
 	}
 
-	if recorder.Status() != http.StatusOK {
-		mp.logger.Warnf("non-200 response, recording partial metrics: status=%d, path=%s", recorder.Status(), r.URL.Path)
+	if recorder.Status() < http.StatusOK || recorder.Status() >= http.StatusMultipleChoices {
+		mp.logger.Warnf("non-2xx response, recording partial metrics: status=%d, path=%s", recorder.Status(), r.URL.Path)
 		decoded, decErr := mp.decodeResponseBody(recorder, r.URL.Path)
 		tm.ErrorMsg = failedErrorMessage(recorder.Status(), decoded, decErr)
 		tm.CaptureID = mp.newCaptureID(tm.Timestamp)
@@ -333,29 +334,32 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 		return
 	}
 
-	body := recorder.body.Bytes()
-	if len(body) == 0 {
-		mp.logger.Warn("metrics: empty body, recording minimal metrics")
-		queueAndEmit()
-		return
-	}
-
-	if encoding := recorder.Header().Get("Content-Encoding"); encoding != "" {
-		decoded, err := decompressBody(body, encoding)
-		if err != nil {
-			mp.logger.Warnf("metrics: decompression failed: %v, path=%s, recording minimal metrics", err, r.URL.Path)
-			tm.ErrorMsg = fmt.Sprintf("response decompression failed: %v", err)
+	var body []byte
+	if !recorder.skipBody {
+		body = recorder.body.Bytes()
+		if len(body) == 0 {
+			mp.logger.Warn("metrics: empty body, recording minimal metrics")
 			queueAndEmit()
 			return
 		}
-		body = decoded
-	}
 
-	if u, err := usage.Extract(upstream, r.URL.Path, recorder.Header().Get("Content-Type"), body, recorder.StartTime()); err != nil {
-		mp.logger.Warnf("metrics: %v, path=%s, recording minimal metrics", err, r.URL.Path)
-	} else if u.Found {
-		tm.Tokens = u.Tokens
-		tm.DurationMs = u.DurationMs
+		if encoding := recorder.Header().Get("Content-Encoding"); encoding != "" {
+			decoded, err := decompressBody(body, encoding)
+			if err != nil {
+				mp.logger.Warnf("metrics: decompression failed: %v, path=%s, recording minimal metrics", err, r.URL.Path)
+				tm.ErrorMsg = fmt.Sprintf("response decompression failed: %v", err)
+				queueAndEmit()
+				return
+			}
+			body = decoded
+		}
+
+		if u, err := usage.Extract(upstream, r.URL.Path, recorder.Header().Get("Content-Type"), body, recorder.StartTime()); err != nil {
+			mp.logger.Warnf("metrics: %v, path=%s, recording minimal metrics", err, r.URL.Path)
+		} else if u.Found {
+			tm.Tokens = u.Tokens
+			tm.DurationMs = u.DurationMs
+		}
 	}
 
 	tm.CaptureID = mp.newCaptureID(tm.Timestamp)
@@ -439,7 +443,7 @@ func extractErrorMessage(body []byte) string {
 	return ""
 }
 
-// failedErrorMessage builds a human-readable description for a non-200 response.
+// failedErrorMessage builds a human-readable description for a non-2xx response.
 // It prefers an error message parsed from the (decompressed) body and falls back
 // to the HTTP status text. A non-nil decErr indicates the body could not be
 // decoded, in which case the decode error is described instead.
@@ -497,15 +501,30 @@ func filterAcceptEncoding(acceptEncoding string) string {
 	return strings.Join(filtered, ", ")
 }
 
+// isBinaryResponseContentType reports whether contentType explicitly declares
+// a non-JSON, non-SSE payload that cannot carry JSON token usage. An empty
+// Content-Type returns false to stay compatible with servers that omit it.
+func isBinaryResponseContentType(contentType string) bool {
+	if contentType == "" {
+		return false
+	}
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	return mediaType != "application/json" &&
+		!strings.HasSuffix(mediaType, "+json") &&
+		mediaType != "text/event-stream"
+}
+
 // responseBodyCopier tees the upstream response to the client while buffering
 // it for metrics parsing. Status defaults to 200 until WriteHeader is called.
 type responseBodyCopier struct {
 	http.ResponseWriter
-	body        *bytes.Buffer
-	tee         io.Writer
-	status      int
-	wroteHeader bool
-	start       time.Time
+	body            *bytes.Buffer
+	tee             io.Writer
+	status          int
+	wroteHeader     bool
+	captureRespBody bool
+	skipBody        bool
+	start           time.Time
 
 	// realtime, when set, taps the connection Hijack hands out so a
 	// /v1/realtime websocket can be tallied. See realtime.go.
@@ -527,10 +546,10 @@ func (w *responseBodyCopier) Write(b []byte) (int, error) {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
-	// On a protocol upgrade (e.g. websocket) the body is raw framed data, not a
-	// metrics-parseable response, so write straight to the client without
-	// buffering a copy we can't use.
-	if w.status == http.StatusSwitchingProtocols {
+	// On a protocol upgrade (e.g. websocket) or a binary response whose body is
+	// neither parsed for usage nor captured, write straight to the client
+	// without buffering a copy we can't use.
+	if w.status == http.StatusSwitchingProtocols || w.skipBody {
 		return w.ResponseWriter.Write(b)
 	}
 	return w.tee.Write(b)
@@ -548,6 +567,11 @@ func (w *responseBodyCopier) WriteHeader(statusCode int) {
 	}
 	w.wroteHeader = true
 	w.status = statusCode
+	if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices &&
+		!w.captureRespBody &&
+		isBinaryResponseContentType(w.Header().Get("Content-Type")) {
+		w.skipBody = true
+	}
 	w.ResponseWriter.WriteHeader(statusCode)
 }
 

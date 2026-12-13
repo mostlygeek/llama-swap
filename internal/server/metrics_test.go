@@ -584,3 +584,49 @@ func TestMetricsMonitor_RecordWithoutHint(t *testing.T) {
 	assert.Empty(t, entries[0].Route)
 	assert.Empty(t, entries[0].PeerID)
 }
+
+func TestMetricsMonitor_BinaryResponseSkipsBuffering(t *testing.T) {
+	t.Run("200 binary skips buffer and still records activity and capture", func(t *testing.T) {
+		mm := newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 10, 1)
+		r := httptest.NewRequest(http.MethodPost, "/v1/audio/music", nil)
+
+		downstream := httptest.NewRecorder()
+		copier := newBodyCopier(downstream)
+		copier.Header().Set("Content-Type", "audio/wav")
+		copier.WriteHeader(http.StatusOK)
+		payload := []byte("RIFF\x00\x00\x00\x00WAVEfmt ")
+		_, err := copier.Write(payload)
+		require.NoError(t, err)
+
+		assert.Equal(t, payload, downstream.Body.Bytes(), "client must still receive full binary payload")
+		assert.Equal(t, 0, copier.body.Len(), "binary response must not be buffered in memory")
+
+		mm.record("yue2", hint.TaskAudio, r, copier, captureReqAll|captureRespHeaders, []byte(`{"model":"yue2"}`), map[string]string{"Content-Type": "application/json"})
+
+		entries := metricsEntries(t, mm)
+		require.Len(t, entries, 1)
+		assert.Equal(t, http.StatusOK, entries[0].RespStatusCode)
+		assert.Equal(t, "audio/wav", entries[0].RespContentType)
+		assert.Empty(t, entries[0].ErrorMsg)
+		assert.True(t, entries[0].HasCapture)
+	})
+
+	t.Run("non-2xx still buffers error body", func(t *testing.T) {
+		mm := newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 10, 0)
+		r := httptest.NewRequest(http.MethodPost, "/v1/audio/music", nil)
+
+		copier := newBodyCopier(httptest.NewRecorder())
+		copier.Header().Set("Content-Type", "text/plain")
+		copier.WriteHeader(http.StatusInternalServerError)
+		_, err := copier.Write([]byte(`{"error":{"message":"backend failed"}}`))
+		require.NoError(t, err)
+
+		assert.NotZero(t, copier.body.Len())
+		mm.record("yue2", hint.TaskAudio, r, copier, captureReqAll|captureRespHeaders, nil, nil)
+
+		entries := metricsEntries(t, mm)
+		require.Len(t, entries, 1)
+		assert.Equal(t, http.StatusInternalServerError, entries[0].RespStatusCode)
+		assert.Equal(t, "backend failed", entries[0].ErrorMsg)
+	})
+}
