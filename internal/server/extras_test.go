@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -23,10 +25,19 @@ func TestServer_DecompressBody(t *testing.T) {
 	gw.Write(plain)
 	gw.Close()
 
+	var zl bytes.Buffer
+	zw := zlib.NewWriter(&zl)
+	zw.Write(plain)
+	zw.Close()
+
 	var fl bytes.Buffer
 	fw, _ := flate.NewWriter(&fl, flate.DefaultCompression)
 	fw.Write(plain)
 	fw.Close()
+
+	// Two raw stored blocks ("h" and "ello world") whose first two bytes
+	// also form a valid zlib header.
+	overlap := []byte("\x78\x01\x00\xfe\xffh\x01\x0a\x00\xf5\xffello world")
 
 	cases := []struct {
 		name     string
@@ -35,7 +46,9 @@ func TestServer_DecompressBody(t *testing.T) {
 	}{
 		{"plain", plain, ""},
 		{"gzip", gz.Bytes(), "gzip"},
-		{"deflate", fl.Bytes(), "deflate"},
+		{"deflate", zl.Bytes(), "deflate"},
+		{"raw deflate", fl.Bytes(), "deflate"},
+		{"raw deflate with zlib header", overlap, "deflate"},
 		{"unknown passthrough", plain, "br"},
 	}
 	for _, c := range cases {
@@ -49,6 +62,20 @@ func TestServer_DecompressBody(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("partial raw match", func(t *testing.T) {
+		if _, err := decompressBody(append(overlap, 0), "deflate"); err == nil {
+			t.Fatal("accepted a raw stream with trailing data after zlib failed")
+		}
+	})
+
+	t.Run("bad deflate checksum", func(t *testing.T) {
+		body := bytes.Clone(zl.Bytes())
+		body[len(body)-1] ^= 1
+		if _, err := decompressBody(body, "deflate"); !errors.Is(err, zlib.ErrChecksum) {
+			t.Errorf("got %v, want %v", err, zlib.ErrChecksum)
+		}
+	})
 }
 
 func TestServer_FilterAcceptEncoding(t *testing.T) {
