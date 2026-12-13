@@ -129,6 +129,20 @@ type TimeoutsConfig struct {
 	IdleConn       int `yaml:"idleConn"`
 }
 
+// Validate rejects a negative connect or tlsHandshake timeout. Go reads a
+// negative net.Dialer Timeout or http.Transport TLSHandshakeTimeout as a
+// deadline that has already passed, so every dial or TLS handshake to the
+// upstream would fail at once; 0 disables the timeout.
+func (t TimeoutsConfig) Validate() error {
+	if t.Connect < 0 {
+		return errors.New("timeouts.connect must be >= 0 (0 disables it)")
+	}
+	if t.TLSHandshake < 0 {
+		return errors.New("timeouts.tlsHandshake must be >= 0 (0 disables it)")
+	}
+	return nil
+}
+
 // CompatConfig holds compatibility settings for upstream applications.
 type CompatConfig struct {
 	// IgnoreWebsockets prevents websocket connections from participating in
