@@ -229,6 +229,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleEstimate(w, r, mm)
 	case r.Method == http.MethodGet && path == "/local":
 		writeJSON(w, http.StatusOK, scanLocal(cfg))
+	case r.Method == http.MethodGet && path == "/edit", r.Method == http.MethodPost && (path == "/edit/preview" || path == "/edit/apply"):
+		m.handleEdit(w, r, actor, cfg, path)
 	case r.Method == http.MethodGet && path == "/routing":
 		m.handleRoutingGet(w, cfg, r.URL.Query().Get("suggest") == "gpu")
 	case r.Method == http.MethodPost && path == "/routing":
@@ -295,7 +297,8 @@ func (m *Manager) handleStatus(w http.ResponseWriter, cfg config.Config) {
 	}
 	vram, ram, vramSrc, ramSrc := m.limits(mm)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"dirs": dirInfos(mm), "templates": tpls, "allowedFlags": mm.AllowedFlags,
+		"registered": slices.Sorted(maps.Keys(cfg.Models)),
+		"dirs":       dirInfos(mm), "templates": tpls, "allowedFlags": mm.AllowedFlags,
 		"vramGiB": vram, "ramGiB": ram, "vramSource": vramSrc, "ramSource": ramSrc, "running": running, "busy": m.queue.busy(),
 		"hfToken": m.hfToken() != "", "freeMarginPercent": mm.FreeMarginPercent,
 	})

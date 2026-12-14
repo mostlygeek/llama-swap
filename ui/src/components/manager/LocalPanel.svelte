@@ -34,6 +34,7 @@
                 <a class="mr-2 text-xs underline-offset-4 hover:underline" href={"#/models/" + encodeURIComponent(id)}>
                   {id}
                 </a>
+                <Button variant="outline" size="sm" disabled={m.loading} onclick={() => m.edit(id)}>Edit</Button>
               {/each}
             </div>
             <div class="flex flex-wrap items-center gap-2">

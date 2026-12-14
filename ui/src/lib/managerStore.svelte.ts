@@ -1,3 +1,4 @@
+import type { EditForm, EditReview } from "./modelEditor";
 import { createContext } from "svelte";
 import { ManagerSession, provideManagerSession } from "./managerSession.svelte";
 import {
@@ -41,6 +42,23 @@ export class ManagerStore extends ManagerSession {
   running = $derived(this.tasks.filter(active));
   models = $derived(this.files.filter((f) => firstShard(f.path)));
   pending = $derived(this.models.filter((f) => !f.registered?.length));
+  registered = $derived(this.status?.registered ?? []);
+  editor = $state<EditForm>();
+  edit(id: string) {
+    return this.run(async () => {
+      this.editor = await this.api<EditForm>("edit?" + new URLSearchParams({ id }));
+    });
+  }
+  reviewEdit(changes: Record<string, string>, reviewed: (result: EditReview) => void) {
+    return this.run(async () => {
+      const { id, base } = this.editor!;
+      reviewed(await this.api<EditReview>("edit/preview", { id, base, changes }));
+    });
+  }
+  applyEdit(changes: Record<string, string>, preview: string) {
+    const { id, base } = this.editor!;
+    return this.queue("edit/apply", { id, base, changes, preview });
+  }
   tab = $state("search");
   dir = $state("");
   disk = $derived(this.disks.find((d) => d.id === this.dir));
@@ -149,6 +167,7 @@ export class ManagerStore extends ManagerSession {
 
   override lock() {
     super.lock();
+    this.editor = undefined;
     this.query = "";
     this.close();
     this.status = this.repo = this.hits = undefined;
@@ -230,6 +249,7 @@ export class ManagerStore extends ManagerSession {
     return this.run(async () => {
       const task = await this.api<Task>(path, data);
       this.close();
+      this.editor = undefined;
       this.tab = "tasks";
       this.updateTasks([task, ...this.tasks.filter((t) => t.id !== task.id)]);
       await this.refresh();

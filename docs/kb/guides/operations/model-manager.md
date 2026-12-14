@@ -1,6 +1,6 @@
 ---
 title: Manage GGUF models
-summary: Estimate GPU and host memory from a launch template, download and register GGUF models, move them between disks, or delete unused files.
+summary: Estimate GPU and host memory from a launch template, download, register and edit GGUF models, move them between disks, or delete unused files.
 category: guides
 tags: [model-manager, gguf, hugging-face, downloads, memory, storage]
 config_keys: [modelManager.enabled, modelManager.apiKeys, modelManager.dirs, modelManager.templates, modelManager.freeMarginPercent, routing.router.use, routing.router.settings.groups, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost]
@@ -128,6 +128,41 @@ Every row has a **Delete** button. It permanently removes all parts after
 confirmation. For a registered file it runs as a task: once no model is
 loaded it removes the models that use the file from `models` and their
 groups (backup kept), reloads, then deletes the file. There is no undo.
+
+## Edit a registered model
+
+Open **Model Manager → Registered** and filter by model ID. You can also
+choose **Edit** beside a registration in **Local**. Multiple IDs can use
+the same file. Each edit affects one registration and keeps its ID and
+model path. The file stays in place.
+
+- **Details** sets the display name, description, visibility and aliases.
+  Separate aliases with commas. Check clients before removing an alias.
+- **Routing and limits** sets group membership, concurrent requests, the
+  idle timeout in seconds and OMP_NUM_THREADS. Use -1 to inherit globalTTL
+  or 0 to keep a loaded model resident.
+- **Startup flags** exposes individual llama-server options when they can
+  be identified safely. These include context, K and V cache types, GPU
+  layers, reasoning and local vision projectors. Template switching requires
+  a matching template in the main configuration. Changing a template leaves
+  group membership unchanged unless you edit the group too.
+
+Choose **Review changes** to validate the proposed configuration and compare
+values. **Reset** discards the draft. The preview estimates memory for launch
+changes when local GGUF headers are available and both cache types match.
+Check manual capacity reservations in Settings after changing startup flags.
+An estimate does not guarantee that the model will load.
+
+**Save when idle** queues the edit. The task waits for all models to unload
+and all requests to finish. You can cancel it in **Tasks** while waiting.
+The manager rejects stale previews, backs up the configuration before writing,
+and requests a reload. The task shows the backup path on success. If the
+file changes, reopen the editor and review the current values.
+
+The editor requires a block mapping in the main YAML file. For entries in
+additional files, shared macros, arbitrary environment variables or custom
+commands, edit the source configuration directly. Help retains read-only
+catalog access.
 
 ## Settings
 
