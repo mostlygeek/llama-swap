@@ -7,7 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +18,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 // newTestServer Builds a proxy server over a fake client for the handler tests.
@@ -560,5 +565,91 @@ func TestKubeswap_ExitErrorCarriesCode(t *testing.T) {
 	}
 	if ee.code != 137 || ee.Error() != "backend failed; exiting with code 137" {
 		t.Errorf("unwrapped %v / %q", ee.code, ee.Error())
+	}
+}
+
+// TestKubeswap_LogStreamReattachesAfterStreamEnds replicates the dead-forwarding
+// bug: when the apiserver or kubelet closes an established follow stream (log
+// rotation, connection churn), streamLogs must reattach at the tail instead of
+// returning — followPodLogs will not reattach while the pod UID is unchanged,
+// so a stream that simply ends went silent until the pod was replaced.
+func TestKubeswap_LogStreamReattachesAfterStreamEnds(t *testing.T) {
+	var hits atomic.Int32
+	var secondQuery url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/log") {
+			http.Error(w, "unexpected path "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		conn, bw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		n := hits.Add(1)
+		body := "first\n"
+		if n > 1 {
+			secondQuery = r.URL.Query()
+			body = "second\n"
+		}
+		bw.WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n" + body)
+		bw.Flush()
+		conn.Close()
+	}))
+	defer srv.Close()
+
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldRetry, oldReattach := logStreamRetryBackoff, logStreamReattachBackoff
+	logStreamRetryBackoff, logStreamReattachBackoff = 10*time.Millisecond, 10*time.Millisecond
+	defer func() {
+		logStreamRetryBackoff, logStreamReattachBackoff = oldRetry, oldReattach
+	}()
+
+	pipeR, pipeW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStderr := os.Stderr
+	os.Stderr = pipeW
+	defer func() { os.Stderr = oldStderr }()
+
+	s := &server{client: client}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "back"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		s.streamLogs(ctx, pod)
+		close(done)
+	}()
+
+	var out strings.Builder
+	buf := make([]byte, 4096)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(out.String(), "[pod/back] second") && time.Now().Before(deadline) {
+		_ = pipeR.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		if n, _ := pipeR.Read(buf); n > 0 {
+			out.Write(buf[:n])
+		}
+	}
+	cancel()
+	<-done
+
+	got := out.String()
+	if !strings.Contains(got, "[pod/back] first") {
+		t.Errorf("nothing forwarded from the first stream:\n%s", got)
+	}
+	if !strings.Contains(got, "[pod/back] second") {
+		t.Errorf("forwarding died when the stream ended; want a reattach:\n%s", got)
+	}
+	if hits.Load() < 2 {
+		t.Errorf("log stream opened %d time(s); want a reopen after the first ended", hits.Load())
+	}
+	if secondQuery == nil || !secondQuery.Has("sinceTime") {
+		t.Errorf("reattach replayed the whole log file; want a sinceTime tail request: %v", secondQuery)
 	}
 }
