@@ -400,6 +400,47 @@ func TestServer_ActivityGraphShortWindows(t *testing.T) {
 	}
 }
 
+func TestServer_APIActivityOverviewBusyTime(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	at := time.Now().Add(-time.Second)
+	// -1 and 0 durations are excluded from the busy-time sums; the timed
+	// token columns count only rows with prompt_ms > 0.
+	for _, row := range []struct{ in, cache, dur, prompt int }{
+		{100, 0, 1500, 700}, {900, 0, -1, -1}, {50, 50, 0, 0}, {200, 100, 500, 300},
+	} {
+		if _, ok := s.metrics.queueMetrics(ActivityLogEntry{
+			Timestamp: at, Model: "m1", ReqPath: "/v1/chat/completions",
+			DurationMs: row.dur,
+			Tokens:     TokenMetrics{InputTokens: row.in, CachedTokens: row.cache, OutputTokens: 5, PromptMs: row.prompt},
+		}); !ok {
+			t.Fatal("queueMetrics failed")
+		}
+	}
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/metrics/overview?window=1h", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var got store.ActivityOverview
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	var busy, prefill, timedIn, timedCache int64
+	for _, bucket := range got.Buckets {
+		busy += bucket.BusyMs
+		prefill += bucket.PrefillMs
+		timedIn += bucket.TimedInputTokens
+		timedCache += bucket.TimedCacheTokens
+	}
+	if busy != 2000 || prefill != 1000 {
+		t.Fatalf("busy_ms total = %d, prefill_ms total = %d, want 2000 / 1000", busy, prefill)
+	}
+	if timedIn != 300 || timedCache != 100 {
+		t.Fatalf("timed_input_tokens total = %d, timed_cache_tokens total = %d, want 300 / 100", timedIn, timedCache)
+	}
+}
+
 func TestServer_APIMetricsActivity(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
 	s.metrics.enableCaptures = true

@@ -215,7 +215,10 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 		)
 		SELECT bucket, (`+activityModelID+`) AS qualified_model, COUNT(*),
 		       SUM(resp_status_code >= 400), SUM(MAX(input_tokens, 0)),
-		       SUM(MAX(output_tokens, 0)), SUM(MAX(MIN(cache_tokens, input_tokens), 0))
+		       SUM(MAX(output_tokens, 0)), SUM(MAX(MIN(cache_tokens, input_tokens), 0)),
+		       SUM(MAX(duration_ms, 0)), SUM(MAX(prompt_ms, 0)),
+		       SUM(CASE WHEN prompt_ms > 0 THEN MAX(input_tokens, 0) ELSE 0 END),
+		       SUM(CASE WHEN prompt_ms > 0 THEN MAX(MIN(cache_tokens, input_tokens), 0) ELSE 0 END)
 		FROM bounds CROSS JOIN activity ON ts_created >= lo AND ts_created < hi`+where+`
 		GROUP BY bucket, qualified_model`, append([]any{string(bounds)}, args...)...)
 	if err != nil {
@@ -229,7 +232,9 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 		var model string
 		var usage store.ActivityUsage
 		if err := rows.Scan(&bucketIndex, &model, &usage.Requests, &usage.HTTPError,
-			&usage.InputTokens, &usage.OutputTokens, &usage.CacheTokens); err != nil {
+			&usage.InputTokens, &usage.OutputTokens, &usage.CacheTokens,
+			&usage.BusyMs, &usage.PrefillMs,
+			&usage.TimedInputTokens, &usage.TimedCacheTokens); err != nil {
 			return store.ActivityOverview{}, err
 		}
 		overview.Buckets[activityBucketIndex(starts, max(start, queryStarts[bucketIndex]))].Add(usage)

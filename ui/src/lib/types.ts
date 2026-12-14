@@ -224,6 +224,14 @@ export interface ActivityUsage {
   input_tokens: number;
   output_tokens: number;
   cache_tokens: number;
+  // Busy-time denominators for throughput rates; 0 when no row in the
+  // bucket reported a duration.
+  busy_ms: number;
+  prefill_ms: number;
+  // The same token counts summed over only the rows that reported prefill
+  // time, so a prefill-based rate covers exactly those rows.
+  timed_input_tokens: number;
+  timed_cache_tokens: number;
 }
 
 export interface RecordedActivityModel {

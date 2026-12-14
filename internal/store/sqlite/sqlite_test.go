@@ -82,6 +82,60 @@ func TestStore_ActivityOverview(t *testing.T) {
 	}
 }
 
+func TestStore_ActivityOverviewBusyTime(t *testing.T) {
+	ctx := context.Background()
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Rows report duration_ms and prompt_ms, with -1 (not reported) and 0
+	// sentinels that must be excluded from the busy-time sums. The timed
+	// token columns cover only rows with prompt_ms > 0, so a bucket mixing
+	// timed and untimed requests keeps its rate denominators matched.
+	rows := []struct {
+		at          int64
+		in, cache   int
+		dur, prompt int
+	}{
+		{3600, 100, 0, 1000, 500},
+		{3700, 900, 0, -1, -1},
+		{3800, 50, 50, 0, 0},
+		{3900, 200, 100, 250, 100},
+	}
+	for _, row := range rows {
+		_, err := st.Activity().Insert(ctx, store.ActivityLogEntry{
+			Timestamp: time.Unix(row.at, 0), Model: "a", RespStatusCode: 200,
+			DurationMs: row.dur,
+			Tokens:     store.TokenMetrics{InputTokens: row.in, CachedTokens: row.cache, OutputTokens: 5, PromptMs: row.prompt},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	overview, err := st.Activity().Overview(ctx, store.ActivityFilter{
+		Start: time.Unix(3600, 0), End: time.Unix(4000, 0),
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(overview.Buckets) != 1 || overview.Buckets[0].Start != 3600 {
+		t.Fatalf("buckets = %+v, want a single bucket at 3600", overview.Buckets)
+	}
+	// BusyMs = 1000 + 250; PrefillMs = 500 + 100. The -1 and 0 rows add
+	// nothing. TimedInputTokens/TimedCacheTokens count only the two rows
+	// with prompt_ms > 0: input 100 + 200, cached 0 + 100.
+	got := overview.Buckets[0]
+	if got.BusyMs != 1250 || got.PrefillMs != 600 {
+		t.Fatalf("busy_ms = %d, prefill_ms = %d, want 1250 / 600", got.BusyMs, got.PrefillMs)
+	}
+	if got.TimedInputTokens != 300 || got.TimedCacheTokens != 100 {
+		t.Fatalf("timed_input_tokens = %d, timed_cache_tokens = %d, want 300 / 100", got.TimedInputTokens, got.TimedCacheTokens)
+	}
+}
+
 func TestStore_ActivityGraphTimeZone(t *testing.T) {
 	ctx := context.Background()
 	st, err := New("", "")

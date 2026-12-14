@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bucketTokenRates } from "../lib/activityThroughput";
   import type { ActivityOverview } from "../lib/types";
   import ActivityTimeline, { type TimelineSeries } from "./ActivityTimeline.svelte";
   import ActivityModelUsage from "./ActivityModelUsage.svelte";
@@ -44,17 +45,33 @@
   const bucketLabel = $derived(bucketLabels[overview.bucket_seconds] ?? `${overview.bucket_seconds / 60} minutes`);
   const formatThroughput = (value: number) => `${compact.format(value)} t/s`;
 
-  function tokenValue(tokens: number, index: number) {
-    if (usageMode === 0) return tokens;
-    const seconds = (starts[index + 1] ?? overview.end) - Math.max(overview.start, starts[index]);
-    return tokens / Math.max(1, seconds);
-  }
+  const rates = $derived(overview.buckets.map((bucket) => bucketTokenRates(bucket)));
+  const prefillFallback = $derived(rates.some((rate) => rate.usedPrefillFallback));
+  // Tokens/sec mode has no cached-input rate (cached tokens are not
+  // recomputed), so the tooltip note carries the per-bucket count plus the
+  // share of uncached tokens the input rate covers when timing is partial.
+  const bucketNotes = $derived(overview.buckets.map((b, i) => {
+    const parts: string[] = [];
+    if (b.cache_tokens > 0) parts.push(`Cached input: ${compact.format(b.cache_tokens)} tokens`);
+    const coverage = Math.round(rates[i].prefillCoverage * 100);
+    if (coverage < 100) parts.push(`input rate covers ${coverage}% of uncached tokens`);
+    return parts.join("; ");
+  }));
+  const throughputNote = $derived(
+    `Output tokens/sec over busy time; uncached input over prefill time, per ${bucketLabel}` +
+    (prefillFallback ? "; uncached input uses busy time where prefill timing is unreported" : "")
+  );
 
-  const tokenSeries: TimelineSeries[] = $derived([
-    { label: "Uncached input", color: colors.prompt, values: overview.buckets.map((b, i) => tokenValue(b.input_tokens - b.cache_tokens, i)) },
-    { label: "Cached input", color: colors.cache, values: overview.buckets.map((b, i) => tokenValue(b.cache_tokens, i)) },
-    { label: "Output", color: colors.output, values: overview.buckets.map((b, i) => tokenValue(b.output_tokens, i)) },
-  ]);
+  const tokenSeries: TimelineSeries[] = $derived(usageMode === 0
+    ? [
+      { label: "Uncached input", color: colors.prompt, values: overview.buckets.map((b) => b.input_tokens - b.cache_tokens) },
+      { label: "Cached input", color: colors.cache, values: overview.buckets.map((b) => b.cache_tokens) },
+      { label: "Output", color: colors.output, values: overview.buckets.map((b) => b.output_tokens) },
+    ]
+    : [
+      { label: "Uncached input", color: colors.prompt, values: rates.map((rate) => rate.uncachedInput) },
+      { label: "Output", color: colors.output, values: rates.map((rate) => rate.output) },
+    ]);
   const requestSeries: TimelineSeries[] = $derived([
     { label: "Requests without HTTP errors", color: colors.requests, values: overview.buckets.map((b) => b.requests - b.http_errors) },
     { label: "HTTP errors", color: colors.errors, values: overview.buckets.map((b) => b.http_errors) },
@@ -80,7 +97,7 @@
         <div>
           <h2 class="pb-0 text-base font-semibold">Token usage</h2>
           <p class="text-muted-foreground mt-0.5 text-sm">
-            {usageMode ? "Average tokens/sec across completed requests in each time bucket" : `Tokens per ${bucketLabel}`}
+            {usageMode ? throughputNote : `Tokens per ${bucketLabel}`}
           </p>
         </div>
         <SegmentedControl items={usageModes} selected={usageMode} onSelect={(i) => usageMode = i} />
@@ -93,6 +110,7 @@
         interval={overview.bucket_seconds}
         series={tokenSeries}
         format={usageMode ? formatThroughput : undefined}
+        notes={usageMode ? bucketNotes : undefined}
         height={172}
         emptyMessage={totals.requests === 0 ? "No activity for this time window and model selection." : undefined}
       />

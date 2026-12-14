@@ -189,6 +189,17 @@ type ActivityUsage struct {
 	InputTokens  int64 `json:"input_tokens"`
 	OutputTokens int64 `json:"output_tokens"`
 	CacheTokens  int64 `json:"cache_tokens"`
+	// BusyMs sums the request durations (duration_ms) of rows that reported
+	// one, and PrefillMs the server-reported prefill durations (prompt_ms).
+	// They are the busy-time denominators for throughput rates; rows without
+	// a reported value (-1 or 0) contribute nothing.
+	BusyMs    int64 `json:"busy_ms"`
+	PrefillMs int64 `json:"prefill_ms"`
+	// TimedInputTokens and TimedCacheTokens sum the same token counts over
+	// only the rows that reported prefill time, so a prefill-based rate
+	// covers exactly the rows its denominator measures.
+	TimedInputTokens int64 `json:"timed_input_tokens"`
+	TimedCacheTokens int64 `json:"timed_cache_tokens"`
 }
 
 func (u *ActivityUsage) Add(other ActivityUsage) {
@@ -197,6 +208,10 @@ func (u *ActivityUsage) Add(other ActivityUsage) {
 	u.InputTokens += other.InputTokens
 	u.OutputTokens += other.OutputTokens
 	u.CacheTokens += other.CacheTokens
+	u.BusyMs += other.BusyMs
+	u.PrefillMs += other.PrefillMs
+	u.TimedInputTokens += other.TimedInputTokens
+	u.TimedCacheTokens += other.TimedCacheTokens
 }
 
 type ActivityUsageBucket struct {
