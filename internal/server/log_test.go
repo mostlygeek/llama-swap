@@ -189,6 +189,52 @@ func TestServer_RequestLogMiddleware(t *testing.T) {
 	}
 }
 
+// accessLogStatus pulls the status token out of a request-log line
+// ("Request <ip> \"<request>\" <status> <bytes> ..."). Substring checks for a
+// status are not enough: durations like 4.294993ms contain \"499\".
+func accessLogStatus(t *testing.T, line string) string {
+	t.Helper()
+	parts := strings.Split(line, "\"")
+	if len(parts) < 4 {
+		t.Fatalf("unrecognized access log line %q", line)
+	}
+	fields := strings.Fields(parts[2])
+	if len(fields) == 0 {
+		t.Fatalf("no status field in access log line %q", line)
+	}
+	return fields[0]
+}
+
+// Deterministic reproduction of the flake this helper exists for: the old
+// assertion substring-matched "499" across the whole log line, which the
+// duration token can contain.
+func TestServer_AccessLogStatus(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want string
+	}{
+		{
+			name: "499 in duration is not a client disconnect",
+			line: `Request 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 7 "" 4.294993ms`,
+			want: "200",
+		},
+		{
+			name: "actual client disconnect",
+			line: `Request 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 499 0 "" 1ms`,
+			want: "499",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := accessLogStatus(t, c.line); got != c.want {
+				t.Errorf("status = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // TestServer_RequestLogMiddleware_ClientClosed covers #1029: a client that
 // hangs up before anything is written (e.g. during a cold model load) used to
 // be logged as the seeded 200, hiding aborted requests from status-code
@@ -196,18 +242,18 @@ func TestServer_RequestLogMiddleware(t *testing.T) {
 // started.
 func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 	cases := []struct {
-		name    string
-		handler http.HandlerFunc
-		want    string
-		notWant string
+		name        string
+		handler     http.HandlerFunc
+		want        string
+		notWantStat string
 	}{
 		{
 			// The cold-load cancellation branches in baseRouter.ServeHTTP:
 			// they return without touching the ResponseWriter.
-			name:    "no response written is logged as 499",
-			handler: func(w http.ResponseWriter, r *http.Request) {},
-			want:    "499 0",
-			notWant: "200 0",
+			name:        "no response written is logged as 499",
+			handler:     func(w http.ResponseWriter, r *http.Request) {},
+			want:        "499 0",
+			notWantStat: "200",
 		},
 		{
 			// A response already on the wire keeps the status the client
@@ -217,8 +263,8 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 				w.Write([]byte("partial"))
 			},
-			want:    "200 7",
-			notWant: "499",
+			want:        "200 7",
+			notWantStat: "499",
 		},
 		{
 			// An implicit 200 from a bare Write counts as started too.
@@ -226,8 +272,8 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.Write([]byte("partial"))
 			},
-			want:    "200 7",
-			notWant: "499",
+			want:        "200 7",
+			notWantStat: "499",
 		},
 	}
 
@@ -246,8 +292,8 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 			if !strings.Contains(line, c.want) {
 				t.Errorf("log line %q missing %q", line, c.want)
 			}
-			if strings.Contains(line, c.notWant) {
-				t.Errorf("log line %q should not contain %q", line, c.notWant)
+			if got := accessLogStatus(t, line); got == c.notWantStat {
+				t.Errorf("log line %q should not report status %s", line, c.notWantStat)
 			}
 		})
 	}
@@ -272,7 +318,7 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 		if !strings.Contains(line, "200 0") {
 			t.Errorf("log line %q should keep the flushed 200", line)
 		}
-		if strings.Contains(line, "499") {
+		if got := accessLogStatus(t, line); got == "499" {
 			t.Errorf("log line %q must not report 499 after a flushed response", line)
 		}
 	})
