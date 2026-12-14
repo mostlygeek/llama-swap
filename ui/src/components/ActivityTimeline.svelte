@@ -7,6 +7,7 @@
 </script>
 
 <script lang="ts">
+  import { SvelteSet } from "svelte/reactivity";
   import { niceMax } from "../lib/perfData";
   import { formatActivityRange } from "../lib/activityTime";
 
@@ -36,9 +37,14 @@
     // Keep surplus slots alive so their bars can shrink when the window changes.
     bucketSlots = Math.max(bucketSlots, starts.length);
   });
+  // Only stacked bars can hide a series: a small one is lost on top of a large
+  // one, and the band trend reads its two series by position.
+  const toggleable = $derived(!trend && series.length > 1);
+  const hidden = new SvelteSet<string>();
+  const visibleSeries = $derived(toggleable ? series.filter((item) => !hidden.has(item.label)) : series);
   const peak = $derived(Math.max(...starts.map((_, i) => trend
     ? Math.max(...series.map((item) => item.values[i] ?? 0))
-    : series.reduce((sum, item) => sum + (item.values[i] ?? 0), 0))));
+    : visibleSeries.reduce((sum, item) => sum + (item.values[i] ?? 0), 0))));
   const max = $derived(maximum ?? Math.ceil(niceMax(peak / 4)) * 4);
   const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
   const number = new Intl.NumberFormat();
@@ -88,9 +94,23 @@
   {#if series.length > 1}
   <div class="text-muted-foreground mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
     {#each series as item (item.label)}
-      <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-        <span class="size-2 rounded-[2px]" style:background={item.color}></span>{item.label}
-      </span>
+      {#if toggleable}
+        {@const shown = !hidden.has(item.label)}
+        <button
+          type="button"
+          class="hover:text-foreground focus-visible:ring-ring/50 inline-flex cursor-pointer items-center gap-1.5 rounded-sm whitespace-nowrap outline-none focus-visible:ring-[3px] disabled:cursor-default disabled:hover:text-inherit"
+          aria-pressed={shown}
+          disabled={shown && visibleSeries.length === 1}
+          onclick={() => shown ? hidden.add(item.label) : hidden.delete(item.label)}
+        >
+          <span class="size-2 rounded-[2px]" class:opacity-40={!shown} style:background={item.color}></span>
+          <span class:line-through={!shown}>{item.label}</span>
+        </button>
+      {:else}
+        <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span class="size-2 rounded-[2px]" style:background={item.color}></span>{item.label}
+        </span>
+      {/if}
     {/each}
   </div>
   {/if}
@@ -109,7 +129,7 @@
         max={starts.length - 1}
         value={cursor}
         aria-label={label}
-        aria-valuetext={[`${detail(cursor)}.`, ...series.map((item) => `${item.label}: ${readout(item.values[cursor])}`), notes?.[cursor]].filter(Boolean).join(" ")}
+        aria-valuetext={[`${detail(cursor)}.`, ...visibleSeries.map((item) => `${item.label}: ${readout(item.values[cursor])}`), notes?.[cursor]].filter(Boolean).join(" ")}
         onfocus={() => active = cursor}
         onblur={() => active = null}
         oninput={(event) => {
@@ -169,7 +189,7 @@
               style:width={i >= 0 ? `${100 / starts.length}%` : "0%"}
             >
               {#each series as item (item.label)}
-                {@const value = i >= 0 ? item.values[i] : null}
+                {@const value = i >= 0 && visibleSeries.includes(item) ? item.values[i] : null}
                 <span
                   class="timeline-bar block"
                   style:--bar-height={`${(value ?? 0) / max * 100}%`}
@@ -191,7 +211,7 @@
           aria-hidden="true"
         >
           <p class="mb-1 font-medium">{detail(inspected)}</p>
-          {#each series as item (item.label)}
+          {#each visibleSeries as item (item.label)}
             <div class="text-muted-foreground flex justify-between gap-4">
               <span>{item.label}</span><span class="text-foreground tabular-nums">{readout(item.values[inspected])}</span>
             </div>

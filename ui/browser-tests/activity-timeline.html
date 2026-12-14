@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Activity timeline test</title>
+  </head>
+  <body>
+    <section id="stacked"></section>
+    <section id="trend"></section>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import ActivityTimeline from "../src/components/ActivityTimeline.svelte";
+
+      const timeline = { starts: [0, 3600], from: 0, to: 7200, interval: 3600, height: 200 };
+      mount(ActivityTimeline, {
+        target: document.querySelector("#stacked"),
+        props: {
+          ...timeline,
+          label: "Token usage by time",
+          series: [
+            { label: "Uncached input", color: "#5268d6", values: [8000, 8000] },
+            { label: "Cached input", color: "#20968e", values: [112000, 112000] },
+            { label: "Output", color: "#e4a449", values: [600, 600] },
+          ],
+        },
+      });
+      mount(ActivityTimeline, {
+        target: document.querySelector("#trend"),
+        props: {
+          ...timeline,
+          label: "Request duration over time",
+          trend: "band",
+          series: [
+            { label: "Median", color: "#5268d6", values: [1, 2] },
+            { label: "p95", color: "#20968e", values: [3, 4] },
+          ],
+        },
+      });
+    </script>
+  </body>
+</html>
