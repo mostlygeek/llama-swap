@@ -25,6 +25,21 @@ var _ store.ActivityRepository = (*activityRepository)(nil)
 const activityModelID = `CASE WHEN peer_id != '' AND instr(model_id, peer_id || '/') != 1
 	THEN peer_id || '/' || model_id ELSE model_id END`
 
+const activityUncachedTokens = `MAX(input_tokens - MAX(cache_tokens, 0), 0)`
+
+// Prefer reported phase times, then infer them from the reported rates.
+// Use request duration as an estimate when only the token count is available.
+const activityPrefillMs = `CASE
+	WHEN ` + activityUncachedTokens + ` = 0 THEN 0
+	WHEN prompt_ms > 0 THEN prompt_ms
+	WHEN prompt_per_second > 0 THEN 1000.0 * ` + activityUncachedTokens + ` / prompt_per_second
+	ELSE MAX(duration_ms, 0) END`
+const activityDecodeMs = `CASE
+	WHEN output_tokens <= 0 THEN 0
+	WHEN decode_ms > 0 THEN decode_ms
+	WHEN tokens_per_second > 0 THEN 1000.0 * output_tokens / tokens_per_second
+	ELSE MAX(duration_ms, 0) END`
+
 // activitySortColumns maps the store's sortable keys onto SQL columns. Only
 // these column names ever reach a query; TestActivity_SortColumnsCoverStoreKeys
 // checks the map stays in step with store.ActivitySortKeys.
@@ -212,11 +227,20 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 		WITH bounds AS (
 			SELECT key AS bucket, value AS lo, LEAD(value) OVER (ORDER BY key) AS hi
 			FROM json_each(?)
+		), timed AS (
+			SELECT bucket, (`+activityModelID+`) AS qualified_model,
+			       resp_status_code, MAX(input_tokens, 0) AS input_count,
+			       MAX(output_tokens, 0) AS output_count,
+			       MAX(MIN(cache_tokens, input_tokens), 0) AS cached_count,
+			       `+activityPrefillMs+` AS prefill_ms, `+activityDecodeMs+` AS generation_ms
+			FROM bounds CROSS JOIN activity ON ts_created >= lo AND ts_created < hi`+where+`
 		)
-		SELECT bucket, (`+activityModelID+`) AS qualified_model, COUNT(*),
-		       SUM(resp_status_code >= 400), SUM(MAX(input_tokens, 0)),
-		       SUM(MAX(output_tokens, 0)), SUM(MAX(MIN(cache_tokens, input_tokens), 0))
-		FROM bounds CROSS JOIN activity ON ts_created >= lo AND ts_created < hi`+where+`
+		SELECT bucket, qualified_model, COUNT(*), SUM(resp_status_code >= 400),
+		       SUM(input_count), SUM(output_count), SUM(cached_count),
+		       SUM(CASE WHEN prefill_ms > 0 THEN input_count - cached_count ELSE 0 END),
+		       SUM(CASE WHEN generation_ms > 0 THEN output_count ELSE 0 END),
+		       SUM(prefill_ms), SUM(generation_ms)
+		FROM timed
 		GROUP BY bucket, qualified_model`, append([]any{string(bounds)}, args...)...)
 	if err != nil {
 		return store.ActivityOverview{}, err
@@ -229,7 +253,8 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 		var model string
 		var usage store.ActivityUsage
 		if err := rows.Scan(&bucketIndex, &model, &usage.Requests, &usage.HTTPError,
-			&usage.InputTokens, &usage.OutputTokens, &usage.CacheTokens); err != nil {
+			&usage.InputTokens, &usage.OutputTokens, &usage.CacheTokens,
+			&usage.TimedInputTokens, &usage.TimedOutputTokens, &usage.PromptMs, &usage.DecodeMs); err != nil {
 			return store.ActivityOverview{}, err
 		}
 		overview.Buckets[activityBucketIndex(starts, max(start, queryStarts[bucketIndex]))].Add(usage)

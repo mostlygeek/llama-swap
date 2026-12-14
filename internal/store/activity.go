@@ -182,13 +182,19 @@ type ActivityStats struct {
 }
 
 // ActivityUsage sums the reported token counts and counts recorded requests.
-// Cached tokens are included in input tokens.
+// Cached tokens are included in input tokens. TimedInputTokens counts uncached
+// input with a known or estimated prefill time. TimedOutputTokens does the
+// same for decode time. PromptMs and DecodeMs sum those respective times.
 type ActivityUsage struct {
-	Requests     int64 `json:"requests"`
-	HTTPError    int64 `json:"http_errors"`
-	InputTokens  int64 `json:"input_tokens"`
-	OutputTokens int64 `json:"output_tokens"`
-	CacheTokens  int64 `json:"cache_tokens"`
+	Requests          int64   `json:"requests"`
+	HTTPError         int64   `json:"http_errors"`
+	InputTokens       int64   `json:"input_tokens"`
+	OutputTokens      int64   `json:"output_tokens"`
+	CacheTokens       int64   `json:"cache_tokens"`
+	TimedInputTokens  int64   `json:"timed_input_tokens"`
+	TimedOutputTokens int64   `json:"timed_output_tokens"`
+	PromptMs          float64 `json:"prompt_ms"`
+	DecodeMs          float64 `json:"decode_ms"`
 }
 
 func (u *ActivityUsage) Add(other ActivityUsage) {
@@ -197,6 +203,10 @@ func (u *ActivityUsage) Add(other ActivityUsage) {
 	u.InputTokens += other.InputTokens
 	u.OutputTokens += other.OutputTokens
 	u.CacheTokens += other.CacheTokens
+	u.TimedInputTokens += other.TimedInputTokens
+	u.TimedOutputTokens += other.TimedOutputTokens
+	u.PromptMs += other.PromptMs
+	u.DecodeMs += other.DecodeMs
 }
 
 type ActivityUsageBucket struct {

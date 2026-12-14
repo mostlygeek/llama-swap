@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Activity graphs test</title>
+  </head>
+  <body>
+    <main></main>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import ActivityGraphs from "../src/components/ActivityGraphs.svelte";
+
+      const usage = {
+        requests: 1, http_errors: 0, input_tokens: 200, output_tokens: 60, cache_tokens: 50,
+        timed_input_tokens: 150, timed_output_tokens: 60, prompt_ms: 250, decode_ms: 750,
+      };
+      mount(ActivityGraphs, {
+        target: document.querySelector("main"),
+        props: {
+          overview: {
+            start: 0, end: 900, bucket_seconds: 300,
+            buckets: [
+              { start: 0, ...usage },
+              { start: 300, ...usage, prompt_ms: 300, decode_ms: 1000 },
+              { start: 600, ...Object.fromEntries(Object.keys(usage).map((key) => [key, 0])) },
+            ],
+            models: [{
+              model: "test-model", requests: 2, http_errors: 0, input_tokens: 400, output_tokens: 120,
+              cache_tokens: 100, timed_input_tokens: 300, timed_output_tokens: 120, prompt_ms: 550, decode_ms: 1750,
+            }],
+            recorded_models: [],
+          },
+          showModelBreakdown: false,
+        },
+      });
+    </script>
+  </body>
+</html>
