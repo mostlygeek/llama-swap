@@ -16,4 +16,4 @@ func detectEnvironment(context.Context, *host.InfoStat) ExecutionEnvironment {
 	return ExecutionEnvironment{Kind: "unknown"}
 }
 
-func platformMemoryCapacity(total uint64) uint64 { return total }
+func platformMemoryCapacity(total uint64, _ bool) uint64 { return total }

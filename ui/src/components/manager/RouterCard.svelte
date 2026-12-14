@@ -1,0 +1,128 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import { TriangleAlert } from "@lucide/svelte";
+  import { Input } from "$lib/components/ui/input";
+  import type { SettingsStore } from "$lib/managerSettingsStore.svelte";
+  import RoutingPartCard from "./RoutingPartCard.svelte";
+  let { m }: { m: SettingsStore } = $props();
+  const modes = [
+    { value: "group", label: "Groups", help: "The groups decide which models unload each other." },
+    { value: "capacity", label: "Capacity", help: "Models stay loaded together while their memory fits." },
+  ];
+  async function revealCapacity(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    if (input.value !== "capacity") return;
+    await tick();
+    // Only scroll the settings pane. Scrolling its ancestors can hide the app header.
+    const pane = input.closest("main");
+    const card = input.closest("section");
+    if (pane && card) pane.scrollBy({ top: card.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12 });
+  }
+  const mib = (n: number) => n.toLocaleString() + " MiB";
+  const from = (r: { estimated: boolean; estimate: string; fallback: boolean; vram: number }, pool: number) =>
+    r.estimated ? "Estimate · " + r.estimate : r.fallback && r.vram === pool ? "Full GPU reserved" : "Manual reservation";
+</script>
+
+<RoutingPartCard
+  {m}
+  part="router"
+  title="Router"
+  confirm="The router choice is written to the config."
+  wide
+>
+  {#if m.routingDraft}
+    {@const d = m.routingDraft}
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div class="inline-flex rounded-md border p-0.5" role="radiogroup" aria-label="Router">
+        {#each modes as mode (mode.value)}
+          <label
+            class="relative cursor-pointer rounded has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring px-3 py-1 text-xs has-[:checked]:bg-primary has-[:checked]:text-primary-foreground"
+            title={mode.help}
+          >
+            <input
+              class="sr-only"
+              type="radio"
+              name="manager-router"
+              value={mode.value}
+              bind:group={d.use}
+              onchange={revealCapacity}
+            />{mode.label}
+          </label>
+        {/each}
+      </div>
+      <p class="text-xs text-muted-foreground">{modes.find((x) => x.value === d.use)?.help}</p>
+    </div>
+    {#if d.use === "capacity"}
+      <div role="note" class="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-xs">
+        <p class="flex items-center gap-1.5 font-medium"><TriangleAlert class="size-4 text-amber-500" />What changes</p>
+        <ul class="list-disc space-y-1 pl-5 text-muted-foreground">
+          <li>Groups stop applying. A model unloads when another one needs its memory, or after its idle time.</li>
+          <li>llama-swap does not measure memory: it uses the sizes below. If one is too low, the second model fails to start.</li>
+          <li>A request that needs memory waits until the models it unloads finish their requests.</li>
+          <li>After a config reload, the old and new processes overlap for a moment.</li>
+        </ul>
+      </div>
+      <p class="text-xs">
+        GPU: <strong>{mib(d.pools.vram)}</strong>{#if d.usesRam}, RAM: <strong>{mib(d.pools.ram)}</strong>{/if}
+        <span class="text-muted-foreground">(Settings → Model Manager limits)</span>
+      </p>
+      <p class="text-xs text-muted-foreground">
+        Capacity reserves memory for scheduling. Runtime memory stays in RAM even with GPU offload.
+        A full GPU reservation isolates models without a GGUF estimate. A dash means RAM use is unknown.
+      </p>
+      <div class="@container overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead class="text-muted-foreground">
+            <tr>
+              <th class="py-1 font-normal">Model</th>
+              <th class="px-2 font-normal">VRAM</th>
+              {#if d.usesRam}<th class="px-2 font-normal">RAM</th>{/if}
+              <th class="hidden px-2 font-normal @lg:table-cell">From</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y">
+            {#each d.rows as row (row.id)}
+              <tr>
+                <td class="py-2 wrap-anywhere">
+                  <span class="font-mono">{row.id}</span>
+                  {#if row.lazyMiB}
+                    <div class="text-muted-foreground">{mib(row.lazyMiB)} on demand from disk</div>
+                  {/if}
+                  {#if row.suggestion}
+                    <details class="mt-1 text-muted-foreground">
+                      <summary class="cursor-pointer">GPU first preview</summary>
+                      <p>VRAM {mib(row.suggestion.vram)} · RAM {mib(row.suggestion.ram)} · 5% reserve</p>
+                      <code>{row.suggestion.flags}</code>
+                      <p>Requires a launch command change. Saving the router keeps the current command.</p>
+                    </details>
+                  {/if}
+                </td>
+                <td class="px-2 tabular-nums">
+                  {#if row.estimated}{mib(row.vram)}{:else}
+                    <Input
+                      class="h-7 w-20 text-xs @lg:w-28"
+                      type="number"
+                      min="0"
+                      step="1"
+                      aria-label={"VRAM MiB for " + row.id}
+                      bind:value={row.vram}
+                    />
+                  {/if}
+                </td>
+                {#if d.usesRam}<td class="px-2 tabular-nums">
+                  {row.estimated || row.ram ? mib(row.ram) : "—"}
+                  {#if row.estimated}
+                    <span class="hidden text-muted-foreground @xl:block">{mib(row.cpuMiB)} CPU weights + KV</span>
+                  {/if}
+                </td>{/if}
+                <td class="hidden px-2 whitespace-nowrap text-muted-foreground @lg:table-cell" title={row.estimate}>{from(row, d.pools.vram)}</td>
+              </tr>
+            {:else}
+              <tr><td class="py-3 text-muted-foreground" colspan={d.usesRam ? 4 : 3}>No models configured.</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  {/if}
+</RoutingPartCard>

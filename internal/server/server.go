@@ -92,6 +92,10 @@ type Server struct {
 	// public ones. routes() fills it; tests read it.
 	routeAccess map[string]string
 
+	// manager serves /api/manager; shared across config reloads, nil when
+	// not attached.
+	manager http.Handler
+
 	shutdownCtx    context.Context
 	shutdownFn     context.CancelFunc
 	shuttingDown   atomic.Bool
@@ -530,6 +534,9 @@ func (s *Server) routes() {
 	rt.handleFunc("GET /metrics", grant.Operator, s.handleMetrics)
 	rt.handleFunc("GET /unload", grant.Operator, s.handleUnload)
 	rt.handleFunc("GET /running", grant.Operator, s.handleRunning)
+
+	// Model manager (HF download + registration), see internal/modelmanager.
+	rt.handleFunc("/api/manager/", grant.Operator, s.handleModelManager)
 
 	// Upstream passthrough. Meter only the model-dispatched endpoints that can
 	// produce token usage/timings.

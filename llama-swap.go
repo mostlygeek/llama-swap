@@ -24,6 +24,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/hw"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/mcptools/sourcecode"
+	"github.com/mostlygeek/llama-swap/internal/modelmanager"
 	"github.com/mostlygeek/llama-swap/internal/perf"
 	"github.com/mostlygeek/llama-swap/internal/perf/monitor"
 	"github.com/mostlygeek/llama-swap/internal/process"
@@ -292,6 +293,22 @@ func main() {
 	// keeps it paused (issue #1268).
 	pauseState := server.NewPauseState()
 
+	// Shared the same way: downloads keep running across config reloads.
+	reloadRequests := make(chan struct{}, 1)
+	modelManager := modelmanager.New(*flagConfig, *flagConfigDir, func() {
+		select {
+		case reloadRequests <- struct{}{}:
+		default:
+		}
+	})
+	modelManager.SetHardware(hardwareSnapshot)
+	modelManager.SetLogger(proxyLog)
+	modelManager.SetStartup(modelmanager.Startup{
+		Config: *flagConfig, ConfigDir: *flagConfigDir, Listen: listenAddr,
+		TLSCertFile: *flagCertFile, TLSKeyFile: *flagKeyFile,
+		ListenTailcat: *flagListenTailcat, WatchConfig: *flagWatchConfig,
+	})
+
 	initialStorePaths := configStorePaths(cfg)
 	initialStore, err := openStore(initialStorePaths)
 	if err != nil {
@@ -305,6 +322,8 @@ func main() {
 		initialStore.Close()
 		os.Exit(1)
 	}
+	initialSrv.SetModelManager(modelManager)
+	modelManager.Attach(cfg, initialSrv)
 
 	// activeSrv is swapped atomically during hot reload.
 	var activeMu sync.RWMutex
@@ -361,22 +380,12 @@ func main() {
 
 	// reload guards against overlapping reloads triggered by concurrent signals
 	// or file-watcher callbacks.
-	var reloading bool
+
 	var reloadMu sync.Mutex
 
 	reload := func() {
 		reloadMu.Lock()
-		if reloading {
-			reloadMu.Unlock()
-			return
-		}
-		reloading = true
-		reloadMu.Unlock()
-		defer func() {
-			reloadMu.Lock()
-			reloading = false
-			reloadMu.Unlock()
-		}()
+		defer reloadMu.Unlock()
 
 		proxyLog.Info("reloading configuration")
 
@@ -415,6 +424,7 @@ func main() {
 			}
 			return
 		}
+		newSrv.SetModelManager(modelManager)
 
 		if currentTailcat != nil {
 			newSrv.SetTailcatAddress(currentTailcat.Address())
@@ -427,6 +437,7 @@ func main() {
 		activeMu.Lock()
 		old := activeSrv
 		oldStore := activeStore
+		modelManager.AttachRetiring(newCfg, newSrv, old)
 		activeSrv = newSrv
 		activeStore = newStore
 		activeStorePaths = newStorePaths
@@ -438,6 +449,7 @@ func main() {
 		if err := old.Shutdown(shutdownTimeout); err != nil {
 			proxyLog.Warnf("error shutting down old server during reload: %v", err)
 		}
+		modelManager.Retired()
 		if storeChanged {
 			if err := oldStore.Close(); err != nil {
 				proxyLog.Warnf("error closing old store during reload: %v", err)
@@ -454,6 +466,16 @@ func main() {
 
 	watcherCtx, watcherCancel := context.WithCancel(context.Background())
 	defer watcherCancel()
+	go func() {
+		for {
+			select {
+			case <-watcherCtx.Done():
+				return
+			case <-reloadRequests:
+				reload()
+			}
+		}
+	}()
 
 	if *flagWatchConfig {
 		proxyLog.Info("watching configuration for changes (poll-based, 2s interval)")

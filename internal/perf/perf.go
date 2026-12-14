@@ -99,7 +99,9 @@ const (
 
 // Device identifies what a metric was read from.
 type Device struct {
-	Kind DeviceKind
+	// HardwareID links an alternate OS identity to the primary monitor ID.
+	HardwareID string `json:"-"`
+	Kind       DeviceKind
 
 	// ID is unique across all monitors and stable between readings. Two
 	// monitors reporting the same physical device must use the same ID so

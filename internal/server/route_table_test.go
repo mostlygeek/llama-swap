@@ -46,6 +46,7 @@ func TestServer_RouteAccess(t *testing.T) {
 		"/audiocpp/{audioCppPath...}": upstream,
 
 		"/api/ui/session":                    operator,
+		"/api/manager/":                      operator,
 		"GET /logs":                          operator,
 		"GET /logs/stream":                   operator,
 		"GET /logs/stream/{logMonitorID...}": operator,

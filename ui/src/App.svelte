@@ -47,6 +47,7 @@
     "/activity": wrap({ asyncComponent: () => import("./routes/Activity.svelte"), loadingComponent: RouteLoading }),
     "/settings": wrap({ asyncComponent: () => import("./routes/Settings.svelte"), loadingComponent: RouteLoading }),
     "/performance": wrap({ asyncComponent: () => import("./routes/Performance.svelte"), loadingComponent: RouteLoading }),
+    "/manager": wrap({ asyncComponent: () => import("./routes/ModelManager.svelte"), loadingComponent: RouteLoading }),
     "/hardware": wrap({ asyncComponent: () => import("./routes/Hardware.svelte"), loadingComponent: RouteLoading }),
     "/tailcat": wrap({ asyncComponent: () => import("./routes/Tailcat.svelte"), loadingComponent: RouteLoading }),
     "*": wrap({ asyncComponent: () => import("./routes/Activity.svelte"), loadingComponent: RouteLoading }),
@@ -61,6 +62,7 @@
     "/logs": "Logs",
     "/settings": "Settings",
     "/performance": "Performance",
+    "/manager": "Model Manager",
     "/hardware": "Hardware",
     "/tailcat": "Tailcat",
   };

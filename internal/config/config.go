@@ -276,6 +276,9 @@ type Config struct {
 	// cannot be combined with RequiredAPIKeys. See EffectiveAuth.
 	Auth []AuthHook `yaml:"auth"`
 
+	// built-in model manager (HF download + registration), off by default
+	ModelManager ModelManagerConfig `yaml:"modelManager"`
+
 	// support remote peers, see issue #433, #296
 	Peers PeerDictionaryConfig `yaml:"peers"`
 

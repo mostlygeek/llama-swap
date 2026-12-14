@@ -118,7 +118,7 @@ func queryWMI(ctx context.Context, query string, destination any) error {
 	}
 }
 
-func platformMemoryCapacity(total uint64) uint64 { return total }
+func platformMemoryCapacity(total uint64, _ bool) uint64 { return total }
 
 func isSoftwareDisplayAdapter(name string) bool {
 	name = strings.ToLower(name)

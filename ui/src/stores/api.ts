@@ -1,3 +1,4 @@
+import type { Mount } from "../lib/managerSettings";
 import { writable, derived, get } from "svelte/store";
 import type {
   Model,
@@ -563,10 +564,10 @@ export async function checkPerformanceEnabled(): Promise<void> {
 }
 
 /** Fetches performance history; after (unix ms) returns only newer readings. */
-export async function fetchPerformance(after?: number): Promise<PerformanceResponse | null> {
+export async function fetchPerformance(after?: number, signal?: AbortSignal): Promise<PerformanceResponse | null> {
   try {
     const url = after ? `/api/performance?after=${after}` : "/api/performance";
-    const response = await apiFetch(url);
+    const response = await apiFetch(url, { signal });
     // 503 with {"enabled": false} means performance monitoring is off
     if (!response.ok && response.status !== 503) {
       throw new Error(`HTTP error! status: ${response.status}`);
@@ -578,10 +579,15 @@ export async function fetchPerformance(after?: number): Promise<PerformanceRespo
   }
 }
 
-export async function getHardware(): Promise<HardwareSnapshot> {
+export type HardwareResponse = HardwareSnapshot & {
+  storage: Mount[] | null;
+  managerLimits?: { vramGiB: number; ramGiB: number; vramSource: string; ramSource: string };
+};
+
+export async function getHardware(): Promise<HardwareResponse> {
   const response = await apiFetch("/api/hardware");
   if (!response.ok) {
     throw new Error(`Failed to fetch hardware: ${response.status}`);
   }
-  return await response.json() as HardwareSnapshot;
+  return await response.json() as HardwareResponse;
 }

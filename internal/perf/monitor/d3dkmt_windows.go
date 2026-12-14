@@ -409,9 +409,11 @@ func newD3dkmtAdapter(luid kmtLUID, index int) (*d3dkmtAdapter, error) {
 	if err := d3dkmQueryAdapterInfo(hAdapter, kmtqaiAdapterPerfDataCaps, &caps); err == nil {
 		static.MaxFanRPM = caps.maxFanRPM
 	}
+	device := d3dkmtDevice(index, luid, static)
+	device.HardwareID = fmt.Sprintf("%s:%08x%08x", config.MonitorD3dkmt, uint32(luid.highPart), luid.lowPart)
 	return &d3dkmtAdapter{
 		luid:       luid,
-		device:     d3dkmtDevice(index, luid, static),
+		device:     device,
 		static:     static,
 		nbSegments: nbSegments,
 		nodeCount:  nodeCount,

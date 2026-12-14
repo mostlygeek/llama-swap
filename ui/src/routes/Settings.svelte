@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingsCard from "../components/manager/SettingsCard.svelte";
   import { connectionState, themeName, themeMode, themes, type ThemeMode } from "../stores/theme";
   import { versionInfo } from "../stores/api";
   import { showCapabilityTags } from "../stores/modelDisplay";
@@ -22,7 +23,10 @@
     <h3 class="text-lg font-semibold">Settings</h3>
   </div>
 
-  <div class="rounded-lg border p-4 space-y-3 max-w-md mb-4">
+  <!-- Small cards in a row, the model manager below at full width. -->
+  <div class="grid gap-4">
+  <div class="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
+  <div class="rounded-lg border p-4 space-y-3">
     <h4 class="text-sm font-semibold text-muted-foreground">Appearance</h4>
     <div class="flex items-center justify-between gap-4">
       <span class="text-sm">Theme</span>
@@ -56,7 +60,7 @@
     </div>
   </div>
 
-  <div class="rounded-lg border p-4 space-y-3 max-w-md mb-4">
+  <div class="rounded-lg border p-4 space-y-3">
     <h4 class="text-sm font-semibold text-muted-foreground">Models page</h4>
     <div class="flex items-start justify-between gap-4">
       <div>
@@ -74,7 +78,7 @@
     </div>
   </div>
 
-  <div class="rounded-lg border p-4 space-y-3 max-w-md mb-4">
+  <div class="rounded-lg border p-4 space-y-3">
     <h4 class="text-sm font-semibold text-muted-foreground">Chat</h4>
     <div class="flex items-start justify-between gap-4">
       <div>
@@ -91,7 +95,7 @@
     </div>
   </div>
 
-  <div class="rounded-lg border p-4 space-y-2 max-w-md">
+  <div class="rounded-lg border p-4 space-y-2">
     <h4 class="text-sm font-semibold text-muted-foreground">Build Information</h4>
     <dl class="text-sm space-y-1">
       <div class="flex justify-between gap-4">
@@ -111,5 +115,8 @@
         <dd class="font-medium">{$versionInfo?.build_date ?? "unknown"}</dd>
       </div>
     </dl>
+  </div>
+  </div>
+  <SettingsCard />
   </div>
 </div>

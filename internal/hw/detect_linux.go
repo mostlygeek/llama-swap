@@ -109,14 +109,16 @@ func displayEnvironmentName(value string) string {
 	}
 }
 
-func platformMemoryCapacity(total uint64) uint64 {
-	if physical := zoneinfoMemoryCapacity("/proc/zoneinfo", uint64(os.Getpagesize())); physical > total {
-		total = physical
+// In a container /proc/zoneinfo describes the host, while /proc/meminfo
+// (lxcfs) already reports the container's limit, so zoneinfo is skipped.
+func platformMemoryCapacity(total uint64, container bool) uint64 {
+	return memoryFromFiles(total, container, "/proc/zoneinfo", []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"})
+}
+func memoryFromFiles(total uint64, container bool, zone string, limits []string) uint64 {
+	if !container {
+		total = max(total, zoneinfoMemoryCapacity(zone, uint64(os.Getpagesize())))
 	}
-	return limitedMemoryCapacity(total, []string{
-		"/sys/fs/cgroup/memory.max",
-		"/sys/fs/cgroup/memory/memory.limit_in_bytes",
-	})
+	return limitedMemoryCapacity(total, limits)
 }
 
 func zoneinfoMemoryCapacity(path string, pageSize uint64) uint64 {

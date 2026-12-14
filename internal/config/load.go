@@ -344,6 +344,13 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		return Config{}, err
 	}
 
+	if config.ModelManager.Enabled {
+		config.ModelManager = config.ModelManager.WithDefaults()
+		if err := config.ModelManager.Validate(); err != nil {
+			return Config{}, err
+		}
+	}
+
 	if err := ValidatePeerNamespace(config); err != nil {
 		return Config{}, err
 	}

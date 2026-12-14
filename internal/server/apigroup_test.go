@@ -339,11 +339,14 @@ func TestServer_APIHardware(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
-	var got hw.HardwareSnapshot
+	var got struct {
+		hw.HardwareSnapshot
+		Storage json.RawMessage `json:"storage"`
+	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if got.SchemaVersion != 1 || got.Memory.CapacityBytes != 1024 || got.Accelerators == nil {
+	if got.SchemaVersion != 1 || got.Memory.CapacityBytes != 1024 || got.Accelerators == nil || got.Storage == nil {
 		t.Errorf("body = %+v", got)
 	}
 }
