@@ -74,6 +74,23 @@ func (s *Server) handleAPIPerformance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := perfSeriesResponse(history, after)
+	if s.hardware != nil {
+		indices := map[string]int{}
+		for _, a := range s.hardware.Accelerators {
+			if a.DeviceID != "" {
+				indices[a.DeviceID] = a.Index
+			}
+		}
+		for i, d := range resp.Devices {
+			idx, ok := indices[d.ID]
+			if !ok {
+				idx, ok = indices[d.hardwareID]
+			}
+			if ok && d.Kind == "gpu" {
+				resp.Devices[i].HardwareIndex = &idx
+			}
+		}
+	}
 	resp.Now = time.Now().UnixMilli()
 	resp.WaitingForModel = waitingForModel(s.perf)
 
@@ -107,10 +124,12 @@ func waitingForModel(p perfSource) []string {
 }
 
 type apiPerfDev struct {
-	ID    string `json:"id"`
-	Kind  string `json:"kind"`
-	Index int    `json:"index"`
-	Name  string `json:"name"`
+	hardwareID    string
+	HardwareIndex *int   `json:"hardwareIndex,omitempty"`
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	Index         int    `json:"index"`
+	Name          string `json:"name"`
 }
 
 // apiPerfLine is one metric of one device over time. T is unix ms and V the
@@ -142,6 +161,9 @@ func perfSeriesResponse(history []perf.Metric, after time.Time) apiPerformance {
 		if dev == nil {
 			dev = &apiPerfDev{ID: d.ID, Kind: string(d.Kind)}
 			devices[d.ID] = dev
+		}
+		if d.HardwareID != "" {
+			dev.hardwareID = d.HardwareID
 		}
 		// history is in tick order, but metrics within a tick and from
 		// different monitors are not in time order

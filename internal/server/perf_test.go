@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/hw"
 	"github.com/mostlygeek/llama-swap/internal/perf"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -181,6 +182,33 @@ func TestServer_APIPerformance(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/performance?after=yesterday", nil))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+// A GPU whose monitor uses another ID still finds its hardware entry
+// through the alternate OS identity.
+func TestServer_APIPerformance_HardwareIndex(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	luid := perf.Device{Kind: perf.DeviceGPU, ID: "nvml:0", HardwareID: "d3dkmt:000000000000d1a2", Name: "GPU"}
+	s.hardware = &hw.HardwareSnapshot{Accelerators: []hw.Accelerator{
+		{Index: 1, DeviceID: nvidiaGPU.ID},
+		{Index: 3, DeviceID: "d3dkmt:000000000000d1a2"},
+	}}
+	s.perf = &fakePerf{enabled: true, history: []perf.Metric{
+		tm(perf.MetricGPUTemp, nvidiaGPU, 65, perfT0),
+		tm(perf.MetricGPUTemp, luid, 50, perfT0),
+	}}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/performance", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var body apiPerformance
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	got := map[string]int{}
+	for _, d := range body.Devices {
+		if d.HardwareIndex != nil {
+			got[d.ID] = *d.HardwareIndex
+		}
+	}
+	assert.Equal(t, map[string]int{nvidiaGPU.ID: 1, "nvml:0": 3}, got)
 }
 
 // Monitors paused while no model is loaded are listed, so the page can say

@@ -184,6 +184,7 @@ export interface UIConfig {
 
 /** A device in the /api/performance payload. */
 export interface PerfDevice {
+  hardwareIndex?: number;
   id: string;
   kind: "system" | "cpu" | "net" | "gpu" | string;
   index: number;

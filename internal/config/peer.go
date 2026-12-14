@@ -174,6 +174,9 @@ func (c *PeerConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	if err := validatePeerTailcat(&defaults); err != nil {
 		return err
 	}
+	if err := defaults.Timeouts.Validate(); err != nil {
+		return err
+	}
 
 	if err := normalizePeerModels(&defaults); err != nil {
 		return err

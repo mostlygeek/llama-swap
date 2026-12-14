@@ -354,6 +354,11 @@ func validateMacroUses(value any, path, modelID, fieldPath string, allowPID bool
 		matches := macroPatternRegex.FindAllStringSubmatch(v, -1)
 		for _, match := range matches {
 			macroName := match[1]
+			// A manager template has no model ID yet. Its port is allocated
+			// when the generated models entry is loaded.
+			if (macroName == "PORT" || macroName == "MODEL_ID") && strings.HasPrefix(path, "modelManager.templates.") && strings.HasSuffix(path, ".cmd") && strings.Count(path, ".") == 3 {
+				continue
+			}
 			if macroName == "PID" && allowPID {
 				continue
 			}
@@ -453,6 +458,10 @@ func substituteMacroInValue(value any, macroName string, macroValue any) any {
 // Returns error if any referenced env var is not set or contains invalid characters.
 // Env macros inside YAML comments are ignored by unmarshalling the YAML first
 // (which strips comments) and only checking the comment-free version for macros.
+// SubstituteEnvMacros applies the ${env.VAR} substitution the loader makes to
+// each source file before parsing it.
+func SubstituteEnvMacros(s string) (string, error) { return substituteEnvMacros(s) }
+
 func substituteEnvMacros(s string) (string, error) {
 	// Unmarshal and remarshal to strip YAML comments
 	var raw any

@@ -3,8 +3,10 @@
 package hw
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -43,6 +45,9 @@ Node 0, zone Device
 		t.Fatal(err)
 	}
 
+	if got := memoryFromFiles(1024, true, path, nil); got != 1024 {
+		t.Fatalf("container inherited host RAM: %d", got)
+	}
 	if got := zoneinfoMemoryCapacity(path, 4096); got != 128*1024*1024*1024 {
 		t.Fatalf("zoneinfoMemoryCapacity() = %d", got)
 	}
@@ -224,5 +229,44 @@ func TestHardware_ParseROCmCSV(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].identity != "0000:03:00.0" || stringValue(got[0].value.Model) != "Radeon RX 7900 XTX" {
 		t.Fatalf("parseROCmCSV() = %+v", got)
+	}
+}
+
+func TestHardware_LocalMountsOnly(t *testing.T) {
+	info := filepath.Join(t.TempDir(), "mountinfo")
+	_ = os.WriteFile(info, []byte(`22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw
+23 22 0:5 / /proc rw - proc proc rw
+24 22 0:30 / /tmp rw - tmpfs tmpfs rw
+25 22 8:17 /gguf /models\040cold ro,relatime - xfs /dev/sdb1 ro
+26 22 0:40 / /mnt/nas rw - nfs4 nas:/pool rw
+27 22 0:41 / /var/lib/docker/overlay2/x/merged rw - overlay overlay rw
+28 22 8:2 / /boot rw - vfat /dev/sda2 rw
+29 22 0:45 / /pool rw - zfs pool/data rw
+30 29 0:46 / /pool ro - zfs pool/visible ro
+31 22 8:2 / /hidden rw - ext4 /dev/x rw
+32 31 0:7 / /hidden rw - tmpfs tmpfs rw
+`), 0o644)
+	var got []string
+	for _, mt := range localMounts(info) {
+		got = append(got, fmt.Sprintf("%s %s %v", mt.Path, mt.FSType, mt.ReadOnly))
+	}
+	if want := []string{"/ ext4 false", "/models cold xfs true", "/pool zfs true"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestHardware_DiskKind(t *testing.T) {
+	sys := t.TempDir()
+	for name, rot := range map[string]string{"sda": "1", "nvme0n1": "0"} {
+		_ = os.MkdirAll(filepath.Join(sys, name, "queue"), 0o755)
+		_ = os.WriteFile(filepath.Join(sys, name, "queue/rotational"), []byte(rot+"\n"), 0o644)
+	}
+	// A partition sits inside its disk's directory in sysfs.
+	_ = os.MkdirAll(filepath.Join(sys, "sda", "sda1"), 0o755)
+	_ = os.Symlink(filepath.Join(sys, "sda", "sda1"), filepath.Join(sys, "sda1"))
+	for dev, want := range map[string]string{"/dev/sda1": "hdd", "/dev/nvme0n1": "ssd", "/dev/loop5": "", "pool/data": "", "/dev/sdz": ""} {
+		if got := diskKind(sys, dev); got != want {
+			t.Errorf("%s: %q want %q", dev, got, want)
+		}
 	}
 }

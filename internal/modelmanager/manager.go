@@ -1,0 +1,804 @@
+// Package modelmanager is llama-swap's built-in model manager: Hugging Face
+// search, GGUF memory estimates read from remote headers, resumable downloads
+// into allow-listed directories, and registration of a downloaded model from a
+// config template followed by a hot reload.
+//
+// Its API is closed unless modelManager.enabled is set together with at
+// least one modelManager.apiKeys entry, accepts only same-origin browser
+// requests and never takes a free-form command.
+package modelmanager
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/hw"
+)
+
+// Runtime is what the manager needs from the active server.
+type Runtime interface {
+	RunningModels() []string
+	InflightCount() int
+}
+
+type Manager struct {
+	configPath string
+	configDir  string
+	reload     func()
+	log        Logger
+
+	mu         sync.RWMutex
+	cfg        config.Config
+	runtime    Runtime
+	retiring   Runtime
+	generation uint64
+	authMu     sync.Mutex
+	failures   map[string]authWindow
+
+	applyMu sync.Mutex
+	auditMu sync.Mutex
+	hf      *hfClient
+	queue   *taskQueue
+
+	cacheMu sync.Mutex
+	headers map[string]*ggufHeader
+
+	hardware *hw.HardwareSnapshot
+	startup  Startup
+	memTotal uint64 // bytes the OS reports as total memory
+}
+
+// New creates the manager shared by every Server a config reload creates.
+// reload must re-read the config file, like SIGHUP does.
+func New(configPath, configDir string, reload func()) *Manager {
+	m := &Manager{configPath: configPath, configDir: configDir, reload: reload, headers: map[string]*ggufHeader{}}
+	m.hf = &hfClient{base: "https://huggingface.co", token: m.hfToken, http: &http.Client{Timeout: 0}}
+	m.queue = newTaskQueue(func(t Task) {
+		m.audit(t.Actor, t.Kind, map[string]any{"task": t.Title, "state": t.State, "error": t.Error, "result": t.Result})
+	})
+	return m
+}
+
+// Attach points the manager at the server built from cfg.
+func (m *Manager) Attach(cfg config.Config, rt Runtime) {
+	m.AttachRetiring(cfg, rt, nil)
+}
+func (m *Manager) Retired() { m.mu.Lock(); defer m.mu.Unlock(); m.retiring = nil }
+func (m *Manager) AttachRetiring(cfg config.Config, rt, old Runtime) {
+	m.mu.Lock()
+	m.generation++
+	m.retiring = old
+	m.cfg, m.runtime = cfg, rt
+	m.mu.Unlock()
+}
+
+func (m *Manager) state() (config.Config, Runtime) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.cfg, m.runtime
+}
+
+func (m *Manager) hfToken() string {
+	cfg, _ := m.state()
+	if cfg.ModelManager.HFTokenFile == "" {
+		return ""
+	}
+	b, err := os.ReadFile(cfg.ModelManager.HFTokenFile)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// Logger is the llama-swap log the manager's actions also go to, so they
+// show on the Logs page and not only in the audit file.
+type Logger interface {
+	Infof(format string, args ...any)
+	Warnf(format string, args ...any)
+}
+
+// SetLogger is called once at start, before the manager serves requests.
+func (m *Manager) SetLogger(l Logger) { m.log = l }
+
+func (m *Manager) audit(actor, action string, detail map[string]any) {
+	if m.log != nil {
+		// The Logs page needs no manager key: the full command stays in the audit file.
+		shown := maps.Clone(detail)
+		delete(shown, "cmd")
+		d, _ := json.Marshal(shown)
+		if e, _ := detail["error"].(string); e != "" || detail["state"] == "failed" {
+			m.log.Warnf("model manager: %s by %s: %s", action, actor, d)
+		} else {
+			m.log.Infof("model manager: %s by %s: %s", action, actor, d)
+		}
+	}
+	cfg, _ := m.state()
+	if cfg.ModelManager.AuditLog == "" {
+		return
+	}
+	line, _ := json.Marshal(map[string]any{"time": time.Now().Format(time.RFC3339), "actor": actor, "action": action, "detail": detail})
+	m.auditMu.Lock()
+	defer m.auditMu.Unlock()
+	f, err := os.OpenFile(cfg.ModelManager.AuditLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, err = f.Write(append(line, '\n'))
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil && m.log != nil {
+		m.log.Warnf("model manager: cannot append audit log: %v", err)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// crossSite reports a browser request started by another origin. Non-browser
+// clients send neither header and are judged by the key alone.
+func crossSite(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+	default:
+		return true
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		u, err := url.Parse(o)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return true
+		}
+	}
+	return false
+}
+
+// authorize returns the actor alias ("key-N") for a valid X-Manager-Key.
+func authorize(cfg config.ModelManagerConfig, r *http.Request) (string, bool) {
+	got := []byte(r.Header.Get("X-Manager-Key"))
+	actor := ""
+	for i, k := range cfg.APIKeys {
+		if strings.TrimSpace(k) != "" && subtle.ConstantTimeCompare(got, []byte(k)) == 1 && actor == "" {
+			actor = "key-" + strconv.Itoa(i+1)
+		}
+	}
+	return actor, actor != ""
+}
+
+func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	cfg, _ := m.state()
+	mm := cfg.ModelManager
+	if !mm.Active() {
+		writeErr(w, http.StatusForbidden, errors.New("model manager disabled: set modelManager.enabled and modelManager.apiKeys"))
+		return
+	}
+	if crossSite(r) {
+		writeErr(w, http.StatusForbidden, errors.New("cross-site request refused"))
+		return
+	}
+	actor, ok, limited := m.authenticate(mm, r)
+	if limited {
+		w.Header().Set("Retry-After", "60")
+		writeErr(w, 429, errors.New("too many failed sign-in attempts"))
+		return
+	}
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, errors.New("missing or invalid X-Manager-Key"))
+		return
+	}
+	if r.Method == http.MethodPost && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		writeErr(w, http.StatusUnsupportedMediaType, errors.New("content-type must be application/json"))
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+
+	path := strings.TrimPrefix(r.URL.Path, "/api/manager")
+	switch {
+	case r.Method == http.MethodGet && path == "/status":
+		m.handleStatus(w, cfg)
+	case r.Method == http.MethodGet && path == "/search":
+		res, err := m.hf.search(r.Context(), r.URL.Query().Get("q"), r.URL.Query().Get("sort"))
+		reply(w, res, err)
+	case r.Method == http.MethodGet && path == "/repo":
+		res, err := m.hf.repoInfo(r.Context(), r.URL.Query().Get("repo"))
+		reply(w, res, err)
+	case r.Method == http.MethodGet && path == "/estimate":
+		m.handleEstimate(w, r, mm)
+	case r.Method == http.MethodGet && path == "/local":
+		writeJSON(w, http.StatusOK, scanLocal(cfg))
+	case r.Method == http.MethodGet && path == "/routing":
+		m.handleRoutingGet(w, cfg, r.URL.Query().Get("suggest") == "gpu")
+	case r.Method == http.MethodPost && path == "/routing":
+		m.handleRoutingPost(w, r, actor)
+	case r.Method == http.MethodGet && path == "/settings":
+		m.handleSettingsGet(w, cfg)
+	case r.Method == http.MethodPost && path == "/settings":
+		m.handleSettingsPost(w, r, actor)
+	case r.Method == http.MethodGet && path == "/tasks":
+		writeJSON(w, http.StatusOK, m.queue.list())
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/cancel"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/cancel")
+		if !m.queue.cancel(id) {
+			writeErr(w, http.StatusNotFound, errors.New("no cancellable task with that id"))
+			return
+		}
+		m.audit(actor, "cancel", map[string]any{"task": id})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	case r.Method == http.MethodPost && path == "/download":
+		m.handleDownload(w, r, actor, mm)
+	case r.Method == http.MethodPost && path == "/local/delete":
+		m.handleDelete(w, r, actor)
+	case r.Method == http.MethodPost && path == "/local/move":
+		m.handleMove(w, r, actor)
+	case r.Method == http.MethodPost && (path == "/register/preview" || path == "/register/apply"):
+		m.handleRegister(w, r, actor, path == "/register/apply")
+	default:
+		writeErr(w, http.StatusNotFound, errors.New("not found"))
+	}
+}
+
+func reply(w http.ResponseWriter, v any, err error) {
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (m *Manager) handleStatus(w http.ResponseWriter, cfg config.Config) {
+	mm := cfg.ModelManager
+	type tpl struct {
+		Name       string   `json:"name"`
+		Group      string   `json:"group"`
+		DefaultCtx int      `json:"defaultCtx"`
+		MaxCtx     int      `json:"maxCtx"`
+		KVTypes    []string `json:"kvTypes"`
+	}
+	var tpls []tpl
+	for name, t := range mm.Templates {
+		tpls = append(tpls, tpl{name, t.Group, t.DefaultCtx, t.MaxCtx, t.KVTypes})
+	}
+	slices.SortFunc(tpls, func(a, b tpl) int { return strings.Compare(a.Name, b.Name) })
+	m.mu.RLock()
+	rt, old := m.runtime, m.retiring
+	m.mu.RUnlock()
+	var running []string
+	if rt != nil {
+		running = slices.Clone(rt.RunningModels())
+
+		if old != nil {
+			running = append(running, old.RunningModels()...)
+		}
+	}
+	vram, ram, vramSrc, ramSrc := m.limits(mm)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"dirs": dirInfos(mm), "templates": tpls, "allowedFlags": mm.AllowedFlags,
+		"vramGiB": vram, "ramGiB": ram, "vramSource": vramSrc, "ramSource": ramSrc, "running": running, "busy": m.queue.busy(),
+		"hfToken": m.hfToken() != "", "freeMarginPercent": mm.FreeMarginPercent,
+	})
+}
+
+func (m *Manager) header(ctx context.Context, repo, sha, file string, size int64) (*ggufHeader, error) {
+	key := repo + "@" + sha + "/" + file
+	m.cacheMu.Lock()
+	h := m.headers[key]
+	m.cacheMu.Unlock()
+	if h != nil {
+		return h, nil
+	}
+	h, err := m.hf.remoteHeader(ctx, repo, sha, file, size)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	m.cacheMu.Lock()
+	if len(m.headers) >= 16 {
+		m.headers = map[string]*ggufHeader{}
+	}
+	m.headers[key] = h
+	m.cacheMu.Unlock()
+	return h, nil
+}
+
+// findQuant finds a quant by name, or by one of its files: a split set and a
+// single file can share a name.
+func findQuant(info *RepoInfo, name string) (Quant, bool) {
+	for _, q := range info.Quants {
+		if q.Name == name || slices.Contains(q.Files, name) {
+			return q, true
+		}
+	}
+	return Quant{}, false
+}
+
+func (m *Manager) handleEstimate(w http.ResponseWriter, r *http.Request, mm config.ModelManagerConfig) {
+	q := r.URL.Query()
+	ctxLen, _ := strconv.Atoi(q.Get("ctx"))
+	if ctxLen <= 0 {
+		ctxLen = 16384
+	}
+	kv := q.Get("kv")
+	if kv == "" {
+		kv = "q8_0"
+	}
+	info, err := m.hf.repoInfo(r.Context(), q.Get("repo"))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	if !sameRevision(w, info, q.Get("sha")) {
+		return
+	}
+	quant, ok := findQuant(info, q.Get("quant"))
+	if !ok || quant.MMProj {
+		writeErr(w, http.StatusBadRequest, errors.New("unknown quant"))
+		return
+	}
+	proj, err := findProjector(info, q.Get("mmproj"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var parts []*ggufHeader
+	for _, f := range quant.Files {
+		h, err := m.header(r.Context(), info.Repo, info.SHA, f, info.Sizes[f])
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		parts = append(parts, h)
+	}
+	tpl, ok := mm.Templates[q.Get("template")]
+	if !ok {
+		writeErr(w, http.StatusBadRequest, errors.New("unknown template"))
+		return
+	}
+	vram, ram, _, _ := m.limits(mm)
+	reserve, err := strconv.Atoi(q.Get("reserve"))
+	if err != nil && q.Get("reserve") != "" {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid VRAM reserve"))
+		return
+	}
+	e, _, err := m.proposePlacement(parts, proj.Size, ctxLen, kv, vram, ram, tpl.Cmd, q.Get("policy"), reserve)
+	reply(w, e, err)
+}
+
+// findProjector returns the projector named name; an empty name selects none.
+func findProjector(info *RepoInfo, name string) (Quant, error) {
+	if name == "" {
+		return Quant{}, nil
+	}
+	if p, ok := findQuant(info, name); ok && p.MMProj {
+		return p, nil
+	}
+	return Quant{}, fmt.Errorf("unknown projector %q", name)
+}
+
+// sameRevision rejects a selection made from an older file list: the same
+// quant name can stand for other files in a newer revision.
+func sameRevision(w http.ResponseWriter, info *RepoInfo, sha string) bool {
+	if sha != "" && sha != info.SHA {
+		writeErr(w, http.StatusConflict, errors.New("the repository changed since its files were listed; refresh it"))
+		return false
+	}
+	return true
+}
+
+type downloadRequest struct {
+	Repo   string `json:"repo"`
+	SHA    string `json:"sha"`
+	Quant  string `json:"quant"`
+	MMProj string `json:"mmproj"`
+	Dir    string `json:"dir"`
+}
+
+func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor string, mm config.ModelManagerConfig) {
+	var req downloadRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	dir, ok := findDir(mm, req.Dir)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, errors.New("unknown dir"))
+		return
+	}
+	info, err := m.hf.repoInfo(r.Context(), req.Repo)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	if !sameRevision(w, info, req.SHA) {
+		return
+	}
+	var files []string
+	for _, name := range []string{req.Quant, req.MMProj} {
+		if name == "" {
+			continue
+		}
+		q, ok := findQuant(info, name)
+		if name == req.MMProj {
+			q, err = findProjector(info, name)
+			ok = err == nil
+		}
+		if !ok {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("unknown quant %q", name))
+			return
+		}
+		files = append(files, q.Files...)
+	}
+	if len(files) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("nothing to download"))
+		return
+	}
+
+	type item struct {
+		file, dest, url string
+		size, have      int64
+	}
+	var items []item
+	var need, total int64
+	for _, f := range files {
+		dest, err := targetPath(dir, info.Repo, f)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		it := item{file: f, dest: dest, url: m.hf.fileURL(info.Repo, info.SHA, f), size: info.Sizes[f]}
+		it.have, err = downloadedBytes(dest, it.url, it.size)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		need += max(it.size-it.have, 0)
+		total += it.size
+		items = append(items, it)
+	}
+	free, size, err := diskSpace(dir.Path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	margin := int64(float64(size) * mm.FreeMarginPercent / 100)
+	if free-need < margin {
+		msg := fmt.Sprintf("not enough space in %s: need %.2f GiB, %.2f GiB free", dir.Label, float64(need)/gib, float64(free)/gib)
+		if margin > 0 {
+			msg += fmt.Sprintf(", %.0f%% (%.2f GiB) must stay free", mm.FreeMarginPercent, float64(margin)/gib)
+		}
+		m.audit(actor, "download-refused", map[string]any{"repo": info.Repo, "quant": req.Quant, "dir": dir.ID, "error": msg})
+		writeErr(w, http.StatusInsufficientStorage, errors.New(msg))
+		return
+	}
+
+	title := fmt.Sprintf("%s · %s → %s", info.Repo, req.Quant, dir.ID)
+	t, err := m.queue.add("download", title, actor, func(ctx context.Context, t *Task) (any, error) {
+		current, _ := m.state()
+		disk, ok := findDir(current.ModelManager, dir.ID)
+		if !ok || disk.Path != dir.Path {
+			return nil, errors.New("destination changed")
+		}
+		baseDir, err := filepath.EvalSymlinks(disk.Path)
+		if err != nil {
+			return nil, err
+		}
+		var warnings []string
+		var remaining int64
+		for _, item := range items {
+			path, err := targetPath(disk, info.Repo, item.file)
+			if err != nil || path != item.dest {
+				return nil, errOutside
+			}
+			have, err := downloadedBytes(path, item.url, item.size)
+			if err != nil {
+				return nil, err
+			}
+			remaining += item.size - have
+		}
+		if err := checkSpace(disk.Path, remaining, current.ModelManager.FreeMarginPercent); err != nil {
+			return nil, err
+		}
+		m.queue.update(t, func(t *Task) { t.BytesTotal = total })
+		var base int64
+		start, last, lastBytes := time.Now(), time.Now(), int64(0)
+		for i, it := range items {
+			m.queue.update(t, func(t *Task) { t.Message = filepath.Base(it.dest) })
+			// Installing the last file finishes the task: a cancel must win
+			// before that point or be refused.
+			var commit func() error
+			if i == len(items)-1 {
+				commit = func() error { return m.queue.commit(ctx, t) }
+			}
+			err := downloadUnder(ctx, m.hf, it.url, baseDir, it.dest, it.size, info.SHA256[it.file], func(n int64) {
+				now := time.Now()
+				m.queue.update(t, func(t *Task) {
+					t.BytesDone = base + n
+					if dt := now.Sub(last).Seconds(); dt >= 1 {
+						t.Speed = float64(t.BytesDone-lastBytes) / dt
+						last, lastBytes = now, t.BytesDone
+					}
+				})
+			}, commit)
+			if err != nil {
+				var warning installedWarning
+				if !errors.As(err, &warning) {
+					return nil, err
+				}
+				warnings = append(warnings, warning.Error())
+			}
+			base += it.size
+		}
+		if len(warnings) > 0 {
+			m.queue.update(t, func(t *Task) { t.Warning = strings.Join(warnings, "; ") })
+		}
+		return map[string]any{"files": len(items), "seconds": int(time.Since(start).Seconds()), "path": filepath.Dir(items[0].dest)}, nil
+	})
+	if err != nil {
+		writeQueueErr(w, t, err)
+		return
+	}
+	m.audit(actor, "download-queued", map[string]any{"repo": info.Repo, "sha": info.SHA, "quant": req.Quant, "mmproj": req.MMProj, "dir": dir.ID})
+	writeJSON(w, http.StatusAccepted, t)
+}
+
+// idle reports why the GPU host is not idle, or "" when it is.
+func (m *Manager) idle() string {
+	m.mu.RLock()
+	rt, retiring := m.runtime, m.retiring != nil
+	m.mu.RUnlock()
+	if retiring {
+		return "previous server still shutting down"
+	}
+	if rt == nil {
+		return "server not ready"
+	}
+	if running := rt.RunningModels(); len(running) > 0 {
+		return "models are loaded: " + strings.Join(running, ", ")
+	}
+	if n := rt.InflightCount(); n > 0 {
+		return fmt.Sprintf("%d requests in flight", n)
+	}
+	return ""
+}
+
+func (m *Manager) handleRegister(w http.ResponseWriter, r *http.Request, actor string, apply bool) {
+	var req RegisterRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if m.configPath == "" {
+		writeErr(w, http.StatusConflict, errors.New("registration needs -config"))
+		return
+	}
+	if m.configDir != "" {
+		if rel, err := filepath.Rel(m.configDir, m.configPath); err == nil && !strings.HasPrefix(rel, "..") {
+			writeErr(w, http.StatusConflict, errors.New("registration does not support a -config inside -config-dir"))
+			return
+		}
+	}
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+
+	cfg, _ := m.state()
+	realPath, err := filepath.EvalSymlinks(m.configPath)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	raw, err := os.ReadFile(realPath)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	p, err := m.plan(cfg, raw, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	candidate, err := m.loadCandidate(realPath, p.newRaw)
+	if err == nil {
+		if _, ok := candidate.Models[p.Name]; !ok {
+			err = errors.New("new model missing after validation")
+		}
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if !apply {
+		writeJSON(w, http.StatusOK, p)
+		return
+	}
+	if req.ConfigSHA != p.ConfigSHA {
+		writeErr(w, http.StatusConflict, errors.New("config changed since the preview: preview again"))
+		return
+	}
+	if req.PlanSHA != p.PlanSHA {
+		writeErr(w, http.StatusConflict, errors.New("the registration changed since the preview: preview again"))
+		return
+	}
+	if why := m.idle(); why != "" {
+		writeErr(w, http.StatusConflict, fmt.Errorf("reload deferred, %s; retry when idle", why))
+		return
+	}
+	generation := m.version()
+	backup, err := backupConfig(realPath, raw)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if err := writeFileAtomic(realPath, p.newRaw, m.sameConfig(realPath, raw)); err != nil {
+		os.Remove(backup)
+		if errors.Is(err, errConfigChanged) {
+			writeErr(w, http.StatusConflict, fmt.Errorf("%w, preview again", err))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	m.audit(actor, "register", map[string]any{"model": p.Name, "group": p.Group, "cmd": p.Cmd, "backup": backup})
+	if err := m.awaitReload(generation, func(c config.Config) bool {
+		return reflect.DeepEqual(c.Models[p.Name], candidate.Models[p.Name]) && reflect.DeepEqual(c.Routing, candidate.Routing)
+	}); err != nil {
+		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"backup": backup, "saved": true,
+			"error": fmt.Sprintf("config saved (backup: %s), but the reload was not confirmed: %v", backup, err)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"plan": p, "backup": backup})
+}
+
+// loadCandidate loads raw as if it replaced the config file at realPath.
+func (m *Manager) loadCandidate(realPath string, raw []byte) (config.Config, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(realPath), ".manager-candidate-*.tmp")
+	if err != nil {
+		return config.Config{}, err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return config.Config{}, err
+	}
+	tmp.Close()
+	cfg, err := config.LoadConfigSources(tmp.Name(), m.configDir)
+	if err != nil {
+		return config.Config{}, fmt.Errorf("new config does not validate: %w", err)
+	}
+	return cfg, nil
+}
+
+// sameConfig checks that -config still resolves to realPath and that the
+// file still holds raw. Hand edits take no lock, so this is checked last,
+// right before the replace; a write between the two cannot be detected.
+func (m *Manager) sameConfig(realPath string, raw []byte) func() error {
+	return func() error {
+		if now, err := filepath.EvalSymlinks(m.configPath); err != nil || now != realPath {
+			return errConfigChanged
+		}
+		if now, err := os.ReadFile(realPath); err != nil || !bytes.Equal(now, raw) {
+			return errConfigChanged
+		}
+		return nil
+	}
+}
+
+var errConfigChanged = errors.New("the config changed while saving; nothing saved")
+
+// writeFileAtomic replaces path with data; check, when set, runs just before.
+func writeFileAtomic(path string, data []byte, check func() error) error {
+	mode := os.FileMode(0o600)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".manager-write-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return err
+	}
+	tmp.Close()
+	if err := os.Chmod(name, mode); err != nil {
+		os.Remove(name)
+		return err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			os.Remove(name)
+			return err
+		}
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
+		return err
+	}
+	return nil
+}
+
+type authWindow struct {
+	until time.Time
+	count int
+}
+
+func remoteHost(r *http.Request) string {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return ip
+}
+
+// strongKeyMin is the key length that cannot be guessed within the throttle.
+const strongKeyMin = 24
+
+// strongKeyOnly answers a throttled peer: behind a reverse proxy all clients
+// share one address, so refusing every key would let anyone lock the operator
+// out. A long key is still accepted; anything else stays throttled.
+func strongKeyOnly(mm config.ModelManagerConfig, r *http.Request) (string, bool, bool) {
+	if actor, ok := authorize(mm, r); ok && len(r.Header.Get("X-Manager-Key")) >= strongKeyMin {
+		return actor, true, false
+	}
+	return "", false, true
+}
+
+// Count failures by transport peer. Forwarded headers may be supplied by callers.
+func (m *Manager) authenticate(mm config.ModelManagerConfig, r *http.Request) (string, bool, bool) {
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
+	if m.failures == nil {
+		m.failures = map[string]authWindow{}
+	}
+	ip, now := remoteHost(r), time.Now()
+	a, known := m.failures[ip]
+	if !known && len(m.failures) >= 4096 {
+		for k, w := range m.failures {
+			if now.After(w.until) {
+				delete(m.failures, k)
+			}
+		}
+		if len(m.failures) >= 4096 {
+			return strongKeyOnly(mm, r)
+		}
+	}
+	if !now.Before(a.until) {
+		a = authWindow{until: now.Add(time.Minute)}
+	}
+	if a.count >= 10 {
+		return strongKeyOnly(mm, r)
+	}
+	actor, ok := authorize(mm, r)
+	if !ok {
+		a.count++
+		m.failures[ip] = a
+	}
+	return actor, ok, false
+}

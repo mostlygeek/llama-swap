@@ -44,7 +44,10 @@
 			data-slot="sidebar"
 			data-mobile="true"
 			class={cn(
-				"bg-background text-sidebar-foreground w-(--sidebar-width) p-0 [&>button]:hidden",
+				// iOS Safari leaves the model list unscrollable when the drawer
+				// opens with an animation over a page that then stays static
+				// (e.g. Help); with no open animation it scrolls.
+				"bg-background text-sidebar-foreground w-(--sidebar-width) p-0 [&>button]:hidden data-open:animate-none!",
 				className
 			)}
 			style="--sidebar-width: {SIDEBAR_WIDTH_MOBILE};"

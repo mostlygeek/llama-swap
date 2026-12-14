@@ -51,7 +51,7 @@ func Detect(ctx context.Context, detectorVersion string) (HardwareSnapshot, erro
 	if err != nil {
 		return HardwareSnapshot{}, fmt.Errorf("detecting system memory: %w", err)
 	}
-	capacity := platformMemoryCapacity(virtualMemory.Total)
+	capacity := platformMemoryCapacity(virtualMemory.Total, snapshot.Environment.Kind == "container")
 	if capacity == 0 {
 		return HardwareSnapshot{}, fmt.Errorf("detecting system memory: reported zero capacity")
 	}
@@ -164,6 +164,17 @@ func finalizeAccelerators(found []detectedAccelerator) []Accelerator {
 	for i := range merged {
 		result[i] = merged[i].value
 		result[i].Index = i
+		if identity := merged[i].identity; identity != "" {
+			if strings.HasPrefix(identity, "luid:") {
+				result[i].DeviceID = "d3dkmt:" + strings.ReplaceAll(strings.TrimPrefix(identity, "luid:"), ":", "")
+			} else if identity == "display-0000" && strings.EqualFold(stringValue(result[i].Vendor), "apple") {
+				result[i].DeviceID = "apple:0"
+			} else if addr := normalizePCIIdentity(identity); strings.Count(addr, ":") == 2 && strings.Contains(addr, ".") {
+				result[i].DeviceID = "pci:" + addr
+			} else if strings.HasPrefix(identity, "GPU-") {
+				result[i].DeviceID = "uuid:" + identity
+			}
+		}
 	}
 	return result
 }
@@ -221,3 +232,6 @@ func stringValue(value *string) string {
 	}
 	return *value
 }
+
+// LimitedMemory caps OS-reported RAM at the process cgroup limit.
+func LimitedMemory(total uint64) uint64 { return platformMemoryCapacity(total, true) }

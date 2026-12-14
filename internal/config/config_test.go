@@ -87,6 +87,40 @@ routing:
 	}
 }
 
+func TestConfig_GroupMemberIsDefined(t *testing.T) {
+	models := `
+models:
+  model1:
+    cmd: path/to/cmd --arg1 one
+    proxy: "http://localhost:8080"
+`
+	tests := map[string]string{
+		"top-level groups": `
+groups:
+  group1:
+    members: ["model1", "modle1"]
+`,
+		"routing groups": `
+routing:
+  router:
+    use: group
+    settings:
+      groups:
+        group1:
+          members: ["model1", "modle1"]
+`,
+	}
+	for name, groups := range tests {
+		t.Run(name, func(t *testing.T) {
+			// the group router creates a process for every member and stops
+			// with "no model config" at startup, so -validate must catch it
+			_, err := LoadConfigFromReader(strings.NewReader(models + groups))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "model member modle1 in group group1 is not a defined model")
+		})
+	}
+}
+
 func TestConfig_ModelAliasesAreUnique(t *testing.T) {
 	content := `
 models:
@@ -1916,6 +1950,68 @@ peers:
 	assert.Equal(t, 10, peerConfig.Timeouts.TLSHandshake)
 	assert.Equal(t, 1, peerConfig.Timeouts.ExpectContinue)
 	assert.Equal(t, 90, peerConfig.Timeouts.IdleConn)
+}
+
+func TestConfig_TimeoutsNotNegative(t *testing.T) {
+	tests := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name: "model connect",
+			yaml: `
+models:
+  model1:
+    cmd: test-server --port ${PORT}
+    timeouts:
+      connect: -1
+`,
+			wantErr: "model model1: timeouts.connect must be >= 0",
+		},
+		{
+			name: "model tlsHandshake",
+			yaml: `
+models:
+  model1:
+    cmd: test-server --port ${PORT}
+    timeouts:
+      tlsHandshake: -1
+`,
+			wantErr: "model model1: timeouts.tlsHandshake must be >= 0",
+		},
+		{
+			name: "peer connect",
+			yaml: `
+peers:
+  peer1:
+    proxy: http://example.com
+    models: [model1]
+    timeouts:
+      connect: -1
+`,
+			wantErr: "timeouts.connect must be >= 0",
+		},
+		{
+			name: "peer tlsHandshake",
+			yaml: `
+peers:
+  peer1:
+    proxy: https://example.com
+    models: [model1]
+    timeouts:
+      tlsHandshake: -1
+`,
+			wantErr: "timeouts.tlsHandshake must be >= 0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadConfigFromReader(strings.NewReader(tt.yaml))
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }
 
 // twoModels is a minimal models block reused by the routing tests below.

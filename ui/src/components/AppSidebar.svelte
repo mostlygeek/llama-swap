@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PackageOpen } from "@lucide/svelte";
   import { link } from "svelte-spa-router";
   import { FerrisWheel, Boxes, Activity, Cat, ScrollText, Gauge, Cpu, Sun, Moon, Monitor, ChevronRight, Settings, CircleQuestionMark, Network } from "@lucide/svelte";
   import * as Sidebar from "$lib/components/ui/sidebar/index.js";
@@ -380,6 +381,16 @@
             </Sidebar.MenuItem>
           {/if}
 
+          <Sidebar.MenuItem>
+            <Sidebar.MenuButton isActive={isActive("/manager", $currentRoute)} tooltipContent="Model Manager">
+              {#snippet child({ props })}
+                <a href="/manager" use:link {...props}>
+                  <PackageOpen />
+                  <span>Model Manager</span>
+                </a>
+              {/snippet}
+            </Sidebar.MenuButton>
+          </Sidebar.MenuItem>
           <Sidebar.MenuItem>
             <Sidebar.MenuButton isActive={isActive("/hardware", $currentRoute)} tooltipContent="Hardware">
               {#snippet child({ props })}

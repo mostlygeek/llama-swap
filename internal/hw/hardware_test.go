@@ -249,3 +249,23 @@ func validTestSnapshot() HardwareSnapshot {
 		Accelerators:    []Accelerator{},
 	}
 }
+
+func TestHardware_FinalizeAcceleratorsDeviceIDs(t *testing.T) {
+	found := []detectedAccelerator{
+		{identity: "luid:00000000:0000d1a2", value: Accelerator{Kind: "gpu", Model: stringPtr("windows")}},
+		{identity: "display-0000", value: Accelerator{Kind: "gpu", Vendor: stringPtr("Apple"), Model: stringPtr("apple")}},
+		{identity: "0000:02:00.0", value: Accelerator{Kind: "gpu", Model: stringPtr("pci")}},
+		{identity: "GPU-1234", value: Accelerator{Kind: "gpu", Model: stringPtr("nvidia")}},
+	}
+	// Each ID must stay with its own accelerator, not only appear in the set.
+	want := map[string]string{"windows": "d3dkmt:000000000000d1a2", "apple": "apple:0", "pci": "pci:0000:02:00.0", "nvidia": "uuid:GPU-1234"}
+	got := finalizeAccelerators(found)
+	if len(got) != len(want) {
+		t.Fatalf("got %d accelerators", len(got))
+	}
+	for _, a := range got {
+		if a.Model == nil || want[*a.Model] != a.DeviceID {
+			t.Errorf("accelerator %v has device ID %q", a.Model, a.DeviceID)
+		}
+	}
+}

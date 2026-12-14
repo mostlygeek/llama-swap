@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { getHardware } from "../stores/api";
+  import { fetchPerformance } from "../stores/api";
+  import { latestUsage, type Usage } from "../lib/hardwareUsage";
+  import StorageMeter from "../components/StorageMeter.svelte";
+  import { getHardware, type HardwareResponse } from "../stores/api";
   import type { HardwareAccelerator, HardwareSnapshot } from "../lib/types";
   import { formatCapacity } from "../lib/format";
   import { copyText } from "../lib/clipboard";
@@ -8,20 +11,35 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { Tabs, TabsContent, TabsList, TabsTrigger } from "$lib/components/ui/tabs/index.js";
 
-  let hardware = $state<HardwareSnapshot | null>(null);
+  let hardware = $state<HardwareResponse | null>(null);
   let loading = $state(true);
   let error = $state("");
   let copied = $state(false);
+  let usage = $state<Usage>({ gpu: {}, power: {} });
 
-  onMount(async () => {
-    try {
-      hardware = await getHardware();
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : "Hardware detection unavailable";
-    } finally {
-      loading = false;
-    }
+  onMount(() => {
+    getHardware()
+      .then((h) => (hardware = h))
+      .catch((cause) => (error = cause instanceof Error ? cause.message : "Hardware detection unavailable"))
+      .finally(() => (loading = false));
+    const controller = new AbortController();
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const p = await fetchPerformance(undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
+        usage = p ? latestUsage(p) : { gpu: {}, power: {} };
+      } catch {
+        usage = { gpu: {}, power: {} };
+      } finally {
+        if (!stopped) timer = setTimeout(poll, 5000);
+      }
+    };
+    void poll();
+    return () => { stopped = true; controller.abort(); clearTimeout(timer); };
   });
+  const gib = (bytes: number | undefined) => (bytes === undefined ? "—" : bytes === 0 ? "0 B" : formatCapacity(bytes));
+  const source = (s: string) => (s === "config" ? "set in config" : "auto");
 
   function shown(value: string | number | null | undefined): string {
     return value === null || value === undefined || value === "" ? "Not detected" : String(value);
@@ -152,6 +170,11 @@
               <dt class="text-muted-foreground">Architecture</dt><dd>{hardware.architecture.name}</dd>
               <dt class="text-muted-foreground">Environment</dt><dd>{environmentLabel(hardware)}</dd>
               <dt class="text-muted-foreground">System Memory</dt><dd>{formatCapacity(hardware.memory.capacity_bytes)}</dd>
+              <dt class="text-muted-foreground">In Use</dt><dd>{gib(usage.memUsed)}</dd>
+              {#if hardware.managerLimits}
+                <dt class="text-muted-foreground">Model Manager</dt>
+                <dd>{hardware.managerLimits.ramGiB} GiB RAM ({source(hardware.managerLimits.ramSource)})</dd>
+              {/if}
             </dl>
           </section>
 
@@ -170,7 +193,9 @@
         <section class="mt-4 rounded-lg border p-4">
           <div class="mb-3 flex items-baseline justify-between gap-4">
             <h4 class="text-sm font-semibold text-muted-foreground">Accelerators</h4>
-            <span class="text-xs text-muted-foreground">{hardware.accelerators.length} detected</span>
+            <span class="text-xs text-muted-foreground"
+              >{hardware.accelerators.length} detected{#if hardware.managerLimits}{` · Model Manager plans with ${hardware.managerLimits.vramGiB} GiB VRAM (${source(hardware.managerLimits.vramSource)})`}{/if}</span
+            >
           </div>
           {#if hardware.accelerators.length === 0}
             <p class="text-sm text-muted-foreground">No accelerators were detected or exposed to this process.</p>
@@ -186,15 +211,47 @@
                     <dt class="text-muted-foreground">Architecture</dt><dd>{shown(accelerator.architecture)}</dd>
                     <dt class="text-muted-foreground">Memory</dt>
                     <dd>{accelerator.memory.capacity_bytes ? formatCapacity(accelerator.memory.capacity_bytes) : "Not detected"} ({titleCase(accelerator.memory.kind)})</dd>
+                    <dt class="text-muted-foreground">In Use</dt>
+                    <dd>
+                      {gib(usage.gpu[accelerator.index])}{#if usage.gpu[accelerator.index] !== undefined && accelerator.memory.capacity_bytes}
+                        ({Math.round((usage.gpu[accelerator.index] / accelerator.memory.capacity_bytes) * 100)}%){/if}
+                    </dd>
                     <dt class="text-muted-foreground">Driver</dt><dd>{driverLabel(accelerator)}</dd>
                     <dt class="text-muted-foreground">Power</dt>
-                    <dd>{powerLabel(accelerator)}</dd>
+                    <dd>
+                      {#if usage.power[accelerator.index] !== undefined}{Math.round(usage.power[accelerator.index])} W of
+                      {/if}{powerLabel(accelerator)}
+                    </dd>
                   </dl>
                 </article>
               {/each}
             </div>
           {/if}
         </section>
+
+        {#if hardware.storage?.length}
+          <section class="mt-4 rounded-lg border p-4">
+            <h4 class="mb-3 text-sm font-semibold text-muted-foreground">Storage</h4>
+            <div class="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
+              {#each hardware.storage as mount (mount.path)}
+                <article class="min-w-0 rounded-md border bg-muted/20 p-3">
+                  <div class="flex items-center gap-2 text-sm font-medium">
+                    <span class="break-all">{mount.path}</span>
+                    {#if mount.kind}
+                      <span class="rounded border px-1.5 text-xs">{mount.kind.toUpperCase()}</span>
+                    {/if}
+                  </div>
+                  <p class="mb-1 break-all text-xs text-muted-foreground">{mount.device} · {mount.fstype}</p>
+                  {#if mount.totalBytes > 0}
+                    <StorageMeter freeBytes={mount.freeBytes} totalBytes={mount.totalBytes} showUsed />
+                  {:else}
+                    <span class="text-xs text-muted-foreground">Usage unavailable</span>
+                  {/if}
+                </article>
+              {/each}
+            </div>
+          </section>
+        {/if}
       </TabsContent>
 
       <TabsContent value="summary" class="mt-4">

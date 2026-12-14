@@ -158,6 +158,132 @@
         }
     },
     "properties": {
+        "modelManager": {
+            "type": "object",
+            "description": "Built-in model manager: search Hugging Face, estimate memory from GGUF headers, download into allowed directories and register a model from a template. Its /api/manager API answers 403 unless enabled is true and apiKeys has an entry.",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Turn the model manager on."
+                },
+                "apiKeys": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "default": [],
+                    "description": "Keys accepted in the X-Manager-Key header. Required in addition to the global apiKeys. Supports ${env.VAR}."
+                },
+                "dirs": {
+                    "type": "array",
+                    "default": [],
+                    "description": "Directories downloads may be written to, as <path>/<org>/<repo>/<file>.",
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "id",
+                            "path"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                            "id": {
+                                "type": "string",
+                                "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+                                "description": "Short identifier used by the API."
+                            },
+                            "path": {
+                                "type": "string",
+                                "pattern": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\[^\\\\]+\\\\[^\\\\]+)",
+                                "description": "Absolute directory."
+                            },
+                            "label": {
+                                "type": "string",
+                                "description": "Name shown in the UI."
+                            }
+                        }
+                    }
+                },
+                "hfTokenFile": {
+                    "type": "string",
+                    "description": "File holding a Hugging Face token, for gated repos. Never returned by the API."
+                },
+                "auditLog": {
+                    "type": "string",
+                    "description": "JSONL file recording every manager action."
+                },
+                "vramGiB": {
+                    "type": "number",
+                    "default": 0,
+                    "description": "GPU memory used for the fit estimate. 0 uses the largest GPU detected at start."
+                },
+                "ramGiB": {
+                    "type": "number",
+                    "default": 0,
+                    "description": "Host memory used for the fit estimate. 0 uses the memory detected at start, including container limits."
+                },
+                "freeMarginPercent": {
+                    "type": "number",
+                    "default": 0,
+                    "description": "Percent of a disk that must stay free after a download or move. 0 only requires room for the files themselves."
+                },
+                "allowedFlags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "default": [],
+                    "description": "The only llama-server flags a registration may add after the template."
+                },
+                "templates": {
+                    "type": "object",
+                    "default": {},
+                    "description": "Registration templates by name.",
+                    "additionalProperties": {
+                        "type": "object",
+                        "required": [
+                            "cmd",
+                            "group"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                            "cmd": {
+                                "type": "string",
+                                "description": "Command prefix, usually a macro. The manager appends --model, -c, -ctk, -ctv, --mmproj and allowed extra flags."
+                            },
+                            "group": {
+                                "type": "string",
+                                "description": "Existing group the new model is added to, first in its members list."
+                            },
+                            "ttl": {
+                                "type": "integer",
+                                "default": 600
+                            },
+                            "defaultCtx": {
+                                "type": "integer",
+                                "default": 16384
+                            },
+                            "maxCtx": {
+                                "type": "integer",
+                                "default": 262144
+                            },
+                            "kvTypes": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "minLength": 1
+                                },
+                                "default": [],
+                                "description": "Allowed KV cache types; the first is the default."
+                            }
+                        }
+                    }
+                }
+            },
+            "additionalProperties": false
+        },
         "healthCheckTimeout": {
             "type": "integer",
             "minimum": 15,

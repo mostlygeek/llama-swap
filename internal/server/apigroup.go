@@ -14,6 +14,7 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/hw"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
@@ -505,14 +506,22 @@ func (s *Server) tailcatExposedModelIDs() []string {
 	return ids
 }
 
-// handleAPIHardware serves the hardware snapshot captured at process startup.
+// handleAPIHardware serves the startup snapshot alongside current disk usage.
 func (s *Server) handleAPIHardware(w http.ResponseWriter, r *http.Request) {
 	if s.hardware == nil {
 		swaputil.SendResponse(w, r, http.StatusServiceUnavailable, "hardware detection unavailable")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(s.hardware); err != nil {
+	response := struct {
+		*hw.HardwareSnapshot
+		Storage []hw.StorageMount `json:"storage"`
+		Limits  map[string]any    `json:"managerLimits,omitempty"`
+	}{s.hardware, hw.LocalStorage(), nil}
+	if l, ok := s.manager.(interface{ MemoryLimits() map[string]any }); ok {
+		response.Limits = l.MemoryLimits()
+	}
+	if err := json.NewEncoder(w).Encode(response); err != nil {
 		s.logs.ProxyLogs.Warnf("failed to encode hardware snapshot: %v", err)
 	}
 }

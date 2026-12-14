@@ -74,6 +74,7 @@ type SystemMemory struct {
 }
 
 type Accelerator struct {
+	DeviceID        string            `json:"-"`
 	Index           int               `json:"index"`
 	Kind            string            `json:"kind"`
 	RawKind         *string           `json:"raw_kind,omitempty"`
@@ -102,4 +103,17 @@ type Driver struct {
 type detectedAccelerator struct {
 	identity string
 	value    Accelerator
+}
+
+// StorageMount reports space available to this process at request time.
+type StorageMount struct {
+	Path       string `json:"path"`
+	FSType     string `json:"fstype"`
+	Device     string `json:"device"`
+	FreeBytes  uint64 `json:"freeBytes"`
+	TotalBytes uint64 `json:"totalBytes"`
+	ReadOnly   bool   `json:"readOnly"`
+	// Kind is "ssd" or "hdd" from the block device's rotational flag, or ""
+	// when the device has none (zfs datasets, loop files, containers…).
+	Kind string `json:"kind"`
 }

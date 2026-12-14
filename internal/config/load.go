@@ -177,6 +177,9 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		if err := validateModelCapacity(modelConfig); err != nil {
 			return Config{}, fmt.Errorf("model %s: %w", modelId, err)
 		}
+		if err := modelConfig.Timeouts.Validate(); err != nil {
+			return Config{}, fmt.Errorf("model %s: %w", modelId, err)
+		}
 
 		// Auto-register setParamsByID keys as aliases (skip the model's own ID)
 		for key := range modelConfig.Filters.SetParamsByID {
@@ -263,11 +266,13 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 				prevSet[member] = true
 
 				// groups are keyed by model ID; an alias member would leave its
-				// model in the default group without an error
+				// model in the default group without an error, and any other
+				// unknown member would stop the group router at startup
 				if _, isModel := config.Models[member]; !isModel {
 					if realName, isAlias := config.RealModelName(member); isAlias {
 						return Config{}, fmt.Errorf("model member %s in group %s is an alias of %s, use the model ID", member, groupID, realName)
 					}
+					return Config{}, fmt.Errorf("model member %s in group %s is not a defined model", member, groupID)
 				}
 
 				if existingGroup, exists := memberUsage[member]; exists {
@@ -337,6 +342,13 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	}
 	if err := validateAuth(config); err != nil {
 		return Config{}, err
+	}
+
+	if config.ModelManager.Enabled {
+		config.ModelManager = config.ModelManager.WithDefaults()
+		if err := config.ModelManager.Validate(); err != nil {
+			return Config{}, err
+		}
 	}
 
 	if err := ValidatePeerNamespace(config); err != nil {

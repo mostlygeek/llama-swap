@@ -1,0 +1,197 @@
+---
+title: Manage GGUF models
+summary: Estimate GPU and host memory from a launch template, download and register GGUF models, move them between disks, or delete unused files.
+category: guides
+tags: [model-manager, gguf, hugging-face, downloads, memory, storage]
+config_keys: [modelManager.enabled, modelManager.apiKeys, modelManager.dirs, modelManager.templates, modelManager.freeMarginPercent, routing.router.use, routing.router.settings.groups, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost]
+updated: 2026-12-14
+---
+
+# Manage GGUF models
+
+## Enable access
+
+Set the MANAGER_KEY environment variable to a private, random key. Create the
+storage directories and grant the llama-swap process write access. Add this
+block to a configuration that already defines a server-p40 macro and a
+large-models group with a block list of members or `members: []`.
+
+```yaml
+modelManager:
+  enabled: true
+  apiKeys: ['${env.MANAGER_KEY}']
+  dirs:
+    - {id: cold, label: HDD, path: /models-cold/gguf/manager}
+    - {id: fast, label: SSD, path: /models/gguf/manager}
+  auditLog: /models-cold/gguf/manager-audit.jsonl
+  freeMarginPercent: 0         # percent of each disk kept free; 0 = only the files must fit
+  templates:
+    p40:
+      cmd: '${server-p40} --lazy-mode off'
+      group: large-models
+      defaultCtx: 8192
+      maxCtx: 262144
+      kvTypes: [q8_0, f16]
+```
+
+Open **Model Manager** over HTTPS or a local tunnel. The manager requires its
+own key in addition to any global authentication. **Lock** clears the key
+from this tab’s session. A 401 means credentials are missing or invalid.
+For a 403, check the request origin, enabled setting and manager keys.
+
+## Browse from Help
+
+Sign in to **Model Manager**, then open **Help** in the same tab. Select a
+tool-capable model and switch on **Model Manager**. Ask “Which Qwen4 GGUF
+repositories are available?” or “Compare the quantizations in
+unsloth/Qwen4-35B-A3B-GGUF.” The agent can search Hugging Face and list
+file sizes, ten results at a time. Search terms go to Hugging Face through
+the manager. The key stays out of the model prompt. Switch the option off
+to use the documentation tools again.
+
+The catalog is read-only. Downloading and registering are separate actions
+in Model Manager. A file size alone cannot tell you whether a model fits.
+
+## Input tensor placement
+
+**GPU first** moves compatible input tables to a single dedicated GPU when
+the estimated total fits after the VRAM reserve (5% by default).
+**Balanced** keeps at least 15% free for automatic moves. **Manual** keeps
+the template unchanged. The reserve does not reduce layers or context
+already requested by the template.
+
+Automatic placement needs a known dedicated device and usable attention
+metadata. A single NVIDIA GPU defaults to CUDA0. Templates can explicitly
+select a single device with `--device`, for example ROCm0, Vulkan0 or SYCL0.
+On these other backends only standard F16/F32 input tables are considered.
+Verify the device name against the installed llama-server build. Shared or
+unknown memory, multiple accelerators, disabled GPU layers, speculative decoding and explicit
+tensor overrides keep the template placement. On-demand tables stay on disk.
+
+The registration preview reads local GGUF headers again. Check its command
+and memory estimate before applying. In Settings, a GPU first preview shows
+a possible launch command change. Saving Capacity changes scheduling only.
+A full GPU reservation for an unrecognized model is a conservative fallback.
+It does not mean the model uses the entire device or zero host memory.
+
+## Estimate before downloading
+
+Search **Hugging Face** by name or paste a repository or GGUF URL. Select a
+disk and launch template. **Estimate** reads GGUF headers and follows the
+template’s llama-server flags. For example, `-ngl` controls GPU layers,
+`-ot` overrides tensor placement and `--load-mode` affects memory mapping.
+
+Context covers the prompt, chat history, tool results and reply. A prompt
+of 12,731 tokens exceeds an 8,192-token window. A 16,384-token window would
+leave at most 3,653 tokens for the reply. In **Local → Register**, use
+**Check on Hugging Face** to read the remote GGUF training context and
+estimate memory. Pick a preset or enter a value within the template range.
+Check again after changing the template, KV cache or projector. The remote
+file can differ from a local copy. For files without a repository, check
+the model card manually. Registration uses the selected value, even if the
+model supports a much larger window. This does not resize a running model.
+
+The q8_0 cache uses
+about half the memory of f16. Include a vision projector for image input.
+The card separates GPU and CPU weights, KV cache, projector and overhead.
+Memory-mapped weights use the OS page cache. Expand **CPU tensors** to see
+individual allocations. Hybrid models follow llama.cpp's cache rules:
+recurrent layers (`full_attention_interval`) keep a small fixed state, and
+sliding-window layers hold `n_swa × -np + -ub` tokens, rounded up to a
+multiple of 256 and never more than the context, unless `--swa-full`.
+Compute buffers are a fixed 1 GiB allowance, so long contexts with a large
+`-ub` can need a few percent more than shown. Compare the estimate with current free memory too.
+The fit indicator uses configured limits.
+
+**Download** queues the selected files. Check **Tasks** for progress or
+cancel and select the same download again to resume. A 507 means the disk
+would fall below the configured free-space reserve. A 409 means the
+repository changed since its files were listed: refresh it and select again.
+
+## Register, move or delete
+
+In **Local**, choose **Register**, review the template and settings, then
+**Validate and preview**. **Apply registration** creates a configuration
+backup and reloads llama-swap. Use a main file supplied with `-config`.
+If the configuration changed, refresh and preview again. A 504 means the
+configuration was saved but the reload was not confirmed; the error names
+the backup.
+
+**Move to** copies all parts to the selected disk. For registered models,
+the task waits for an idle server, backs up the configuration, updates the
+path and reloads before removing the source. Track the destination in
+**Tasks**. A conflicting target path returns 409. **Local** lists a split model once,
+with its name, total size on disk and number of parts present. An incomplete
+model shows how many parts are missing. Resume the download before managing it.
+
+Every row has a **Delete** button. It permanently removes all parts after
+confirmation. For a registered file it runs as a task: once no model is
+loaded it removes the models that use the file from `models` and their
+groups (backup kept), reloads, then deletes the file. There is no undo.
+
+## Settings
+
+`vramGiB` and `ramGiB` default to 0: the estimate uses the largest GPU and
+the host memory detected at start, including a container memory limit. Set
+them only to override detection.
+
+**Settings → Model Manager** edits `dirs`, `vramGiB`, `ramGiB`,
+`freeMarginPercent` and template defaults with the manager key. Set template
+commands and `allowedFlags` in the configuration file. A manager key cannot
+add new commands or extend the list of permitted flags. The manager
+offers only local disks as new dirs, refuses to drop a dir that still holds
+registered models, and saves once no model is loaded, with a backup and a
+reload. Keys, `enabled`, `auditLog` and `hfTokenFile` are edited in the file.
+Dirs, template defaults and KV types that come from a `-config-dir` file
+are read-only here: edit them in that file.
+
+## Models, groups and router
+
+Two cards under **Settings**, signed in with the same key, each with its own
+**Save**:
+
+- **Models and groups** sets each model's group and idle unload time
+  (`ttl`; empty uses `globalTTL`, 0 never unloads) and adds or removes
+  groups with their `swap`, `exclusive` and `persistent` flags. It refuses a
+  model in two groups and removing a group a template registers into.
+- **Router** switches between the `group` and `capacity` routers (see
+  `guides/routing/groups-and-matrix`). With **Capacity** each local
+  llama-server model gets the VRAM its estimate gives for its own command,
+  context and KV type. Models it cannot estimate, such as sd.cpp, keep the
+  VRAM they already have in the file and take the whole GPU, so they run
+  alone, only when they have none. RAM becomes a pool when some model leaves
+  weights or KV cache on the CPU, and stays one while the file has a RAM
+  pool or a model with a RAM reservation.
+
+Saving the first time moves top-level `groups` under
+`routing.router.settings`, comments included; they stay there, so switching
+back to `group` keeps them.
+
+```yaml
+routing:
+  router:
+    use: capacity
+    settings:
+      groups: { ... }          # kept for switching back
+      capacity:
+        pools: {vram: 24576}
+models:
+  "qwen3-coder-30b-p40":
+    cmd: ...
+    ttl: 600
+    capacities: {vram: 23445}
+```
+
+llama-swap does not measure memory. An estimate that is too low lets two
+models load into memory that does not hold both, and the second fails to
+start; host memory used while a model loads is not estimated at all. Watch a
+model's real use before trusting capacity.
+
+## Startup flags
+
+**Settings → Startup flags** lists, read-only, the flags llama-swap started
+with (`-config`, `-config-dir`, `-listen`, `-tls-cert-file`,
+`-tls-key-file`, `-listen-tailcat`, `-watch-config`) and the matching
+`LLAMA_SWAP_*` variables of the Docker image. They are not part of
+`config.yaml`: change them in the systemd unit or container environment and
+restart llama-swap.

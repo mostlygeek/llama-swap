@@ -7,6 +7,9 @@
   import { combineGenerationStats, currentStats, markCancelled, startTracking, trackChunk } from "../../lib/generationStats";
   import { runAgent, sanitizeMessages, DEFAULT_MAX_ITERATIONS } from "../../lib/agentLoop";
   import { fetchToolDefinitions, callTool, friendlyToolName } from "../../lib/agentTools";
+  import { currentRoute } from "../../stores/route";
+  import { managerKeyPath } from "../../lib/manager";
+  import { createCatalogTurn, catalogMessages, catalogTool } from "../../lib/managerAgent";
   import { DOCS_AGENT_SYSTEM_PROMPT } from "../../lib/prompts/docsAgent";
   import { pickSuggestions } from "../../lib/prompts/docsSuggestions";
   import { docsAgentStreaming } from "../../stores/playgroundActivity";
@@ -70,7 +73,10 @@
 
   let userScrolledUp = $state(false);
 
-  let toolDefs = $state<ToolDefinition[]>([]);
+  let docsTools = $state<ToolDefinition[]>([]);
+  let catalog = $state(false);
+  let signedIn = $derived($currentRoute === "/help" && !!sessionStorage.getItem(managerKeyPath));
+  let toolDefs = $derived(catalog ? [catalogTool] : docsTools);
   let toolsLoaded = $state(false);
   let agentNotice = $state<string | null>(null);
   let showJinjaHint = $state(false);
@@ -192,8 +198,8 @@
 
   onMount(() => {
     fetchToolDefinitions()
-      .then((defs) => (toolDefs = defs))
-      .catch(() => (toolDefs = []))
+      .then((defs) => (docsTools = defs))
+      .catch(() => (docsTools = []))
       .finally(() => (toolsLoaded = true));
   });
 
@@ -235,7 +241,7 @@
     isStreaming: () => isStreaming,
   });
 
-  let canSend = $derived(Boolean($selectedModelStore) && toolDefs.length > 0 && !isStreaming && !conversation.loading);
+  let canSend = $derived(Boolean($selectedModelStore) && (!catalog || signedIn) && toolDefs.length > 0 && !isStreaming && !conversation.loading);
 
   function selectHistory(id: string) {
     void conversation.open(id).then((ok) => {
@@ -334,6 +340,7 @@
 
   /** The conversation to send, with the Docs Agent's prompt prepended. */
   function requestMessages(): ChatMessage[] {
+    if (catalog) return catalogMessages(messages.slice(0, -1));
     return [
       { role: "system", content: DOCS_AGENT_SYSTEM_PROMPT },
       ...messages.slice(0, -1), // everything but the empty placeholder
@@ -395,13 +402,13 @@
           patchLast({ stats: currentStats(tracker, performance.now(), false) });
         }
       },
-      callTool,
+      callTool: catalog ? createCatalogTurn() : callTool,
     };
 
     let sawToolCall = false;
 
     for await (const event of runAgent(requestMessages(), deps, {
-      maxIterations: DEFAULT_MAX_ITERATIONS,
+      maxIterations: catalog ? 8 : DEFAULT_MAX_ITERATIONS,
       signal,
     })) {
       switch (event.type) {
@@ -507,6 +514,17 @@
         <span class="hidden sm:inline">New Chat</span>
       </Button>
     </div>
+    <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+      <label class="flex items-center gap-2 font-medium">
+        <input type="checkbox" bind:checked={catalog} disabled={isStreaming || (!signedIn && !catalog)} />
+        Model Manager
+      </label>
+      {#if !signedIn}
+        <a class="text-muted-foreground underline" href="#/manager">Sign in to browse Hugging Face</a>
+      {:else if catalog}
+        <span class="text-muted-foreground">Read only · Search terms go to Hugging Face.</span>
+      {/if}
+    </div>
   </div>
 
   {#if !$hasListedModels}
@@ -525,6 +543,15 @@
     >
       {#if messages.length === 0 && conversation.loading}
         <!-- restoring the last conversation: no suggestions flash -->
+      {:else if messages.length === 0 && catalog}
+        <EmptyState full>
+          <div class="space-y-3 text-center text-sm">
+            <p>Find GGUF models on Hugging Face and compare download sizes.</p>
+            <Button variant="outline" disabled={!canSend} onclick={() => ask("List Qwen4 GGUF models on Hugging Face.")}>
+              Find Qwen4 models
+            </Button>
+          </div>
+        </EmptyState>
       {:else if messages.length === 0}
         <EmptyState full>
           <div class="w-full max-w-xl px-4 text-center">

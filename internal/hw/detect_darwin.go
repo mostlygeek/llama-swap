@@ -39,7 +39,7 @@ func detectEnvironment(ctx context.Context, _ *host.InfoStat) ExecutionEnvironme
 	}
 }
 
-func platformMemoryCapacity(total uint64) uint64 { return total }
+func platformMemoryCapacity(total uint64, _ bool) uint64 { return total }
 
 func parseSystemProfiler(data []byte, snapshot *HardwareSnapshot) ([]detectedAccelerator, error) {
 	var root map[string][]map[string]any

@@ -1,0 +1,167 @@
+import { mergeRouting, mergeSettings } from "./managerDraft";
+import { ManagerSession } from "./managerSession.svelte";
+import { active, ManagerError, type Task } from "./manager";
+import { draftFrom, settingsFrom, validationError, type Draft, type SettingsResponse } from "./managerSettings";
+import {
+  modelsDirty,
+  modelsError,
+  modelsPayload,
+  restoreRoutingPart,
+  routerDirty,
+  routerError,
+  routerPayload,
+  routingDraft,
+  type RoutingDraft,
+  type RoutingResponse,
+} from "./managerRouting";
+
+type Part = "models" | "router";
+
+export class SettingsStore extends ManagerSession {
+  response = $state.raw<SettingsResponse>();
+  draft = $state<Draft>();
+  task = $state<Task>();
+  waiting = $derived(!!this.task && active(this.task));
+  private saved = $derived(this.response && JSON.stringify(settingsFrom(draftFrom(this.response.settings))));
+  dirty = $derived(!!this.draft && JSON.stringify(settingsFrom(this.draft)) !== this.saved);
+  invalid = $derived(this.draft ? validationError(this.draft) : "");
+  confirming = $state(false);
+  routing = $state.raw<RoutingResponse>();
+  routingDraft = $state<RoutingDraft>();
+  private routingSaved = $derived(this.routing && routingDraft(this.routing));
+  dirtyPart = $derived({
+    models: !!this.routingDraft && !!this.routingSaved && modelsDirty(this.routingDraft, this.routingSaved),
+    router: !!this.routingDraft && !!this.routingSaved && routerDirty(this.routingDraft, this.routingSaved),
+  });
+  invalidPart = $derived({
+    models: this.routingDraft ? modelsError(this.routingDraft) : "",
+    router: this.routingDraft ? routerError(this.routingDraft) : "",
+  });
+  confirmingPart = $state<Part | "">("");
+  // Which card shows the error or notice of the last save.
+  scope = $state<"settings" | Part>("settings");
+
+  mount() {
+    this.restore(false);
+    return () => this.dispose();
+  }
+
+  override lock() {
+    super.lock();
+    this.response = this.draft = this.task = this.routing = this.routingDraft = undefined;
+    this.confirming = false;
+    this.confirmingPart = "";
+    this.login = false;
+  }
+
+  // After a completed save, a card whose unsaved edits conflict keeps its old
+  // state, so its next save is refused as stale.
+  private conflict = "";
+  protected async refresh(saved?: Part | "settings" | "none") {
+    const [response, routing] = await Promise.all([
+      this.api<SettingsResponse>("settings"),
+      this.api<RoutingResponse>("routing?suggest=gpu"),
+    ]);
+    if (response.configSha !== routing.configSha) throw new Error("Configuration changed during refresh. Please retry.");
+    const keepConflict = (merge: () => void) => {
+      try {
+        merge();
+        return "";
+      } catch (e) {
+        if (!saved || saved === "none") throw e;
+        return e instanceof Error ? e.message : String(e);
+      }
+    };
+    const next = routingDraft(routing);
+    const routingConflict = keepConflict(() => {
+      if (saved && this.routingDraft && this.routingSaved) mergeRouting(this.routingSaved, this.routingDraft, next, saved);
+    });
+    let draft = draftFrom(response.settings);
+    const settingsConflict = keepConflict(() => {
+      if (saved && saved !== "settings" && this.draft && this.response)
+        draft = mergeSettings(draftFrom(this.response.settings), this.draft, draft);
+    });
+    if (!settingsConflict) {
+      this.draft = draft;
+      this.response = response;
+    }
+    if (!routingConflict) {
+      this.routing = routing;
+      this.routingDraft = next;
+    }
+    this.conflict = settingsConflict || routingConflict;
+  }
+
+  // Discarding one card keeps the other card's unsaved edits.
+  discardPart(part: Part) {
+    if (!this.routingDraft || !this.routingSaved) return;
+    restoreRoutingPart(this.routingDraft, this.routingSaved, part);
+    this.error = this.notice = "";
+  }
+
+  savePart(part: Part) {
+    this.confirmingPart = "";
+    const d = this.routingDraft;
+    if (!d || !this.routing || !this.routingSaved || !this.dirtyPart[part] || this.invalidPart[part] || this.waiting)
+      return;
+    const sha = this.routing.configSha;
+    const payload = part === "models" ? modelsPayload(d, sha, this.routingSaved) : routerPayload(d, sha);
+    this.scope = part;
+    return this.run(() => this.submit("routing", payload));
+  }
+
+  discard() {
+    if (this.response) this.draft = draftFrom(this.response.settings);
+    this.error = this.notice = "";
+  }
+
+  save() {
+    this.confirming = false;
+    if (!this.dirty || this.invalid || this.waiting || !this.response || !this.draft) return;
+    const payload = {
+      configSha: this.response.configSha,
+      settings: settingsFrom(this.draft),
+    };
+    this.scope = "settings";
+    return this.run(() => this.submit("settings", payload));
+  }
+
+  private async submit(path: string, payload: object) {
+    try {
+      this.task = await this.api<Task>(path, payload);
+    } catch (e) {
+      if (!(e instanceof ManagerError && e.status === 409)) throw e;
+      await this.refresh("none");
+      this.error = "The configuration changed. Latest settings loaded. Review them before saving again.";
+      return;
+    }
+    if (this.waiting) this.watchTasks(() => this.waiting, () => this.run(() => this.poll()));
+    else await this.finish(this.task);
+  }
+
+  private async poll() {
+    const list = await this.api<Task[]>("tasks");
+    const task = list?.find((t) => t.id === this.task?.id);
+    if (!task) {
+      this.task = undefined;
+      await this.refresh("none");
+      this.error = "The task is no longer available. Review the current settings.";
+      return;
+    }
+    this.task = task;
+    if (!active(task)) await this.finish(task);
+  }
+
+  private async finish(task: Task) {
+    await this.refresh(task.state === "done" ? this.scope : "none");
+    const what = task.kind !== "routing" ? "Settings" : this.scope === "models" ? "Models and groups" : "Router";
+    if (task.state === "done") {
+      this.notice = what + " saved.";
+      if (this.conflict) this.error = "Other unsaved edits conflict with a newer change: " + this.conflict;
+    } else
+      this.error =
+        task.error ||
+        task.message ||
+        (task.state === "cancelled" ? what + " update cancelled." : what + " update failed.");
+  }
+}
