@@ -33,6 +33,20 @@ describe("parseSSEChat", () => {
     });
   });
 
+  it("keeps both compact and spaced data fields in a capture", () => {
+    const stream = [
+      'data:{"choices":[{"delta":{"reasoning":"think"}}]}',
+      'data:{"choices":[{"delta":{"content":"hel"}}]}',
+      chunk({ content: "lo" }),
+      "data:[DONE]",
+    ].join("\r\n\r\n");
+
+    expect(parseSSEChat(stream)).toEqual({
+      reasoning: "think",
+      content: "hello",
+    });
+  });
+
   it("skips non-data and malformed lines", () => {
     const stream = [
       ": keep-alive",
