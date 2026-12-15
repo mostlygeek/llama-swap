@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"math"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -572,5 +573,65 @@ func TestStore_NewFileUsesWAL(t *testing.T) {
 	}
 	if mode != "wal" {
 		t.Fatalf("journal_mode = %q, want wal", mode)
+	}
+}
+
+// The overview must read each row in the window once, like Diagnostics does,
+// rather than once per bucket. A 30-day window has 721 hourly buckets.
+func TestStore_ActivityOverviewScalesWithRows(t *testing.T) {
+	ctx := context.Background()
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// The window starts mid-hour, so its first hourly bucket begins before it.
+	start := time.Unix(1800, 0)
+	end := start.Add(30 * 24 * time.Hour)
+	const rows = 5000
+	if _, err := st.db.ExecContext(ctx, `
+		WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?)
+		INSERT INTO activity (ts_created, model_id, input_tokens) SELECT ? + i * ? / ?, 'm', 1 FROM n`,
+		rows, start.Unix(), end.Unix()-start.Unix(), rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, outside := range []time.Time{start.Add(-time.Second), end.Add(time.Second)} {
+		if _, err := st.Activity().Insert(ctx, store.ActivityLogEntry{Timestamp: outside, Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filter := store.ActivityFilter{Start: start, End: end}
+
+	fastest := func(run func() error) time.Duration {
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			began := time.Now()
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			best = min(best, time.Since(began))
+		}
+		return best
+	}
+	scan := fastest(func() error {
+		_, err := st.Activity().Diagnostics(ctx, filter, 24*time.Hour)
+		return err
+	})
+	var overview store.ActivityOverview
+	took := fastest(func() (err error) {
+		overview, err = st.Activity().Overview(ctx, filter, 24*time.Hour)
+		return err
+	})
+
+	var requests int64
+	for _, bucket := range overview.Buckets {
+		requests += bucket.Requests
+	}
+	if requests != rows {
+		t.Fatalf("overview counted %d requests, want %d", requests, rows)
+	}
+	if took > 10*scan {
+		t.Fatalf("30-day overview of %d rows took %v, a single scan of them %v", rows, took, scan)
 	}
 }

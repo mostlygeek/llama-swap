@@ -202,12 +202,18 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 		queryStarts = activityBucketStarts(start, end, hour, filter.BucketZone)
 		overview.HourlyTokens = activityUsageBuckets(queryStarts)
 	}
-	bounds, err := json.Marshal(append(queryStarts, end+1))
+	// The bucket bounds alone limit the scan to the window. Given the window
+	// as WHERE terms too, SQLite uses those for the index range and reads the
+	// whole window once per bucket.
+	edges := append([]int64{max(queryStarts[0], start)}, queryStarts[1:]...)
+	bounds, err := json.Marshal(append(edges, end+1))
 	if err != nil {
 		return store.ActivityOverview{}, err
 	}
 
-	where, args := activityWhere(filter)
+	unbounded := filter
+	unbounded.Start, unbounded.End = time.Time{}, time.Time{}
+	where, args := activityWhere(unbounded)
 	rows, err := r.db.QueryContext(ctx, `
 		WITH bounds AS (
 			SELECT key AS bucket, value AS lo, LEAD(value) OVER (ORDER BY key) AS hi
