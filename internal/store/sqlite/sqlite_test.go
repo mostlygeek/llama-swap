@@ -19,21 +19,24 @@ func TestStore_ActivityOverview(t *testing.T) {
 	defer st.Close()
 
 	rows := []struct {
-		at                      int64
-		model, peer             string
-		status, in, out, cached int
+		at                                        int64
+		model, peer                               string
+		status, in, out, cached, promptMs, decode int
 	}{
-		{3599, "a", "", 200, 900, 12, 0},
-		{3600, "a", "", 200, 100, 30, 40},
-		{3800, "org/b", "other/host", 500, -1, -1, -1},
-		{4000, "org/b", "", 200, 500, 30, 0},
-		{10801, "other/host/org/b", "other/host", 200, 60, 10, 20},
-		{10802, "a", "", 200, 900, 12, 0},
+		{3599, "a", "", 200, 900, 12, 0, -1, -1},
+		{3600, "a", "", 200, 100, 30, 40, 1500, 3000},
+		{3800, "org/b", "other/host", 500, -1, -1, -1, -1, -1},
+		{4000, "org/b", "", 200, 500, 30, 0, -1, -1},
+		{10801, "other/host/org/b", "other/host", 200, 60, 10, 20, 1000, -1},
+		{10802, "a", "", 200, 900, 12, 0, -1, -1},
 	}
 	for _, row := range rows {
 		_, err := st.Activity().Insert(ctx, store.ActivityLogEntry{
 			Timestamp: time.Unix(row.at, 0), Model: row.model, PeerID: row.peer, RespStatusCode: row.status,
-			Tokens: store.TokenMetrics{InputTokens: row.in, OutputTokens: row.out, CachedTokens: row.cached},
+			Tokens: store.TokenMetrics{
+				InputTokens: row.in, OutputTokens: row.out, CachedTokens: row.cached,
+				PromptMs: row.promptMs, DecodeMs: row.decode,
+			},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -47,9 +50,9 @@ func TestStore_ActivityOverview(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []store.ActivityUsageBucket{
-		{Start: 3600, ActivityUsage: store.ActivityUsage{Requests: 2, HTTPError: 1, InputTokens: 100, OutputTokens: 30, CacheTokens: 40}},
+		{Start: 3600, ActivityUsage: store.ActivityUsage{Requests: 2, HTTPError: 1, InputTokens: 100, OutputTokens: 30, CacheTokens: 40, TimedInputTokens: 60, TimedOutputTokens: 30, PromptMs: 1500, DecodeMs: 3000}},
 		{Start: 7200},
-		{Start: 10800, ActivityUsage: store.ActivityUsage{Requests: 1, InputTokens: 60, OutputTokens: 10, CacheTokens: 20}},
+		{Start: 10800, ActivityUsage: store.ActivityUsage{Requests: 1, InputTokens: 60, OutputTokens: 10, CacheTokens: 20, TimedInputTokens: 40, PromptMs: 1000}},
 	}
 	if !slices.Equal(overview.Buckets, want) {
 		t.Fatalf("buckets = %+v, want %+v", overview.Buckets, want)
@@ -79,6 +82,71 @@ func TestStore_ActivityOverview(t *testing.T) {
 	if len(hourly.Buckets) != 2 || hourly.Buckets[0].ActivityUsage != want[0].ActivityUsage ||
 		hourly.Buckets[1].ActivityUsage != want[2].ActivityUsage {
 		t.Fatalf("rolled-up buckets = %+v", hourly.Buckets)
+	}
+}
+
+// TestStore_ActivityOverviewBusyTime checks that overview buckets expose
+// summed per-row processing time so the UI can divide token counts by busy
+// time instead of bucket wall-clock time (issue #1478). Rows report their
+// phase durations directly, or imply them from their own rates, or fall
+// back to the request duration.
+func TestStore_ActivityOverviewBusyTime(t *testing.T) {
+	ctx := context.Background()
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	rows := []struct {
+		at                               int64
+		in, cached, out                  int
+		promptMs, decodeMs, durationMs   int
+		promptPerSecond, tokensPerSecond float64
+	}{
+		// Reports both phase durations directly.
+		{3600, 2000, 500, 250, 1000, 5000, 6000, 0, 0},
+		// Reports no durations but reports both rates: 800 uncached at
+		// 800 tok/s prefill implies 1s, 150 output at 64 tok/s implies 2343.75 ms.
+		{3660, 1500, 700, 150, -1, -1, 6200, 800, 64},
+		// Reports neither: duration_ms is the busy-time fallback for both.
+		{3720, 100, 0, 60, -1, -1, 2000, 0, 0},
+		// Counts without timing remain in Totals and cannot contribute to a rate.
+		{3720, 10, -1, 5, -1, -1, 0, 0, 0},
+		{3720, -1, -1, -1, -1, -1, 2000, 0, 0},
+	}
+	for _, row := range rows {
+		_, err := st.Activity().Insert(ctx, store.ActivityLogEntry{
+			Timestamp: time.Unix(row.at, 0), Model: "a", DurationMs: row.durationMs,
+			Tokens: store.TokenMetrics{
+				InputTokens: row.in, CachedTokens: row.cached, OutputTokens: row.out,
+				PromptMs: row.promptMs, DecodeMs: row.decodeMs,
+				PromptPerSecond: row.promptPerSecond, TokensPerSecond: row.tokensPerSecond,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	overview, err := st.Activity().Overview(ctx, store.ActivityFilter{
+		Start: time.Unix(3600, 0), End: time.Unix(3721, 0),
+	}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := overview.Buckets[0]
+	if bucket.InputTokens != 3610 || bucket.OutputTokens != 465 || bucket.CacheTokens != 1200 {
+		t.Fatalf("unexpected token totals: %+v", bucket)
+	}
+	if bucket.TimedInputTokens != 2400 || bucket.TimedOutputTokens != 460 {
+		t.Fatalf("unexpected timed token totals: %+v", bucket)
+	}
+	if bucket.PromptMs != 4000 {
+		t.Fatalf("prefill busy time = %v ms, want 4000", bucket.PromptMs)
+	}
+	if bucket.DecodeMs != 9343.75 {
+		t.Fatalf("decode busy time = %v ms, want 9343.75", bucket.DecodeMs)
 	}
 }
 
