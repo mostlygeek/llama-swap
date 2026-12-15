@@ -161,8 +161,15 @@ var modelPostJSONRoutes = []string{
 	"/infill",
 	"/completion",
 	"/v1/audio/speech",
+	"/v1/audio/music",
+	"/v1/audio/sound-effects",
 	"/v1/audio/voices",
 	"/v1/images/generations",
+	// /v1/images/upscale accepts JSON or multipart/form-data; keeping it here
+	// lets normalizeBodyContentType accept both without registering a duplicate
+	// route.
+	"/v1/images/upscale",
+	"/v1/3d/generations",
 	"/sdapi/v1/txt2img",
 	"/sdapi/v1/img2img",
 	"/v1/systemone",
@@ -224,9 +231,13 @@ var meteredRoutes = map[string]hint.Task{
 	"/v1/images/generations": hint.TaskImageGeneration,
 	"/sdapi/v1/txt2img":      hint.TaskImageGeneration,
 	"/v1/images/edits":       hint.TaskImageEdit,
+	"/v1/images/upscale":     hint.TaskImageEdit,
 	"/sdapi/v1/img2img":      hint.TaskImageEdit,
+	"/v1/3d/generations":     hint.Task3DGeneration,
 
 	"/v1/audio/speech":         hint.TaskSpeech,
+	"/v1/audio/music":          hint.TaskAudio,
+	"/v1/audio/sound-effects":  hint.TaskAudio,
 	"/v1/audio/transcriptions": hint.TaskTranscription,
 
 	"/v1/systemone":          hint.TaskDecision,

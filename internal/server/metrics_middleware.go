@@ -85,6 +85,7 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 			r = r.WithContext(ctx)
 
 			recorder := newBodyCopier(w)
+			recorder.captureRespBody = mm.enableCaptures && (cf&captureRespBody != 0)
 			if websocket {
 				recorder.realtime = newRealtimeSession()
 			}

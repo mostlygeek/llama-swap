@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"io/fs"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -690,8 +692,12 @@ func TestServer_MeteredTask(t *testing.T) {
 		{"/v1/rerank", hint.TaskRerank, true},
 		{"/v1/messages/count_tokens", hint.TaskTokenCount, true},
 		{"/v1/images/generations", hint.TaskImageGeneration, true},
+		{"/v1/images/upscale", hint.TaskImageEdit, true},
 		{"/sdapi/v1/img2img", hint.TaskImageEdit, true},
+		{"/v1/3d/generations", hint.Task3DGeneration, true},
 		{"/v1/audio/speech", hint.TaskSpeech, true},
+		{"/v1/audio/music", hint.TaskAudio, true},
+		{"/v1/audio/sound-effects", hint.TaskAudio, true},
 		{"/v1/audio/transcriptions", hint.TaskTranscription, true},
 		{"/v1/systemone", hint.TaskDecision, true},
 		{"/audioapi/v1/tasks/run", hint.TaskAudio, true},
@@ -706,4 +712,68 @@ func TestServer_MeteredTask(t *testing.T) {
 		assert.Equal(t, tt.metered, metered, "metered %s", tt.path)
 		assert.Equal(t, tt.want, task, "task %s", tt.path)
 	}
+}
+
+func TestServer_MediaRoutes(t *testing.T) {
+	jsonRoutes := []string{
+		"/v1/audio/music",
+		"/v1/audio/sound-effects",
+		"/v1/images/upscale",
+		"/v1/3d/generations",
+	}
+
+	for _, path := range jsonRoutes {
+		t.Run("POST "+path+" json", func(t *testing.T) {
+			var gotPath string
+			local := newStubRouter([]string{"m"}, "")
+			local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"id":"job-1","status":"queued"}`))
+			}
+			s := newTestServer(local, newStubRouter(nil, ""))
+			t.Cleanup(func() { s.store.Close() })
+
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"m","prompt":"test"}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+
+			assert.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+			assert.Equal(t, path, gotPath)
+
+			entries := metricsEntries(t, s.metrics)
+			if assert.Len(t, entries, 1) {
+				assert.Equal(t, http.StatusAccepted, entries[0].RespStatusCode)
+				assert.Empty(t, entries[0].ErrorMsg)
+			}
+		})
+	}
+
+	t.Run("POST /v1/images/upscale multipart", func(t *testing.T) {
+		var gotPath, gotContentType string
+		local := newStubRouter([]string{"m"}, "")
+		local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotContentType = r.Header.Get("Content-Type")
+			w.WriteHeader(http.StatusOK)
+		}
+		s := newTestServer(local, newStubRouter(nil, ""))
+		t.Cleanup(func() { s.store.Close() })
+
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		assert.NoError(t, mw.WriteField("model", "m"))
+		assert.NoError(t, mw.Close())
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/upscale", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, "/v1/images/upscale", gotPath)
+		assert.True(t, strings.HasPrefix(gotContentType, "multipart/form-data"))
+	})
 }
