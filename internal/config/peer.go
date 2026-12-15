@@ -21,9 +21,15 @@ type PeerConfig struct {
 	// catalog. Use LiteralModels for just the model IDs.
 	Models []string `yaml:"models"`
 
-	// Catalog enables model discovery from the peer. It is nil for peers
-	// that only list literal models.
+	// Catalog fetches the peer's model list. Peers with rules use it to
+	// discover models; literal-only peers use it to attach catalog metadata
+	// to their models.
 	Catalog *PeerCatalogConfig `yaml:"catalog,omitempty"`
+
+	// catalogImplicit marks the catalog default added to a peer that only
+	// lists literal models. It fetches metadata but does not enable model
+	// discovery rules.
+	catalogImplicit bool
 
 	Filters Filters `yaml:"filters"`
 

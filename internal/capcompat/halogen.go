@@ -38,6 +38,10 @@ type halogenHealth struct {
 	// them. This is the server stating what it takes, so it is the primary
 	// signal.
 	Supported []string `json:"supported"`
+
+	// ReasoningEffortValues is the ordered list of levels the build maps to
+	// a thinking budget.
+	ReasoningEffortValues []string `json:"reasoning_effort_values"`
 }
 
 // halogenProber reads capabilities from halogen-flash-server, an
@@ -75,6 +79,18 @@ func (p halogenProber) Probe(ctx context.Context, c *Client, models ModelsRespon
 		caps.In = append(caps.In, "image")
 	}
 	caps.Tools = health.supportsTools()
+	caps.Reasoning, caps.ReasoningEfforts = health.reasoning()
+	if !caps.Reasoning || len(caps.ReasoningEfforts) == 0 {
+		if entry, found := models.Find(modelName); found {
+			listingSupported, listingEfforts := entryReasoning(entry)
+			if !caps.Reasoning && listingSupported {
+				caps.Reasoning = true
+			}
+			if len(caps.ReasoningEfforts) == 0 && len(listingEfforts) > 0 {
+				caps.ReasoningEfforts = listingEfforts
+			}
+		}
+	}
 
 	// /health is the authoritative report, so its context wins. The listing
 	// is the fallback for a build that omits it.
@@ -85,6 +101,23 @@ func (p halogenProber) Probe(ctx context.Context, c *Client, models ModelsRespon
 		caps.Context = listingOnlyCaps(models, modelName).Context
 	}
 	return caps, nil
+}
+
+// reasoning reports whether the build selects reasoning effort and which
+// levels it accepts. The values list is the strongest signal; the supported
+// field covers builds that omit it.
+func (h halogenHealth) reasoning() (bool, []string) {
+	efforts := cleanReasoningEfforts(h.ReasoningEffortValues)
+	supported := len(efforts) > 0
+	for _, field := range h.Supported {
+		if strings.EqualFold(field, "reasoning_effort") || strings.EqualFold(field, "reasoning") {
+			supported = true
+		}
+	}
+	if !supported {
+		return false, nil
+	}
+	return true, efforts
 }
 
 // supportsTools reports whether the build accepts tool calls. The supported

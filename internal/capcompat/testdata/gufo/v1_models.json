@@ -2,11 +2,17 @@
   "object": "list",
   "data": [
     {
-      "id": "qwen3.8-flash-next-gufo",
+      "id": "qwen4-35B-gufo",
       "object": "model",
-      "created": 1791013543,
+      "created": 1797350017,
       "owned_by": "gufo",
-      "context_length": 262144
+      "context_length": 1048576,
+      "architecture": {
+        "input_modalities": [
+          "text",
+          "image"
+        ]
+      }
     }
   ]
 }
