@@ -568,7 +568,7 @@ func TestStore_NewFileUsesWAL(t *testing.T) {
 	defer st.Close()
 
 	var mode string
-	if err := st.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+	if err := st.db.write.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
 		t.Fatalf("journal_mode: %v", err)
 	}
 	if mode != "wal" {
@@ -590,7 +590,7 @@ func TestStore_ActivityOverviewScalesWithRows(t *testing.T) {
 	start := time.Unix(1800, 0)
 	end := start.Add(30 * 24 * time.Hour)
 	const rows = 5000
-	if _, err := st.db.ExecContext(ctx, `
+	if _, err := st.db.write.ExecContext(ctx, `
 		WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?)
 		INSERT INTO activity (ts_created, model_id, input_tokens) SELECT ? + i * ? / ?, 'm', 1 FROM n`,
 		rows, start.Unix(), end.Unix()-start.Unix(), rows); err != nil {
@@ -633,5 +633,62 @@ func TestStore_ActivityOverviewScalesWithRows(t *testing.T) {
 	}
 	if took > 10*scan {
 		t.Fatalf("30-day overview of %d rows took %v, a single scan of them %v", rows, took, scan)
+	}
+}
+
+// A query in flight on an on-disk store must not hold up a write: the
+// activity insert runs before a request's handler returns.
+func TestStore_ReadsDoNotBlockWrites(t *testing.T) {
+	ctx := context.Background()
+	st, err := New(filepath.Join(t.TempDir(), "activity.db"), filepath.Join(t.TempDir(), "captures.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := st.Activity().Insert(ctx, store.ActivityLogEntry{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.db.read.QueryContext(ctx, `SELECT id FROM activity`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal("no activity row")
+	}
+
+	insertCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, err := st.Activity().Insert(insertCtx, store.ActivityLogEntry{Model: "m"}); err != nil {
+		t.Fatalf("insert while a read is open: %v", err)
+	}
+	page, err := st.Activity().List(ctx, store.ActivityQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 2 {
+		t.Fatalf("total = %d, want 2", page.Total)
+	}
+
+	if _, err := st.db.read.ExecContext(ctx, `DELETE FROM activity`); err == nil {
+		t.Fatal("reader pool accepted a write")
+	}
+	if st.IsInMemory() {
+		t.Fatal("file store reported as in memory")
+	}
+}
+
+func TestStore_InMemorySharesOneConnection(t *testing.T) {
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if st.db.read != st.db.write || st.capturesDB.read != st.capturesDB.write {
+		t.Fatal("in-memory store has a separate reader pool")
+	}
+	if !st.IsInMemory() {
+		t.Fatal("in-memory store not reported as in memory")
 	}
 }

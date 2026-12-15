@@ -183,7 +183,7 @@ func TestStore_CapturesPersistAcrossReopen(t *testing.T) {
 
 	// Captures are in their own file, not in the activity database.
 	var tables int
-	require.NoError(t, second.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'captures'`).Scan(&tables))
+	require.NoError(t, second.db.write.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'captures'`).Scan(&tables))
 	assert.Zero(t, tables)
 }
 

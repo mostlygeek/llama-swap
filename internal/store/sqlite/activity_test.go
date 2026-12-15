@@ -74,7 +74,7 @@ func TestStore_ActivityTaskBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider, err := goose.NewProvider(goose.DialectSQLite3, st.db, migrations)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, st.db.write, migrations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestStore_ActivityTaskBackfill(t *testing.T) {
 		t.Fatalf("down to 3: %v", err)
 	}
 	for _, path := range []string{"/v1/chat/completions", "/v1/embeddings", "/v1/audio/speech", "/upstream/m/props"} {
-		if _, err := st.db.ExecContext(ctx, `INSERT INTO activity (ts_created, model_id, req_path) VALUES (1, 'm', ?)`, path); err != nil {
+		if _, err := st.db.write.ExecContext(ctx, `INSERT INTO activity (ts_created, model_id, req_path) VALUES (1, 'm', ?)`, path); err != nil {
 			t.Fatal(err)
 		}
 	}
