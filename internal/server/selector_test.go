@@ -674,3 +674,102 @@ selectors:
 	assert.NotContains(t, w.Body.String(), `"id":"any"`)
 	assert.Contains(t, w.Body.String(), `"id":"pinned"`)
 }
+
+func TestServer_Selector_ModelListingPublishesTargetCapabilities(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+models:
+  a:
+    cmd: echo ${PORT}
+    capabilities:
+      context: 1000
+  b:
+    cmd: echo ${PORT}
+    capabilities:
+      context: 2000
+      tools: true
+selectors:
+  current:
+    strategy: warm
+    targets: [a, b]
+  pin-b:
+    strategy: pin
+    targets: [b]
+profiles:
+  follow-a:
+    pins:
+      current: a
+  via-selector:
+    pins:
+      current: pin-b
+  unpinned:
+    pins:
+      current: ""
+`))
+	require.NoError(t, err)
+	local := newStubRouter([]string{"a", "b"}, "")
+	local.running = map[string]process.ProcessState{"b": process.StateReady}
+	s := selectorTestServer(t, cfg, local)
+
+	current := func() modelRecord {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var response struct {
+			Data []modelRecord `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		for _, record := range response.Data {
+			if record.ID == "current" {
+				return record
+			}
+		}
+		t.Fatal("current selector missing from model listing")
+		return modelRecord{}
+	}
+
+	warm := current()
+	assert.Equal(t, 2000, warm.ContextLength)
+	assert.Equal(t, 2000, warm.ContextWindow)
+	assert.Equal(t, "b", warm.Meta["llamaswap"].(map[string]any)["target"])
+
+	_, err = s.setActiveProfile("follow-a")
+	require.NoError(t, err)
+	pinned := current()
+	assert.Equal(t, 1000, pinned.ContextLength)
+	assert.Equal(t, "a", pinned.Meta["llamaswap"].(map[string]any)["target"])
+
+	_, err = s.setActiveProfile("via-selector")
+	require.NoError(t, err)
+	viaSelector := current()
+	assert.Equal(t, 2000, viaSelector.ContextLength)
+	assert.Equal(t, "b", viaSelector.Meta["llamaswap"].(map[string]any)["target"])
+
+	_, err = s.setActiveProfile("unpinned")
+	require.NoError(t, err)
+	unpinned := current()
+	assert.Zero(t, unpinned.ContextLength)
+	assert.NotContains(t, unpinned.Meta["llamaswap"].(map[string]any), "target")
+}
+
+func TestServer_Selector_ModelListingPublishesDiscoveredTargetCapabilities(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+models:
+  a:
+    cmd: echo ${PORT}
+selectors:
+  current:
+    strategy: pin
+    targets: [a]
+`))
+	require.NoError(t, err)
+	s := selectorTestServer(t, cfg, newStubRouter([]string{"a"}, ""))
+	seedCapabilities(t, s, "a", cfg.Models["a"], config.ModelCapConfig{Context: 4096, Tools: true})
+
+	for _, record := range listModels(t, s) {
+		if record.ID == "current" {
+			assert.Equal(t, 4096, record.ContextLength)
+			return
+		}
+	}
+	t.Fatal("current selector missing from model listing")
+}
