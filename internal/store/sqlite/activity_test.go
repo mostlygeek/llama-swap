@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"io/fs"
+	"slices"
 	"testing"
 	"time"
 
@@ -255,5 +256,53 @@ func TestStore_ActivityDraftRounds(t *testing.T) {
 	// Drafted per round: 10.00 (100/10), 4.00 (240/60), then unknown.
 	if desc.Data[0].Tokens.DraftRounds != 10 || desc.Data[1].Tokens.DraftRounds != 60 || desc.Data[2].Tokens.DraftRounds != -1 {
 		t.Fatalf("draft_per_round desc = %+v", desc.Data)
+	}
+}
+
+// The index walk must list the same models as grouping every row, including
+// rows without a model, models seen under several peers, and a peer request
+// recorded under its qualified name.
+func TestActivity_RecordedModelsMatchesFullScan(t *testing.T) {
+	ctx := context.Background()
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	rows := []struct{ model, peer string }{
+		{"", ""}, {"", "p1"}, {"a", ""}, {"a", ""}, {"a", "p1"}, {"a", "p2"},
+		{"p1/a", "p1"}, {"p1/a", ""}, {"b", "p2"}, {"b", "p2"}, {"c", ""}, {"z/y", "z"},
+	}
+	for _, row := range rows {
+		if _, err := st.Activity().Insert(ctx, store.ActivityLogEntry{Model: row.model, PeerID: row.peer}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := st.activity.activityRecordedModels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan, err := st.db.read.QueryContext(ctx, `
+		SELECT (`+activityModelID+`) AS qualified_model, MAX(peer_id)
+		FROM activity WHERE model_id != '' GROUP BY qualified_model ORDER BY qualified_model`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scan.Close()
+	want := []store.RecordedActivityModel{}
+	for scan.Next() {
+		var model store.RecordedActivityModel
+		if err := scan.Scan(&model.ID, &model.PeerID); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, model)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("recorded models = %v, want %v", got, want)
+	}
+	if len(want) != 6 {
+		t.Fatalf("full scan found %v, want 6 models", want)
 	}
 }

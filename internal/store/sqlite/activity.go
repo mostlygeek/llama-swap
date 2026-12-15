@@ -312,9 +312,25 @@ func activityBucketIndex(starts []int64, timestamp int64) int {
 }
 
 func (r *activityRepository) activityRecordedModels(ctx context.Context) ([]store.RecordedActivityModel, error) {
+	// Each step seeks idx_activity_model_peer to the next distinct pair: the
+	// next peer of the same model, else the first pair of the next model. The
+	// list then costs two index lookups per pair rather than a scan of every
+	// row, which grows without bound in an on-disk store. A single row-value
+	// comparison seeks on model_id alone and still reads each model's rows.
 	catalog, err := r.read.QueryContext(ctx, `
+		WITH RECURSIVE pairs(model_id, peer_id) AS (
+			SELECT '', ''
+			UNION ALL
+			SELECT a.model_id, a.peer_id FROM pairs JOIN activity a ON a.rowid = COALESCE(
+				(SELECT rowid FROM activity INDEXED BY idx_activity_model_peer
+				 WHERE model_id = pairs.model_id AND peer_id > pairs.peer_id
+				 ORDER BY peer_id LIMIT 1),
+				(SELECT rowid FROM activity INDEXED BY idx_activity_model_peer
+				 WHERE model_id > pairs.model_id
+				 ORDER BY model_id, peer_id LIMIT 1))
+		)
 		SELECT (`+activityModelID+`) AS qualified_model, MAX(peer_id)
-		FROM activity WHERE model_id != '' GROUP BY qualified_model ORDER BY qualified_model`)
+		FROM pairs WHERE model_id != '' GROUP BY qualified_model ORDER BY qualified_model`)
 	if err != nil {
 		return nil, err
 	}
