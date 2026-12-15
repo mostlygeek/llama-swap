@@ -57,7 +57,7 @@ func (r *activityRepository) Diagnostics(ctx context.Context, filter store.Activ
 	speeds := make([]struct{ prefill, decode []float64 }, len(sizes))
 
 	where, args := activityWhere(filter)
-	rows, err := r.db.QueryContext(ctx, `
+	rows, err := r.read.QueryContext(ctx, `
 		SELECT ts_created, (`+activityModelID+`), route, peer_id, task, resp_status_code,
 		       input_tokens, cache_tokens, output_tokens, reasoning_tokens, draft_tokens,
 		       draft_acc_tokens, duration_ms, prompt_per_second, tokens_per_second

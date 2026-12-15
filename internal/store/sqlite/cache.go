@@ -16,7 +16,8 @@ import (
 // its expiry check are one round trip. Rows with ttl_seconds <= 0 never
 // expire.
 type cacheRepository struct {
-	db *sql.DB
+	db   *sql.DB
+	read *sql.DB
 }
 
 var _ store.CacheRepository = (*cacheRepository)(nil)
@@ -34,7 +35,7 @@ func (r *cacheRepository) Get(ctx context.Context, key string) (store.CacheEntry
 		ttl  int64
 		ts   int64
 	)
-	err := r.db.QueryRowContext(ctx, `
+	err := r.read.QueryRowContext(ctx, `
 		SELECT data, ttl_seconds, ts_created FROM cache WHERE key = ?`,
 		key,
 	).Scan(&data, &ttl, &ts)

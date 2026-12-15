@@ -18,9 +18,10 @@ import (
 // It keeps the compressed and uncompressed totals in memory, read once when
 // the database is opened, so Prune only touches the table when a write
 // pushed the compressed total over the limit. mu serializes every write with
-// its update to total.
+// its update to total. Writes go to db, and Get and Has to read.
 type captureRepository struct {
-	db *sql.DB
+	db   *sql.DB
+	read *sql.DB
 
 	mu    sync.Mutex
 	total store.CaptureSize
@@ -32,9 +33,9 @@ var _ store.CaptureRepository = (*captureRepository)(nil)
 // well under SQLite's bound-parameter limit.
 const hasBatchSize = 500
 
-func newCaptureRepository(ctx context.Context, db *sql.DB) (*captureRepository, error) {
-	r := &captureRepository{db: db}
-	if err := db.QueryRowContext(ctx, `
+func newCaptureRepository(ctx context.Context, db pools) (*captureRepository, error) {
+	r := &captureRepository{db: db.write, read: db.read}
+	if err := r.db.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(compressed_bytes), 0), COALESCE(SUM(uncompressed_bytes), 0)
 		FROM captures`,
 	).Scan(&r.total.Compressed, &r.total.Uncompressed); err != nil {
@@ -79,7 +80,7 @@ func (r *captureRepository) Get(ctx context.Context, id string) (store.CaptureEn
 		uncompressed int64
 		data         []byte
 	)
-	err := r.db.QueryRowContext(ctx, `
+	err := r.read.QueryRowContext(ctx, `
 		SELECT ts_created, uncompressed_bytes, data FROM captures WHERE id = ?`,
 		id,
 	).Scan(&ts, &uncompressed, &data)
@@ -101,7 +102,7 @@ func (r *captureRepository) Has(ctx context.Context, ids []string) (map[string]b
 			args[i] = id
 		}
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
-		rows, err := r.db.QueryContext(ctx, `SELECT id FROM captures WHERE id IN (`+placeholders+`)`, args...)
+		rows, err := r.read.QueryContext(ctx, `SELECT id FROM captures WHERE id IN (`+placeholders+`)`, args...)
 		if err != nil {
 			return nil, fmt.Errorf("has captures: %w", err)
 		}

@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"math"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -635,10 +636,127 @@ func TestStore_NewFileUsesWAL(t *testing.T) {
 	defer st.Close()
 
 	var mode string
-	if err := st.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+	if err := st.db.write.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
 		t.Fatalf("journal_mode: %v", err)
 	}
 	if mode != "wal" {
 		t.Fatalf("journal_mode = %q, want wal", mode)
+	}
+}
+
+// The overview must read each row in the window once, like Diagnostics does,
+// rather than once per bucket. A 30-day window has 721 hourly buckets.
+func TestStore_ActivityOverviewScalesWithRows(t *testing.T) {
+	ctx := context.Background()
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// The window starts mid-hour, so its first hourly bucket begins before it.
+	start := time.Unix(1800, 0)
+	end := start.Add(30 * 24 * time.Hour)
+	const rows = 5000
+	if _, err := st.db.write.ExecContext(ctx, `
+		WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?)
+		INSERT INTO activity (ts_created, model_id, input_tokens) SELECT ? + i * ? / ?, 'm', 1 FROM n`,
+		rows, start.Unix(), end.Unix()-start.Unix(), rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, outside := range []time.Time{start.Add(-time.Second), end.Add(time.Second)} {
+		if _, err := st.Activity().Insert(ctx, store.ActivityLogEntry{Timestamp: outside, Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filter := store.ActivityFilter{Start: start, End: end}
+
+	fastest := func(run func() error) time.Duration {
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			began := time.Now()
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			best = min(best, time.Since(began))
+		}
+		return best
+	}
+	scan := fastest(func() error {
+		_, err := st.Activity().Diagnostics(ctx, filter, 24*time.Hour)
+		return err
+	})
+	var overview store.ActivityOverview
+	took := fastest(func() (err error) {
+		overview, err = st.Activity().Overview(ctx, filter, 24*time.Hour)
+		return err
+	})
+
+	var requests int64
+	for _, bucket := range overview.Buckets {
+		requests += bucket.Requests
+	}
+	if requests != rows {
+		t.Fatalf("overview counted %d requests, want %d", requests, rows)
+	}
+	if took > 10*scan {
+		t.Fatalf("30-day overview of %d rows took %v, a single scan of them %v", rows, took, scan)
+	}
+}
+
+// A query in flight on an on-disk store must not hold up a write: the
+// activity insert runs before a request's handler returns.
+func TestStore_ReadsDoNotBlockWrites(t *testing.T) {
+	ctx := context.Background()
+	st, err := New(filepath.Join(t.TempDir(), "activity.db"), filepath.Join(t.TempDir(), "captures.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := st.Activity().Insert(ctx, store.ActivityLogEntry{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.db.read.QueryContext(ctx, `SELECT id FROM activity`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal("no activity row")
+	}
+
+	insertCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, err := st.Activity().Insert(insertCtx, store.ActivityLogEntry{Model: "m"}); err != nil {
+		t.Fatalf("insert while a read is open: %v", err)
+	}
+	page, err := st.Activity().List(ctx, store.ActivityQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 2 {
+		t.Fatalf("total = %d, want 2", page.Total)
+	}
+
+	if _, err := st.db.read.ExecContext(ctx, `DELETE FROM activity`); err == nil {
+		t.Fatal("reader pool accepted a write")
+	}
+	if st.IsInMemory() {
+		t.Fatal("file store reported as in memory")
+	}
+}
+
+func TestStore_InMemorySharesOneConnection(t *testing.T) {
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if st.db.read != st.db.write || st.capturesDB.read != st.capturesDB.write {
+		t.Fatal("in-memory store has a separate reader pool")
+	}
+	if !st.IsInMemory() {
+		t.Fatal("in-memory store not reported as in memory")
 	}
 }

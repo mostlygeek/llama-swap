@@ -13,9 +13,10 @@ import (
 )
 
 // activityRepository implements store.ActivityRepository over the activity
-// table.
+// table. Writes go to db and queries to read.
 type activityRepository struct {
-	db *sql.DB
+	db   *sql.DB
+	read *sql.DB
 }
 
 var _ store.ActivityRepository = (*activityRepository)(nil)
@@ -130,11 +131,11 @@ func (r *activityRepository) List(ctx context.Context, query store.ActivityQuery
 
 	where, args := activityWhere(query.ActivityFilter)
 	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM activity`+where, args...).Scan(&total); err != nil {
+	if err := r.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM activity`+where, args...).Scan(&total); err != nil {
 		return store.ActivityPage{}, fmt.Errorf("count activity: %w", err)
 	}
 
-	rows, err := r.db.QueryContext(ctx, `
+	rows, err := r.read.QueryContext(ctx, `
 		SELECT
 			id, ts_created, src, model_id, req_path, resp_content_type, resp_status_code,
 			cache_tokens, draft_tokens, draft_acc_tokens, draft_rounds, input_tokens, output_tokens,
@@ -176,7 +177,7 @@ func (r *activityRepository) Stats(ctx context.Context, query store.ActivityStat
 		filter.Models = []string{model}
 	}
 	where, args := activityWhere(filter)
-	row := r.db.QueryRowContext(ctx, `
+	row := r.read.QueryRowContext(ctx, `
 		SELECT
 			COALESCE(MAX(id), 0),
 			COALESCE(SUM(input_tokens), 0),
@@ -217,13 +218,19 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 		queryStarts = activityBucketStarts(start, end, hour, filter.BucketZone)
 		overview.HourlyTokens = activityUsageBuckets(queryStarts)
 	}
-	bounds, err := json.Marshal(append(queryStarts, end+1))
+	// The bucket bounds alone limit the scan to the window. Given the window
+	// as WHERE terms too, SQLite uses those for the index range and reads the
+	// whole window once per bucket.
+	edges := append([]int64{max(queryStarts[0], start)}, queryStarts[1:]...)
+	bounds, err := json.Marshal(append(edges, end+1))
 	if err != nil {
 		return store.ActivityOverview{}, err
 	}
 
-	where, args := activityWhere(filter)
-	rows, err := r.db.QueryContext(ctx, `
+	unbounded := filter
+	unbounded.Start, unbounded.End = time.Time{}, time.Time{}
+	where, args := activityWhere(unbounded)
+	rows, err := r.read.QueryContext(ctx, `
 		WITH bounds AS (
 			SELECT key AS bucket, value AS lo, LEAD(value) OVER (ORDER BY key) AS hi
 			FROM json_each(?)
@@ -330,9 +337,25 @@ func activityBucketIndex(starts []int64, timestamp int64) int {
 }
 
 func (r *activityRepository) activityRecordedModels(ctx context.Context) ([]store.RecordedActivityModel, error) {
-	catalog, err := r.db.QueryContext(ctx, `
+	// Each step seeks idx_activity_model_peer to the next distinct pair: the
+	// next peer of the same model, else the first pair of the next model. The
+	// list then costs two index lookups per pair rather than a scan of every
+	// row, which grows without bound in an on-disk store. A single row-value
+	// comparison seeks on model_id alone and still reads each model's rows.
+	catalog, err := r.read.QueryContext(ctx, `
+		WITH RECURSIVE pairs(model_id, peer_id) AS (
+			SELECT '', ''
+			UNION ALL
+			SELECT a.model_id, a.peer_id FROM pairs JOIN activity a ON a.rowid = COALESCE(
+				(SELECT rowid FROM activity INDEXED BY idx_activity_model_peer
+				 WHERE model_id = pairs.model_id AND peer_id > pairs.peer_id
+				 ORDER BY peer_id LIMIT 1),
+				(SELECT rowid FROM activity INDEXED BY idx_activity_model_peer
+				 WHERE model_id > pairs.model_id
+				 ORDER BY model_id, peer_id LIMIT 1))
+		)
 		SELECT (`+activityModelID+`) AS qualified_model, MAX(peer_id)
-		FROM activity WHERE model_id != '' GROUP BY qualified_model ORDER BY qualified_model`)
+		FROM pairs WHERE model_id != '' GROUP BY qualified_model ORDER BY qualified_model`)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +381,7 @@ func (r *activityRepository) speedValues(ctx context.Context, where string, args
 	} else {
 		filter += ` AND (prompt_per_second > 0 OR tokens_per_second > 0)`
 	}
-	rows, err := r.db.QueryContext(ctx,
+	rows, err := r.read.QueryContext(ctx,
 		`SELECT prompt_per_second, tokens_per_second FROM activity`+filter, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("activity histogram: %w", err)
