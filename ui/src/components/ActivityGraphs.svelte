@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ActivityOverview } from "../lib/types";
-  import ActivityTimeline, { type TimelineSeries } from "./ActivityTimeline.svelte";
+  import ActivityTimeline, { type TimelineOverlay, type TimelineSeries } from "./ActivityTimeline.svelte";
   import ActivityModelUsage from "./ActivityModelUsage.svelte";
   import ActivityTokenHeatmap from "./ActivityTokenHeatmap.svelte";
   import SegmentedControl from "./SegmentedControl.svelte";
@@ -52,12 +52,15 @@
         ? tokenRate(b.timed_input_tokens, b.prompt_ms)
         : b.input_tokens - b.cache_tokens),
     },
-    ...(usageMode ? [] : [{ label: "Cached input", color: colors.cache, values: overview.buckets.map((b) => b.cache_tokens) }]),
     {
       label: "Output", color: colors.output,
       values: overview.buckets.map((b) => usageMode ? tokenRate(b.timed_output_tokens, b.decode_ms) : b.output_tokens),
     },
   ]);
+  const cacheHitRate: TimelineOverlay = $derived({
+    label: "Cache hit rate", color: colors.cache,
+    values: overview.buckets.map((b) => b.input_tokens > 0 ? 100 * b.cache_tokens / b.input_tokens : null),
+  });
   const requestSeries: TimelineSeries[] = $derived([
     { label: "Requests without HTTP errors", color: colors.requests, values: overview.buckets.map((b) => b.requests - b.http_errors) },
     { label: "HTTP errors", color: colors.errors, values: overview.buckets.map((b) => b.http_errors) },
@@ -97,7 +100,8 @@
         series={tokenSeries}
         format={usageMode ? formatThroughput : undefined}
         trend={usageMode ? "line" : undefined}
-        notes={usageMode ? overview.buckets.map((b) => `Cached input: ${number.format(b.cache_tokens)} tokens`) : undefined}
+        overlay={usageMode ? undefined : cacheHitRate}
+        notes={overview.buckets.map((b) => `Cached input: ${number.format(b.cache_tokens)} tokens`)}
         height={172}
         emptyMessage={totals.requests === 0 ? "No activity for this time window and model selection." : undefined}
       />
