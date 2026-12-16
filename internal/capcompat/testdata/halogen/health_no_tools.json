@@ -1,1 +1,256 @@
-{"status":"ok","model":"halogen-qwen3.8-flash-next","endpoints":["/v1/chat/completions","/v1/completions","/v1/models","/v1/responses"],"cache_counters":"/cache","metrics":"/metrics","context":262144,"capability_probe":"ok","rope_scaling":null,"indexer_budget":2048,"vision":{"enabled":false},"version":{"api":"0.13.1","engine":"0.13.1","match":true},"modes":["all","engine","api","bench","sweep","convert","inspect","verify","ppl","niah"],"checkpoint_format":"hgn","chat_template":{"path":"/models/tokenizer/chat_template.jinja","sha256":"c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041","probe":"passed","thinking_control":true},"engine":{"responds":true,"probe_s":0.188},"busy":false,"slots":4,"slot_ctx":262144,"kv_pool_positions":262144,"in_flight":0,"busy_for_s":0,"queued":0,"decode":"greedy at temperature 0 (the default); sampled at temperature > 0","drafters_available":["serial","mtp"],"drafter_default":"mtp","prompt_lookup":{"ngram":3,"chain":3,"applies_to":"greedy requests with the mtp drafter"},"shortlist_draft_head":false,"drafter_weights_loaded":true,"prompt_cache":{"enabled":true,"cap_mb":110,"mode":2,"snapshot_align":64,"bitwise_identical_to_cold":false},"composable_context":{"enabled":false},"tool_calls":{},"token_budget_aliases":["max_tokens","max_completion_tokens","max_output_tokens"],"max_tokens_default":8192,"reasoning_effort_default":"xhigh","reasoning_effort_values":["high","low","medium","minimal","none","xhigh"],"token_budget_covers_reasoning":true,"max_thinking_tokens_default":null,"thinking_answer_room":"max(1024, 15% of max_tokens)","thinking_control_aliases":["thinking_budget_tokens","thinking_budget","thinking_token_budget","reasoning.{enabled,effort,max_tokens}","thinking.{type,budget_tokens}"],"server_defaults":{},"server_defaults_rule":"a field the request sends always wins; a default fills only a field the request omits. A request that sends temperature 0 decodes greedy and takes no sampling default","chat_template_kwargs":["reasoning_effort","enable_thinking","preserve_thinking"],"error_format":"openai","accepted_but_ignored":["n"],"not_implemented":[],"structured_output":{"enabled":true,"reason":null,"response_format":["json_schema","json_object"],"text.format":["json_schema","json_object"],"routes":["/v1/chat/completions","/v1/completions","/v1/responses"],"sampling":"greedy only (temperature 0); sampled + schema is a 400","images":"a schema with images is a 400","thinking":"the reasoning block is unconstrained; the final text is constrained after </think>","tools":"a request with tools may open a <tool_call> instead of the JSON (the schema binds the final text, not a call)","keys":"object keys are emitted in schema order","enforced":["type","properties","required","additionalProperties","items","minItems","maxItems","minLength","maxLength","enum","const","anyOf","oneOf (as anyOf)","type: [..., \"null\"]","$ref","$defs"],"accepted_not_enforced":["minimum","maximum","exclusiveMinimum","exclusiveMaximum","multipleOf","title","description","default","examples"],"refused":["pattern","format","allOf","not","if","then","else","patternProperties","dependentRequired","dependentSchemas","uniqueItems","contains","propertyNames","unevaluatedProperties","unevaluatedItems","minProperties","maxProperties","prefixItems"]},"sampling":{"implemented":["temperature","top_p","top_k","min_p","seed","presence_penalty","frequency_penalty","logit_bias","logprobs"],"decode":"temperature 0 (the default) is greedy: a forward pass and an argmax, byte-identical to serial greedy decode. temperature > 0 samples from the filtered target on the same drafter the request would otherwise get; with the MTP drafter the speculative accept/reject rule emits exactly the target distribution","filters":"top_k, top_p and min_p compose as an intersection (the HF/vLLM convention); top_p >= 1 and top_k = 0 disable a filter","seed":"reproduces a request on the same drafter; a sampled MTP run and a sampled serial run agree in distribution, not token for token","penalties":"presence and frequency count GENERATED tokens only; applied on both drafters","not_implemented":["top_logprobs","logprobs with stream=true","n > 1"]},"max_tokens_cap":65536,"max_tokens_over_cap":"400"}
+{
+  "status": "ok",
+  "model": "halogen-qwen3.8-flash-next",
+  "endpoints": [
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/messages",
+    "/v1/messages/count_tokens",
+    "/v1/models",
+    "/v1/responses"
+  ],
+  "cache_counters": "/cache",
+  "metrics": "/metrics",
+  "context": 262144,
+  "capability_probe": "ok",
+  "rope_scaling": null,
+  "indexer_budget": 2048,
+  "vision": {
+    "enabled": false
+  },
+  "version": {
+    "api": "0.19.0",
+    "engine": "0.19.0",
+    "match": true
+  },
+  "modes": [
+    "all",
+    "engine",
+    "api",
+    "bench",
+    "sweep",
+    "convert",
+    "inspect",
+    "verify",
+    "ppl",
+    "niah"
+  ],
+  "checkpoint_format": "hgn",
+  "chat_template": {
+    "path": "/models/tokenizer/chat_template.jinja",
+    "sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041",
+    "probe": "passed",
+    "thinking_control": true
+  },
+  "engine": {
+    "responds": true,
+    "probe_s": 1.002
+  },
+  "busy": false,
+  "slots": 4,
+  "slot_ctx": 262144,
+  "kv_pool_positions": 524288,
+  "kv_cache": "bf16",
+  "in_flight": 0,
+  "busy_for_s": 0,
+  "queued": 0,
+  "longest_wait_s": 0.0,
+  "decode": "greedy at temperature 0 (the default); sampled at temperature > 0",
+  "drafters_available": [
+    "serial",
+    "mtp"
+  ],
+  "drafter_default": "mtp",
+  "prompt_lookup": {
+    "ngram": 3,
+    "chain": 3,
+    "applies_to": "greedy requests with the mtp drafter, or with no head at all (HALOGEN_MTP=0)"
+  },
+  "shortlist_draft_head": false,
+  "drafter_weights_loaded": true,
+  "prompt_cache": {
+    "enabled": true,
+    "cap_mb": 110,
+    "mode": 2,
+    "snapshot_align": 64,
+    "bitwise_identical_to_cold": false
+  },
+  "composable_context": {
+    "enabled": false
+  },
+  "tool_calls": {},
+  "token_budget_aliases": [
+    "max_tokens",
+    "max_completion_tokens",
+    "max_output_tokens"
+  ],
+  "max_tokens_default": 8192,
+  "reasoning_effort_default": "xhigh",
+  "reasoning_effort_values": [
+    "high",
+    "low",
+    "max",
+    "medium",
+    "minimal",
+    "none",
+    "xhigh"
+  ],
+  "token_budget_covers_reasoning": true,
+  "max_thinking_tokens_default": null,
+  "thinking_answer_room": "max(1024, 15% of max_tokens)",
+  "end_of_turn_guard": true,
+  "answer_guard": true,
+  "stop_ids": [
+    248044,
+    248046
+  ],
+  "thinking_control_aliases": [
+    "thinking_budget_tokens",
+    "thinking_budget",
+    "thinking_token_budget",
+    "reasoning.{enabled,effort,max_tokens}",
+    "thinking.{type,budget_tokens}"
+  ],
+  "server_defaults": {},
+  "server_defaults_rule": "a field the request sends always wins; a default fills only a field the request omits. A request that sends temperature 0 decodes greedy and takes no sampling default",
+  "chat_template_kwargs": [
+    "reasoning_effort",
+    "enable_thinking",
+    "preserve_thinking"
+  ],
+  "error_format": "openai",
+  "accepted_but_ignored": [
+    "n"
+  ],
+  "not_implemented": [],
+  "structured_output": {
+    "enabled": true,
+    "reason": null,
+    "response_format": [
+      "json_schema",
+      "json_object"
+    ],
+    "text.format": [
+      "json_schema",
+      "json_object"
+    ],
+    "routes": [
+      "/v1/chat/completions",
+      "/v1/completions",
+      "/v1/responses",
+      "/v1/messages"
+    ],
+    "sampling": "any temperature: each token is drawn from the model's distribution over the tokens the schema allows next (top_p, top_k and min_p act on that distribution); logprobs with a schema are a 400",
+    "images": "a schema applies to a request with images as to any other",
+    "thinking": "the reasoning block is unconstrained; the final text is constrained after </think>",
+    "tools": "a request with tools may open a <tool_call> instead of the JSON (the schema binds the final text; a call is held to its tool's schema when the tool is strict)",
+    "keys": "object keys are emitted in schema order",
+    "strict_tools": {
+      "enabled": true,
+      "declared_by": [
+        "chat: tools[].function.strict",
+        "responses: tools[].strict",
+        "messages: tools[].strict"
+      ],
+      "guarantee": "when any tool is strict, a call names a declared tool, and a strict tool's arguments match its parameter schema",
+      "arguments": "keys in any order, each at most once; extra keys are refused unless the schema allows them inside an argument; a string argument cannot contain the line </parameter>",
+      "parallel_tool_calls": "false allows one call when a tool on the request is strict",
+      "accepted_not_enforced": [
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "pattern",
+        "format",
+        "title",
+        "description",
+        "default",
+        "examples"
+      ],
+      "not_enforced": "a strict tool whose schema uses a refused keyword, allows extra keys at the top or has more than 32 parameters, and every strict tool on a request with logprobs or more than 128 tools, is called as without strict; counted in /metrics and named in the request's log line",
+      "thinking": "a call written inside the reasoning block is not held to a schema"
+    },
+    "enforced": [
+      "type",
+      "properties",
+      "required",
+      "additionalProperties",
+      "items",
+      "minItems",
+      "maxItems",
+      "minLength",
+      "maxLength",
+      "enum",
+      "const",
+      "anyOf",
+      "oneOf (as anyOf)",
+      "type: [..., \"null\"]",
+      "$ref",
+      "$defs"
+    ],
+    "accepted_not_enforced": [
+      "minimum",
+      "maximum",
+      "exclusiveMinimum",
+      "exclusiveMaximum",
+      "multipleOf",
+      "title",
+      "description",
+      "default",
+      "examples"
+    ],
+    "refused": [
+      "pattern",
+      "format",
+      "allOf",
+      "not",
+      "if",
+      "then",
+      "else",
+      "patternProperties",
+      "dependentRequired",
+      "dependentSchemas",
+      "uniqueItems",
+      "contains",
+      "propertyNames",
+      "unevaluatedProperties",
+      "unevaluatedItems",
+      "minProperties",
+      "maxProperties",
+      "prefixItems"
+    ]
+  },
+  "sampling": {
+    "implemented": [
+      "temperature",
+      "top_p",
+      "top_k",
+      "min_p",
+      "seed",
+      "presence_penalty",
+      "frequency_penalty",
+      "repetition_penalty",
+      "logit_bias",
+      "logprobs",
+      "top_logprobs"
+    ],
+    "decode": "temperature 0 (the default) is greedy: a forward pass and an argmax, byte-identical to serial greedy decode. temperature > 0 samples from the filtered target on the same drafter the request would otherwise get; with the MTP drafter the speculative accept/reject rule emits exactly the target distribution",
+    "filters": "top_k, top_p and min_p compose as an intersection (the HF/vLLM convention); top_p >= 1 and top_k = 0 disable a filter. A sampled request that omits top_k or top_p takes the operator's default, else the model's (filter_defaults)",
+    "filter_defaults": {
+      "top_k": 20,
+      "top_p": 0.95,
+      "source": "generation_config.json"
+    },
+    "seed": "reproduces a request on the same drafter; a sampled MTP run and a sampled serial run agree in distribution, not token for token",
+    "penalties": "presence and frequency count GENERATED tokens only; repetition_penalty scales every id in the prompt or the output (vLLM's rule); applied on both drafters",
+    "logprobs": "a sampled request carries the chosen token's logprob on every token; at temperature 0, and with top_logprobs (up to 20) at any temperature, the first generated token only, so those need max_tokens 1",
+    "not_implemented": [
+      "logprobs with stream=true",
+      "logprobs past the first token at temperature 0",
+      "n > 1"
+    ]
+  },
+  "max_tokens_cap": 65536,
+  "max_tokens_over_cap": "400"
+}

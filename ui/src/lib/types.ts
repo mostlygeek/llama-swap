@@ -224,6 +224,10 @@ export interface ActivityUsage {
   input_tokens: number;
   output_tokens: number;
   cache_tokens: number;
+  timed_input_tokens: number;
+  timed_output_tokens: number;
+  prompt_ms: number;
+  decode_ms: number;
 }
 
 export interface RecordedActivityModel {

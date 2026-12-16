@@ -5,6 +5,7 @@
   import * as Tabs from "$lib/components/ui/tabs/index.js";
   import { Trash2 } from "@lucide/svelte";
   import { copyText } from "../lib/clipboard";
+  import { parseSSEChat, type SSEChat } from "../lib/captureSse";
   import {
     formatAbsoluteTime,
     formatDuration,
@@ -130,31 +131,6 @@
     if (body.endsWith("==")) padding = 2;
     else if (body.endsWith("=")) padding = 1;
     return Math.max(0, Math.floor((body.length * 3) / 4) - padding);
-  }
-
-  interface SSEChat {
-    reasoning: string;
-    content: string;
-  }
-
-  function parseSSEChat(text: string): SSEChat {
-    const result: SSEChat = { reasoning: "", content: "" };
-    for (const line of text.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed || !trimmed.startsWith("data: ")) continue;
-      const data = trimmed.slice(6);
-      if (data === "[DONE]") continue;
-      try {
-        const parsed = JSON.parse(data);
-        const delta = parsed.choices?.[0]?.delta;
-        if (delta?.content) result.content += delta.content;
-        if (delta?.reasoning_content) result.reasoning += delta.reasoning_content;
-        if (delta?.reasoning) result.reasoning += delta.reasoning;
-      } catch {
-        // skip unparseable lines
-      }
-    }
-    return result;
   }
 
   async function copyToClipboard(text: string, type: "req" | "resp") {
