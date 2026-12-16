@@ -16,6 +16,11 @@ type PeerConfig struct {
 	ApiKey     string   `yaml:"apiKey"`
 	TailcatKey string   `yaml:"tailcatKey"`
 
+	// EnablePassthroughAuth forwards the client's Authorization and
+	// x-api-key headers to the peer. Off by default so a client's key for
+	// this llama-swap is not leaked to a third party.
+	EnablePassthroughAuth bool `yaml:"enablePassthroughAuth"`
+
 	// Models lists literal model IDs, which are always routable, and
 	// "add <regex>" / "remove <regex>" rules applied to the peer's
 	// catalog. Use LiteralModels for just the model IDs.
