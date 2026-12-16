@@ -56,15 +56,15 @@ type authFileDoc struct {
 }
 
 type authFileRole struct {
-	Name   string    `yaml:"name"`
-	Grants grantList `yaml:"grants"`
+	Name   string     `yaml:"name"`
+	Grants grant.List `yaml:"grants"`
 }
 
 type authFileKey struct {
-	Name   string    `yaml:"name"`
-	Key    string    `yaml:"key"`
-	Roles  []string  `yaml:"roles"`
-	Grants grantList `yaml:"grants"`
+	Name   string     `yaml:"name"`
+	Key    string     `yaml:"key"`
+	Roles  []string   `yaml:"roles"`
+	Grants grant.List `yaml:"grants"`
 }
 
 // authFileEntry is one key of a parsed file with its roles' grants merged in.
@@ -116,44 +116,6 @@ func parseAuthFileKey(key string) ([sha256.Size]byte, error) {
 // authFileName limits role and key names to what is safe in logs, metrics
 // labels and UI filters.
 var authFileName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-
-// grantList decodes a list of grants: a flag by its name (`- root`), a typed
-// grant as a one-entry mapping (`- model: "qwen*"`).
-type grantList []grant.Grant
-
-func (l *grantList) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind != yaml.SequenceNode {
-		return grantError{fmt.Errorf("line %d: grants must be a list", node.Line)}
-	}
-	out := make(grantList, 0, len(node.Content))
-	for _, item := range node.Content {
-		var name string
-		var value *string
-		switch {
-		case item.Kind == yaml.ScalarNode && item.Tag == "!!str":
-			name = item.Value
-		case item.Kind == yaml.MappingNode && len(item.Content) == 2:
-			name = item.Content[0].Value
-			v := item.Content[1]
-			switch {
-			case v.Kind == yaml.ScalarNode && v.Tag == "!!null":
-			case v.Kind == yaml.ScalarNode:
-				value = &v.Value
-			default:
-				return grantError{fmt.Errorf("line %d: a grant's value must be a string", v.Line)}
-			}
-		default:
-			return grantError{fmt.Errorf("line %d: a grant is a name, like \"- root\", or a name and a value, like \"- model: qwen*\"", item.Line)}
-		}
-		g, err := grant.Parse(name, value)
-		if err != nil {
-			return grantError{fmt.Errorf("line %d: %w", item.Line, err)}
-		}
-		out = append(out, g)
-	}
-	*l = out
-	return nil
-}
 
 // parseAuthFile decodes and checks a whole file. Any problem makes the whole
 // file invalid, so a mistake never leaves some keys with the wrong grants.
@@ -232,12 +194,6 @@ func roleNames(roles map[string][]grant.Grant) string {
 	return strings.Join(names, ", ")
 }
 
-// grantError is an error from decoding grants, which names no value from the
-// file other than known grant kinds.
-type grantError struct{ error }
-
-func (e grantError) Unwrap() error { return e.error }
-
 var (
 	yamlUnknownField = regexp.MustCompile(`^line (\d+): field .* not found in type (\S+)$`)
 	yamlWrongType    = regexp.MustCompile(`^line (\d+): cannot unmarshal (\S+)(?: .*)? into (\S+)$`)
@@ -264,7 +220,7 @@ var authFileFields = func() map[string]string {
 // yamlDecodeError rewrites a decode error so it names no value from the file:
 // yaml.v3 quotes values and unknown field names in its messages.
 func yamlDecodeError(err error) error {
-	var ge grantError
+	var ge grant.ListError
 	if errors.As(err, &ge) {
 		return err
 	}

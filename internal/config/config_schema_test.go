@@ -172,3 +172,61 @@ func TestConfig_SchemaChecksAuthHooks(t *testing.T) {
 		}
 	}
 }
+
+// TestConfig_SchemaChecksGrantHooks checks that config-schema.json validates
+// a grant hook's settings against the hook named in `use`.
+func TestConfig_SchemaChecksGrantHooks(t *testing.T) {
+	schemaBytes, err := os.ReadFile("../../docs/config-schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(schemaBytes, &schema); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := schema.Resolve(&jsonschema.ResolveOptions{BaseURI: "https://github.com/mostlygeek/llama-swap/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validate := func(doc string) error {
+		var instance any
+		if err := json.Unmarshal([]byte(`{"models":{},"grants":[`+doc+`]}`), &instance); err != nil {
+			t.Fatal(err)
+		}
+		return resolved.Validate(instance)
+	}
+
+	for _, ok := range []string{
+		`{"use":"sourceIP","settings":{"cidrs":["10.0.0.0/8"]},"grants":["operator"]}`,
+		`{"use":"keyName","settings":{"names":["ci-*"]},"grants":[{"allowHeaderFlag":"no-capture"}]}`,
+		`{"use":"header","settings":{"name":"X-Team"},"grants":[{"model":"research/**"}]}`,
+		`{"use":"header","settings":{"name":"X-Team","values":["a"]},"grants":["upstream"]}`,
+		`{"use":"rules","settings":{"rules":[{"when":"keyName(a) | sourceIP(10.0.0.0/8)","grants":["inference"]}]}}`,
+		`{"use":"rules","settings":{"rules":[{"when":"keyName(a)","grants":["inference"]}]},"grants":[]}`,
+	} {
+		if err := validate(ok); err != nil {
+			t.Errorf("%s: unexpected error: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		`{"use":"geoip","settings":{},"grants":["operator"]}`,
+		`{"use":"sourceIP","grants":["operator"]}`,
+		`{"use":"sourceIP","settings":{"cidrs":["10.0.0.0/8"]}}`,
+		`{"use":"sourceIP","settings":{"cidrs":["10.0.0.0/8"],"grants":["operator"]}}`,
+		`{"use":"sourceIP","settings":{"cidrs":[]},"grants":["operator"]}`,
+		`{"use":"sourceIP","settings":{"cidrs":["10.0.0.0/8"]},"grants":["root"]}`,
+		`{"use":"sourceIP","settings":{"cidrs":["10.0.0.0/8"]},"grants":[]}`,
+		`{"use":"sourceIP","settings":{"cidrs":["10.0.0.0/8"],"names":["a"]},"grants":["operator"]}`,
+		`{"use":"keyName","settings":{"names":["a"]},"grants":[{"allowHeaderFlag":"No-Capture"}]}`,
+		`{"use":"keyName","settings":{"names":["a"]},"grants":[{"model":"a","allowHeaderFlag":"b"}]}`,
+		`{"use":"header","settings":{},"grants":["operator"]}`,
+		`{"use":"rules","settings":{"rules":[]}}`,
+		`{"use":"rules","settings":{"rules":[{"when":"keyName(a)"}]}}`,
+		`{"use":"rules","settings":{"rules":[{"when":"","grants":["operator"]}]}}`,
+		`{"use":"rules","settings":{"rules":[{"when":"keyName(a)","grants":["inference"]}]},"grants":["operator"]}`,
+	} {
+		if err := validate(bad); err == nil {
+			t.Errorf("%s: expected a validation error", bad)
+		}
+	}
+}

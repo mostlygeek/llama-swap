@@ -1,10 +1,10 @@
 ---
 title: API keys, access control, and keeping secrets out of your config
-summary: Require API keys with apiKeys or an auth hook chain, limit keys to models and endpoints with authFile, store keys as hashes, keep secrets in env macros.
+summary: Require API keys with apiKeys or an auth hook chain, limit keys with authFile grants, store keys as hashes, add grants by source IP or key name.
 category: guides
-tags: [security, api-keys, auth, authfile, grants, roles, secrets, env, rate-limit, users, permissions, access-control, hash, sha256]
-config_keys: [apiKeys, auth, macros, peers.*.apiKey, models.*.env]
-updated: 2026-12-11
+tags: [security, api-keys, auth, authfile, grants, roles, grant-hooks, source-ip, lan, no-capture, secrets, env, rate-limit, users, permissions, access-control, hash, sha256]
+config_keys: [apiKeys, auth, grants, macros, peers.*.apiKey, models.*.env]
+updated: 2026-12-16
 ---
 
 # API keys and keeping secrets out of your config
@@ -138,6 +138,7 @@ Grants only add: a key can never have less than its roles.
 | `model: <pattern>` | using the models the pattern matches, through `inference` or `upstream` |
 | `upstream` | `/upstream/<model>/`, `/comfyui/` and `/audiocpp/` |
 | `operator` | the web UI, `/api/*`, `/logs`, `/metrics`, `/running` and `/unload`, for every model |
+| `allowHeaderFlag: <pattern>` | sending the `x-llama-swap-<flag>` headers the pattern matches (see [grant hooks](#extra-grants-by-request-grants)) |
 
 - `inference` and `upstream` do nothing without a `model` grant. `/v1/models`
   lists only the models the key's `model` grants match.
@@ -206,6 +207,97 @@ What the errors mean:
   key is valid but lacks that grant.
 - `403 forbidden: model not allowed: <id>`: no `model` grant matches `<id>`.
   For a peer model, the pattern must include the peer name.
+
+## Extra grants by request: grants
+
+The top-level `grants` list adds grants to a request that `auth` already
+let in, based on what is true of it: where it came from, which key it used,
+or a header. Every hook runs, and each one that matches adds its `grants`.
+Grant hooks never let in a request that `auth` refused.
+
+```yaml
+grants:
+  # the LAN may use the web UI
+  - use: sourceIP
+    settings:
+      cidrs: ["192.168.1.0/24", "fd00::/8"]
+    grants: [operator]
+
+  # CI keys may opt out of captures
+  - use: keyName
+    settings:
+      names: ["ci-*"]
+    grants:
+      - allowHeaderFlag: no-capture
+
+  # set by a trusted proxy, see the warning below
+  - use: header
+    settings:
+      name: X-Team
+      values: [research]          # omit to match any value
+    grants:
+      - model: "research/**"
+
+  # several conditions together; each rule has its own grants
+  - use: rules
+    settings:
+      rules:
+        - when: "sourceIP(10.0.0.0/8) & (keyName(ci-*) | header(X-CI, yes))"
+          grants: [inference, {model: "**"}]
+```
+
+- `sourceIP` checks the address of the direct connection.
+  `X-Forwarded-For` is ignored, so behind a reverse proxy every request
+  comes from the proxy's address.
+- `keyName` matches the name of the `authFile` key that let the request in.
+  `*` matches any run of characters. `apiKeys` and `allow` name no key, so it
+  never matches their requests.
+- `header` matches when the header is present, or when one of its values
+  equals one of `values` exactly. `Host` works too. Header values are
+  hidden in the config the MCP tools show.
+- `rules` has no `grants` of its own. In each rule, `when` combines the same
+  conditions with `&` (and), `|` (or) and parentheses. Arguments are plain
+  text. Quote one with `"..."` when it holds `,`, `(`, `)` or `"`. There is
+  no "not".
+- `grants` use the `authFile` syntax. `root` is refused.
+- `apiKeys` and `allow` give `root`, which already covers every grant, so
+  grant hooks change nothing for their requests. Use them with `authFile`.
+
+**Warning: clients choose their own headers.** Anyone who can reach
+llama-swap can send `X-Team: research`. Use `header` only when a proxy in
+front of llama-swap sets or strips that header, and keep llama-swap off any
+other network path.
+
+### Header flags
+
+A request can change how llama-swap handles it with a
+`x-llama-swap-<flag>` header, but only with the `allowHeaderFlag` grant for
+that flag. Without the grant, the header is removed before the request is
+forwarded to a model or peer. `allowHeaderFlag: "*"`
+allows every flag. `root` allows them all too.
+
+| Header | Effect |
+|---|---|
+| `x-llama-swap-no-capture: true` | the request and response are not stored as a capture |
+
+The web UI sends `x-llama-swap-no-capture` on its inference requests when
+**Settings > Privacy > Incognito** is on. A skipped capture is logged at
+debug level.
+
+A granted flag is forwarded to [peers](../connectivity/remote-peers.md), but each
+peer decides with its own grants for the key it receives. A peer that runs
+an older llama-swap, or gives that key no `allowHeaderFlag` grant, still
+stores its own capture.
+
+What goes wrong:
+
+- **llama-swap won't start**: a bad CIDR, an unknown condition in `when`,
+  `root` in `grants`, a hook without `grants`, or `grants` on a `rules`
+  hook. The error gives the hook's position, e.g.
+  `grants[1] (rules): settings.rules[0].when: col 12: ...`.
+- **A grant doesn't apply**: check `sourceIP` against the address llama-swap
+  sees, which is in the log line of an unauthorized request. Debug logs show
+  `grants[0]:sourceIP: match ...` for every match.
 
 ## Basic auth is refused on cross-site requests
 
