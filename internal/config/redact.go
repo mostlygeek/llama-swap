@@ -69,6 +69,7 @@ var envSecretName = regexp.MustCompile(`(?i)(key|token|secret|password|passwd|cr
 // cmd/cmdStop strings and env entries have their secret arguments blanked, and
 // any recognizable credential token is scrubbed wherever it appears.
 func (c Config) RedactedYAML(path string) (out string, found bool, err error) {
+	c.Grants = redactedGrantHooks(c.Grants)
 	marshaled, err := yaml.Marshal(c)
 	if err != nil {
 		return "", false, fmt.Errorf("marshaling config: %w", err)

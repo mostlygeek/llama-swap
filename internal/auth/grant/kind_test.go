@@ -32,7 +32,7 @@ func TestGrant_Parse(t *testing.T) {
 		value *string
 		want  string
 	}{
-		{"modle", str("x"), "unknown grant, valid grants are: inference, model, operator, root, upstream"},
+		{"modle", str("x"), "unknown grant, valid grants are: allowHeaderFlag, inference, model, operator, root, upstream"},
 		{"root", str("yes"), `grant "root" takes no value`},
 		{"model", nil, `grant "model" needs a value`},
 		{"model", str(" "), "model pattern cannot be empty"},

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/hint"
@@ -583,4 +585,40 @@ func TestMetricsMonitor_RecordWithoutHint(t *testing.T) {
 	assert.Equal(t, "chat", entries[0].Task)
 	assert.Empty(t, entries[0].Route)
 	assert.Empty(t, entries[0].PeerID)
+}
+
+func TestMetricsMonitor_NoCaptureHeaderFlag(t *testing.T) {
+	record := func(header string, grants ...grant.Grant) ActivityLogEntry {
+		mm := newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 10, 5)
+		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		if header != "" {
+			r.Header.Set("X-Llama-Swap-No-Capture", header)
+		}
+		id := &auth.Identity{}
+		for _, g := range grants {
+			id.Grants().Set(g)
+		}
+		r = r.WithContext(auth.NewContext(r.Context(), id))
+
+		copier := newBodyCopier(httptest.NewRecorder())
+		copier.Header().Set("Content-Type", "application/json")
+		copier.WriteHeader(http.StatusOK)
+		copier.Write([]byte(`{"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+		mm.record("m", hint.TaskChat, r, copier, captureAll, []byte(`{}`), nil)
+		entries := metricsEntries(t, mm)
+		if len(entries) != 1 {
+			t.Fatalf("want 1 entry, got %d", len(entries))
+		}
+		return entries[0]
+	}
+
+	if e := record("1", grant.AllowHeaderFlag("no-capture")); e.HasCapture {
+		t.Error("granted no-capture flag still stored a capture")
+	}
+	if e := record("1"); !e.HasCapture {
+		t.Error("no-capture flag without the grant must be ignored")
+	}
+	if e := record("false", grant.AllowHeaderFlag("no-capture")); !e.HasCapture {
+		t.Error("no-capture: false must still capture")
+	}
 }
