@@ -687,6 +687,7 @@ models:
     capabilities:
       context: 2000
       tools: true
+      reasoning_efforts: [low, high]
 selectors:
   current:
     strategy: warm
@@ -731,12 +732,19 @@ profiles:
 	assert.Equal(t, 2000, warm.ContextLength)
 	assert.Equal(t, 2000, warm.ContextWindow)
 	assert.Equal(t, "b", warm.Meta["llamaswap"].(map[string]any)["target"])
+	require.NotNil(t, warm.Reasoning)
+	assert.Equal(t, []string{"low", "high"}, warm.Reasoning.SupportedEfforts)
+	assert.Contains(t, warm.SupportedParameters, "reasoning_effort")
+	assert.Equal(t, map[string]any{"supported": true, "efforts": []any{"low", "high"}},
+		warm.Meta["llamaswap"].(map[string]any)["reasoning"])
 
 	_, err = s.setActiveProfile("follow-a")
 	require.NoError(t, err)
 	pinned := current()
 	assert.Equal(t, 1000, pinned.ContextLength)
 	assert.Equal(t, "a", pinned.Meta["llamaswap"].(map[string]any)["target"])
+	assert.Nil(t, pinned.Reasoning)
+	assert.NotContains(t, pinned.Meta["llamaswap"].(map[string]any), "reasoning")
 
 	_, err = s.setActiveProfile("via-selector")
 	require.NoError(t, err)

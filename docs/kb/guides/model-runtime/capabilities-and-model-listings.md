@@ -4,7 +4,7 @@ summary: Advertise images, tools, reasoning levels and context length in /v1/mod
 category: guides
 tags: [capabilities, voices, speech, models, tools, reasoning, vision, context, autodetect, embeddings, reranker, llama-server, vllm, halogen, playground, decisions]
 config_keys: [models.*.capabilities, models.*.capabilities.disableAuto, models.*.capabilities.voices, models.*.capabilities.embeddings, models.*.capabilities.reranker, models.*.capabilities.reasoning, models.*.capabilities.reasoning_efforts, models.*.metadata, store.path]
-updated: 2026-12-13
+updated: 2026-12-16
 ---
 
 # Model capabilities and model listings
@@ -302,7 +302,9 @@ those names, llama-swap's value wins.
 
 A selector's entry takes its capabilities from the model a request to it would
 reach right now, so a client that reads `context_length` off `/v1/models` gets
-the window of the model it will actually talk to:
+the window of the model it will actually talk to, and the reasoning fields
+(`reasoning`, `reasoning_options`, `meta.llamaswap.reasoning`) carry that
+model's effort levels:
 
 ```json
 {

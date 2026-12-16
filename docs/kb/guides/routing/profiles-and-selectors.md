@@ -4,7 +4,7 @@ summary: Switch model sets at runtime with profiles, or resolve a virtual model 
 category: guides
 tags: [profiles, selectors, aliases, routing, virtual-models, fit, eviction, capacity]
 config_keys: [profiles, profiles.*.pins, selectors, selectors.*.strategy, selectors.*.targets, selectors.*.settings.no_evict]
-updated: 2026-12-13
+updated: 2026-12-16
 ---
 
 # Profiles and selectors
@@ -164,7 +164,7 @@ Rules worth knowing:
 - Selectors are **not** supported on `/upstream/<model>` paths.
 - Profiles run first, so a profile pin may target a selector.
 - In `/v1/models` a selector's entry carries the capabilities (`context_length`,
-  tools, modalities) of the model a request to it would reach now, and names it
+  tools, modalities, reasoning efforts) of the model a request to it would reach now, and names it
   as `meta.llamaswap.target`: the active profile's pin for the selector (through
   the named selector's `pin` or `warm` pick when the pin is a selector), else
   the `pin` or `warm` strategy's pick. Without a profile pin, `spillover` and
