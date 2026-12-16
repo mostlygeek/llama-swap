@@ -706,6 +706,23 @@ models:
       # - must be an integer > 0
       context: 32000
 
+      # reasoning: the model accepts a reasoning effort selector
+      # - default: false
+      # - discovered from llama-server, halogen, radiance, tensorfold and
+      #   other upstreams that publish reasoning capability metadata
+      # - may also be written as an object: {supported: true, efforts: [...]}
+      reasoning: true
+
+      # reasoning_efforts: ordered list of reasoning levels the model accepts
+      # - default: []
+      # - shown in /v1/models client reasoning shapes and meta.llamaswap.reasoning.efforts
+      # - set by hand for upstreams that support effort but do not list levels
+      reasoning_efforts:
+        - low
+        - medium
+        - high
+
+
       # voices: list of voice names for a speech model
       # - default: []
       # - an override for GET /v1/audio/voices?model={id}
@@ -999,7 +1016,9 @@ peers:
     # - the keyword and regex are separated by whitespace
     # - rules run top to bottom, like: grep 'a' | grep -v 'b' | grep 'c'
     # - remove rules never drop plain string model IDs
-    # - any add or remove rule enables the catalog
+    # - any add or remove rule enables model discovery
+    # - the catalog is fetched for every peer, so plain model IDs also get
+    #   the peer's catalog metadata without adding other models
     # - quote a rule whose regex contains ": " or starts with a YAML symbol
     models:
       - model_a
@@ -1009,9 +1028,9 @@ peers:
   # A peer whose models are discovered from its model list
   llama-swap-kitchen:
     proxy: http://192.168.1.24
-    # catalog: discover the peer's models automatically
-    # - optional, enabled when present, when models has add or remove
-    #   rules, or when models is omitted
+    # catalog: fetch the peer's model list for discovery and metadata
+    # - optional, fetched for every peer regardless of models rules
+    # - add/remove rules in models decide which extra models are discovered
     # - the model list is fetched in the background and the last good list
     #   is kept when a fetch fails
     # - the last good list is cached in the store, so discovered models

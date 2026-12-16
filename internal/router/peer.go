@@ -174,7 +174,7 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 			apiKey:       peer.ApiKey,
 			upstream:     hint.ForURL(peer.ProxyURL),
 		}
-		if peer.Discovery() {
+		if peer.Catalog != nil {
 			pp.refresh = make(chan *catalogRefresh, 1)
 		}
 		members = append(members, pp)

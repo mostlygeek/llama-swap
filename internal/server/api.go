@@ -19,21 +19,38 @@ import (
 
 // modelRecord is one entry in the OpenAI-compatible /v1/models listing.
 type modelRecord struct {
-	ID                  string         `json:"id"`
-	Object              string         `json:"object"`
-	Created             int64          `json:"created"`
-	OwnedBy             string         `json:"owned_by"`
-	Name                string         `json:"name,omitempty"`
-	Description         string         `json:"description,omitempty"`
-	Architecture        map[string]any `json:"architecture,omitempty"`
-	Capabilities        map[string]any `json:"capabilities,omitempty"`
-	SupportedParameters []string       `json:"supported_parameters,omitempty"`
-	ContextLength       int            `json:"context_length,omitempty"`
-	ContextWindow       int            `json:"context_window,omitempty"`
-	Meta                map[string]any `json:"meta,omitempty"`
+	ID                  string                 `json:"id"`
+	Object              string                 `json:"object"`
+	Created             int64                  `json:"created"`
+	OwnedBy             string                 `json:"owned_by"`
+	Name                string                 `json:"name,omitempty"`
+	Description         string                 `json:"description,omitempty"`
+	Architecture        map[string]any         `json:"architecture,omitempty"`
+	Capabilities        map[string]any         `json:"capabilities,omitempty"`
+	SupportedParameters []string               `json:"supported_parameters,omitempty"`
+	ContextLength       int                    `json:"context_length,omitempty"`
+	ContextWindow       int                    `json:"context_window,omitempty"`
+	Reasoning           *modelReasoning        `json:"reasoning,omitempty"`
+	ReasoningOptions    []modelReasoningOption `json:"reasoning_options,omitempty"`
+	Tags                []string               `json:"tags,omitempty"`
+	Meta                map[string]any         `json:"meta,omitempty"`
 	// Status is the lifecycle state of a process llama-swap manages. Peer
 	// models have none, so it is omitted for them.
 	Status map[string]any `json:"status,omitempty"`
+}
+
+// modelReasoning is OpenRouter's top-level reasoning block. Its field names
+// are the ones OpenRouter clients read from /v1/models.
+type modelReasoning struct {
+	Mandatory        bool     `json:"mandatory"`
+	SupportedEfforts []string `json:"supported_efforts,omitempty"`
+}
+
+// modelReasoningOption is one Vercel AI Gateway reasoning control. Only
+// effort controls are emitted, and only when the upstream reports levels.
+type modelReasoningOption struct {
+	Type   string   `json:"type"`
+	Values []string `json:"values,omitempty"`
 }
 
 // renderCapabilities converts a model's capabilities config into additional
@@ -60,7 +77,7 @@ func renderCapabilities(caps config.ModelCapConfig) (arch map[string]any, capsMa
 	}
 
 	// Build capabilities map only if there's something to put in it.
-	if hasIn || hasOut || caps.Tools || caps.Reranker || caps.Embeddings {
+	if hasIn || hasOut || caps.Tools || caps.Reranker || caps.Embeddings || caps.SupportsReasoning() {
 		capsMap = make(map[string]any)
 	}
 
@@ -99,12 +116,87 @@ func renderCapabilities(caps config.ModelCapConfig) (arch map[string]any, capsMa
 	if caps.Embeddings {
 		capsMap["embeddings"] = true
 	}
+	if caps.SupportsReasoning() {
+		params = append(params, "reasoning", "reasoning_effort")
+	}
 
 	if caps.Context > 0 {
 		ctxLen = caps.Context
 	}
 
 	return
+}
+
+// renderReasoning returns the llama-swap metadata block clients read to build
+// a reasoning-effort picker.
+func renderReasoning(caps config.ModelCapConfig) (supported bool, efforts []string, meta map[string]any) {
+	if !caps.SupportsReasoning() {
+		return
+	}
+	supported = true
+	if len(caps.ReasoningEfforts) > 0 {
+		efforts = append([]string(nil), caps.ReasoningEfforts...)
+	}
+	meta = map[string]any{"supported": true}
+	if len(efforts) > 0 {
+		meta["efforts"] = append([]string(nil), efforts...)
+	}
+	return
+}
+
+// renderReasoningShapes builds the OpenRouter reasoning block, Vercel AI
+// Gateway controls and Anthropic capability fields from one capability.
+// mandatory is only set when the caller has an explicit upstream value.
+func renderReasoningShapes(supported bool, efforts []string, mandatory, mandatoryKnown bool) (*modelReasoning, []modelReasoningOption, []string, map[string]any) {
+	if !supported {
+		return nil, nil, nil, nil
+	}
+	or := &modelReasoning{Mandatory: mandatory}
+	if !mandatoryKnown {
+		or.Mandatory = false
+	}
+	var options []modelReasoningOption
+	if len(efforts) > 0 {
+		or.SupportedEfforts = append([]string(nil), efforts...)
+		options = []modelReasoningOption{{
+			Type:   "effort",
+			Values: append([]string(nil), efforts...),
+		}}
+	}
+	effort := map[string]any{"supported": len(efforts) > 0}
+	for _, level := range []string{"low", "medium", "high", "max", "xhigh"} {
+		effort[level] = map[string]any{"supported": containsFold(efforts, level)}
+	}
+	disabled := !or.Mandatory
+	enabled := false
+	for _, level := range efforts {
+		if !strings.EqualFold(level, "none") {
+			enabled = true
+			break
+		}
+	}
+	thinking := map[string]any{
+		"supported": true,
+		"types": map[string]any{
+			"adaptive":      map[string]any{"supported": false},
+			"between_tools": map[string]any{"supported": false},
+			"disabled":      map[string]any{"supported": disabled},
+			"enabled":       map[string]any{"supported": enabled},
+		},
+	}
+	return or, options, []string{"reasoning"}, map[string]any{
+		"effort":   effort,
+		"thinking": thinking,
+	}
+}
+
+func containsFold(ss []string, s string) bool {
+	for _, v := range ss {
+		if strings.EqualFold(v, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // contains reports whether s is present in ss.
@@ -152,15 +244,32 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			rec.Status = map[string]any{"value": status}
 		}
 		rec.Architecture, rec.Capabilities, rec.SupportedParameters, rec.ContextLength = renderCapabilities(caps)
+		reasoningSupported, reasoningEfforts, reasoningMeta := renderReasoning(caps)
+		var anthropicReasoning map[string]any
+		rec.Reasoning, rec.ReasoningOptions, rec.Tags, anthropicReasoning = renderReasoningShapes(reasoningSupported, reasoningEfforts, false, false)
+		if len(anthropicReasoning) > 0 {
+			if rec.Capabilities == nil {
+				rec.Capabilities = make(map[string]any)
+			}
+			for key, value := range anthropicReasoning {
+				rec.Capabilities[key] = value
+			}
+		}
 		// context_window mirrors context_length for OpenAI-compatible gateways
 		// (e.g. Bifrost) that read the context size from this field name.
 		rec.ContextWindow = rec.ContextLength
 		// Custom metadata is nested under meta.llamaswap, so its keys never
 		// collide with the top-level fields rendered from capabilities and is
 		// passed through as configured.
-		llamaSwapMetadata := make(map[string]any, len(metadata)+len(internalMetadata))
+		llamaSwapMetadata := make(map[string]any, len(metadata)+len(internalMetadata)+1)
 		for key, value := range metadata {
 			llamaSwapMetadata[key] = value
+		}
+		// Capabilities and discovery are the source of truth when present, so
+		// custom metadata is only preserved when nothing was discovered or set.
+		if len(reasoningMeta) > 0 {
+			llamaSwapMetadata["reasoning"] = reasoningMeta
+			delete(llamaSwapMetadata, "reasoning_efforts")
 		}
 		for key, value := range internalMetadata {
 			llamaSwapMetadata[key] = value
@@ -607,7 +716,232 @@ func peerCatalogRecord(fqn, peerID, modelID string, record map[string]any, creat
 		rec.Meta = make(map[string]any)
 	}
 	rec.Meta["llamaswap"] = llamaSwap
+	normalizePeerReasoning(&rec, record)
 	return rec, true
+}
+
+// normalizePeerReasoning carries reasoning metadata across a discovered peer
+// boundary. Another llama-swap already sends every shape; a peer that is
+// llama-server, OpenRouter, Vercel or another OpenAI-compatible server may
+// advertise only one of them. Filling the gaps here means harnesses reading
+// this listing see the same shapes whichever peer supplied the model.
+func normalizePeerReasoning(rec *modelRecord, record map[string]any) {
+	supported := false
+	efforts := []string{}
+	mandatory := false
+	mandatoryKnown := false
+
+	if rec.Reasoning != nil {
+		supported = true
+		mandatory = rec.Reasoning.Mandatory
+		mandatoryKnown = true
+		efforts = append(efforts, rec.Reasoning.SupportedEfforts...)
+	}
+	for _, opt := range rec.ReasoningOptions {
+		supported = true
+		if opt.Type == "effort" {
+			efforts = append(efforts, opt.Values...)
+		}
+	}
+	if ls, ok := rec.Meta["llamaswap"].(map[string]any); ok {
+		if rm, ok := ls["reasoning"].(map[string]any); ok {
+			delete(rm, "default")
+			if b, ok := rm["supported"].(bool); ok && b {
+				supported = true
+			}
+			efforts = append(efforts, anyStringsFromJSON(rm["efforts"])...)
+		}
+		efforts = append(efforts, anyStringsFromJSON(ls["reasoning_efforts"])...)
+	}
+	if caps := rec.Capabilities; caps != nil {
+		if raw, ok := caps["reasoning"]; ok {
+			switch value := raw.(type) {
+			case bool:
+				if value {
+					supported = true
+				}
+			case map[string]any:
+				if b, ok := value["supported"].(bool); ok && b {
+					supported = true
+				}
+				for _, key := range []string{"efforts", "reasoning_efforts"} {
+					efforts = append(efforts, anyStringsFromJSON(value[key])...)
+				}
+			}
+		}
+		efforts = append(efforts, anyStringsFromJSON(caps["reasoning_efforts"])...)
+		if effort, ok := caps["effort"].(map[string]any); ok {
+			if b, ok := effort["supported"].(bool); ok && b {
+				supported = true
+			}
+			for _, level := range []string{"low", "medium", "high", "max", "xhigh"} {
+				if levelCaps, ok := effort[level].(map[string]any); ok {
+					if b, ok := levelCaps["supported"].(bool); ok && b {
+						supported = true
+						efforts = append(efforts, level)
+					}
+				}
+			}
+		}
+		if thinking, ok := caps["thinking"].(map[string]any); ok {
+			if b, ok := thinking["supported"].(bool); ok && b {
+				supported = true
+			}
+		}
+	}
+	if metadata, ok := record["metadata"].(map[string]any); ok {
+		if caps, ok := metadata["capabilities"].(map[string]any); ok {
+			for _, key := range []string{"reasoning", "reasoning_effort", "thinking"} {
+				if b, ok := caps[key].(bool); ok && b {
+					supported = true
+				}
+			}
+		}
+		if rm, ok := metadata["reasoning"].(map[string]any); ok {
+			supported = true
+			if b, ok := rm["mandatory"].(bool); ok {
+				mandatory = b
+				mandatoryKnown = true
+			}
+			if list := anyStringsFromJSON(rm["supported_efforts"]); len(list) > 0 {
+				efforts = append(efforts, list...)
+			} else {
+				efforts = append(efforts, anyStringsFromJSON(rm["accepted_efforts"])...)
+			}
+		}
+	}
+	for _, param := range rec.SupportedParameters {
+		if strings.EqualFold(param, "reasoning") || strings.EqualFold(param, "reasoning_effort") {
+			supported = true
+		}
+	}
+	for _, tag := range rec.Tags {
+		if strings.EqualFold(tag, "reasoning") {
+			supported = true
+		}
+	}
+	efforts = cleanStrings(efforts)
+	if len(efforts) > 0 {
+		supported = true
+	}
+	if !supported {
+		return
+	}
+
+	or, options, _, anthropicReasoning := renderReasoningShapes(true, efforts, mandatory, mandatoryKnown)
+	if rec.Reasoning == nil {
+		rec.Reasoning = or
+	} else if len(rec.Reasoning.SupportedEfforts) == 0 && len(efforts) > 0 {
+		rec.Reasoning.SupportedEfforts = append([]string(nil), efforts...)
+	}
+	if len(rec.ReasoningOptions) == 0 && len(options) > 0 {
+		rec.ReasoningOptions = options
+	}
+	rec.Tags = appendUniqueString(rec.Tags, "reasoning")
+	if rec.Capabilities == nil {
+		rec.Capabilities = make(map[string]any)
+	}
+	mergeMissingMap(rec.Capabilities, anthropicReasoning)
+	delete(rec.Capabilities, "reasoning")
+	delete(rec.Capabilities, "reasoning_efforts")
+	rec.SupportedParameters = appendUniqueString(rec.SupportedParameters, "reasoning", "reasoning_effort")
+
+	if rec.Meta == nil {
+		rec.Meta = make(map[string]any)
+	}
+	ls, ok := rec.Meta["llamaswap"].(map[string]any)
+	if !ok {
+		ls = make(map[string]any)
+		rec.Meta["llamaswap"] = ls
+	}
+	_, _, generatedMeta := renderReasoning(config.ModelCapConfig{
+		Reasoning:        true,
+		ReasoningEfforts: efforts,
+	})
+	if existing, ok := ls["reasoning"].(map[string]any); ok {
+		delete(existing, "default")
+		if _, ok := existing["supported"]; !ok {
+			existing["supported"] = true
+		}
+		if len(efforts) > 0 {
+			if _, ok := existing["efforts"]; !ok {
+				existing["efforts"] = append([]string(nil), efforts...)
+			}
+		}
+	} else {
+		ls["reasoning"] = generatedMeta
+	}
+	delete(ls, "reasoning_efforts")
+}
+
+func mergeMissingMap(dst, src map[string]any) {
+	for key, value := range src {
+		existing, ok := dst[key]
+		if !ok {
+			dst[key] = value
+			continue
+		}
+		existingMap, existingOK := existing.(map[string]any)
+		valueMap, valueOK := value.(map[string]any)
+		if existingOK && valueOK {
+			mergeMissingMap(existingMap, valueMap)
+		}
+	}
+}
+
+func anyStringsFromJSON(value any) []string {
+	switch v := value.(type) {
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return append([]string(nil), v...)
+	}
+	return nil
+}
+
+func cleanStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func appendUniqueString(list []string, values ...string) []string {
+	for _, value := range values {
+		found := false
+		for _, existing := range list {
+			if existing == value {
+				found = true
+				break
+			}
+		}
+		if !found {
+			list = append(list, value)
+		}
+	}
+	return list
 }
 
 // modelNameGranted reports whether r may use the model a client asks for by

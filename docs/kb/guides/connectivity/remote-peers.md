@@ -51,11 +51,13 @@ peers:
   regex contains `: ` or starts with a YAML symbol such as `[` or `*`, for
   example `- "add ^qwen: "`. A rule with no regex is an error.
 - Plain model IDs are never removed and route even when the peer is down.
+- Every peer fetches its model list in the background, even when `models`
+  has only plain IDs. Plain IDs receive the peer's catalog metadata (name,
+  description, context length, capabilities and reasoning levels) when the
+  list contains them; only `add` rules can add other models.
 - Omitting `models` discovers everything the peer lists, like
-  `add .*`. Any `add` or `remove` rule, or a `catalog` block, turns
-  discovery on. A peer with only
-  plain IDs and no `catalog` is never fetched.
-- Discovered models appear in `/v1/models` with the peer's name, description,
+  `add .*`. Any `add` or `remove` rule turns model discovery on.
+- Peer models appear in `/v1/models` with the peer's name, description,
   context length and capabilities, and update without a restart.
 - Peers that are themselves llama-swap list their own peers' models and
   aliases. Those are skipped unless `catalog.transitive: true`, so two hosts
@@ -69,7 +71,7 @@ peers:
   instead of waiting for `catalog.refresh`, use the refresh button beside the
   peer on the Models page, or `POST /api/peers/<peer>/refresh`. It fetches
   at most once every 5 seconds per peer; sooner requests get the last
-  result. It does nothing for a peer without discovery.
+  result. It refreshes the catalog for any configured peer.
 - **Name collisions.** A discovered `peer/model` that matches a local model,
   alias, selector, profile pin or another peer's model is skipped with a
   warning. Local names always win.

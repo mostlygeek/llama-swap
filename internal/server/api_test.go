@@ -855,6 +855,113 @@ func TestServer_HandleListModels_Capabilities(t *testing.T) {
 		}
 	})
 
+	t.Run("reasoning", func(t *testing.T) {
+		m := getModel(t, newServer(config.ModelConfig{
+			Capabilities: config.ModelCapConfig{
+				Reasoning:        true,
+				ReasoningEfforts: []string{"low", "medium", "high"},
+			},
+		}))
+		if m.Capabilities == nil {
+			t.Fatal("expected capabilities")
+		}
+		if _, ok := m.Capabilities["reasoning"]; ok {
+			t.Errorf("capabilities.reasoning should be omitted: %v", m.Capabilities)
+		}
+		if effort, ok := m.Capabilities["effort"].(map[string]any); !ok || effort["supported"] != true {
+			t.Errorf("anthropic effort capability = %v", m.Capabilities["effort"])
+		}
+		if thinking, ok := m.Capabilities["thinking"].(map[string]any); !ok || thinking["supported"] != true {
+			t.Errorf("anthropic thinking capability = %v", m.Capabilities["thinking"])
+		}
+		if !stringSliceEqual(m.SupportedParameters, []string{"reasoning", "reasoning_effort"}) {
+			t.Errorf("supported_parameters = %v", m.SupportedParameters)
+		}
+		meta, _ := m.Meta["llamaswap"].(map[string]any)
+		if _, ok := meta["reasoning_efforts"]; ok {
+			t.Errorf("meta reasoning_efforts alias should be omitted: %v", meta)
+		}
+		reasoning, _ := meta["reasoning"].(map[string]any)
+		if reasoning["supported"] != true {
+			t.Errorf("meta reasoning = %v", reasoning)
+		}
+		if _, ok := reasoning["default"]; ok {
+			t.Errorf("meta reasoning should not include default: %v", reasoning)
+		}
+		if !anySliceStrEqual(reasoning["efforts"], []string{"low", "medium", "high"}) {
+			t.Errorf("meta reasoning efforts = %v", reasoning["efforts"])
+		}
+		if m.Reasoning == nil || m.Reasoning.Mandatory ||
+			!stringSliceEqual(m.Reasoning.SupportedEfforts, []string{"low", "medium", "high"}) {
+			t.Errorf("openrouter reasoning = %+v", m.Reasoning)
+		}
+		if len(m.ReasoningOptions) != 1 || m.ReasoningOptions[0].Type != "effort" ||
+			!stringSliceEqual(m.ReasoningOptions[0].Values, []string{"low", "medium", "high"}) {
+			t.Errorf("reasoning_options = %+v", m.ReasoningOptions)
+		}
+		if !stringSliceEqual(m.Tags, []string{"reasoning"}) {
+			t.Errorf("tags = %v", m.Tags)
+		}
+	})
+
+	t.Run("reasoning_without_levels", func(t *testing.T) {
+		m := getModel(t, newServer(config.ModelConfig{
+			Capabilities: config.ModelCapConfig{Reasoning: true},
+		}))
+		if m.Reasoning == nil || m.Reasoning.Mandatory {
+			t.Errorf("openrouter reasoning = %+v", m.Reasoning)
+		}
+		if len(m.ReasoningOptions) != 0 {
+			t.Errorf("reasoning_options should be omitted without levels: %+v", m.ReasoningOptions)
+		}
+		if effort, ok := m.Capabilities["effort"].(map[string]any); !ok || effort["supported"] != false {
+			t.Errorf("anthropic effort capability = %v", m.Capabilities["effort"])
+		}
+		if !stringSliceEqual(m.Tags, []string{"reasoning"}) {
+			t.Errorf("tags = %v", m.Tags)
+		}
+	})
+
+	t.Run("metadata_reasoning_preserved_without_discovery", func(t *testing.T) {
+		m := getModel(t, newServer(config.ModelConfig{
+			Metadata: map[string]any{
+				"reasoning":         true,
+				"reasoning_efforts": []string{"low", "high"},
+			},
+		}))
+		if m.Reasoning != nil || m.ReasoningOptions != nil || m.Tags != nil {
+			t.Errorf("reasoning shapes should be omitted: %+v %+v %+v", m.Reasoning, m.ReasoningOptions, m.Tags)
+		}
+		meta, _ := m.Meta["llamaswap"].(map[string]any)
+		if meta["reasoning"] != true {
+			t.Errorf("custom metadata.reasoning = %v", meta["reasoning"])
+		}
+		if !anySliceStrEqual(meta["reasoning_efforts"], []string{"low", "high"}) {
+			t.Errorf("custom metadata.reasoning_efforts = %v", meta["reasoning_efforts"])
+		}
+	})
+
+	t.Run("metadata_reasoning_replaced_by_discovery", func(t *testing.T) {
+		m := getModel(t, newServer(config.ModelConfig{
+			Capabilities: config.ModelCapConfig{Reasoning: true, ReasoningEfforts: []string{"low", "medium", "high"}},
+			Metadata: map[string]any{
+				"reasoning":         true,
+				"reasoning_efforts": []string{"low", "high"},
+			},
+		}))
+		meta, _ := m.Meta["llamaswap"].(map[string]any)
+		if _, ok := meta["reasoning_efforts"]; ok {
+			t.Errorf("meta reasoning_efforts alias should be omitted: %v", meta)
+		}
+		reasoning, ok := meta["reasoning"].(map[string]any)
+		if !ok || reasoning["supported"] != true {
+			t.Errorf("generated meta reasoning = %v", meta["reasoning"])
+		}
+		if !anySliceStrEqual(reasoning["efforts"], []string{"low", "medium", "high"}) {
+			t.Errorf("generated meta reasoning efforts = %v", reasoning["efforts"])
+		}
+	})
+
 	t.Run("empty_skip", func(t *testing.T) {
 		m := getModel(t, newServer(config.ModelConfig{}))
 		if m.Architecture != nil {

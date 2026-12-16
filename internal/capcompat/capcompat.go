@@ -69,6 +69,19 @@ type ModelEntry struct {
 		OutputModalities []string `json:"output_modalities"`
 	} `json:"architecture"`
 
+	// Capabilities is kept raw because servers spell it differently: an
+	// object with flags such as reasoning (Radiance, TensorFold), or a list
+	// of names such as ["completion","tools","thinking"] (FastFlowLM).
+	Capabilities json.RawMessage `json:"capabilities"`
+	// SupportedParameters is the OpenAI-style parameter list. Servers name
+	// reasoning support here when they have no capability object.
+	SupportedParameters []string `json:"supported_parameters"`
+	// ReasoningEfforts is a top-level spelling used by some servers; the
+	// listing readers consult it alongside Capabilities.
+	ReasoningEfforts []string `json:"reasoning_efforts"`
+	// Metadata is a provider-specific model metadata object (Neuralwatt).
+	Metadata json.RawMessage `json:"metadata"`
+
 	// Meta is the model metadata block llama-server and Halogen both use.
 	Meta struct {
 		// NCtx is the context actually loaded. NCtxTrain is the model's
@@ -113,8 +126,133 @@ func listingOnlyCaps(models ModelsResponse, modelName string) config.ModelCapCon
 	}
 	if entry, found := models.Find(modelName); found {
 		caps.Context = entry.ContextTokens()
+		applyEntryReasoning(entry, &caps)
 	}
 	return caps
+}
+
+// applyEntryReasoning copies reasoning metadata a /v1/models entry advertises
+// into caps. Servers disagree on shape, so both capability objects and name
+// lists are accepted, along with the parameter list and top-level fields.
+func applyEntryReasoning(entry ModelEntry, caps *config.ModelCapConfig) {
+	supported, efforts := entryReasoning(entry)
+	if supported {
+		caps.Reasoning = true
+	}
+	if len(efforts) > 0 {
+		caps.Reasoning = true
+		caps.ReasoningEfforts = efforts
+	}
+}
+
+func entryReasoning(entry ModelEntry) (bool, []string) {
+	supported := false
+	var efforts []string
+
+	if raw := strings.TrimSpace(string(entry.Capabilities)); raw != "" {
+		switch raw[0] {
+		case '{':
+			var obj map[string]any
+			if json.Unmarshal(entry.Capabilities, &obj) == nil {
+				for _, key := range []string{"reasoning", "thinking"} {
+					if b, ok := obj[key].(bool); ok && b {
+						supported = true
+					}
+				}
+				if nested, ok := obj["reasoning"].(map[string]any); ok {
+					if b, ok := nested["supported"].(bool); ok && b {
+						supported = true
+					}
+					for _, key := range []string{"efforts", "reasoning_efforts"} {
+						efforts = append(efforts, anyStringList(nested[key])...)
+					}
+				}
+				for _, key := range []string{"reasoning_efforts", "reasoningEfforts", "reasoning_effort_levels", "efforts"} {
+					efforts = append(efforts, anyStringList(obj[key])...)
+				}
+			}
+		case '[':
+			var names []any
+			if json.Unmarshal(entry.Capabilities, &names) == nil {
+				for _, name := range anyStringList(names) {
+					if strings.EqualFold(name, "reasoning") || strings.EqualFold(name, "thinking") {
+						supported = true
+					}
+				}
+			}
+		}
+	}
+
+	if raw := strings.TrimSpace(string(entry.Metadata)); raw != "" && raw[0] == '{' {
+		var metadata map[string]any
+		if json.Unmarshal(entry.Metadata, &metadata) == nil {
+			if caps, ok := metadata["capabilities"].(map[string]any); ok {
+				for _, key := range []string{"reasoning", "reasoning_effort", "thinking"} {
+					if b, ok := caps[key].(bool); ok && b {
+						supported = true
+					}
+				}
+			}
+			if nested, ok := metadata["reasoning"].(map[string]any); ok {
+				supported = true
+				if list := anyStringList(nested["supported_efforts"]); len(list) > 0 {
+					efforts = append(efforts, list...)
+				} else {
+					efforts = append(efforts, anyStringList(nested["accepted_efforts"])...)
+				}
+			}
+		}
+	}
+	for _, p := range entry.SupportedParameters {
+		if strings.EqualFold(p, "reasoning") || strings.EqualFold(p, "reasoning_effort") || strings.EqualFold(p, "thinking") {
+			supported = true
+		}
+	}
+	efforts = append(efforts, entry.ReasoningEfforts...)
+	efforts = cleanReasoningEfforts(efforts)
+	if len(efforts) > 0 {
+		supported = true
+	}
+	return supported, efforts
+}
+
+func anyStringList(value any) []string {
+	switch v := value.(type) {
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return append([]string(nil), v...)
+	}
+	return nil
+}
+
+func cleanReasoningEfforts(efforts []string) []string {
+	if len(efforts) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(efforts))
+	seen := make(map[string]struct{}, len(efforts))
+	for _, effort := range efforts {
+		effort = strings.TrimSpace(effort)
+		if effort == "" {
+			continue
+		}
+		if _, ok := seen[effort]; ok {
+			continue
+		}
+		seen[effort] = struct{}{}
+		out = append(out, effort)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // ModelsResponse is an OpenAI-compatible /v1/models listing.

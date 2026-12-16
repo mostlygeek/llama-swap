@@ -73,7 +73,7 @@ func (r *Peer) StartCatalog(cache store.CacheRepository, onChange func(peerID st
 
 	for _, member := range r.members {
 		peer := r.cfg.Peers[member.peerID]
-		if !peer.Discovery() {
+		if peer.Catalog == nil {
 			continue
 		}
 		r.catalogMu.Lock()

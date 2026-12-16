@@ -1108,6 +1108,44 @@
                                 "default": 0,
                                 "description": "Maximum token context length supported by the model."
                             },
+                            "reasoning": {
+                                "oneOf": [
+                                    {
+                                        "type": "boolean"
+                                    },
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "supported": {
+                                                "type": "boolean"
+                                            },
+                                            "efforts": {
+                                                "type": "array",
+                                                "uniqueItems": true,
+                                                "items": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "pattern": "^\\S(?:.*\\S)?$"
+                                                }
+                                            }
+                                        },
+                                        "additionalProperties": false
+                                    }
+                                ],
+                                "default": false,
+                                "description": "Whether the model accepts a reasoning effort selector. Auto-discovered from upstreams that report it. Also accepts an object shaped like the metadata block ({supported, efforts})."
+                            },
+                            "reasoning_efforts": {
+                                "type": "array",
+                                "uniqueItems": true,
+                                "default": [],
+                                "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "description": "Ordered list of reasoning effort levels the model accepts, e.g. [low, medium, high]. Auto-discovered from upstreams that report their levels."
+                            },
                             "voices": {
                                 "type": "array",
                                 "uniqueItems": true,
@@ -1305,7 +1343,7 @@
                             "type": "string",
                             "minLength": 1
                         },
-                        "description": "Models served by the peer. A plain string is a model ID that is always routable. 'add <regex>' adds catalog models whose ID matches anywhere and 'remove <regex>' removes matching models added by earlier add rules; the keyword and regex are separated by whitespace and rules run top to bottom. Any rule enables the catalog and the first rule cannot be a remove. Remove rules never drop plain model IDs. When omitted or empty, defaults to ['add .*'] with the catalog enabled."
+                        "description": "Models served by the peer. A plain string is a model ID that is always routable. 'add <regex>' adds catalog models whose ID matches anywhere and 'remove <regex>' removes matching models added by earlier add rules; the keyword and regex are separated by whitespace and rules run top to bottom. Any rule enables model discovery and the first rule cannot be a remove. Remove rules never drop plain model IDs. When omitted or empty, defaults to ['add .*'] with discovery enabled. The peer's catalog is fetched for every peer so plain model IDs also carry the peer's catalog metadata, but only add rules can add other models."
                     },
                     "catalog": {
                         "type": "object",
@@ -1335,7 +1373,7 @@
                             }
                         },
                         "additionalProperties": false,
-                        "description": "Discover the peer's models from its model list. Enabled when present, when models has add or remove rules, or when models is omitted. The last successful list is cached in the store and kept when a fetch fails."
+                        "description": "Fetch the peer's model list for discovery and metadata. Fetched for every peer, including peers with only plain model IDs; add/remove rules in models control which other models are discovered. The last successful list is cached in the store and kept when a fetch fails."
                     },
                     "filters": {
                         "type": "object",

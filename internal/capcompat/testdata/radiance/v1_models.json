@@ -1,1 +1,54 @@
-{"object":"list","data":[{"id":"qwen35","object":"model","created":1793467610,"owned_by":"radiance","max_model_len":200000,"root":"/models/qwen3.8-27b-mxfp4.rad","capabilities":{"chat":true,"tools":true,"reasoning":true,"grammar":true,"embedding":false,"image":true,"video":true,"audio":false,"logprobs":true,"image_generation":false,"image_edit":false,"audio_generation":false,"video_generation":false,"reasoning_efforts":["none","minimal","low","medium","xhigh"]}}]}
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "qwen3.8-27b",
+      "object": "model",
+      "created": 1797350104,
+      "owned_by": "radiance",
+      "max_model_len": 200000,
+      "capabilities": {
+        "chat": true,
+        "tools": true,
+        "reasoning": true,
+        "grammar": true,
+        "embedding": false,
+        "image": true,
+        "video": true,
+        "audio": false,
+        "logprobs": true,
+        "image_generation": false,
+        "image_edit": false,
+        "audio_generation": false,
+        "video_generation": false,
+        "shape_generation": false,
+        "decision": null,
+        "reasoning_efforts": [
+          "none",
+          "minimal",
+          "low",
+          "medium",
+          "xhigh"
+        ]
+      },
+      "state": "resident",
+      "priority": 0,
+      "pinned": false,
+      "tp": 1,
+      "cards": [
+        0
+      ],
+      "vram_bytes_per_card": 33433398064,
+      "flex_bytes_per_card": 0,
+      "expert_flex_bytes_per_card": 0,
+      "vram_bytes_by_card": {
+        "0": 33433398064
+      },
+      "parks": 0,
+      "restores": 0,
+      "loads": 1,
+      "unloads": 0,
+      "load_seconds": 6.029347731
+    }
+  ]
+}
