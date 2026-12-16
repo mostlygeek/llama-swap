@@ -4,9 +4,17 @@
     color: string;
     values: (number | null)[];
   }
+
+  /** A percentage line drawn over the bars against its own 0–100% axis on the right. */
+  export interface TimelineOverlay {
+    label: string;
+    color: string;
+    values: (number | null)[];
+  }
 </script>
 
 <script lang="ts">
+  import { SvelteSet } from "svelte/reactivity";
   import { niceMax } from "../lib/perfData";
   import { formatActivityRange } from "../lib/activityTime";
 
@@ -23,9 +31,10 @@
     notes?: string[];
     emptyMessage?: string;
     trend?: "line" | "band";
+    overlay?: TimelineOverlay;
   }
 
-  let { label, starts, from, to, interval, series, height = 158, maximum, format, notes, emptyMessage, trend }: Props = $props();
+  let { label, starts, from, to, interval, series, height = 158, maximum, format, notes, emptyMessage, trend, overlay }: Props = $props();
   let active = $state<number | null>(null);
   let keyboardIndex = $state(0);
   let bucketSlots = $state(0);
@@ -36,9 +45,16 @@
     // Keep surplus slots alive so their bars can shrink when the window changes.
     bucketSlots = Math.max(bucketSlots, starts.length);
   });
+  // Only stacked bars can hide a series: a small one is lost on top of a large
+  // one, and the band trend reads its two series by position.
+  const toggleable = $derived(!trend && (series.length > 1 || overlay !== undefined));
+  const hidden = new SvelteSet<string>();
+  const visibleSeries = $derived(toggleable ? series.filter((item) => !hidden.has(item.label)) : series);
+  const showOverlay = $derived(overlay !== undefined && !hidden.has(overlay.label));
+  const visibleCount = $derived(visibleSeries.length + (showOverlay ? 1 : 0));
   const peak = $derived(Math.max(...starts.map((_, i) => trend
     ? Math.max(...series.map((item) => item.values[i] ?? 0))
-    : series.reduce((sum, item) => sum + (item.values[i] ?? 0), 0))));
+    : visibleSeries.reduce((sum, item) => sum + (item.values[i] ?? 0), 0))));
   const max = $derived(maximum ?? Math.ceil(niceMax(peak / 4)) * 4);
   const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
   const number = new Intl.NumberFormat();
@@ -66,6 +82,19 @@
   const trendX = (index: number) => 1000 * (Math.max(0, index) + 0.5) / starts.length;
   const trendY = (value: number | null | undefined) => 100 - 100 * (value ?? 0) / max;
 
+  const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+  const overlayReadout = (value: number | null | undefined) => value == null ? "No data" : `${percent.format(value)}%`;
+  const overlayPath = $derived.by(() => {
+    if (!overlay) return "";
+    // Empty buckets have no rate, so the line bridges them rather than breaking into dots.
+    let path = "";
+    overlay.values.forEach((value, i) => {
+      if (value == null) return;
+      path += `${path ? "L" : "M"}${trendX(i)},${100 - value}`;
+    });
+    return path;
+  });
+
   const trendSegments = $derived(slots.map((offset) => {
     const index = starts.length - 1 - offset;
     const x = trendX(index);
@@ -85,18 +114,34 @@
 </script>
 
 <div>
-  {#if series.length > 1}
+  {#if series.length > 1 || overlay}
   <div class="text-muted-foreground mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-    {#each series as item (item.label)}
-      <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-        <span class="size-2 rounded-[2px]" style:background={item.color}></span>{item.label}
-      </span>
+    {#each [...series, ...(overlay ? [overlay] : [])] as item (item.label)}
+      {@const line = item === overlay}
+      {#if toggleable}
+        {@const shown = !hidden.has(item.label)}
+        <button
+          type="button"
+          class="hover:text-foreground focus-visible:ring-ring/50 inline-flex cursor-pointer items-center gap-1.5 rounded-sm whitespace-nowrap outline-none focus-visible:ring-[3px] disabled:cursor-default disabled:hover:text-inherit"
+          aria-pressed={shown}
+          disabled={shown && visibleCount === 1}
+          onclick={() => shown ? hidden.add(item.label) : hidden.delete(item.label)}
+        >
+          <span class={line ? "h-0.5 w-3 rounded-full" : "size-2 rounded-[2px]"} class:opacity-40={!shown} style:background={item.color}></span>
+          <span class:line-through={!shown}>{item.label}</span>
+          {#if line}<span class="sr-only">(right axis)</span>{/if}
+        </button>
+      {:else}
+        <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span class="size-2 rounded-[2px]" style:background={item.color}></span>{item.label}
+        </span>
+      {/if}
     {/each}
   </div>
   {/if}
 
-  <div class="grid grid-cols-[2.65rem_minmax(0,1fr)] gap-x-2">
-    <div class="text-muted-foreground -my-1.5 flex flex-col justify-between text-right text-[10px] tabular-nums" aria-hidden="true">
+  <div class="grid gap-x-2 {overlay ? 'grid-cols-[2.65rem_minmax(0,1fr)_2rem]' : 'grid-cols-[2.65rem_minmax(0,1fr)]'}">
+    <div class="text-muted-foreground -my-1.5 flex flex-col justify-between text-right text-[10px] tabular-nums" class:invisible={visibleSeries.length === 0} aria-hidden="true">
       {#each [max, max * 0.75, max * 0.5, max * 0.25, 0] as value}
         <span>{(format ?? compact.format)(value)}</span>
       {/each}
@@ -109,7 +154,7 @@
         max={starts.length - 1}
         value={cursor}
         aria-label={label}
-        aria-valuetext={[`${detail(cursor)}.`, ...series.map((item) => `${item.label}: ${readout(item.values[cursor])}`), notes?.[cursor]].filter(Boolean).join(" ")}
+        aria-valuetext={[`${detail(cursor)}.`, ...visibleSeries.map((item) => `${item.label}: ${readout(item.values[cursor])}`), showOverlay && `${overlay?.label}: ${overlayReadout(overlay?.values[cursor])}`, notes?.[cursor]].filter(Boolean).join(" ")}
         onfocus={() => active = cursor}
         onblur={() => active = null}
         oninput={(event) => {
@@ -169,7 +214,7 @@
               style:width={i >= 0 ? `${100 / starts.length}%` : "0%"}
             >
               {#each series as item (item.label)}
-                {@const value = i >= 0 ? item.values[i] : null}
+                {@const value = i >= 0 && visibleSeries.includes(item) ? item.values[i] : null}
                 <span
                   class="timeline-bar block"
                   style:--bar-height={`${(value ?? 0) / max * 100}%`}
@@ -178,6 +223,16 @@
               {/each}
             </div>
           {/each}
+          {#if overlay}
+            <svg viewBox="0 0 1000 100" preserveAspectRatio="none" class="overlay-line pointer-events-none absolute inset-0 size-full overflow-visible" style:opacity={showOverlay ? 1 : 0}>
+              <path d={overlayPath} fill="none" stroke="var(--card)" stroke-width="4" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+              <path d={overlayPath} fill="none" stroke={overlay.color} stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+              {#if overlay.values.filter((v) => v != null).length === 1}
+                {@const i = overlay.values.findIndex((v) => v != null)}
+                <path d={`M${trendX(i)},${100 - (overlay.values[i] ?? 0)} h0.01`} stroke={overlay.color} stroke-linecap="round" stroke-width="4" vector-effect="non-scaling-stroke" />
+              {/if}
+            </svg>
+          {/if}
         {/if}
       </div>
       {#if emptyMessage}
@@ -191,15 +246,27 @@
           aria-hidden="true"
         >
           <p class="mb-1 font-medium">{detail(inspected)}</p>
-          {#each series as item (item.label)}
+          {#each visibleSeries as item (item.label)}
             <div class="text-muted-foreground flex justify-between gap-4">
               <span>{item.label}</span><span class="text-foreground tabular-nums">{readout(item.values[inspected])}</span>
             </div>
           {/each}
+          {#if overlay && showOverlay}
+            <div class="text-muted-foreground flex justify-between gap-4">
+              <span>{overlay.label}</span><span class="text-foreground tabular-nums">{overlayReadout(overlay.values[inspected])}</span>
+            </div>
+          {/if}
           {#if notes?.[inspected]}<p class="text-muted-foreground mt-1">{notes[inspected]}</p>{/if}
         </div>
       {/if}
     </div>
+    {#if overlay}
+      <div class="-my-1.5 flex flex-col justify-between text-[10px] tabular-nums" class:invisible={!showOverlay} style:color={overlay.color} aria-hidden="true">
+        {#each [100, 75, 50, 25, 0] as value (value)}
+          <span>{value}%</span>
+        {/each}
+      </div>
+    {/if}
     <div class="text-muted-foreground col-start-2 mt-2 flex justify-between text-[10px] tabular-nums" aria-hidden="true">
       {#each tickIndexes as i, index (index)}
         <span class:hidden={index % 2 === 1} class:sm:inline={index % 2 === 1}>{tickLabel(i)}</span>
@@ -226,6 +293,9 @@
     }
     .trend-segment {
       transition: d 280ms ease-out, opacity 280ms ease-out;
+    }
+    .overlay-line {
+      transition: opacity 200ms ease-out;
     }
     @starting-style {
       .timeline-bar {
