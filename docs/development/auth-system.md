@@ -15,13 +15,18 @@ hook, or checking or adding a grant.
   - `context.go`: `NewContext`, `FromRequest` and `Has`, how handlers read
     the allowing hook's `Identity` and grants.
   - `hook_<name>.go`: one file per hook, e.g. `hook_apikeys.go`.
+  - `granthooks.go`: `GrantHook`, `NewGrantHooks` and the `&`/`|`
+    matchers; `granthook_<condition>.go` holds one condition each, e.g.
+    `granthook_sourceip.go`. `headerflag.go`: `HeaderFlag` and the flag
+    names.
   - `authfile.go`: the `authFile` format (roles, keys or their hashes, grant
     lists) and its checks; `hook_authfile.go` is the hook that reads and
     re-reads it.
   - `grant/`: what an allowed request may do (authorization).
     - `kind.go`: `Grant`, `Kind[T]`, and `flag`/`newKind` for declaring
       kinds.
-    - `bag.go`: `Bag`. `grant` imports nothing from `auth`; reading grants
+    - `bag.go`: `Bag`. `list.go`: `List`, the YAML grant list shared by
+      `authFile` and grant hooks. `grant` imports nothing from `auth`; reading grants
       from a request is `auth.Has`.
     - `grant_<var>.go`: one file per grant kind, named after its variable
       in lower case, e.g. `grant_model.go` for `Model`.
@@ -37,8 +42,11 @@ hook, or checking or adding a grant.
   (Basic password, then Bearer, then `x-api-key`) and says where it came
   from.
 
-`config` imports nothing from `auth`; `auth` imports `config`. Keep it that
-way: settings types live in `config` so `config.Load` can validate them.
+`config` imports nothing from `auth` except `auth/grant`, which imports
+neither; `auth` imports `config`. Keep it that way: settings types live in
+`config` so `config.Load` can validate them, grants included (`grant.List`).
+`internal/config/granthooks.go` and `granthooks_expr.go` hold the grant
+hook settings and the `rules` expression parser.
 
 ## Config
 
@@ -164,6 +172,71 @@ Building:
   credentials take precedence. The encryption key is process-local and
   survives a config reload.
 
+## Grant hooks
+
+Auth decides whether a request gets in; the top-level `grants` list adds
+grants to one that did, by what is true of it. Config:
+
+```yaml
+grants:
+  - use: sourceIP
+    settings: {cidrs: [192.168.1.0/24]}
+    grants: [operator]
+  - use: rules            # no grants of its own
+    settings:
+      rules:
+        - when: "sourceIP(10.0.0.0/8) & keyName(ci-*)"
+          grants: [{allowHeaderFlag: no-capture}]
+```
+
+```go
+type GrantHook interface {
+    Name() string                                              // "grants[0]:sourceIP"
+    Grants(r *http.Request, id *Identity) (*grant.Bag, error) // nil: no match
+}
+```
+
+- `CreateAuthMiddleware` runs every grant hook after a hook allows the
+  request and the cross-site Basic check passes, and merges each returned
+  bag into `id.Grants()` before `NewContext` seals it. An error is a 500.
+  A refused request never reaches the grant hooks.
+- Every hook and every rule runs; matches accumulate. Order doesn't matter.
+- Bags are built once in `NewGrantHooks` and shared by every request: return
+  them, don't change them.
+- A condition that can't tell is false (no subject, unparsable
+  `RemoteAddr`). That is why the expression language has no `!`.
+- `root` is refused in added grants at load time.
+- `server.New` builds `Server.grantHooks` with `auth.NewGrantHooks`. Tests
+  that build a `Server` by hand and need them set it themselves.
+
+Each condition's settings type is both a hook's `settings` and a function in
+`rules` expressions. To add one, e.g. `host`:
+
+1. `internal/config/granthooks.go`: a `GrantHookHost` name, a
+   `GrantHostSettings` with `yaml` tags and `Validate()`, and a line in both
+   `grantHookSettings` and `grantConditions` (how call arguments map to its
+   fields).
+2. `internal/auth/granthook_host.go`: a `matcher`, and a case in
+   `newMatcher`.
+3. Schema (`grants.items`: the `use` enum and an `if`/`then` branch), the
+   grants section of the API keys KB guide, and tests:
+   `TestAuth_GrantHook<Cond>`, `TestConfig_GrantHooksLoadErrors`,
+   `TestConfig_GrantExpr`, `TestConfig_SchemaChecksGrantHooks`.
+
+### Header flags
+
+`allowHeaderFlag: <pattern>` lets a request change how it is handled with an
+`x-llama-swap-<flag>` header. Grants only permit: the behavior applies when
+the header is sent **and** the grant is held, checked with
+`auth.HeaderFlag(r, name)` or `auth.HeaderFlagTrue(r, name)`. After the
+grant hooks run, `CreateAuthMiddleware` calls
+`auth.StripUngrantedHeaderFlags`, which removes every ungranted
+`x-llama-swap-*` header (unknown flags too, except `X-Llama-Swap-UI`), so a
+peer that trusts its configured key more can't be steered by the client. Declare each
+flag name as a constant in `headerflag.go` and list it in the KB guide's
+header flag table. `FlagNoCapture` is checked in `CreateMetricsMiddleware`
+and `storeCapture`.
+
 ## Grants
 
 Hooks authenticate; grants authorize. A hook that allows a request records
@@ -212,6 +285,7 @@ Current kinds:
 | `Upstream` (`grant_upstream.go`) | flag | `/upstream/`, `/comfyui/`, `/audiocpp/` |
 | `Operator` (`grant_operator.go`) | flag | the UI, `/api/*`, `/logs`, `/metrics`, `/running`, `/unload` |
 | `Model` (`grant_model.go`) | `string` pattern | the fully qualified local or peer model ID a request is routed to |
+| `AllowHeaderFlag` (`grant_allowheaderflag.go`) | `string` pattern | the short name of an `x-llama-swap-<flag>` header |
 
 `Inference`, `Upstream` and `Operator` are access grants: every route that
 goes through the auth chain needs exactly one, checked by the `routeTable`

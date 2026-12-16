@@ -22,7 +22,10 @@ import (
 // After a hook allows a request with a Basic credential, the cross-site
 // check below still applies: the browser may have attached that credential
 // to a request another site started.
-func CreateAuthMiddleware(hooks []auth.Hook, logger *logmon.Monitor) chain.Middleware {
+//
+// Then every grant hook runs and adds the grants of what matched, before the
+// Identity is sealed. Grant hooks never let in a request the chain refused.
+func CreateAuthMiddleware(hooks []auth.Hook, grantHooks []auth.GrantHook, logger *logmon.Monitor) chain.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r, credentials := uiSessionAuthRequests(r)
@@ -43,7 +46,21 @@ func CreateAuthMiddleware(hooks []auth.Hook, logger *logmon.Monitor) chain.Middl
 					swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: cross-site request with browser credentials")
 					return
 				}
-				next.ServeHTTP(w, r.WithContext(auth.NewContext(r.Context(), id)))
+				for _, p := range grantHooks {
+					bag, err := p.Grants(r, id)
+					if err != nil {
+						logger.Errorf("%s failed on %s %s: %v", p.Name(), r.Method, r.URL.Path, err)
+						swaputil.SendResponse(w, r, http.StatusInternalServerError, "internal error: grant check failed")
+						return
+					}
+					if bag != nil {
+						logger.Debugf("%s: match %s %s (adds: %s)", p.Name(), r.Method, r.URL.Path, bag)
+						id.Grants().Merge(bag)
+					}
+				}
+				r = r.WithContext(auth.NewContext(r.Context(), id))
+				auth.StripUngrantedHeaderFlags(r)
+				next.ServeHTTP(w, r)
 				return
 			}
 

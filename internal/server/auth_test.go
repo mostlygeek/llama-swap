@@ -18,6 +18,8 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServer_RequestContextMiddleware(t *testing.T) {
@@ -80,7 +82,7 @@ func TestServer_AuthMiddleware(t *testing.T) {
 	logger := logmon.NewWriter(io.Discard)
 	serve := func(hooks []auth.Hook, r *http.Request) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		CreateAuthMiddleware(hooks, logger)(final).ServeHTTP(w, r)
+		CreateAuthMiddleware(hooks, nil, logger)(final).ServeHTTP(w, r)
 		return w
 	}
 	withKey := func(key string) *http.Request {
@@ -142,7 +144,7 @@ func TestServer_AuthMiddleware(t *testing.T) {
 			&stubHook{decision: auth.Pass, grants: []grant.Grant{grant.Root}},
 			&stubHook{decision: auth.Allow, grants: []grant.Grant{grant.Model("m")}},
 		}
-		CreateAuthMiddleware(hooks, logger)(check).ServeHTTP(httptest.NewRecorder(), withKey(""))
+		CreateAuthMiddleware(hooks, nil, logger)(check).ServeHTTP(httptest.NewRecorder(), withKey(""))
 		if root || !model {
 			t.Errorf("root = %v, model = %v; want false, true", root, model)
 		}
@@ -204,6 +206,98 @@ func TestServer_AuthMiddleware(t *testing.T) {
 // requests other sites start (an <img>, a form post). Those must not unload
 // models or start work, while the UI's own same-origin requests and API
 // clients keep working.
+// stubGrantHook is an auth.GrantHook with a fixed answer.
+type stubGrantHook struct {
+	bag   *grant.Bag
+	err   error
+	calls int
+}
+
+func (p *stubGrantHook) Name() string { return "grants[0]:stub" }
+
+func (p *stubGrantHook) Grants(*http.Request, *auth.Identity) (*grant.Bag, error) {
+	p.calls++
+	return p.bag, p.err
+}
+
+func TestServer_AuthMiddlewareGrantHooks(t *testing.T) {
+	logger := logmon.NewWriter(io.Discard)
+	bagOf := func(gs ...grant.Grant) *grant.Bag {
+		b := &grant.Bag{}
+		for _, g := range gs {
+			b.Set(g)
+		}
+		return b
+	}
+	run := func(hooks []auth.Hook, grantHooks []auth.GrantHook) (*httptest.ResponseRecorder, *auth.Identity) {
+		var got *auth.Identity
+		h := CreateAuthMiddleware(hooks, grantHooks, logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = auth.FromRequest(r)
+		}))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		return w, got
+	}
+
+	t.Run("matching grant hooks add to the allowing hook's grants", func(t *testing.T) {
+		allow := &stubHook{decision: auth.Allow, grants: []grant.Grant{grant.Inference}}
+		w, id := run([]auth.Hook{allow}, []auth.GrantHook{
+			&stubGrantHook{bag: bagOf(grant.Operator)},
+			&stubGrantHook{},
+			&stubGrantHook{bag: bagOf(grant.Model("m"))},
+		})
+		require.Equal(t, http.StatusOK, w.Code)
+		require.NotNil(t, id)
+		assert.True(t, id.Grants().Has(grant.Inference))
+		assert.True(t, id.Grants().Has(grant.Operator))
+		assert.True(t, id.Grants().Has(grant.Model("m")))
+		assert.False(t, id.Grants().Has(grant.Upstream))
+	})
+
+	t.Run("ungranted header flags are not forwarded", func(t *testing.T) {
+		var got http.Header
+		h := CreateAuthMiddleware([]auth.Hook{&stubHook{decision: auth.Allow, grants: []grant.Grant{grant.Inference}}}, nil, logger)(
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header.Clone() }))
+		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		r.Header.Set("X-Llama-Swap-No-Capture", "true")
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		require.NotNil(t, got)
+		assert.Empty(t, got.Get("X-Llama-Swap-No-Capture"))
+	})
+
+	t.Run("grant hooks never let in a refused request", func(t *testing.T) {
+		p := &stubGrantHook{bag: bagOf(grant.Operator)}
+		w, id := run([]auth.Hook{&stubHook{decision: auth.Deny}}, []auth.GrantHook{p})
+		assert.Equal(t, http.StatusUnauthorized, w.Code)
+		assert.Nil(t, id)
+		assert.Zero(t, p.calls)
+	})
+
+	t.Run("a grant hook error is a 500", func(t *testing.T) {
+		after := &stubGrantHook{}
+		w, id := run([]auth.Hook{&stubHook{decision: auth.Allow}}, []auth.GrantHook{&stubGrantHook{err: errors.New("boom")}, after})
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Nil(t, id)
+		assert.Zero(t, after.calls)
+	})
+
+	t.Run("built from config", func(t *testing.T) {
+		cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+grants:
+  - use: sourceIP
+    settings: {cidrs: [192.0.2.0/24]}
+    grants: [operator]
+`))
+		require.NoError(t, err)
+		grantHooks, err := auth.NewGrantHooks(cfg.Grants)
+		require.NoError(t, err)
+		allow := &stubHook{decision: auth.Allow, grants: []grant.Grant{grant.Inference}}
+		_, id := run([]auth.Hook{allow}, grantHooks) // httptest requests come from 192.0.2.1
+		require.NotNil(t, id)
+		assert.True(t, id.Grants().Has(grant.Operator))
+	})
+}
+
 func TestServer_CrossSiteBasicAuthRejected(t *testing.T) {
 	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("user:secret"))
 
@@ -360,7 +454,7 @@ func TestServer_UISession(t *testing.T) {
 	r.AddCookie(cookie)
 	r.AddCookie(&http.Cookie{Name: "upstream", Value: "existing"})
 	w = httptest.NewRecorder()
-	CreateAuthMiddleware(current.authHooks, logmon.NewWriter(io.Discard))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	CreateAuthMiddleware(current.authHooks, current.grantHooks, logmon.NewWriter(io.Discard))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != "upstream=existing" || r.Header.Get("Authorization") != "" {
 			t.Error("browser session credentials reached the downstream handler")
 		}

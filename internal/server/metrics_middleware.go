@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/hint"
@@ -59,7 +60,7 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 			cf := captureFieldsFor(checkPath)
 			var reqBody []byte
 			var reqHeaders map[string]string
-			if mm.enableCaptures {
+			if mm.enableCaptures && !auth.HeaderFlagTrue(r, auth.FlagNoCapture) {
 				if cf&captureReqBody != 0 && r.Body != nil {
 					if buffered, err := io.ReadAll(r.Body); err == nil {
 						reqBody = buffered

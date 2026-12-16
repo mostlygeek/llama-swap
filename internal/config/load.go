@@ -343,6 +343,9 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	if err := validateAuth(config); err != nil {
 		return Config{}, err
 	}
+	if err := validateGrantHooks(config); err != nil {
+		return Config{}, err
+	}
 
 	if err := ValidatePeerNamespace(config); err != nil {
 		return Config{}, err

@@ -3,6 +3,7 @@
   import { versionInfo } from "../stores/api";
   import { showCapabilityTags } from "../stores/modelDisplay";
   import { showGenerationStats } from "../stores/generationStats";
+  import { incognito } from "../stores/incognito";
   import * as Select from "$lib/components/ui/select/index.js";
   import * as Switch from "$lib/components/ui/switch/index.js";
   import * as Label from "$lib/components/ui/label/index.js";
@@ -88,6 +89,19 @@
         checked={$showGenerationStats}
         onCheckedChange={(v) => showGenerationStats.set(v)}
       />
+    </div>
+  </div>
+
+  <div class="rounded-lg border p-4 space-y-3 max-w-md mb-4">
+    <h4 class="text-sm font-semibold text-muted-foreground">Privacy</h4>
+    <div class="flex items-start justify-between gap-4">
+      <div>
+        <Label.Root for="incognito" class="text-sm">Incognito</Label.Root>
+        <p class="text-muted-foreground text-xs">
+          Don't capture inference requests. Needs the no-capture grant.
+        </p>
+      </div>
+      <Switch.Root id="incognito" checked={$incognito} onCheckedChange={(v) => incognito.set(v)} />
     </div>
   </div>
 

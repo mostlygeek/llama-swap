@@ -8,6 +8,26 @@
         "models"
     ],
     "definitions": {
+        "addedGrants": {
+            "type": "array",
+            "minItems": 1,
+            "description": "Grants a grant hook or rule adds when it matches, in authFile syntax: a flag by name, or a one-entry mapping for a typed grant. root is refused.",
+            "items": {
+                "oneOf": [
+                    {"type": "string", "enum": ["inference", "operator", "upstream"]},
+                    {
+                        "type": "object",
+                        "minProperties": 1,
+                        "maxProperties": 1,
+                        "properties": {
+                            "model": {"type": "string", "minLength": 1, "description": "Model ID pattern; * within a segment, ** across."},
+                            "allowHeaderFlag": {"type": "string", "pattern": "^[a-z0-9*-]+$", "description": "Header flag short name or pattern, e.g. no-capture for x-llama-swap-no-capture."}
+                        },
+                        "additionalProperties": false
+                    }
+                ]
+            }
+        },
         "macros": {
             "type": "object",
             "additionalProperties": {
@@ -1272,6 +1292,128 @@
                                             "type": "string",
                                             "minLength": 1,
                                             "description": "Absolute path to the YAML file of roles and keys. A missing or invalid file stops llama-swap from starting; changes are picked up within about 2 seconds without a config reload, and while the file is invalid every key in it is refused."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        "grants": {
+            "type": ["array", "null"],
+            "description": "Grant hooks add grants to a request the auth chain allowed, by what is true of it. Every hook runs and each one that matches adds its grants. They never let in a request auth refused.",
+            "items": {
+                "type": "object",
+                "required": ["use", "settings"],
+                "properties": {
+                    "use": {
+                        "type": "string",
+                        "enum": ["header", "keyName", "rules", "sourceIP"],
+                        "description": "Grant hook: sourceIP (the direct peer's address is in a CIDR; X-Forwarded-For is ignored), keyName (the authFile key's name matches a pattern), header (a request header is present or has a value; clients can send any header), rules (expressions combining those conditions, each with its own grants)."
+                    },
+                    "settings": {
+                        "description": "The condition, for the hook named in `use`."
+                    },
+                    "grants": {
+                        "description": "Grants to add when the hook matches. Required, except for rules, where each rule lists its own."
+                    }
+                },
+                "additionalProperties": false,
+                "allOf": [
+                    {
+                        "if": {"properties": {"use": {"const": "sourceIP"}}},
+                        "then": {
+                            "required": ["grants"],
+                            "properties": {
+                                "grants": {"$ref": "#/definitions/addedGrants"},
+                                "settings": {
+                                    "type": "object",
+                                    "required": ["cidrs"],
+                                    "properties": {
+                                        "cidrs": {
+                                            "type": "array",
+                                            "minItems": 1,
+                                            "items": {"type": "string", "minLength": 1},
+                                            "description": "CIDRs like 192.168.1.0/24 or fd00::/8. Use 127.0.0.1/32 and ::1/128 for local clients."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "if": {"properties": {"use": {"const": "keyName"}}},
+                        "then": {
+                            "required": ["grants"],
+                            "properties": {
+                                "grants": {"$ref": "#/definitions/addedGrants"},
+                                "settings": {
+                                    "type": "object",
+                                    "required": ["names"],
+                                    "properties": {
+                                        "names": {
+                                            "type": "array",
+                                            "minItems": 1,
+                                            "items": {"type": "string", "minLength": 1},
+                                            "description": "authFile key names or patterns; * matches any run of characters. Requests allowed by a hook that names no key never match."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "if": {"properties": {"use": {"const": "header"}}},
+                        "then": {
+                            "required": ["grants"],
+                            "properties": {
+                                "grants": {"$ref": "#/definitions/addedGrants"},
+                                "settings": {
+                                    "type": "object",
+                                    "required": ["name"],
+                                    "properties": {
+                                        "name": {"type": "string", "minLength": 1, "description": "Header name, case-insensitive."},
+                                        "values": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                            "description": "Exact values to match. Omitted means the header only has to be present."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "if": {"properties": {"use": {"const": "rules"}}},
+                        "then": {
+                            "properties": {
+                                "grants": {"type": ["array", "null"], "maxItems": 0, "description": "Leave empty: each rule lists its own grants."},
+                                "settings": {
+                                    "type": "object",
+                                    "required": ["rules"],
+                                    "properties": {
+                                        "rules": {
+                                            "type": "array",
+                                            "minItems": 1,
+                                            "items": {
+                                                "type": "object",
+                                                "required": ["when", "grants"],
+                                                "properties": {
+                                                    "when": {
+                                                        "type": "string",
+                                                        "minLength": 1,
+                                                        "description": "Conditions combined with & (and), | (or) and parentheses, e.g. sourceIP(10.0.0.0/8) & keyName(ci-*). Conditions: sourceIP(cidr, ...), keyName(pattern, ...), header(name[, value, ...]). Quote an argument with \"...\" when it holds , ( ) or \"."
+                                                    },
+                                                    "grants": {"$ref": "#/definitions/addedGrants"}
+                                                },
+                                                "additionalProperties": false
+                                            }
                                         }
                                     },
                                     "additionalProperties": false

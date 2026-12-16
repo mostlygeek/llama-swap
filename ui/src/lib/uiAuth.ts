@@ -1,5 +1,6 @@
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import { apiUrl } from "./apiPath";
+import { incognito } from "../stores/incognito";
 
 const sessionPath = "/api/ui/session";
 const needsLogin = writable(false);
@@ -11,11 +12,17 @@ export function isAuthRejection(response: Response): boolean {
   return response.status === 401 || response.status === 403;
 }
 
+/** Paths that reach a model, where a request may be captured. */
+const inferencePrefixes = ["/v1/", "/sdapi/", "/upstream/"];
+
 function fetchUI(path: string, init?: RequestInit): Promise<Response> {
   if (typeof window === "undefined") return fetch(apiUrl(path), init);
 
   const headers = new Headers(init?.headers);
   headers.set("X-Llama-Swap-UI", "1");
+  if (get(incognito) && inferencePrefixes.some((p) => path.startsWith(p))) {
+    headers.set("X-Llama-Swap-No-Capture", "true");
+  }
   return fetch(apiUrl(path), { ...init, headers });
 }
 
