@@ -3,7 +3,7 @@ title: API keys, access control, and keeping secrets out of your config
 summary: Require API keys with apiKeys or an auth hook chain, limit keys with authFile grants, store keys as hashes, add grants by source IP or key name.
 category: guides
 tags: [security, api-keys, auth, authfile, grants, roles, grant-hooks, source-ip, lan, no-capture, secrets, env, rate-limit, users, permissions, access-control, hash, sha256]
-config_keys: [apiKeys, auth, grants, macros, peers.*.apiKey, models.*.env]
+config_keys: [apiKeys, auth, grants, macros, peers.*.apiKey, peers.*.enablePassthroughAuth, models.*.env, models.*.disablePassthroughAuth]
 updated: 2026-12-16
 ---
 
@@ -348,6 +348,39 @@ is added. It accepts a macro, so use `${env.*}`.
 
 This is the key llama-swap presents *to* the peer. It is unrelated to the
 `apiKeys` clients present *to* llama-swap.
+
+## Client keys sent upstream
+
+The `Authorization` and `x-api-key` headers a client sends to llama-swap are
+**stripped before a request goes to a peer**, so a peer never sees the key
+for your llama-swap. To forward them, for example when the peer checks the
+same keys:
+
+```yaml
+peers:
+  gpu-box:
+    proxy: http://gpu-box:8080
+    enablePassthroughAuth: true
+```
+
+**This is dangerous.** Every client key, including ones with `root`, is sent
+to the peer and anyone who can read its logs or traffic. Never enable it for
+a third-party API. A peer `apiKey`, when set, still replaces the forwarded
+headers.
+
+Local models get the client's headers by default, which some upstreams (such
+as `llama-server --api-key`) rely on. To strip them for one model:
+
+```yaml
+models:
+  qwen:
+    cmd: llama-server --port ${PORT} -m qwen.gguf
+    disablePassthroughAuth: true
+```
+
+If a peer starts answering `401` after upgrading, it was relying on the
+client's key: set its `apiKey`, or `enablePassthroughAuth: true` if you
+trust it.
 
 ## What ends up in your config file
 

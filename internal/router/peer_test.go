@@ -922,3 +922,55 @@ func TestNewPeer_UpstreamFromProxyHost(t *testing.T) {
 		t.Errorf("other upstream = %q, want unknown", got)
 	}
 }
+
+func TestPeer_ServeHTTP_PassthroughAuth(t *testing.T) {
+	tests := []struct {
+		name        string
+		passthrough bool
+		apiKey      string
+		wantAuth    string
+		wantXAPIKey string
+	}{
+		{"stripped by default", false, "", "", ""},
+		{"stripped then peer key set", false, "peer-key", "Bearer peer-key", "peer-key"},
+		{"forwarded when enabled", true, "", "Bearer client-key", "client-key"},
+		{"peer key wins when enabled", true, "peer-key", "Bearer peer-key", "peer-key"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got http.Header
+			testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got = r.Header.Clone()
+			}))
+			defer testServer.Close()
+
+			proxyURL, _ := url.Parse(testServer.URL)
+			peers := config.PeerDictionaryConfig{
+				"peer1": config.PeerConfig{
+					Proxy:                 testServer.URL,
+					ProxyURL:              proxyURL,
+					ApiKey:                tt.apiKey,
+					EnablePassthroughAuth: tt.passthrough,
+					Models:                []string{"test-model"},
+				},
+			}
+			pr, err := NewPeer(config.Config{Peers: peers}, testLogger)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			req.Header.Set("Authorization", "Bearer client-key")
+			req.Header.Set("x-api-key", "client-key")
+			*req = *req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: "test-model", ModelID: "test-model"}))
+			pr.ServeHTTP(httptest.NewRecorder(), req)
+
+			if v := got.Get("Authorization"); v != tt.wantAuth {
+				t.Errorf("Authorization=%q want %q", v, tt.wantAuth)
+			}
+			if v := got.Get("x-api-key"); v != tt.wantXAPIKey {
+				t.Errorf("x-api-key=%q want %q", v, tt.wantXAPIKey)
+			}
+		})
+	}
+}

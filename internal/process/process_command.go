@@ -497,6 +497,13 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 		IdleConnTimeout:       time.Duration(p.config.Timeouts.IdleConn) * time.Second,
 		DisableKeepAlives:     p.config.DisableKeepAlives,
 	}
+	if p.config.DisablePassthroughAuth {
+		director := reverseProxy.Director
+		reverseProxy.Director = func(r *http.Request) {
+			director(r)
+			swaputil.StripAuthHeaders(r.Header)
+		}
+	}
 	reverseProxy.ErrorHandler = newProxyErrorHandler(p.id, p.proxyLogger)
 	reverseProxy.ModifyResponse = func(resp *http.Response) error {
 		// Upstreams such as llama-server set their own CORS headers, and

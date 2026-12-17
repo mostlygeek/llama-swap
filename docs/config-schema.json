@@ -1058,6 +1058,11 @@
                         "default": false,
                         "description": "Open a new upstream connection for every request instead of reusing idle ones. Works around upstreams that close a connection they advertised as keep-alive, such as llama-server after a streamed response (#1205). When true, timeouts.idleConn has no effect."
                     },
+                    "disablePassthroughAuth": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Strip the client's Authorization and x-api-key headers before proxying to this model's upstream. By default they are forwarded."
+                    },
                     "compat": {
                         "type": "object",
                         "properties": {
@@ -1473,6 +1478,11 @@
                         "type": "string",
                         "default": "",
                         "description": "A string key to be injected into the request. If blank, no key will be added. Key will be injected into headers: Authorization: Bearer <key> and x-api-key: <key>."
+                    },
+                    "enablePassthroughAuth": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Forward the client's Authorization and x-api-key headers to the peer. Off by default, so they are stripped and only apiKey (if set) is sent. Dangerous: the keys clients use for this llama-swap are leaked to the peer."
                     },
                     "tailcatKey": {
                         "type": "string",

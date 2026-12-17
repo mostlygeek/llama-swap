@@ -487,6 +487,52 @@ func TestProcessCommand_StripsUpstreamCORSHeaders(t *testing.T) {
 	}
 }
 
+func TestProcessCommand_DisablePassthroughAuth(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+
+	for _, disable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disable=%v", disable), func(t *testing.T) {
+			var got http.Header
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/health" {
+					got = r.Header.Clone()
+				}
+			}))
+			t.Cleanup(upstream.Close)
+
+			cmd, _ := simpleResponderCmd(t, "-silent")
+			p, err := New(context.Background(), t.Name(), config.ModelConfig{
+				Cmd:                    cmd,
+				Proxy:                  upstream.URL,
+				CheckEndpoint:          "/health",
+				HealthCheckTimeout:     10,
+				DisablePassthroughAuth: disable,
+			}, logmon.NewWriter(io.Discard), logmon.NewWriter(io.Discard))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			t.Cleanup(func() { p.Stop(testStopTimeout) })
+			_ = runAsync(t, p)
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
+			req.Header.Set("Authorization", "Bearer client-key")
+			req.Header.Set("x-api-key", "client-key")
+			p.ServeHTTP(httptest.NewRecorder(), req)
+
+			wantAuth, wantKey := "Bearer client-key", "client-key"
+			if disable {
+				wantAuth, wantKey = "", ""
+			}
+			if v := got.Get("Authorization"); v != wantAuth {
+				t.Errorf("Authorization=%q want %q", v, wantAuth)
+			}
+			if v := got.Get("x-api-key"); v != wantKey {
+				t.Errorf("x-api-key=%q want %q", v, wantKey)
+			}
+		})
+	}
+}
+
 // TestProcessCommand_ReverseProxyPanicIsRecovered drives the full proxy path:
 // the upstream responds healthy on /health (so Run completes), then on the
 // actual proxied request it hijacks the connection and closes it mid-body.

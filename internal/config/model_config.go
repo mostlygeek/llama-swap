@@ -312,6 +312,10 @@ type ModelConfig struct {
 	// keep-alive and then close the connection (#1205).
 	DisableKeepAlives bool `yaml:"disableKeepAlives"`
 
+	// DisablePassthroughAuth strips the client's Authorization and
+	// x-api-key headers before proxying to the upstream.
+	DisablePassthroughAuth bool `yaml:"disablePassthroughAuth"`
+
 	// Compatibility settings for upstream applications.
 	Compat CompatConfig `yaml:"compat"`
 
