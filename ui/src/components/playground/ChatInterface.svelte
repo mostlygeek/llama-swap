@@ -449,7 +449,12 @@
       bind:value={$selectedModelStore}
       placeholder="Select a model..."
       disabled={isStreaming}
-      match={{ inputModalities: ["text", "image"], outputModalities: ["text"] }}
+      match={{
+        inputModalities: ["text", "image"],
+        outputModalities: ["text"],
+        // Pooling fine-tunes that chat incoherently; still listed under Local.
+        excludeCapabilities: ["embeddings", "reranker"],
+      }}
     />
     <div class="flex shrink-0 gap-2">
       <Button variant="outline" size="icon" onclick={() => (showSettings = true)} title="Chat settings">
