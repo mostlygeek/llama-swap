@@ -11,10 +11,10 @@
         "addedGrants": {
             "type": "array",
             "minItems": 1,
-            "description": "Grants a grant hook or rule adds when it matches, in authFile syntax: a flag by name, or a one-entry mapping for a typed grant. root is refused.",
+            "description": "Grants a grant hook or rule adds when it matches, in authFile syntax: a flag by name, or a one-entry mapping for a typed grant.",
             "items": {
                 "oneOf": [
-                    {"type": "string", "enum": ["inference", "operator", "upstream"]},
+                    {"type": "string", "enum": ["inference", "operator", "skipCapture", "upstream"]},
                     {
                         "type": "object",
                         "minProperties": 1,

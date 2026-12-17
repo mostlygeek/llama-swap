@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mostlygeek/llama-swap/internal/auth"
-	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hint"
@@ -961,13 +959,13 @@ func (s *Server) modelNameGranted(r *http.Request, name string) bool {
 			targets = targets[:1]
 		}
 		for _, target := range targets {
-			if auth.Has(r, grant.Model(s.grantedModelID(target))) {
+			if canUseModel(r, s.grantedModelID(target)) {
 				return true
 			}
 		}
 		return false
 	}
-	return auth.Has(r, grant.Model(s.grantedModelID(name)))
+	return canUseModel(r, s.grantedModelID(name))
 }
 
 func (s *Server) grantedModelID(name string) string {

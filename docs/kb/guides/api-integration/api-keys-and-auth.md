@@ -2,9 +2,9 @@
 title: API keys, access control, and keeping secrets out of your config
 summary: Require API keys with apiKeys or an auth hook chain, limit keys with authFile grants, store keys as hashes, add grants by source IP or key name.
 category: guides
-tags: [security, api-keys, auth, authfile, grants, roles, grant-hooks, source-ip, lan, no-capture, secrets, env, rate-limit, users, permissions, access-control, hash, sha256]
+tags: [security, api-keys, auth, authfile, grants, roles, grant-hooks, source-ip, lan, no-capture, skip-capture, secrets, env, rate-limit, users, permissions, access-control, hash, sha256]
 config_keys: [apiKeys, auth, grants, macros, peers.*.apiKey, peers.*.enablePassthroughAuth, models.*.env, models.*.disablePassthroughAuth]
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # API keys and keeping secrets out of your config
@@ -111,7 +111,10 @@ roles:
       - model: "qwen**"
   - name: admin
     grants:
-      - root
+      - inference
+      - operator
+      - upstream
+      - model: "**"
 
 keys:
   - name: laptop
@@ -133,13 +136,17 @@ Grants only add: a key can never have less than its roles.
 
 | Grant | Allows |
 |---|---|
-| `root` | everything |
 | `inference` | the model endpoints (`/v1/chat/completions`, `/v1/embeddings`, ...) and `/v1/models` |
 | `model: <pattern>` | using the models the pattern matches, through `inference` or `upstream` |
 | `upstream` | `/upstream/<model>/`, `/comfyui/` and `/audiocpp/` |
 | `operator` | the web UI, `/api/*`, `/logs`, `/metrics`, `/running` and `/unload`, for every model |
 | `allowHeaderFlag: <pattern>` | sending the `x-llama-swap-<flag>` headers the pattern matches (see [grant hooks](#extra-grants-by-request-grants)) |
+| `skipCapture` | nothing extra: the key's requests and responses are never stored as captures |
 
+- There is no grant for everything. Full access is `inference`,
+  `operator`, `upstream` and `model: "**"`, plus `allowHeaderFlag: "*"` if
+  the key should send header flags. The old `root` grant was removed and
+  llama-swap won't start with it.
 - `inference` and `upstream` do nothing without a `model` grant. `/v1/models`
   lists only the models the key's `model` grants match.
 - In a `model` pattern, `*` matches within one `/`-separated part and `**`
@@ -259,9 +266,11 @@ grants:
   conditions with `&` (and), `|` (or) and parentheses. Arguments are plain
   text. Quote one with `"..."` when it holds `,`, `(`, `)` or `"`. There is
   no "not".
-- `grants` use the `authFile` syntax. `root` is refused.
-- `apiKeys` and `allow` give `root`, which already covers every grant, so
-  grant hooks change nothing for their requests. Use them with `authFile`.
+- `grants` use the `authFile` syntax.
+- `apiKeys` and `allow` give full access (`inference`, `operator`,
+  `upstream`, `model: "**"`, `allowHeaderFlag: "*"`), so grant hooks only
+  matter for them when they add `skipCapture`. Otherwise use them with
+  `authFile`.
 
 **Warning: clients choose their own headers.** Anyone who can reach
 llama-swap can send `X-Team: research`. Use `header` only when a proxy in
@@ -274,11 +283,25 @@ A request can change how llama-swap handles it with a
 `x-llama-swap-<flag>` header, but only with the `allowHeaderFlag` grant for
 that flag. Without the grant, the header is removed before the request is
 forwarded to a model or peer. `allowHeaderFlag: "*"`
-allows every flag. `root` allows them all too.
+allows every flag. `apiKeys` and `allow` give it.
 
 | Header | Effect |
 |---|---|
 | `x-llama-swap-no-capture: true` | the request and response are not stored as a capture |
+
+To skip captures without the client sending a header, grant `skipCapture`
+instead. `apiKeys` and `allow` don't give it, so they keep capturing unless
+a grant hook adds it. This one matches `authFile` keys named `ci-*`;
+`apiKeys` and `allow` requests have no key name, so use `sourceIP` for
+them:
+
+```yaml
+grants:
+  - use: keyName
+    settings:
+      names: ["ci-*"]
+    grants: [skipCapture]
+```
 
 The web UI sends `x-llama-swap-no-capture` on its inference requests when
 **Settings > Privacy > Incognito** is on. A skipped capture is logged at
@@ -292,7 +315,7 @@ stores its own capture.
 What goes wrong:
 
 - **llama-swap won't start**: a bad CIDR, an unknown condition in `when`,
-  `root` in `grants`, a hook without `grants`, or `grants` on a `rules`
+  the removed `root` grant, a hook without `grants`, or `grants` on a `rules`
   hook. The error gives the hook's position, e.g.
   `grants[1] (rules): settings.rules[0].when: col 12: ...`.
 - **A grant doesn't apply**: check `sourceIP` against the address llama-swap
@@ -363,7 +386,7 @@ peers:
     enablePassthroughAuth: true
 ```
 
-**This is dangerous.** Every client key, including ones with `root`, is sent
+**This is dangerous.** Every client key, including full-access ones, is sent
 to the peer and anyone who can read its logs or traffic. Never enable it for
 a third-party API. A peer `apiKey`, when set, still replaces the forwarded
 headers.

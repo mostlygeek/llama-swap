@@ -380,7 +380,7 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 	// Configured voices are answered here, before route, so they need the
 	// grant route would check; a local model's ID is its own. Without it
 	// route answers the 403.
-	if auth.Has(r, grant.Model(data.ModelID)) && s.serveConfiguredVoices(w, r, data.ModelID) {
+	if canUseModel(r, data.ModelID) && s.serveConfiguredVoices(w, r, data.ModelID) {
 		return
 	}
 
@@ -416,7 +416,7 @@ func (s *Server) routeVia(w http.ResponseWriter, r *http.Request, modelID string
 			granted = config.PeerModelFQN(peerID, peerModel)
 		}
 	}
-	if !auth.Has(r, grant.Model(granted)) {
+	if !canUseModel(r, granted) {
 		s.logs.ProxyLogs.Infof("forbidden: %s %s: model %s not granted", r.Method, r.URL.Path, granted)
 		swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: model not allowed: "+granted)
 		return

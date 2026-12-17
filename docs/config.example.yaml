@@ -281,8 +281,10 @@ apiKeys:
 
 # grants: add grants to requests auth already allowed, by what is true of them
 # - optional; every hook runs and each match adds its grants
-# - never lets in a request auth refused, and can't grant root
-# - only useful with authFile: apiKeys and allow already give root
+# - never lets in a request auth refused
+# - mostly useful with authFile: apiKeys and allow already give full access
+#   (inference, operator, upstream, model "**", allowHeaderFlag "*"), but
+#   not skipCapture
 # - hooks (use), with the condition in settings:
 #   - sourceIP: the direct peer's address is in settings.cidrs
 #     (X-Forwarded-For is ignored)
@@ -294,7 +296,8 @@ apiKeys:
 #     header(name, values...) with &, | and (); each rule has its own grants
 #     and the hook's grants stay empty
 # - grants use the authFile syntax; allowHeaderFlag: <flag> lets a request
-#   send x-llama-swap-<flag>, e.g. x-llama-swap-no-capture: true
+#   send x-llama-swap-<flag>, e.g. x-llama-swap-no-capture: true;
+#   skipCapture stores no captures for the request, header or not
 # - kept commented because this example sets apiKeys above
 #
 # grants:

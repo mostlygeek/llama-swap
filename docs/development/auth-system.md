@@ -27,7 +27,7 @@ hook, or checking or adding a grant.
       kinds.
     - `bag.go`: `Bag`. `list.go`: `List`, the YAML grant list shared by
       `authFile` and grant hooks. `grant` imports nothing from `auth`; reading grants
-      from a request is `auth.Has`.
+      from a request is `auth.Has`, called from a package's `authgrants.go`.
     - `grant_<var>.go`: one file per grant kind, named after its variable
       in lower case, e.g. `grant_model.go` for `Model`.
       The declaring functions are unexported, so kinds exist only in this
@@ -205,7 +205,6 @@ type GrantHook interface {
   them, don't change them.
 - A condition that can't tell is false (no subject, unparsable
   `RemoteAddr`). That is why the expression language has no `!`.
-- `root` is refused in added grants at load time.
 - `server.New` builds `Server.grantHooks` with `auth.NewGrantHooks`. Tests
   that build a `Server` by hand and need them set it themselves.
 
@@ -228,41 +227,66 @@ Each condition's settings type is both a hook's `settings` and a function in
 `allowHeaderFlag: <pattern>` lets a request change how it is handled with an
 `x-llama-swap-<flag>` header. Grants only permit: the behavior applies when
 the header is sent **and** the grant is held, checked with
-`auth.HeaderFlag(r, name)` or `auth.HeaderFlagTrue(r, name)`. After the
+`auth.HeaderFlag(r, name)` or `auth.HeaderFlagTrue(r, name)` inside a
+`can...` function in the package's `authgrants.go`. After the
 grant hooks run, `CreateAuthMiddleware` calls
 `auth.StripUngrantedHeaderFlags`, which removes every ungranted
 `x-llama-swap-*` header (unknown flags too, except `X-Llama-Swap-UI`), so a
 peer that trusts its configured key more can't be steered by the client. Declare each
 flag name as a constant in `headerflag.go` and list it in the KB guide's
-header flag table. `FlagNoCapture` is checked in `CreateMetricsMiddleware`
-and `storeCapture`.
+header flag table. `FlagNoCapture` is checked, with the `SkipCapture` grant, by
+`canSkipCaptures` in `internal/server/authgrants.go`.
 
 ## Grants
 
 Hooks authenticate; grants authorize. A hook that allows a request records
-what it may do on `id.Grants()`, and handlers ask with `auth.Has`.
+what it may do on `id.Grants()`, and packages ask through their own
+`authgrants.go`.
 
 ```go
 // in a hook, before returning Allow
-id.Grants().Set(grant.Root)
+id.Grants().Set(grant.Model("qwen*"))
+
+// in internal/server/authgrants.go
+func canUseModel(r *http.Request, modelID string) bool {
+    return auth.Has(r, grant.Model(modelID))
+}
 
 // in a handler
-if !auth.Has(r, grant.Model(modelID)) {
+if !canUseModel(r, modelID) {
     swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: model not allowed")
     return
 }
 ```
 
+### authgrants.go
+
+Every package that checks grants does it in one file, `authgrants.go`, so
+what each grant means to that package is read in one place:
+
+- One unexported function per question, named `can<Verb>...`:
+  `canUseModel`, `canAccessRoute`, `canSkipCaptures`, `canSendHeaderFlag`.
+- Signature `can...(r *http.Request, ...) bool`. Checks fail closed:
+  anything a check can't answer (no `Identity`, a lookup that fails) is
+  `false`, and it logs the failure itself if that matters.
+- The body is the package's business: `auth.Has`, header
+  flags, or several combined. Outside `authgrants.go`, call the
+  `can...` functions, never `auth.Has` directly.
+- Current files: `internal/server/authgrants.go` and
+  `internal/auth/authgrants.go`.
+
 Model:
 
 - A `Grant` is a kind plus a value. A `Bag` is the set of a request's grants.
-- A kind is either a flag (`Root`) or a `Kind[T]`, a typed constructor:
+- A kind is either a flag (`Operator`) or a `Kind[T]`, a typed constructor:
   `grant.Model("mysource/qwen*")`. A wrong value type doesn't compile.
 - `auth.Has(r, q)` is true when an entry of `q`'s kind matches `q` under the
   kind's match rule. Flags match when present.
-- **`Root` matches everything.** `Has` checks it first, so it also covers
-  kinds added later. `allow` and `apiKeys` set it, keeping full access for
-  every existing config.
+- **No wildcard grant.** `allow` and `apiKeys` set `grant.FullAccess`
+  (`grant/fullaccess.go`): `inference`, `operator`, `upstream`,
+  `model: "**"` and `allowHeaderFlag: "*"`. It is a fixed list, so a new
+  kind isn't part of it until it is added there. The `root` grant was
+  removed; `grant.Parse` tells a config that still uses it what to write.
 
 Rules:
 
@@ -280,12 +304,17 @@ Current kinds:
 
 | Kind | Value | Matches |
 |------|-------|---------|
-| `Root` (`grant_root.go`) | flag | every query |
 | `Inference` (`grant_inference.go`) | flag | the model endpoints and `/v1/models` |
 | `Upstream` (`grant_upstream.go`) | flag | `/upstream/`, `/comfyui/`, `/audiocpp/` |
 | `Operator` (`grant_operator.go`) | flag | the UI, `/api/*`, `/logs`, `/metrics`, `/running`, `/unload` |
 | `Model` (`grant_model.go`) | `string` pattern | the fully qualified local or peer model ID a request is routed to |
 | `AllowHeaderFlag` (`grant_allowheaderflag.go`) | `string` pattern | the short name of an `x-llama-swap-<flag>` header |
+| `SkipCapture` (`grant_skipcapture.go`) | flag | itself; not in `FullAccess` |
+
+`SkipCapture` changes behavior instead of permitting it, so it stays out of
+`FullAccess`: otherwise every `apiKeys` and `allow` request would skip
+capture. `canSkipCaptures` in `internal/server/authgrants.go` combines it
+with the `no-capture` header flag.
 
 `Inference`, `Upstream` and `Operator` are access grants: every route that
 goes through the auth chain needs exactly one, checked by the `routeTable`
@@ -294,7 +323,7 @@ before the handler runs (`403 forbidden: <grant> not granted`).
 means adding it there too.
 
 `/v1/models` lists a name only when requesting it would pass the `Model`
-check (`Server.modelNameGranted`): the active profile's pin applied first,
+check (`Server.modelNameGranted`, through `canUseModel`): the active profile's pin applied first,
 then an alias by its model, a peer model by its fully qualified name, a
 `pin` selector by its first target and any other selector when any target
 is allowed. Anything answered before `Server.route`, like configured voices,
@@ -327,14 +356,15 @@ exception; it is internal and has no `Identity`.
    stored value into the form `match(have, want)` compares, once, in `Set`.
 2. Write the match rule so that a missing grant denies. A limit is a grant
    too: unset means not allowed, not unlimited.
-3. Check it in the handler with `auth.Has`, or in route middleware for a
-   whole group of endpoints.
+3. Add a `can...` function for it to the checking package's
+   `authgrants.go` and call that from the handler, or from route middleware
+   for a whole group of endpoints.
 4. Have the hooks that should give it call `Set` before returning `Allow`.
 5. Test the match rule in `grant/grant_<var>_test.go` (`TestGrant_<Kind>`, a
    table of grant, query and result), and the handler's 403.
 
 Kind names are config vocabulary: `grant.Parse` reads them from an
-`authFile`'s `grants:` lists (`- root`, `- model: "qwen*"`), so treat them as
+`authFile`'s `grants:` lists (`- operator`, `- model: "qwen*"`), so treat them as
 public API. A new kind that gates something already reachable takes access
 away from existing `authFile` keys; prefer kinds that only widen.
 
@@ -360,7 +390,8 @@ Example: a hook named `myHook` with a `path` setting.
    - Do I/O and parsing here; wrap errors with useful context (file path,
      line number). `NewHooks` prefixes `auth[i] (myHook): `.
    - Before returning `Allow`, set the request's grants on `id.Grants()`.
-     Give `grant.Root` only to credentials that should have full access.
+     Give `grant.FullAccess` only to credentials that should have full
+     access.
 3. **`internal/auth/auth.go`**: one line in `constructors`.
 4. **`docs/config-schema.json`** (the canonical schema; edit it in place):
    add the name to the `use` enum and its description, and add an

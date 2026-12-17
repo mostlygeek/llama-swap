@@ -38,7 +38,8 @@ func TestAuth_Allow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Allow, d)
 	assert.Equal(t, CredentialNone, id.Credential())
-	assert.True(t, id.Grants().Has(grant.Root))
+	assert.True(t, id.Grants().Has(grant.Operator))
+	assert.True(t, id.Grants().Has(grant.Model("any")))
 }
 
 func TestAuth_APIKeys(t *testing.T) {
@@ -75,7 +76,7 @@ func TestAuth_APIKeys(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, c.want, d)
 			assert.Equal(t, c.credential, id.Credential())
-			assert.Equal(t, c.want == Allow, id.Grants().Has(grant.Root), "root only on allow")
+			assert.Equal(t, c.want == Allow, id.Grants().Has(grant.Operator), "full access only on allow")
 		})
 	}
 }

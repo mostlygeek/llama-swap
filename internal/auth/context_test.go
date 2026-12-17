@@ -12,7 +12,7 @@ import (
 func TestAuth_ContextHas(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	assert.Nil(t, FromRequest(r))
-	assert.False(t, Has(r, grant.Root), "no identity")
+	assert.False(t, Has(r, grant.Operator), "no identity")
 
 	id := &Identity{}
 	id.SetCredential(CredentialBearer)
@@ -23,12 +23,12 @@ func TestAuth_ContextHas(t *testing.T) {
 	assert.Equal(t, CredentialBearer, FromRequest(r).Credential())
 	assert.True(t, Has(r, grant.Model("m")))
 	assert.False(t, Has(r, grant.Model("other")))
-	assert.False(t, Has(r, grant.Root))
+	assert.False(t, Has(r, grant.Operator))
 }
 
 func TestAuth_ContextSealsIdentity(t *testing.T) {
 	id := &Identity{}
 	NewContext(t.Context(), id)
 	assert.Panics(t, func() { id.SetCredential(CredentialBasic) })
-	assert.Panics(t, func() { id.Grants().Set(grant.Root) })
+	assert.Panics(t, func() { id.Grants().Set(grant.Operator) })
 }

@@ -16,6 +16,8 @@ func newHookAllow(config.AuthHookSettings, Logger) (authorizer, error) {
 }
 
 func (hookAllow) Auth(_ *http.Request, id *Identity) (Decision, error) {
-	id.Grants().Set(grant.Root)
+	for _, g := range grant.FullAccess {
+		id.Grants().Set(g)
+	}
 	return Allow, nil
 }

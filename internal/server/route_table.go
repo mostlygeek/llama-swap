@@ -3,7 +3,6 @@ package server
 import (
 	"net/http"
 
-	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
@@ -52,7 +51,7 @@ func (t *routeTable) publicFunc(pattern string, h http.HandlerFunc) {
 
 func requireGrant(need grant.Grant, logger *logmon.Monitor, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !auth.Has(r, need) {
+		if !canAccessRoute(r, need) {
 			logger.Infof("forbidden: %s %s: %s not granted", r.Method, r.URL.Path, need.Name())
 			swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: "+need.Name()+" not granted")
 			return

@@ -33,7 +33,7 @@ func (l *List) UnmarshalYAML(node *yaml.Node) error {
 				return ListError{fmt.Errorf("line %d: a grant's value must be a string", v.Line)}
 			}
 		default:
-			return ListError{fmt.Errorf("line %d: a grant is a name, like \"- root\", or a name and a value, like \"- model: qwen*\"", item.Line)}
+			return ListError{fmt.Errorf("line %d: a grant is a name, like \"- operator\", or a name and a value, like \"- model: qwen*\"", item.Line)}
 		}
 		g, err := Parse(name, value)
 		if err != nil {

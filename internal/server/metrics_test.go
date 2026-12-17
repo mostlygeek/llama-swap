@@ -621,4 +621,10 @@ func TestMetricsMonitor_NoCaptureHeaderFlag(t *testing.T) {
 	if e := record("false", grant.AllowHeaderFlag("no-capture")); !e.HasCapture {
 		t.Error("no-capture: false must still capture")
 	}
+	if e := record("", grant.SkipCapture); e.HasCapture {
+		t.Error("skipCapture grant still stored a capture")
+	}
+	if e := record("", grant.FullAccess...); !e.HasCapture {
+		t.Error("full access must not include skipCapture")
+	}
 }
