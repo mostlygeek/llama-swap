@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-
-	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 )
 
 // HeaderFlagPrefix starts the name of every header flag.
@@ -23,7 +21,7 @@ const (
 // header is ignored.
 func HeaderFlag(r *http.Request, name string) (string, bool) {
 	v := r.Header.Get(HeaderFlagPrefix + name)
-	if v == "" || !Has(r, grant.AllowHeaderFlag(name)) {
+	if v == "" || !canSendHeaderFlag(r, name) {
 		return "", false
 	}
 	return v, true
@@ -53,7 +51,7 @@ func StripUngrantedHeaderFlags(r *http.Request) {
 	for key := range r.Header {
 		lower := strings.ToLower(key)
 		name, ok := strings.CutPrefix(lower, HeaderFlagPrefix)
-		if !ok || notHeaderFlags[name] || Has(r, grant.AllowHeaderFlag(name)) {
+		if !ok || notHeaderFlags[name] || canSendHeaderFlag(r, name) {
 			continue
 		}
 		delete(r.Header, key)

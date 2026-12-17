@@ -102,7 +102,7 @@ func TestConfig_GrantHooksLoadErrors(t *testing.T) {
 		{"mapped cidr", "grants:\n  - use: sourceIP\n    settings: {cidrs: [\"::ffff:10.0.0.0/104\"]}\n    grants: [operator]\n", "is an IPv4-mapped IPv6 CIDR; use the IPv4 form"},
 		{"mapped cidr in rules", "grants:\n  - use: rules\n    settings: {rules: [{when: \"sourceIP(::ffff:10.0.0.0/104)\", grants: [operator]}]}\n", "is an IPv4-mapped IPv6 CIDR"},
 		{"no grants", "grants:\n  - use: sourceIP\n    settings: {cidrs: [10.0.0.0/8]}\n", "grants[0] (sourceIP): grants: at least one grant is required"},
-		{"root", "grants:\n  - use: sourceIP\n    settings: {cidrs: [10.0.0.0/8]}\n    grants: [inference, root]\n", "grants[0] (sourceIP): grants[1]: root cannot be added by a grant hook"},
+		{"root", "grants:\n  - use: sourceIP\n    settings: {cidrs: [10.0.0.0/8]}\n    grants: [inference, root]\n", `grant "root" was removed`},
 		{"unknown grant", "grants:\n  - use: sourceIP\n    settings: {cidrs: [10.0.0.0/8]}\n    grants: [admin]\n", "unknown grant, valid grants are"},
 		{"no names", "grants:\n  - use: keyName\n    settings: {names: []}\n    grants: [operator]\n", "settings.names: at least one name is required"},
 		{"bad name pattern", "grants:\n  - use: keyName\n    settings: {names: [\"ci-[\"]}\n    grants: [operator]\n", "settings.names[0]"},
@@ -112,7 +112,7 @@ func TestConfig_GrantHooksLoadErrors(t *testing.T) {
 		{"rules with hook grants", "grants:\n  - use: rules\n    settings: {rules: [{when: \"keyName(a)\", grants: [operator]}]}\n    grants: [operator]\n", "grants[0] (rules): grants: leave empty; each rule lists its own grants"},
 		{"rule without when", "grants:\n  - use: rules\n    settings: {rules: [{grants: [operator]}]}\n", "settings.rules[0].when: an expression is required"},
 		{"rule without grants", "grants:\n  - use: rules\n    settings: {rules: [{when: \"keyName(a)\"}]}\n", "settings.rules[0].grants: at least one grant is required"},
-		{"rule grants root", "grants:\n  - use: rules\n    settings: {rules: [{when: \"keyName(a)\", grants: [root]}]}\n", "settings.rules[0].grants[0]: root cannot be added"},
+		{"rule grants root", "grants:\n  - use: rules\n    settings: {rules: [{when: \"keyName(a)\", grants: [root]}]}\n", `grant "root" was removed`},
 		{"rule unknown key", "grants:\n  - use: rules\n    settings: {rules: [{whn: \"keyName(a)\", grants: [operator]}]}\n", "field whn not found"},
 		{"bad expression", "grants:\n  - use: rules\n    settings: {rules: [{when: \"keyName(a) &\", grants: [operator]}]}\n", "when: col 13: expression ends early"},
 	} {

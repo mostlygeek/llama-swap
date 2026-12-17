@@ -1,6 +1,7 @@
 package grant
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -39,6 +40,9 @@ func (g Grant) Name() string {
 // what was written: a key pasted into the wrong place must not reach a log.
 func Parse(name string, value *string) (Grant, error) {
 	k, ok := kinds[name]
+	if !ok && name == "root" {
+		return Grant{}, errors.New(`grant "root" was removed, use inference, operator, upstream, model: "**" and allowHeaderFlag: "*" instead`)
+	}
 	if !ok {
 		return Grant{}, fmt.Errorf("unknown grant, valid grants are: %s", kindNames())
 	}

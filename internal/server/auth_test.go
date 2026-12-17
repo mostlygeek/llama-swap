@@ -136,17 +136,17 @@ func TestServer_AuthMiddleware(t *testing.T) {
 	})
 
 	t.Run("only the allowing hook's grants reach the handler", func(t *testing.T) {
-		var root, model bool
+		var operator, model bool
 		check := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			root, model = auth.Has(r, grant.Root), auth.Has(r, grant.Model("m"))
+			operator, model = auth.Has(r, grant.Operator), auth.Has(r, grant.Model("m"))
 		})
 		hooks := []auth.Hook{
-			&stubHook{decision: auth.Pass, grants: []grant.Grant{grant.Root}},
+			&stubHook{decision: auth.Pass, grants: []grant.Grant{grant.Operator}},
 			&stubHook{decision: auth.Allow, grants: []grant.Grant{grant.Model("m")}},
 		}
 		CreateAuthMiddleware(hooks, nil, logger)(check).ServeHTTP(httptest.NewRecorder(), withKey(""))
-		if root || !model {
-			t.Errorf("root = %v, model = %v; want false, true", root, model)
+		if operator || !model {
+			t.Errorf("operator = %v, model = %v; want false, true", operator, model)
 		}
 	})
 
@@ -170,7 +170,7 @@ func TestServer_AuthMiddleware(t *testing.T) {
 
 	t.Run("cross-site Basic check", func(t *testing.T) {
 		authFile := filepath.Join(t.TempDir(), "auth.yaml")
-		if err := os.WriteFile(authFile, []byte("keys:\n  - {name: u, key: secret, grants: [root]}\n"), 0o600); err != nil {
+		if err := os.WriteFile(authFile, []byte("keys:\n  - {name: u, key: secret, grants: [inference, operator, upstream, {model: \"**\"}]}\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		authFileHooks, err := auth.NewHooks([]config.AuthHook{{

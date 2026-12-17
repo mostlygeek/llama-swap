@@ -199,6 +199,7 @@ func TestConfig_SchemaChecksGrantHooks(t *testing.T) {
 	for _, ok := range []string{
 		`{"use":"sourceIP","settings":{"cidrs":["10.0.0.0/8"]},"grants":["operator"]}`,
 		`{"use":"keyName","settings":{"names":["ci-*"]},"grants":[{"allowHeaderFlag":"no-capture"}]}`,
+		`{"use":"keyName","settings":{"names":["ci-*"]},"grants":["skipCapture"]}`,
 		`{"use":"header","settings":{"name":"X-Team"},"grants":[{"model":"research/**"}]}`,
 		`{"use":"header","settings":{"name":"X-Team","values":["a"]},"grants":["upstream"]}`,
 		`{"use":"rules","settings":{"rules":[{"when":"keyName(a) | sourceIP(10.0.0.0/8)","grants":["inference"]}]}}`,

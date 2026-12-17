@@ -177,11 +177,6 @@ func validateAddedGrants(grants grant.List) error {
 	if len(grants) == 0 {
 		return fmt.Errorf("grants: at least one grant is required")
 	}
-	for i, g := range grants {
-		if g.Name() == grant.Root.Name() {
-			return fmt.Errorf("grants[%d]: root cannot be added by a grant hook", i)
-		}
-	}
 	return nil
 }
 

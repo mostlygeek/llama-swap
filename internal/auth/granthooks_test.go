@@ -250,7 +250,7 @@ func TestAuth_HeaderFlag(t *testing.T) {
 	assert.False(t, HeaderFlagTrue(request("", allowed), FlagNoCapture), "header not sent")
 	assert.False(t, HeaderFlagTrue(request("1"), FlagNoCapture), "grant not held")
 	assert.False(t, HeaderFlagTrue(request("1", grant.AllowHeaderFlag("priority")), FlagNoCapture))
-	assert.True(t, HeaderFlagTrue(request("1", grant.Root), FlagNoCapture), "root holds every grant")
+	assert.True(t, HeaderFlagTrue(request("1", grant.FullAccess...), FlagNoCapture), "full access allows every flag")
 	assert.False(t, HeaderFlagTrue(httptest.NewRequest(http.MethodGet, "/", nil), FlagNoCapture), "no identity")
 
 	v, ok := HeaderFlag(request("yes", allowed), FlagNoCapture)

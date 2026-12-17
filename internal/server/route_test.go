@@ -37,8 +37,8 @@ func TestServer_RouteChecksModelGrant(t *testing.T) {
 		want  int
 		body  string
 	}{
-		{"root reaches local", withGrants(grant.Root), "local-a", http.StatusOK, "local"},
-		{"root reaches peer", withGrants(grant.Root), "peer/x", http.StatusOK, "peer"},
+		{"full access reaches local", withGrants(grant.FullAccess...), "local-a", http.StatusOK, "local"},
+		{"full access reaches peer", withGrants(grant.FullAccess...), "peer/x", http.StatusOK, "peer"},
 		{"exact local grant", withGrants(grant.Model("local-a")), "local-a", http.StatusOK, "local"},
 		{"other local model", withGrants(grant.Model("local-a")), "local-b", http.StatusForbidden, ""},
 		{"peer namespace", withGrants(grant.Model("peer/*")), "peer/x", http.StatusOK, "peer"},
@@ -46,7 +46,7 @@ func TestServer_RouteChecksModelGrant(t *testing.T) {
 		{"** crosses /", withGrants(grant.Model("peer/**")), "peer/y/z", http.StatusOK, "peer"},
 		{"no grants", withGrants(), "local-a", http.StatusForbidden, ""},
 		{"no identity", httptest.NewRequest(http.MethodGet, "/", nil), "local-a", http.StatusForbidden, ""},
-		{"granted but unknown", withGrants(grant.Root), "missing", http.StatusNotFound, ""},
+		{"granted but unknown", withGrants(grant.FullAccess...), "missing", http.StatusNotFound, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
