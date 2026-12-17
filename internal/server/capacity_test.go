@@ -85,6 +85,7 @@ models:
 	require.IsType(t, &router.Capacity{}, s.local)
 	// Shutdown before closing the shared test store, including on failure.
 	defer s.Shutdown(3 * time.Second)
+	s.StartPreload()
 	require.Eventually(t, func() bool { return s.local.RunningModels()["a"] == process.StateReady }, 5*time.Second, 10*time.Millisecond)
 	request := func(id string) {
 		t.Helper()

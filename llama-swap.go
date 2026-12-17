@@ -141,6 +141,30 @@ func listenURL(scheme, addr string) string {
 	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
+type reloadableServer interface {
+	Shutdown(timeout time.Duration) error
+	StartPreload()
+}
+
+// finalizeReload tears down the previous server (and store, when reopened)
+// before starting preloads on the replacement server so old upstream processes
+// release their ports and GPUs first.
+func finalizeReload(old, next reloadableServer, oldStore io.Closer, timeout time.Duration, proxyLog *logmon.Monitor) {
+	if old != nil {
+		if err := old.Shutdown(timeout); err != nil && proxyLog != nil {
+			proxyLog.Warnf("error shutting down old server during reload: %v", err)
+		}
+	}
+	if oldStore != nil {
+		if err := oldStore.Close(); err != nil && proxyLog != nil {
+			proxyLog.Warnf("error closing old store during reload: %v", err)
+		}
+	}
+	if next != nil {
+		next.StartPreload()
+	}
+}
+
 // runValidate loads the configuration from the given sources and prints a
 // short human-readable result to out. It returns 0 when the config loads
 // without error and 1 otherwise. It does not start the server, detect
@@ -348,6 +372,7 @@ func main() {
 		initialSrv.SetTailcatAddress(activeTailcat.Address())
 		proxyLog.Infof("Tailcat listening on virtual TCP port 80: %s", activeTailcat.Address())
 	}
+	initialSrv.StartPreload()
 
 	httpServer := &http.Server{
 		Addr: listenAddr,
@@ -435,14 +460,11 @@ func main() {
 		applyLogSettings(newCfg)
 		perfMon.UpdateConfig(newCfg.Performance)
 
-		if err := old.Shutdown(shutdownTimeout); err != nil {
-			proxyLog.Warnf("error shutting down old server during reload: %v", err)
-		}
+		var storeToClose io.Closer
 		if storeChanged {
-			if err := oldStore.Close(); err != nil {
-				proxyLog.Warnf("error closing old store during reload: %v", err)
-			}
+			storeToClose = oldStore
 		}
+		finalizeReload(old, newSrv, storeToClose, shutdownTimeout, proxyLog)
 
 		// Notify UI after a short delay so it can refresh model state.
 		time.AfterFunc(3*time.Second, func() {
