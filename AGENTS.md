@@ -4,7 +4,11 @@
 
 ## Contribution Guidelines
 
-- Follow CONTRIBUTING.md guidelines before submitting an issue or pull request
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md) before submitting an issue or pull request.
+- Read the [commit and pull request format](docs/development/commit-rules.md)
+  before drafting either. Use the same leaf-folder subject and body content
+  for both. Finish each body with `ai: <model>` or `ai: none`.
+  Wrap commit bodies at 72 columns and leave pull request descriptions unwrapped.
 
 ## Testing
 
@@ -46,5 +50,4 @@
   monitor in `internal/perf/monitor`
 - Read `cmd/AGENTS.md` before adding, changing or documenting a program under `cmd/` (or any
   standalone tool).
-- Read `docs/development/commit-rules.md` before making a git commit.
 - When the user asks for a dev server, follow the instructions in `docs/development/dev-server.md` 
