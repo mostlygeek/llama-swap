@@ -293,6 +293,30 @@
                     },
                     "additionalProperties": false,
                     "default": {}
+                },
+                "session": {
+                    "type": "object",
+                    "description": "The browser session the web UI signs in to. A session ends once unused for ttl, and at the latest maxLifetime after sign-in; using the UI renews it. Kept out of what the UI is sent.",
+                    "properties": {
+                        "ttl": {
+                            "type": "string",
+                            "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                            "default": "168h",
+                            "description": "How long a session lasts without being used. Loading the UI, clicking or typing in it renews it, at most once a minute; requests the UI makes in the background do not. 0s turns the idle timeout off; otherwise at least 5m."
+                        },
+                        "maxLifetime": {
+                            "type": "string",
+                            "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                            "default": "720h",
+                            "description": "The longest a session lasts from sign-in, renewals included. 0s removes the cap; otherwise at least 5m, and not shorter than ttl."
+                        },
+                        "secret": {
+                            "type": "string",
+                            "minLength": 32,
+                            "description": "Seals the session cookie, so sessions survive a restart and instances sharing it share a sign-in. At least 32 characters; use an env macro. Leave it out for a random key per start, which signs everyone out on a restart; set but empty is an error."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false,

@@ -173,6 +173,7 @@ func (s *Store) CapturesPath() string {
 
 type UIConfig struct {
 	Activity UIActivityConfig `yaml:"activity" json:"activity"`
+	Session  UISessionConfig  `yaml:"session" json:"-"`
 }
 
 type UIActivityConfig struct {

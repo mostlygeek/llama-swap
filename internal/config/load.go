@@ -112,6 +112,10 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		config.Upstream.IgnorePaths = DefaultUpstreamIgnorePaths()
 	}
 
+	if err := config.UI.Session.Validate(); err != nil {
+		return Config{}, fmt.Errorf("ui.session.%w", err)
+	}
+
 	if err := config.Security.CORS.Validate(); err != nil {
 		return Config{}, fmt.Errorf("security.cors: %w", err)
 	}

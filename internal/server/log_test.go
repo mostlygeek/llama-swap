@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -414,5 +415,73 @@ func TestServer_RequestLogMiddleware_WebSocketUpgrade(t *testing.T) {
 	}
 	if string(echo) != "ping" {
 		t.Errorf("echo = %q, want %q", echo, "ping")
+	}
+}
+
+// flushSignal is a ResponseRecorder that reports its first Flush, when a
+// streaming handler commits its headers.
+type flushSignal struct {
+	*httptest.ResponseRecorder
+	flushed chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+}
+
+func (f *flushSignal) Flush() {
+	f.mu.Lock()
+	f.ResponseRecorder.Flush()
+	f.mu.Unlock()
+	f.once.Do(func() { close(f.flushed) })
+}
+
+func (f *flushSignal) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ResponseRecorder.Write(p)
+}
+
+// body returns what has been written so far, safely while the handler runs.
+func (f *flushSignal) body() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Body.String()
+}
+
+// TestServer_LogStreamSendsHeadersBeforeData pins that a log stream commits
+// its response at once, even with no history to send, so a client knows the
+// stream is open before the log has a new line.
+func TestServer_LogStreamSendsHeadersBeforeData(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader("apiKeys: [the-key]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServerWithConfig(cfg, newStubRouter(nil, ""), newStubRouter(nil, ""))
+	ctx, stop := context.WithCancel(context.Background())
+	r := httptest.NewRequest(http.MethodGet, "/logs/stream/upstream?no-history", nil).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer the-key")
+	w := &flushSignal{ResponseRecorder: httptest.NewRecorder(), flushed: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.ServeHTTP(w, r)
+	}()
+	select {
+	case <-w.flushed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stream sent no headers before its first log line")
+	}
+	// A line logged as soon as the stream is open reaches the client.
+	s.logs.UpstreamLogs.Info("first line after open")
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(w.body(), "first line after open") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	<-done
+	if w.Code != http.StatusOK {
+		t.Errorf("status %d, want 200", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "first line after open") {
+		t.Errorf("the first line logged after the stream opened never arrived; got %q", w.Body.String())
 	}
 }
