@@ -93,6 +93,50 @@ models:
 	}
 }
 
+func TestConfig_RedactedYAML_RedactsGoogleAPIKeyAndAWSTemporaryKeyID(t *testing.T) {
+	const googleKey = "AIzaSyA1b2C3d4E5f6G7h8I9j0K_l1M2n3O4p5Q"
+	const awsTempKeyID = "ASIAIOSFODNN7EXAMPLE"
+	const yml = `
+macros:
+  gemini: "https://generativelanguage.googleapis.com/v1beta/models?key=` + googleKey + `"
+  s3: "` + awsTempKeyID + `"
+models:
+  m:
+    cmd: "llama-server --port ${PORT}"
+    env:
+      - "GEMINI=` + googleKey + `"
+`
+	cfg, err := LoadConfigFromReader(strings.NewReader(yml))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+	out, _, err := cfg.RedactedYAML("")
+	if err != nil {
+		t.Fatalf("RedactedYAML: %v", err)
+	}
+	for _, leak := range []string{googleKey, awsTempKeyID} {
+		if strings.Contains(out, leak) {
+			t.Errorf("redacted config still contains %q:\n%s", leak, out)
+		}
+	}
+	// A Google key whose body contains another token format (here "sk-") is
+	// redacted whole, not cut where the other pattern matched.
+	const googleWithSK = "AIzaSy" + "sk-" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	if got := scrubTokens("GEMINI=" + googleWithSK + " next"); got != "GEMINI="+RedactedPlaceholder+" next" {
+		t.Errorf("scrubTokens(%q) = %q, want the whole key redacted", googleWithSK, got)
+	}
+	// Two separate tokens stay two placeholders with the text between them.
+	if got := scrubTokens("a " + googleKey + " b " + awsTempKeyID + " c"); got != "a "+RedactedPlaceholder+" b "+RedactedPlaceholder+" c" {
+		t.Errorf("scrubTokens kept or merged the wrong text: %q", got)
+	}
+	// An "AIza" prefix alone, or one too short to be a key, is left alone.
+	for _, keep := range []string{"AIza", "AIzaShort"} {
+		if got := scrubTokens(keep); got != keep {
+			t.Errorf("scrubTokens(%q) = %q, want it unchanged", keep, got)
+		}
+	}
+}
+
 func TestConfig_RedactedYAML_KeepsHarmlessValues(t *testing.T) {
 	out, _, err := loadRedactFixture(t).RedactedYAML("")
 	if err != nil {

@@ -36,7 +36,8 @@ var secretValuePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),        // OpenAI and lookalikes
 	regexp.MustCompile(`gh[oprsu]_[A-Za-z0-9]{20,}`),   // GitHub tokens
 	regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), // Slack
-	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),             // AWS access key id
+	regexp.MustCompile(`A[KS]IA[0-9A-Z]{16}`),          // AWS access key id, long-term (AKIA) or temporary (ASIA)
+	regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`),        // Google API key, as used by Gemini
 }
 
 // cmdSecretPatterns each capture a leading group to keep and drop the value
@@ -228,8 +229,33 @@ func redactString(key, s string) string {
 }
 
 func scrubTokens(s string) string {
+	// Find every pattern's matches in the original string first and redact
+	// overlapping or touching ranges as one, so a pattern that matches inside
+	// another credential (an "sk-" run inside a Google key) cannot leave the
+	// rest of that credential visible.
+	var spans [][]int
 	for _, re := range secretValuePatterns {
-		s = re.ReplaceAllString(s, RedactedPlaceholder)
+		spans = append(spans, re.FindAllStringIndex(s, -1)...)
+	}
+	if len(spans) > 0 {
+		slices.SortFunc(spans, func(a, b []int) int { return a[0] - b[0] })
+		var out strings.Builder
+		last, end := 0, -1
+		for _, span := range spans {
+			if end >= 0 && span[0] <= end {
+				end = max(end, span[1])
+				continue
+			}
+			if end >= 0 {
+				out.WriteString(RedactedPlaceholder)
+				last = end
+			}
+			out.WriteString(s[last:span[0]])
+			end = span[1]
+		}
+		out.WriteString(RedactedPlaceholder)
+		out.WriteString(s[end:])
+		s = out.String()
 	}
 	return urlUserinfoPassword.ReplaceAllString(s, "${1}"+RedactedPlaceholder+"@")
 }
