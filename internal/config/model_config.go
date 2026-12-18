@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -48,6 +49,12 @@ type ModelCapConfig struct {
 	Embeddings bool     `yaml:"embeddings" json:"embeddings,omitempty"`
 	Context    int      `yaml:"context" json:"context,omitempty"`
 
+	// Reasoning is true when the model accepts a reasoning effort selector.
+	// ReasoningEfforts lists the levels it accepts, in display order. Both are
+	// discovered from upstreams that report them.
+	Reasoning        bool     `yaml:"reasoning" json:"reasoning,omitempty"`
+	ReasoningEfforts []string `yaml:"reasoning_efforts" json:"reasoning_efforts,omitempty"`
+
 	// Voices, when set, is returned as the response to
 	// GET /v1/audio/voices?model={id} instead of asking the upstream. It is
 	// never discovered and never rendered into /v1/models, so Empty and Merge
@@ -60,11 +67,100 @@ type ModelCapConfig struct {
 	DisableAuto bool `yaml:"disableAuto" json:"-"`
 }
 
+// SupportsReasoning reports whether the model advertises reasoning support,
+// either explicitly or by listing effort levels.
+func (c ModelCapConfig) SupportsReasoning() bool {
+	return c.Reasoning || len(c.ReasoningEfforts) > 0
+}
+
+// UnmarshalYAML accepts reasoning as either a boolean (the usual capability
+// flag) or an object shaped like the metadata block clients read
+// ({supported, efforts}). It also accepts camelCase aliases for the
+// reasoning_effort* keys.
+func (c *ModelCapConfig) UnmarshalYAML(node *yaml.Node) error {
+	type rawCapConfig struct {
+		In                    []string  `yaml:"in"`
+		Out                   []string  `yaml:"out"`
+		Tools                 bool      `yaml:"tools"`
+		Reranker              bool      `yaml:"reranker"`
+		Embeddings            bool      `yaml:"embeddings"`
+		Context               int       `yaml:"context"`
+		Reasoning             yaml.Node `yaml:"reasoning"`
+		ReasoningEfforts      []string  `yaml:"reasoning_efforts"`
+		ReasoningEffortsCamel []string  `yaml:"reasoningEfforts"`
+		ReasoningLevels       []string  `yaml:"reasoning_effort_levels"`
+		Voices                []string  `yaml:"voices"`
+		DisableAuto           bool      `yaml:"disableAuto"`
+	}
+	var raw rawCapConfig
+	if err := node.Decode(&raw); err != nil {
+		return err
+	}
+	c.In = raw.In
+	c.Out = raw.Out
+	c.Tools = raw.Tools
+	c.Reranker = raw.Reranker
+	c.Embeddings = raw.Embeddings
+	c.Context = raw.Context
+	c.Voices = raw.Voices
+	c.DisableAuto = raw.DisableAuto
+	c.ReasoningEfforts = firstNonEmpty(raw.ReasoningEfforts, raw.ReasoningEffortsCamel, raw.ReasoningLevels)
+	if raw.Reasoning.Kind == 0 || raw.Reasoning.Tag == "!!null" {
+		return nil
+	}
+	switch raw.Reasoning.Kind {
+	case yaml.ScalarNode:
+		var supported bool
+		if err := raw.Reasoning.Decode(&supported); err != nil {
+			return fmt.Errorf("capabilities.reasoning: %w", err)
+		}
+		c.Reasoning = supported
+	case yaml.SequenceNode:
+		var efforts []string
+		if err := raw.Reasoning.Decode(&efforts); err != nil {
+			return fmt.Errorf("capabilities.reasoning: %w", err)
+		}
+		c.ReasoningEfforts = append(c.ReasoningEfforts, efforts...)
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(raw.Reasoning.Content); i += 2 {
+			key, value := raw.Reasoning.Content[i].Value, raw.Reasoning.Content[i+1]
+			switch key {
+			case "supported", "enabled":
+				if err := value.Decode(&c.Reasoning); err != nil {
+					return fmt.Errorf("capabilities.reasoning.%s: %w", key, err)
+				}
+			case "efforts", "reasoning_efforts":
+				var efforts []string
+				if value.Kind == yaml.MappingNode {
+					// A map of effort name to budget still names the levels.
+					for j := 0; j+1 < len(value.Content); j += 2 {
+						efforts = append(efforts, value.Content[j].Value)
+					}
+				} else if err := value.Decode(&efforts); err != nil {
+					return fmt.Errorf("capabilities.reasoning.%s: %w", key, err)
+				}
+				c.ReasoningEfforts = append(c.ReasoningEfforts, efforts...)
+			}
+		}
+	}
+	return nil
+}
+
+func firstNonEmpty(lists ...[]string) []string {
+	for _, list := range lists {
+		if len(list) > 0 {
+			return list
+		}
+	}
+	return nil
+}
+
 // Empty returns true when all capability fields are at their zero values.
 // DisableAuto is deliberately excluded: a block that only turns discovery off
 // still advertises nothing, so it must render as if it were absent.
 func (c ModelCapConfig) Empty() bool {
-	return len(c.In) == 0 && len(c.Out) == 0 && !c.Tools && !c.Reranker && !c.Embeddings && c.Context == 0
+	return len(c.In) == 0 && len(c.Out) == 0 && !c.Tools && !c.Reranker && !c.Embeddings && c.Context == 0 &&
+		!c.Reasoning && len(c.ReasoningEfforts) == 0
 }
 
 // Merge returns c with every field left at its zero value filled in from
@@ -96,6 +192,12 @@ func (c ModelCapConfig) Merge(auto ModelCapConfig) ModelCapConfig {
 	if merged.Context == 0 {
 		merged.Context = auto.Context
 	}
+	if !merged.Reasoning {
+		merged.Reasoning = auto.Reasoning
+	}
+	if len(merged.ReasoningEfforts) == 0 {
+		merged.ReasoningEfforts = auto.ReasoningEfforts
+	}
 	return merged
 }
 
@@ -114,6 +216,20 @@ func (c ModelCapConfig) Validate() error {
 	}
 	if c.Context < 0 {
 		return errors.New("capabilities.context: must be >= 0")
+	}
+	seen := make(map[string]struct{}, len(c.ReasoningEfforts))
+	for _, effort := range c.ReasoningEfforts {
+		trimmed := strings.TrimSpace(effort)
+		if trimmed == "" {
+			return errors.New("capabilities.reasoning_efforts: effort must not be empty")
+		}
+		if trimmed != effort {
+			return fmt.Errorf("capabilities.reasoning_efforts: effort %q must not have leading or trailing whitespace", effort)
+		}
+		if _, ok := seen[effort]; ok {
+			return fmt.Errorf("capabilities.reasoning_efforts: duplicate effort %q", effort)
+		}
+		seen[effort] = struct{}{}
 	}
 	return nil
 }
@@ -195,6 +311,10 @@ type ModelConfig struct {
 	// instead of reusing pooled ones. Works around upstreams that advertise
 	// keep-alive and then close the connection (#1205).
 	DisableKeepAlives bool `yaml:"disableKeepAlives"`
+
+	// DisablePassthroughAuth strips the client's Authorization and
+	// x-api-key headers before proxying to the upstream.
+	DisablePassthroughAuth bool `yaml:"disablePassthroughAuth"`
 
 	// Compatibility settings for upstream applications.
 	Compat CompatConfig `yaml:"compat"`

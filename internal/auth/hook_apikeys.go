@@ -23,7 +23,9 @@ func newHookAPIKeys(s config.AuthHookSettings, _ Logger) (authorizer, error) {
 func (h hookAPIKeys) Auth(r *http.Request, id *Identity) (Decision, error) {
 	d := h.keys.check(r, id)
 	if d == Allow {
-		id.Grants().Set(grant.Root)
+		for _, g := range grant.FullAccess {
+			id.Grants().Set(g)
+		}
 	}
 	return d, nil
 }

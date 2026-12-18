@@ -1,9 +1,9 @@
 ---
 title: Model capabilities and model listings
-summary: Advertise images, tools and context length in /v1/models, automatically or by hand.
+summary: Advertise images, tools, reasoning levels and context length in /v1/models, automatically or by hand.
 category: guides
-tags: [capabilities, voices, speech, models, tools, vision, context, autodetect, embeddings, reranker, llama-server, vllm, halogen, playground, decisions]
-config_keys: [models.*.capabilities, models.*.capabilities.disableAuto, models.*.capabilities.voices, models.*.capabilities.embeddings, models.*.capabilities.reranker, models.*.metadata, store.path]
+tags: [capabilities, voices, speech, models, tools, reasoning, vision, context, autodetect, embeddings, reranker, llama-server, vllm, halogen, playground, decisions]
+config_keys: [models.*.capabilities, models.*.capabilities.disableAuto, models.*.capabilities.voices, models.*.capabilities.embeddings, models.*.capabilities.reranker, models.*.capabilities.reasoning, models.*.capabilities.reasoning_efforts, models.*.metadata, store.path]
 updated: 2026-11-10
 ---
 
@@ -49,6 +49,7 @@ What each server can report:
 | tools | yes, from the chat template | no | yes |
 | decision model output | yes, from `/v1/models` | no | no |
 | audio output (speech) | yes, from `/v1/models` | no | no |
+| reasoning support and levels | yes, from `/props` | from `/v1/models` capabilities | yes, from `/health` |
 | reranker | no | no | no |
 | embeddings | no | no | no |
 
@@ -107,6 +108,53 @@ models:
 
 Set only what the model really supports. A false claim makes clients send
 requests that fail or get ignored.
+
+## Advertising reasoning effort levels
+
+Clients with a reasoning-effort picker need to know whether a model reasons
+and which levels it accepts. `capabilities.reasoning` marks support, and
+`capabilities.reasoning_efforts` lists the levels in picker order. Both are
+discovered automatically when the upstream publishes them: llama-server's
+`/props` (`supports_reasoning_effort` and `reasoning_effort_levels`), halogen's
+`/health` (`reasoning_effort_values`), radiance's capability object, Neuralwatt's
+`metadata.reasoning` block, and other listings that advertise `reasoning` or
+`supported_parameters: [reasoning]`.
+Set them by hand when an upstream supports effort but does not publish its
+levels:
+
+```yaml
+models:
+  reasoner:
+    cmd: llama-server -m model.gguf --port ${PORT}
+    capabilities:
+      reasoning: true
+      reasoning_efforts: [low, medium, high]
+```
+
+`/v1/models` reports the result in the client-compatible shapes we support:
+
+- OpenRouter's top-level `reasoning` object with `mandatory` and
+  `supported_efforts`
+- Vercel AI Gateway's `reasoning_options` (`{ "type": "effort", "values":
+  [...] }` when levels are known) and `tags: ["reasoning"]`
+- Anthropic's `capabilities.effort` and `capabilities.thinking`
+- llama-swap's `meta.llamaswap.reasoning` as `{ "supported": true,
+  "efforts": [...] }`
+- `supported_parameters` with `reasoning` and `reasoning_effort`
+
+The effort values are accepted strings, not a fixed enum. Peer models pull
+reasoning metadata from the peer's model list, including plain peer IDs that
+are listed literally, and keep the shapes their peer advertises. Missing
+shapes are filled in when the peer only reports one (say, OpenRouter's
+`reasoning` block, Vercel's `reasoning_options` or Anthropic's
+`capabilities.effort`).
+Custom `metadata.reasoning` and `metadata.reasoning_efforts` values are
+preserved as-is when no reasoning capability is configured or discovered;
+when one is available, the generated listing metadata replaces them.
+
+These fields are listing metadata only: they do not rewrite requests or make
+the upstream honour `reasoning_effort`. That still depends on the server build
+and the model's chat template, so advertise only the levels the backend maps.
 
 ## Marking embedding and rerank models
 

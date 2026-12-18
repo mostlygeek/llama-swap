@@ -41,6 +41,8 @@ type Server struct {
 	// it before anything else so a hook that fails to build leaves no side
 	// effects behind.
 	authHooks []auth.Hook
+	// grantHooks is built from cfg.Grants alongside authHooks.
+	grantHooks []auth.GrantHook
 
 	logs *logmon.Group
 
@@ -278,6 +280,10 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 	if err != nil {
 		return nil, fmt.Errorf("building auth hooks: %w", err)
 	}
+	grantHooks, err := auth.NewGrantHooks(cfg.Grants)
+	if err != nil {
+		return nil, fmt.Errorf("building grant hooks: %w", err)
+	}
 
 	var local router.LocalRouter
 
@@ -317,6 +323,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 	s := &Server{
 		cfg:           cfg,
 		authHooks:     authHooks,
+		grantHooks:    grantHooks,
 		logs:          logs,
 		inflight:      newInflightTracker(),
 		metrics:       newMetricsMonitor(logs.ProxyLogs, cfg.MetricsMaxInMemory, cfg.CaptureBuffer, st),
@@ -377,7 +384,7 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 	// Configured voices are answered here, before route, so they need the
 	// grant route would check; a local model's ID is its own. Without it
 	// route answers the 403.
-	if auth.Has(r, grant.Model(data.ModelID)) && s.serveConfiguredVoices(w, r, data.ModelID) {
+	if canUseModel(r, data.ModelID) && s.serveConfiguredVoices(w, r, data.ModelID) {
 		return
 	}
 
@@ -413,7 +420,7 @@ func (s *Server) routeVia(w http.ResponseWriter, r *http.Request, modelID string
 			granted = config.PeerModelFQN(peerID, peerModel)
 		}
 	}
-	if !auth.Has(r, grant.Model(granted)) {
+	if !canUseModel(r, granted) {
 		s.logs.ProxyLogs.Infof("forbidden: %s %s: model %s not granted", r.Method, r.URL.Path, granted)
 		swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: model not allowed: "+granted)
 		return
@@ -488,7 +495,7 @@ func (s *Server) routes() {
 	modelChain := chain.New(modelMWs...)
 
 	mux := http.NewServeMux()
-	rt := newRouteTable(mux, CreateAuthMiddleware(s.authHooks, s.logs.ProxyLogs), s.logs.ProxyLogs)
+	rt := newRouteTable(mux, CreateAuthMiddleware(s.authHooks, s.grantHooks, s.logs.ProxyLogs), s.logs.ProxyLogs)
 	dispatch := http.HandlerFunc(s.localPeerHandler)
 
 	for _, path := range modelPostJSONRoutes {

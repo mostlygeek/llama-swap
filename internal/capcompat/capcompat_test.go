@@ -54,10 +54,13 @@ import (
 // differently. Their derivation is noted where they are used.
 //
 // gufo/v1_models.json is a verbatim capture from a running Gufo instance
-// (AMD Strix Halo gfx1151).
+// (qwen4-35B-gufo).
 //
-// yamz/v1_models.json is the /v1/models response of a yamz (kyojin) server, as
-// supplied by a user.
+// yamz/v1_models.json is a verbatim /v1/models capture from a running kyojin
+// server (qwen-3.8-next-kyojin).
+//
+// radiance/v1_models.json is a verbatim /v1/models capture from a running
+// radiance server (qwen3.8-27b).
 //
 // v1_models_capture_clef.json and props_capture_clef.json are one capture from
 // a single llama-server (b11429) serving the Clef-Flash decision model. The
@@ -69,6 +72,12 @@ import (
 // chat_template_caps. Its chat_template_caps mixes types: the supports_*
 // keys are booleans, but reasoning_effort_levels is a list. Older code that
 // decoded chat_template_caps as map[string]bool rejected the whole response.
+// props_capture_gptoss120b.json is a live capture from a reasoning-capable
+// llama-server, trimmed to the same three blocks; it confirms the non-empty
+// reasoning_effort_levels list.
+//
+// neuralwatt/v1_models.json is a capture from https://api.neuralwatt.com/v1/models,
+// trimmed to the deepseek-v4.1-flash entry and its top-level metadata shape.
 
 // fixture reads a testdata file.
 func fixture(t *testing.T, parts ...string) []byte {
@@ -414,6 +423,121 @@ func TestCapcompat_DetectLlamaServerNoModalities(t *testing.T) {
 	assert.Contains(t, buf.String(), "has no modalities")
 }
 
+func TestCapcompat_DetectReasoningMetadata(t *testing.T) {
+	t.Run("radiance capabilities", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": fixture(t, "radiance", "v1_models.json"),
+		})
+		info, err := Detect(context.Background(), up.client(t), "qwen3.8-27b")
+		require.NoError(t, err)
+		assert.True(t, info.Capabilities.Reasoning)
+		assert.Equal(t, []string{"none", "minimal", "low", "medium", "xhigh"}, info.Capabilities.ReasoningEfforts)
+	})
+
+	t.Run("fastflowlm parameter list", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": fixture(t, "fastflowlm", "v1_models.json"),
+		})
+		info, err := Detect(context.Background(), up.client(t), "qwen3.5:9b")
+		require.NoError(t, err)
+		assert.True(t, info.Capabilities.Reasoning)
+	})
+
+	t.Run("tensorfold capability flag", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": fixture(t, "tensorfold", "v1_models.json"),
+		})
+		info, err := Detect(context.Background(), up.client(t), "qwen3.8-flash-next")
+		require.NoError(t, err)
+		assert.True(t, info.Capabilities.Reasoning)
+	})
+
+	t.Run("halogen levels", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": fixture(t, "halogen", "v1_models.json"),
+			"/health":    fixture(t, "halogen", "health.json"),
+		})
+		info, err := Detect(context.Background(), up.client(t), "halogen-qwen3.8-flash-next")
+		require.NoError(t, err)
+		assert.True(t, info.Capabilities.Reasoning)
+		assert.Equal(t, []string{"high", "low", "max", "medium", "minimal", "none", "xhigh"}, info.Capabilities.ReasoningEfforts)
+	})
+
+	t.Run("halogen listing fills missing health efforts", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": []byte(`{"object":"list","data":[{"id":"m","owned_by":"halogen","capabilities":{"reasoning":true,"reasoning_efforts":["low","high"]}}]}`),
+			"/health":    []byte(`{"context":8192,"supported":["reasoning_effort"],"vision":{"enabled":false}}`),
+		})
+		info, err := Detect(context.Background(), up.client(t), "m")
+		require.NoError(t, err)
+		assert.True(t, info.Capabilities.Reasoning)
+		assert.Equal(t, []string{"low", "high"}, info.Capabilities.ReasoningEfforts)
+	})
+
+	t.Run("halogen listing support without health reasoning", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": []byte(`{"object":"list","data":[{"id":"m","owned_by":"halogen","capabilities":{"reasoning":true}}]}`),
+			"/health":    []byte(`{"context":8192,"vision":{"enabled":false}}`),
+		})
+		info, err := Detect(context.Background(), up.client(t), "m")
+		require.NoError(t, err)
+		assert.True(t, info.Capabilities.Reasoning)
+		assert.Empty(t, info.Capabilities.ReasoningEfforts)
+	})
+
+	t.Run("halogen health efforts win over listing", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": []byte(`{"object":"list","data":[{"id":"m","owned_by":"halogen","capabilities":{"reasoning":true,"reasoning_efforts":["low","high"]}}]}`),
+			"/health":    []byte(`{"context":8192,"supported":["reasoning_effort"],"reasoning_effort_values":["medium","xhigh"],"vision":{"enabled":false}}`),
+		})
+		info, err := Detect(context.Background(), up.client(t), "m")
+		require.NoError(t, err)
+		assert.True(t, info.Capabilities.Reasoning)
+		assert.Equal(t, []string{"medium", "xhigh"}, info.Capabilities.ReasoningEfforts)
+	})
+
+	t.Run("gufo advertises no reasoning metadata", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": fixture(t, "gufo", "v1_models.json"),
+		})
+		info, err := Detect(context.Background(), up.client(t), "qwen4-35B-gufo")
+		require.NoError(t, err)
+		assert.False(t, info.Capabilities.Reasoning)
+		assert.Empty(t, info.Capabilities.ReasoningEfforts)
+	})
+
+	t.Run("kyojin advertises no reasoning metadata", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": fixture(t, "yamz", "v1_models.json"),
+		})
+		info, err := Detect(context.Background(), up.client(t), "qwen-3.8-next-kyojin")
+		require.NoError(t, err)
+		assert.False(t, info.Capabilities.Reasoning)
+		assert.Empty(t, info.Capabilities.ReasoningEfforts)
+	})
+
+	t.Run("neuralwatt metadata reasoning", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": fixture(t, "neuralwatt", "v1_models.json"),
+		})
+		info, err := Detect(context.Background(), up.client(t), "deepseek-v4.1-flash")
+		require.NoError(t, err)
+		assert.True(t, info.Capabilities.Reasoning)
+		assert.Equal(t, []string{"max", "xhigh", "high", "low", "none"}, info.Capabilities.ReasoningEfforts)
+	})
+
+	t.Run("llama-server chat template levels", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": fixture(t, "llama-server", "v1_models.json"),
+			"/props":     fixture(t, "llama-server", "props_capture_gptoss120b.json"),
+		})
+		info, err := Detect(context.Background(), up.client(t), "model-a")
+		require.NoError(t, err)
+		assert.True(t, info.Capabilities.Reasoning)
+		assert.Equal(t, []string{"minimal", "low", "medium", "high", "xhigh", "max"}, info.Capabilities.ReasoningEfforts)
+	})
+}
+
 func TestCapcompat_DetectVLLM(t *testing.T) {
 	up := newUpstream(t, map[string][]byte{
 		"/v1/models": fixture(t, "vllm", "v1_models.json"),
@@ -494,11 +618,11 @@ func TestCapcompat_DetectGufo(t *testing.T) {
 		"/v1/models": fixture(t, "gufo", "v1_models.json"),
 	})
 
-	info, err := Detect(context.Background(), up.client(t), "qwen3.8-flash-next-gufo")
+	info, err := Detect(context.Background(), up.client(t), "qwen4-35B-gufo")
 	require.NoError(t, err)
 
 	assert.Equal(t, hint.Gufo, info.Upstream)
-	assert.Equal(t, 262144, info.Capabilities.Context)
+	assert.Equal(t, 1048576, info.Capabilities.Context)
 	assert.Equal(t, []string{"text"}, info.Capabilities.In)
 	assert.Equal(t, []string{"text"}, info.Capabilities.Out)
 	assert.False(t, info.Capabilities.Tools, "gufo exposes nothing about tool support in /v1/models")

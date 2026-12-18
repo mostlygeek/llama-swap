@@ -633,6 +633,14 @@ const (
 	KeySourceHeader           // x-api-key
 )
 
+// StripAuthHeaders deletes the request headers ExtractAPIKey reads a client
+// credential from, so a proxied request does not hand the client's key to an
+// upstream.
+func StripAuthHeaders(h http.Header) {
+	h.Del("Authorization")
+	h.Del("X-Api-Key")
+}
+
 // ExtractAPIKey pulls a candidate API key from the request, preferring Basic,
 // then Bearer, then x-api-key.
 func ExtractAPIKey(r *http.Request) string {

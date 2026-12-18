@@ -29,6 +29,9 @@ type peerMember struct {
 	transport    *http.Transport
 	tailcat      *tailcat.Client
 	apiKey       string
+	// passthroughAuth forwards the client's credentials to the peer
+	// instead of stripping them.
+	passthroughAuth bool
 	// upstream is the provider behind the peer, guessed once from its proxy
 	// host. hint.Unknown when no detection rule matches.
 	upstream hint.Upstream
@@ -167,14 +170,15 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 		}
 
 		pp := &peerMember{
-			peerID:       peerID,
-			reverseProxy: reverseProxy,
-			transport:    peerTransport,
-			tailcat:      tailcatClient,
-			apiKey:       peer.ApiKey,
-			upstream:     hint.ForURL(peer.ProxyURL),
+			peerID:          peerID,
+			reverseProxy:    reverseProxy,
+			transport:       peerTransport,
+			tailcat:         tailcatClient,
+			apiKey:          peer.ApiKey,
+			passthroughAuth: peer.EnablePassthroughAuth,
+			upstream:        hint.ForURL(peer.ProxyURL),
 		}
-		if peer.Discovery() {
+		if peer.Catalog != nil {
 			pp.refresh = make(chan *catalogRefresh, 1)
 		}
 		members = append(members, pp)
@@ -329,6 +333,9 @@ func (r *Peer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	if !pp.passthroughAuth {
+		swaputil.StripAuthHeaders(req.Header)
+	}
 	if pp.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+pp.apiKey)
 		req.Header.Set("x-api-key", pp.apiKey)

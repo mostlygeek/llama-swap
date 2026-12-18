@@ -1,9 +1,10 @@
 <script lang="ts">
   import type { ActivityOverview } from "../lib/types";
-  import ActivityTimeline, { type TimelineSeries } from "./ActivityTimeline.svelte";
+  import ActivityTimeline, { type TimelineOverlay, type TimelineSeries } from "./ActivityTimeline.svelte";
   import ActivityModelUsage from "./ActivityModelUsage.svelte";
   import ActivityTokenHeatmap from "./ActivityTokenHeatmap.svelte";
   import SegmentedControl from "./SegmentedControl.svelte";
+  import { tokenRate } from "../lib/activityRate";
   import * as Card from "$lib/components/ui/card/index.js";
 
   let { overview, showModelBreakdown = true }: { overview: ActivityOverview; showModelBreakdown?: boolean } = $props();
@@ -44,17 +45,22 @@
   const bucketLabel = $derived(bucketLabels[overview.bucket_seconds] ?? `${overview.bucket_seconds / 60} minutes`);
   const formatThroughput = (value: number) => `${compact.format(value)} t/s`;
 
-  function tokenValue(tokens: number, index: number) {
-    if (usageMode === 0) return tokens;
-    const seconds = (starts[index + 1] ?? overview.end) - Math.max(overview.start, starts[index]);
-    return tokens / Math.max(1, seconds);
-  }
-
   const tokenSeries: TimelineSeries[] = $derived([
-    { label: "Uncached input", color: colors.prompt, values: overview.buckets.map((b, i) => tokenValue(b.input_tokens - b.cache_tokens, i)) },
-    { label: "Cached input", color: colors.cache, values: overview.buckets.map((b, i) => tokenValue(b.cache_tokens, i)) },
-    { label: "Output", color: colors.output, values: overview.buckets.map((b, i) => tokenValue(b.output_tokens, i)) },
+    {
+      label: "Uncached input", color: colors.prompt,
+      values: overview.buckets.map((b) => usageMode
+        ? tokenRate(b.timed_input_tokens, b.prompt_ms)
+        : b.input_tokens - b.cache_tokens),
+    },
+    {
+      label: "Output", color: colors.output,
+      values: overview.buckets.map((b) => usageMode ? tokenRate(b.timed_output_tokens, b.decode_ms) : b.output_tokens),
+    },
   ]);
+  const cacheHitRate: TimelineOverlay = $derived({
+    label: "Cache hit rate", color: colors.cache,
+    values: overview.buckets.map((b) => b.input_tokens > 0 ? 100 * b.cache_tokens / b.input_tokens : null),
+  });
   const requestSeries: TimelineSeries[] = $derived([
     { label: "Requests without HTTP errors", color: colors.requests, values: overview.buckets.map((b) => b.requests - b.http_errors) },
     { label: "HTTP errors", color: colors.errors, values: overview.buckets.map((b) => b.http_errors) },
@@ -80,7 +86,7 @@
         <div>
           <h2 class="pb-0 text-base font-semibold">Token usage</h2>
           <p class="text-muted-foreground mt-0.5 text-sm">
-            {usageMode ? "Average tokens/sec across completed requests in each time bucket" : `Tokens per ${bucketLabel}`}
+            {usageMode ? "Tokens per second of processing time in each time bucket" : `Tokens per ${bucketLabel}`}
           </p>
         </div>
         <SegmentedControl items={usageModes} selected={usageMode} onSelect={(i) => usageMode = i} />
@@ -93,6 +99,9 @@
         interval={overview.bucket_seconds}
         series={tokenSeries}
         format={usageMode ? formatThroughput : undefined}
+        trend={usageMode ? "line" : undefined}
+        overlay={usageMode ? undefined : cacheHitRate}
+        notes={overview.buckets.map((b) => `Cached input: ${number.format(b.cache_tokens)} tokens`)}
         height={172}
         emptyMessage={totals.requests === 0 ? "No activity for this time window and model selection." : undefined}
       />

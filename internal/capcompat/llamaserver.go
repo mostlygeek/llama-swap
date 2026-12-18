@@ -121,12 +121,50 @@ func (p llamaServerProber) Probe(ctx context.Context, c *Client, models ModelsRe
 	// whatever its chat template reports.
 	caps.Tools = slices.Contains(caps.Out, "text") && p.supportsTools(props, warn)
 
+	// Reasoning effort support is reported in chat_template_caps. Newer
+	// builds publish both a flag and the levels the template maps; older
+	// builds publish neither. Missing fields stay zero without warning.
+	caps.Reasoning, caps.ReasoningEfforts = propReasoning(props, warn)
+
 	// reranker is not reported by /props. A reranking server answers
 	// /v1/rerank, but probing it would mean sending a real request, so it
 	// stays a manual setting.
 	caps.Context = propInt(props, "default_generation_settings.n_ctx", warn)
 
 	return caps, nil
+}
+
+// propReasoning reads supports_reasoning_effort and reasoning_effort_levels
+// from chat_template_caps. A field that is present with the wrong type logs
+// one warning and reads as its zero value, matching the other /props readers.
+func propReasoning(props gjson.Result, warn warnFunc) (bool, []string) {
+	supported := false
+	if v := props.Get("chat_template_caps.supports_reasoning_effort"); v.Exists() {
+		if b, ok := v.Value().(bool); ok {
+			supported = b
+		} else {
+			warn("capcompat: /props chat_template_caps.supports_reasoning_effort is not a boolean, ignoring it")
+		}
+	}
+	levels := props.Get("chat_template_caps.reasoning_effort_levels")
+	if !levels.Exists() {
+		return supported, nil
+	}
+	if !levels.IsArray() {
+		warn("capcompat: /props chat_template_caps.reasoning_effort_levels is not an array, ignoring it")
+		return supported, nil
+	}
+	var efforts []string
+	for _, level := range levels.Array() {
+		if s, ok := level.Value().(string); ok {
+			efforts = append(efforts, s)
+		}
+	}
+	efforts = cleanReasoningEfforts(efforts)
+	if len(efforts) > 0 {
+		supported = true
+	}
+	return supported, efforts
 }
 
 // propBool reads a boolean field. A missing field reads as false: builds

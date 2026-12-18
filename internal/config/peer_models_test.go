@@ -10,10 +10,11 @@ import (
 )
 
 func TestPeerConfig_CatalogDefaults(t *testing.T) {
-	t.Run("literal models do not enable discovery", func(t *testing.T) {
+	t.Run("literal models fetch metadata without enabling discovery", func(t *testing.T) {
 		var peer PeerConfig
 		require.NoError(t, yaml.Unmarshal([]byte("proxy: http://h\nmodels: [a, b]\n"), &peer))
 		assert.False(t, peer.Discovery())
+		assert.Equal(t, &PeerCatalogConfig{Path: "/v1/models", Refresh: 120, Limit: 512}, peer.Catalog)
 		assert.Equal(t, []string{"a", "b"}, peer.LiteralModels())
 	})
 

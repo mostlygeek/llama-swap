@@ -279,6 +279,10 @@ type Config struct {
 	// built-in model manager (HF download + registration), off by default
 	ModelManager ModelManagerConfig `yaml:"modelManager"`
 
+	// Grants adds grants to requests the auth chain allowed, by what is
+	// true of them. Every hook runs; each match adds its grants.
+	Grants []GrantHook `yaml:"grants,omitempty"`
+
 	// support remote peers, see issue #433, #296
 	Peers PeerDictionaryConfig `yaml:"peers"`
 

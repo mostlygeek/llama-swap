@@ -24,6 +24,8 @@ export interface ModelMatcher {
   inputModalities?: string[];
   /** Model must produce at least one of these output modalities. */
   outputModalities?: string[];
+  /** Model must not report any of these capabilities. */
+  excludeCapabilities?: string[];
 }
 
 /** One row of the model selector's dropdown. */
@@ -59,7 +61,8 @@ export function isEmptyMatcher(matcher?: ModelMatcher): boolean {
   if (!matcher) return true;
   return !matcher.capabilities?.length
     && !matcher.inputModalities?.length
-    && !matcher.outputModalities?.length;
+    && !matcher.outputModalities?.length
+    && !matcher.excludeCapabilities?.length;
 }
 
 function hasAnyModality(reported: string[] | undefined, wanted: string[]): boolean {
@@ -68,11 +71,25 @@ function hasAnyModality(reported: string[] | undefined, wanted: string[]): boole
   return wanted.some((modality) => reported.includes(modality));
 }
 
+function hasExcludedCapability(model: Model, excluded: string[]): boolean {
+  if (!excluded.length) return false;
+  const caps = model.capabilities as Record<string, boolean> | undefined;
+  if (!caps) return false;
+  return excluded.some((cap) => caps[cap] === true);
+}
+
 /** True when the model satisfies everything the matcher asks for. */
 export function matchesModel(model: Model, matcher?: ModelMatcher): boolean {
   if (!matcher || isEmptyMatcher(matcher)) return true;
-  const { capabilities = [], matchAny = false, inputModalities = [], outputModalities = [] } = matcher;
+  const {
+    capabilities = [],
+    matchAny = false,
+    inputModalities = [],
+    outputModalities = [],
+    excludeCapabilities = [],
+  } = matcher;
   if (!matchesCapabilities(model, capabilities, matchAny)) return false;
+  if (hasExcludedCapability(model, excludeCapabilities)) return false;
   if (!hasAnyModality(model.modalities?.in, inputModalities)) return false;
   if (!hasAnyModality(model.modalities?.out, outputModalities)) return false;
   return true;

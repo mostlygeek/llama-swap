@@ -2,8 +2,8 @@
 title: Wake a suspended llama-swap server with wol-proxy
 summary: wol-proxy sits in front of llama-swap, sends a Wake-on-LAN packet when a request arrives and the server is asleep, and holds the request until the server is back.
 category: guides
-tags: [wol-proxy, wake-on-lan, wol, suspend, power, energy, tools]
-updated: 2026-10-23
+tags: [wol-proxy, wake-on-lan, wol, suspend, power, energy, broadcast, tools]
+updated: 2026-12-18
 ---
 
 # Wake a suspended llama-swap server with wol-proxy
@@ -33,6 +33,7 @@ go build -o wol-proxy ./cmd/wol-proxy
 | `-listen` | `:8080` | where wol-proxy listens |
 | `-timeout` | `60` | seconds a request waits for the server before failing with `408` |
 | `-api-key` | none | key for llama-swap's `apiKeys`; also read from `LLAMA_SWAP_API_KEY` |
+| `-broadcast` | `255.255.255.255` | IPv4 address the Wake-on-LAN packet is sent to |
 | `-require-confirm` | off | ask before waking (below) |
 | `-log` | `info` | `debug`, `info`, `warn` or `error` |
 
@@ -57,6 +58,11 @@ plugins) would otherwise keep waking the machine.
 - **Server never wakes.** Wake-on-LAN must be enabled in the BIOS and on the
   network card. The packet is a UDP broadcast, so wol-proxy must be on the same
   network segment; it will not cross a router.
+- **Server never wakes, wol-proxy runs on a router.** On a host with several
+  interfaces, `255.255.255.255` follows the default route, usually out of the
+  WAN port. Pass the LAN's directed broadcast address, for example
+  `-broadcast 192.168.1.255`, so the packet leaves through the interface facing
+  the server.
 - **Always "not ready", requests time out (`408`).** If llama-swap sets
   `apiKeys`, pass `-api-key`. Without it wol-proxy cannot read `/api/events`.
 - **Request fails after `-timeout`.** The machine took longer than the timeout to

@@ -1,0 +1,35 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "deepseek-v4.1-flash",
+      "object": "model",
+      "created": 0,
+      "owned_by": "neuralwatt",
+      "max_model_len": 1048560,
+      "architecture": {
+        "modality": "text+image->text",
+        "input_modalities": ["text", "image"],
+        "output_modalities": ["text"]
+      },
+      "metadata": {
+        "display_name": "DeepSeek V4.1 Flash",
+        "capabilities": {
+          "tools": true,
+          "vision": true,
+          "reasoning": true,
+          "reasoning_effort": true
+        },
+        "reasoning": {
+          "mandatory": false,
+          "default_enabled": true,
+          "supported_efforts": ["max", "xhigh", "high", "low", "none"],
+          "default_effort": "high",
+          "accepted_efforts": ["max", "xhigh", "high", "medium", "low", "minimal", "none"],
+          "effort_aliases": {"medium": "high", "minimal": "low"}
+        },
+        "limits": {"max_context_length": 1048560}
+      }
+    }
+  ]
+}

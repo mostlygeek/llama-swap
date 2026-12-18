@@ -86,7 +86,7 @@ func TestStore_CacheOverwrite(t *testing.T) {
 	assert.Equal(t, second.Unix(), got.Timestamp.Unix())
 
 	var rows int
-	require.NoError(t, st.db.QueryRow(`SELECT COUNT(*) FROM cache`).Scan(&rows))
+	require.NoError(t, st.db.write.QueryRow(`SELECT COUNT(*) FROM cache`).Scan(&rows))
 	assert.Equal(t, 1, rows, "overwrite must not create a second row")
 }
 
@@ -108,7 +108,7 @@ func TestStore_CacheExpiredEntryIsGone(t *testing.T) {
 
 	// The read deletes the row rather than leaving it for Prune.
 	var rows int
-	require.NoError(t, st.db.QueryRow(`SELECT COUNT(*) FROM cache`).Scan(&rows))
+	require.NoError(t, st.db.write.QueryRow(`SELECT COUNT(*) FROM cache`).Scan(&rows))
 	assert.Equal(t, 0, rows)
 }
 
@@ -233,7 +233,7 @@ func TestStore_CachePrune(t *testing.T) {
 	require.NoError(t, cache.Prune(ctx))
 
 	var keys []string
-	rows, err := st.db.Query(`SELECT key FROM cache ORDER BY key`)
+	rows, err := st.db.write.Query(`SELECT key FROM cache ORDER BY key`)
 	require.NoError(t, err)
 	defer rows.Close()
 	for rows.Next() {
@@ -285,7 +285,7 @@ func TestStore_CachePrunesExpiredRowsOnOpen(t *testing.T) {
 	defer second.Close()
 
 	var rows int
-	require.NoError(t, second.db.QueryRow(`SELECT COUNT(*) FROM cache`).Scan(&rows))
+	require.NoError(t, second.db.write.QueryRow(`SELECT COUNT(*) FROM cache`).Scan(&rows))
 	assert.Equal(t, 0, rows, "opening the store should prune expired rows")
 }
 

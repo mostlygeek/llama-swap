@@ -126,6 +126,25 @@ describe("matchesModel", () => {
     expect(matchesModel(tools, { capabilities: ["function_calling"], outputModalities: ["image"] })).toBe(false);
     expect(matchesModel(chat, { capabilities: ["function_calling"] })).toBe(false);
   });
+
+  it("does not match a model reporting an excluded capability", () => {
+    const embedder = makeModel({ capabilities: { embeddings: true }, modalities: { in: ["text"], out: ["text"] } });
+    const matcher = { excludeCapabilities: ["embeddings", "reranker"] };
+    expect(matchesModel(embedder, matcher)).toBe(false);
+    expect(matchesModel(chat, matcher)).toBe(true);
+  });
+
+  it("exclusions apply alongside the wanted fields", () => {
+    const reranker = makeModel({ capabilities: { reranker: true }, modalities: { in: ["text"], out: ["text"] } });
+    const matcher = { inputModalities: ["text", "image"], outputModalities: ["text"], excludeCapabilities: ["embeddings", "reranker"] };
+    expect(matchesModel(chat, matcher)).toBe(true);
+    expect(matchesModel(reranker, matcher)).toBe(false);
+  });
+
+  it("ignores excluded capabilities the model does not report", () => {
+    const tools = makeModel({ capabilities: { function_calling: true } });
+    expect(matchesModel(tools, { excludeCapabilities: ["embeddings", "reranker"] })).toBe(true);
+  });
 });
 
 describe("groupModels", () => {
@@ -185,6 +204,18 @@ describe("groupModels", () => {
     const result = groupModels(models, { capabilities: [] });
     expect(result.localMatching).toHaveLength(0);
     expect(result.local).toHaveLength(3);
+  });
+
+  it("with excluded capabilities, flagged models are demoted to local", () => {
+    const chatish: Model[] = [
+      makeModel({ id: "chat-model", modalities: { in: ["text"], out: ["text"] } }),
+      makeModel({ id: "embed-model", capabilities: { embeddings: true }, modalities: { in: ["text"], out: ["text"] } }),
+      makeModel({ id: "rerank-model", capabilities: { reranker: true }, modalities: { in: ["text"], out: ["text"] } }),
+    ];
+    const matcher = { inputModalities: ["text", "image"], outputModalities: ["text"], excludeCapabilities: ["embeddings", "reranker"] };
+    const result = groupModels(chatish, matcher);
+    expect(result.localMatching.map((m) => m.id)).toEqual(["chat-model"]);
+    expect(result.local.map((m) => m.id)).toEqual(["embed-model", "rerank-model"]);
   });
 });
 
