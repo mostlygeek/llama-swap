@@ -538,6 +538,150 @@ func TestFIFO_NoSwapWhileServing(t *testing.T) {
 	}
 }
 
+// runningStubPlanner filters configured evictions to models in running, matching
+// real Swapper behavior where stopped models do not need eviction.
+type runningStubPlanner struct {
+	evict map[string][]string
+}
+
+func (p *runningStubPlanner) EvictionFor(target string, running []string, _ map[string]int) []string {
+	var out []string
+	for _, m := range p.evict[target] {
+		if containsString(running, m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (p *runningStubPlanner) OnSwapStart(string, []string, map[string]int) {}
+
+// TestFIFO_QueuedEvictionBlocksFastPath verifies that overlapping requests for a
+// ready model queue behind an earlier queued request that must evict it, so a
+// continuous stream on the resident model cannot starve the queued swap.
+func TestFIFO_QueuedEvictionBlocksFastPath(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	eff.states["b"] = process.StateStopped
+	s := newFIFO(&runningStubPlanner{evict: map[string][]string{"b": {"a"}, "a": {"b"}}}, eff)
+
+	s.OnRequest(req("a")) // fast path, inFlight[a]=1
+	s.OnRequest(req("b")) // queued behind in-flight a
+	s.OnRequest(req("a")) // must queue behind b instead of fast-pathing
+
+	if got := eff.served("a"); got != 1 {
+		t.Fatalf("served(a)=%d want 1 (overlapping request must not bypass queued eviction)", got)
+	}
+	if got := len(s.queued); got != 2 {
+		t.Fatalf("queue len=%d want 2 ([b, a])", got)
+	}
+
+	// Overlapping request finishes -> a drains -> b starts swap.
+	s.OnServeDone(ServeDoneEvent{ModelID: "a"})
+	if got := eff.startsFor("b"); got != 1 {
+		t.Fatalf("StartSwap(b)=%d want 1 after a drained", got)
+	}
+	if got := eff.served("a"); got != 1 {
+		t.Fatalf("served(a)=%d want 1 while b is swapping", got)
+	}
+
+	// b swaps in, serves, and drains -> queued a swaps back in and serves.
+	eff.states["a"] = process.StateStopped
+	eff.states["b"] = process.StateReady
+	s.OnSwapDone(eff.swapDone("b", nil))
+	if got := eff.served("b"); got != 1 {
+		t.Fatalf("served(b)=%d want 1", got)
+	}
+	s.OnServeDone(ServeDoneEvent{ModelID: "b"})
+	if got := eff.startsFor("a"); got != 1 {
+		t.Fatalf("StartSwap(a)=%d want 1 after b drained", got)
+	}
+	eff.states["b"] = process.StateStopped
+	eff.states["a"] = process.StateReady
+	s.OnSwapDone(eff.swapDone("a", nil))
+	if got := eff.served("a"); got != 2 {
+		t.Fatalf("served(a)=%d want 2", got)
+	}
+}
+
+// TestFIFO_DrainQueueDoesNotJumpBlockedEviction verifies drainQueue does not
+// fast-path a queued request for model a ahead of an earlier blocked request
+// that intends to evict a.
+func TestFIFO_DrainQueueDoesNotJumpBlockedEviction(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	eff.states["x"] = process.StateReady
+	eff.states["b"] = process.StateStopped
+	eff.states["u"] = process.StateStopped
+	s := newFIFO(&stubPlanner{evict: map[string][]string{"b": {"a", "x"}}}, eff)
+
+	s.OnRequest(req("x")) // inFlight[x]=1
+	s.OnRequest(req("u")) // unrelated swap in flight
+	s.OnRequest(req("b")) // queued: would evict in-flight x (and idle a)
+	s.OnRequest(req("a")) // queued behind b
+
+	if got := eff.served("a"); got != 0 {
+		t.Fatalf("served(a)=%d want 0 while b is queued to evict a", got)
+	}
+
+	// Unrelated swap completes and triggers drainQueue while b is still blocked on x.
+	eff.states["u"] = process.StateReady
+	s.OnSwapDone(eff.swapDone("u", nil))
+
+	if got := eff.startsFor("b"); got != 0 {
+		t.Fatalf("StartSwap(b)=%d want 0 while x is still in-flight", got)
+	}
+	if got := eff.served("a"); got != 0 {
+		t.Fatalf("served(a)=%d want 0 (must not jump ahead of blocked b during drainQueue)", got)
+	}
+}
+
+// TestFIFO_HigherPriorityBypassesQueuedEviction verifies that a higher-priority
+// request for a ready model still uses the fast path when only lower-priority
+// requests are queued to evict it.
+func TestFIFO_HigherPriorityBypassesQueuedEviction(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	eff.states["b"] = process.StateStopped
+	cfg := config.FifoConfig{Priority: map[string]int{"a": 10, "b": 0}}
+	s := NewFIFO("test", logmon.NewWriter(io.Discard), &stubPlanner{evict: map[string][]string{"b": {"a"}}}, cfg, nil, eff)
+
+	s.OnRequest(req("a")) // inFlight[a]=1
+	s.OnRequest(req("b")) // queued (lower priority)
+	s.OnRequest(req("a")) // higher priority than b -> fast path allowed
+
+	if got := eff.served("a"); got != 2 {
+		t.Fatalf("served(a)=%d want 2 for higher-priority model", got)
+	}
+}
+
+// TestFIFO_OnCancel_UnblocksQueuedFastPath verifies that cancelling a queued
+// evicting request lets a ready request queued behind it proceed immediately.
+func TestFIFO_OnCancel_UnblocksQueuedFastPath(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	eff.states["b"] = process.StateStopped
+	s := newFIFO(&runningStubPlanner{evict: map[string][]string{"b": {"a"}}}, eff)
+
+	s.OnRequest(reqCh("a")) // fast path, inFlight[a]=1
+	bReq := reqCh("b")
+	s.OnRequest(bReq)       // queued behind in-flight a
+	s.OnRequest(reqCh("a")) // queued behind b
+
+	if got := eff.served("a"); got != 1 {
+		t.Fatalf("served(a)=%d want 1 before cancel", got)
+	}
+
+	s.OnCancel(bReq)
+
+	if got := eff.served("a"); got != 2 {
+		t.Fatalf("served(a)=%d want 2 immediately after cancelling blocking b", got)
+	}
+	if got := len(s.queued); got != 0 {
+		t.Fatalf("queue len=%d want 0", got)
+	}
+}
+
 // TestFIFO_GrantServeFalseDoesNotLeakInFlight verifies that when a caller has
 // walked away (GrantServe returns false) the in-flight count is not bumped, so a
 // later evicting request is not blocked forever.
