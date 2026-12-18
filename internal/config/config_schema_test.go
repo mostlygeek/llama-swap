@@ -141,6 +141,9 @@ func TestConfig_SchemaChecksAuthHooks(t *testing.T) {
 	for _, ok := range []string{
 		`"auth":[{"use":"allow"}]`,
 		`"auth":[{"use":"apiKeys","settings":{"keys":["k1","${env.KEY}"]}},{"use":"allow"}]`,
+		`"auth":[{"use":"anonymous"}]`,
+		`"auth":[{"use":"anonymous","settings":{"grants":[]}}]`,
+		`"auth":[{"use":"anonymous","settings":{"grants":["inference",{"model":"small"}]}},{"use":"apiKeys","settings":{"keys":["k1"]}}]`,
 		`"auth":[{"use":"apiKeys","settings":{"keys":["k1"]}}],"apiKeys":[]`,
 		`"apiKeys":["k1"]`,
 		`"auth":null`,
@@ -156,6 +159,8 @@ func TestConfig_SchemaChecksAuthHooks(t *testing.T) {
 		`"auth":[{"use":"oauth"}]`,
 		`"auth":[{"settings":{}}]`,
 		`"auth":[{"use":"allow","settings":{"keys":["k1"]}}]`,
+		`"auth":[{"use":"anonymous","settings":{"keys":["k1"]}}]`,
+		`"auth":[{"use":"anonymous","settings":{"grants":["root"]}}]`,
 		`"auth":[{"use":"apiKeys"}]`,
 		`"auth":[{"use":"apiKeys","settings":{"keys":[]}}]`,
 		`"auth":[{"use":"apiKeys","settings":{"keys":["a b"]}}]`,
@@ -204,6 +209,7 @@ func TestConfig_SchemaChecksGrantHooks(t *testing.T) {
 		`{"use":"header","settings":{"name":"X-Team","values":["a"]},"grants":["upstream"]}`,
 		`{"use":"rules","settings":{"rules":[{"when":"keyName(a) | sourceIP(10.0.0.0/8)","grants":["inference"]}]}}`,
 		`{"use":"rules","settings":{"rules":[{"when":"keyName(a)","grants":["inference"]}]},"grants":[]}`,
+		`{"use":"tailcatNode","settings":{"nodes":["*","nodekey:abababababababababababababababababababababababababababababababab"]},"grants":["operator"]}`,
 	} {
 		if err := validate(ok); err != nil {
 			t.Errorf("%s: unexpected error: %v", ok, err)
@@ -221,6 +227,9 @@ func TestConfig_SchemaChecksGrantHooks(t *testing.T) {
 		`{"use":"keyName","settings":{"names":["a"]},"grants":[{"allowHeaderFlag":"No-Capture"}]}`,
 		`{"use":"keyName","settings":{"names":["a"]},"grants":[{"model":"a","allowHeaderFlag":"b"}]}`,
 		`{"use":"header","settings":{},"grants":["operator"]}`,
+		`{"use":"tailcatNode","settings":{"nodes":[]},"grants":["operator"]}`,
+		`{"use":"tailcatNode","settings":{"nodes":["nodekey:AB"]},"grants":["operator"]}`,
+		`{"use":"tailcatNode","settings":{"nodes":["*"]}}`,
 		`{"use":"rules","settings":{"rules":[]}}`,
 		`{"use":"rules","settings":{"rules":[{"when":"keyName(a)"}]}}`,
 		`{"use":"rules","settings":{"rules":[{"when":"","grants":["operator"]}]}}`,

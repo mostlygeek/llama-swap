@@ -42,6 +42,48 @@ func TestAuth_Allow(t *testing.T) {
 	assert.True(t, id.Grants().Has(grant.Model("any")))
 }
 
+func TestAuth_Anonymous(t *testing.T) {
+	hooks, err := NewHooks([]config.AuthHook{{
+		Use:      config.AuthHookAnonymous,
+		Settings: &config.AuthAnonymousSettings{Grants: grant.List{grant.Inference, grant.Model("small")}},
+	}}, nil)
+	require.NoError(t, err)
+	for _, c := range []struct {
+		name, header, value string
+		want                Decision
+	}{
+		{"no credential", "", "", Allow},
+		{"bearer", "Authorization", "Bearer k", Pass},
+		{"basic", "Authorization", "Basic dTpr", Pass},
+		{"unknown scheme", "Authorization", "Token k", Pass},
+		{"x-api-key", "X-Api-Key", "k", Pass},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		if c.header != "" {
+			r.Header.Set(c.header, c.value)
+		}
+		id := &Identity{}
+		d, err := hooks[0].Auth(r, id)
+		require.NoError(t, err, c.name)
+		assert.Equal(t, c.want, d, c.name)
+		if d == Allow {
+			assert.Equal(t, CredentialNone, id.Credential())
+			assert.Empty(t, id.Subject())
+			assert.True(t, id.Grants().Has(grant.Model("small")))
+			assert.False(t, id.Grants().Has(grant.Model("big")))
+			assert.False(t, id.Grants().Has(grant.Operator))
+		}
+	}
+
+	none, err := NewHooks([]config.AuthHook{{Use: config.AuthHookAnonymous, Settings: &config.AuthAnonymousSettings{}}}, nil)
+	require.NoError(t, err)
+	id := &Identity{}
+	d, err := none[0].Auth(httptest.NewRequest(http.MethodGet, "/", nil), id)
+	require.NoError(t, err)
+	assert.Equal(t, Allow, d)
+	assert.False(t, id.Grants().Has(grant.Inference))
+}
+
 func TestAuth_APIKeys(t *testing.T) {
 	hooks, err := NewHooks([]config.AuthHook{{
 		Use:      config.AuthHookAPIKeys,
