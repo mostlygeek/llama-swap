@@ -49,6 +49,8 @@ func TestUsage_Auto_ReadsEachServer(t *testing.T) {
 		{hint.VLLM, "/v1/chat/completions", "vllm/chat_completion_reasoning_stream.sse"},
 		{hint.Gufo, "/v1/chat/completions", "gufo/chat_completion_draft_stream.sse"},
 		{hint.Gufo, "/v1/chat/completions", "gufo/chat_completion_draft.json"},
+		{hint.Crucible, "/v1/chat/completions", "crucible/chat_completion.json"},
+		{hint.Crucible, "/v1/chat/completions", "crucible/chat_completion_stream.sse"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
