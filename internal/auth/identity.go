@@ -47,6 +47,7 @@ func credentialFrom(src swaputil.KeySource) Credential {
 type Identity struct {
 	credential Credential
 	subject    string
+	tailcat    string
 	grants     grant.Bag
 	sealed     bool
 }
@@ -74,6 +75,20 @@ func (i *Identity) SetSubject(s string) {
 		panic("auth: SetSubject on a sealed Identity")
 	}
 	i.subject = s
+}
+
+// TailcatNode is the client node key, in "nodekey:..." form, that Tailcat
+// authenticated for the connection the request came in on; empty for requests
+// that didn't arrive over the Tailcat listener. The auth middleware sets it
+// whichever hook allows the request, since Tailcat is only the transport.
+func (i *Identity) TailcatNode() string { return i.tailcat }
+
+// SetTailcatNode panics once the Identity is sealed (see NewContext).
+func (i *Identity) SetTailcatNode(nodeKey string) {
+	if i.sealed {
+		panic("auth: SetTailcatNode on a sealed Identity")
+	}
+	i.tailcat = nodeKey
 }
 
 // Grants is what the request may do. A hook sets grants on it before

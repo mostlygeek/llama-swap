@@ -98,6 +98,37 @@ grants:
 	}
 }
 
+func TestAuth_GrantHookTailcatNode(t *testing.T) {
+	alice := "nodekey:" + strings.Repeat("ab", 32)
+	bob := "nodekey:" + strings.Repeat("cd", 32)
+	hooks := mustGrantHooks(t, `
+grants:
+  - use: tailcatNode
+    settings: {nodes: [`+alice+`]}
+    grants: [operator]
+  - use: tailcatNode
+    settings: {nodes: ["*"]}
+    grants: [upstream]
+`)
+	for _, c := range []struct {
+		node             string
+		operator, anyone bool
+	}{
+		{alice, true, true},
+		{bob, false, true},
+		{"", false, false}, // not a Tailcat request, even for "*"
+	} {
+		r, id := grantRequest("10.0.0.1:1", "")
+		id.SetTailcatNode(c.node)
+		bag, err := hooks[0].Grants(r, id)
+		require.NoError(t, err)
+		assert.Equal(t, c.operator, bag.Has(grant.Operator), c.node)
+		bag, err = hooks[1].Grants(r, id)
+		require.NoError(t, err)
+		assert.Equal(t, c.anyone, bag.Has(grant.Upstream), c.node)
+	}
+}
+
 func TestAuth_GrantHookHeader(t *testing.T) {
 	hooks := mustGrantHooks(t, `
 grants:

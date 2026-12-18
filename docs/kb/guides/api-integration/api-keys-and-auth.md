@@ -1,10 +1,10 @@
 ---
 title: API keys, access control, and keeping secrets out of your config
-summary: Require API keys with apiKeys or an auth hook chain, limit keys with authFile grants, store keys as hashes, add grants by source IP or key name.
+summary: Require API keys with apiKeys or an auth hook chain, limit keys with authFile grants, let keyless requests in with anonymous, store keys as hashes, add grants by source IP, key name or Tailcat node.
 category: guides
-tags: [security, api-keys, auth, authfile, grants, roles, grant-hooks, source-ip, lan, no-capture, skip-capture, secrets, env, rate-limit, users, permissions, access-control, hash, sha256]
+tags: [security, api-keys, auth, authfile, anonymous, grants, roles, grant-hooks, source-ip, tailcat, lan, no-capture, skip-capture, secrets, env, rate-limit, users, permissions, access-control, hash, sha256]
 config_keys: [apiKeys, auth, grants, macros, peers.*.apiKey, peers.*.enablePassthroughAuth, models.*.env, models.*.disablePassthroughAuth, ui.session, ui.session.ttl, ui.session.maxLifetime, ui.session.secret]
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # API keys and keeping secrets out of your config
@@ -108,6 +108,26 @@ The hooks:
   that key's grants. See below.
 - `allow`: allows every request, with full access. It must be the last hook.
   On its own it is the same as setting no auth at all.
+- `anonymous`: allows a request with no `Authorization` or `x-api-key`
+  header, with only `settings.grants` (none if left out). A request that
+  sends a key, even a wrong one, is not anonymous: it gets a 401 if no other
+  hook accepts it.
+
+To let requests without a key use one model while keys keep their own access:
+
+```yaml
+auth:
+  - use: authFile
+    settings:
+      path: /etc/llama-swap/auth.yaml
+  - use: anonymous
+    settings:
+      grants: [inference, {model: small-model}]
+```
+
+`anonymous` without `operator` can't use the web UI, so the UI still asks for
+a key. With no grants, anonymous requests get a 403 everywhere unless a grant
+hook adds some, for example `tailcatNode` for clients on the Tailcat listener.
 
 `apiKeys: [...]` at the top level means exactly the same as an `auth` list
 with one `apiKeys` hook. You can't set both: config loading fails with
@@ -299,6 +319,11 @@ grants:
 - `keyName` matches the name of the `authFile` key that let the request in.
   `*` matches any run of characters. `apiKeys` and `allow` name no key, so it
   never matches their requests.
+- `tailcatNode` matches requests that came over the
+  [Tailcat](../operations/tailcat.md) listener from one of `nodes`, the
+  client node keys `tailcat printpub` shows. `"*"` matches any Tailcat
+  client. Tailcat is only the transport: the request still needs a key the
+  `auth` chain accepts.
 - `header` matches when the header is present, or when one of its values
   equals one of `values` exactly. `Host` works too. Header values are
   hidden in the config the MCP tools show.
@@ -354,7 +379,8 @@ stores its own capture.
 
 What goes wrong:
 
-- **llama-swap won't start**: a bad CIDR, an unknown condition in `when`,
+- **llama-swap won't start**: a bad CIDR, a `tailcatNode` entry that isn't a
+  full `nodekey:` (lowercase hex), an unknown condition in `when`,
   the removed `root` grant, a hook without `grants`, or `grants` on a `rules`
   hook. The error gives the hook's position, e.g.
   `grants[1] (rules): settings.rules[0].when: col 12: ...`.

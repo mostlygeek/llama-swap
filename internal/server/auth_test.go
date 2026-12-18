@@ -18,6 +18,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/tailcat"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -279,6 +280,33 @@ func TestServer_AuthMiddlewareGrantHooks(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		assert.Nil(t, id)
 		assert.Zero(t, after.calls)
+	})
+
+	t.Run("the Tailcat node key reaches grant hooks and handlers", func(t *testing.T) {
+		node := "nodekey:" + strings.Repeat("ab", 32)
+		cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+grants:
+  - use: tailcatNode
+    settings: {nodes: [` + node + `]}
+    grants: [operator]
+`))
+		require.NoError(t, err)
+		grantHooks, err := auth.NewGrantHooks(cfg.Grants)
+		require.NoError(t, err)
+		var got *auth.Identity
+		h := CreateAuthMiddleware([]auth.Hook{&stubHook{decision: auth.Allow, grants: []grant.Grant{grant.Inference}}}, grantHooks, nil, logger)(
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = auth.FromRequest(r) }))
+
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		h.ServeHTTP(httptest.NewRecorder(), r.WithContext(tailcat.ContextWithNodeKey(r.Context(), node)))
+		require.NotNil(t, got)
+		assert.Equal(t, node, got.TailcatNode())
+		assert.True(t, got.Grants().Has(grant.Operator))
+
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+		require.NotNil(t, got)
+		assert.Empty(t, got.TailcatNode())
+		assert.False(t, got.Grants().Has(grant.Operator))
 	})
 
 	t.Run("built from config", func(t *testing.T) {

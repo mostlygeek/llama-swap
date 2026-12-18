@@ -44,6 +44,19 @@ auth:
 		}, cfg.EffectiveAuth())
 	})
 
+	t.Run("anonymous settings are optional", func(t *testing.T) {
+		cfg, err := LoadConfigFromReader(strings.NewReader(`
+auth:
+  - use: anonymous
+  - use: anonymous
+    settings:
+      grants: [inference, {model: small}]
+`))
+		require.NoError(t, err)
+		assert.Empty(t, cfg.Auth[0].Settings.(*AuthAnonymousSettings).Grants)
+		assert.Len(t, cfg.Auth[1].Settings.(*AuthAnonymousSettings).Grants, 2)
+	})
+
 	t.Run("null auth counts as unset", func(t *testing.T) {
 		cfg, err := LoadConfigFromReader(strings.NewReader("auth:\napiKeys: [k1]\n"))
 		require.NoError(t, err)
@@ -73,7 +86,7 @@ func TestConfig_AuthLoadErrors(t *testing.T) {
 	}{
 		{"both apiKeys and auth", "apiKeys: [k1]\nauth:\n  - use: allow\n", "apiKeys and auth cannot both be set"},
 		{"empty list", "auth: []\n", "auth: must list at least one hook"},
-		{"unknown hook", "auth:\n  - use: oauth\n", `unknown auth hook "oauth", valid hooks are: allow, apiKeys, authFile`},
+		{"unknown hook", "auth:\n  - use: oauth\n", `unknown auth hook "oauth", valid hooks are: allow, anonymous, apiKeys, authFile`},
 		{"missing use", "auth:\n  - settings: {keys: [k1]}\n", "auth hook is missing `use`"},
 		{"unknown hook key", "auth:\n  - use: allow\n    setting: {}\n", "unknown auth hook key \"setting\""},
 		{"not a mapping", "auth:\n  - allow\n", "an auth hook must be a mapping"},
@@ -85,6 +98,8 @@ func TestConfig_AuthLoadErrors(t *testing.T) {
 		{"authFile without settings", "auth:\n  - use: authFile\n", "auth[0] (authFile): settings.path: a path to the auth file is required"},
 		{"authFile relative path", "auth:\n  - use: authFile\n    settings: {path: keys.yaml}\n", `auth[0] (authFile): settings.path: "keys.yaml" must be an absolute path`},
 		{"authFile unknown setting", "auth:\n  - use: authFile\n    settings: {file: /k.yaml}\n", "field file not found"},
+		{"anonymous unknown setting", "auth:\n  - use: anonymous\n    settings: {grant: [inference]}\n", "field grant not found"},
+		{"anonymous bad grant", "auth:\n  - use: anonymous\n    settings: {grants: [root]}\n", `grant "root" was removed`},
 		{"allow before other hooks", "auth:\n  - use: allow\n  - use: apiKeys\n    settings: {keys: [k1]}\n", "auth[0] (allow): must be the last hook"},
 	}
 	for _, tt := range tests {
