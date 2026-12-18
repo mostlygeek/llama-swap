@@ -3,7 +3,7 @@ title: Building the unified llama-swap image
 summary: How the unified image is assembled from per-project Dockerfiles, how to build it and pin the source revision (LS_VERSION), add an engine, and verify kubeswap is inside.
 category: guides
 tags: [kubeswap, unified-image, docker, build, llama-server, sd-server, whisper, audiocpp, ls-version, custom-engine]
-updated: 2026-09-12
+updated: 2026-12-18
 ---
 
 # Building the unified llama-swap image
@@ -26,6 +26,11 @@ From `docker/unified/`:
 Pick the flavour your GPU needs; a CPU-only fleet runs any of them (Vulkan
 is the leanest). Full build mechanics (caching, CI stages, multi-arch
 manifests) are in `docker/unified/README.md`.
+
+`ik-llama-server` is currently disabled in the unified image (issue #1514), so
+its binary is not included. The ik-llama Dockerfile, installer and build recipe
+are retained in `docker/unified/`; re-enable it by removing `ik-llama` from
+`DISABLED_PROJECTS` in `build-image.sh` and restoring it to the CI project lists.
 
 ## The Go revision: LS_VERSION
 
@@ -53,7 +58,8 @@ rather than silently producing an image without the wrapper.
 | `runtime.Dockerfile` | the final image, copying those `/install` trees into `/usr/local/bin` |
 
 `runtime.Dockerfile` is the assembly point: each project gets a `FROM
-${PROJECT_IMAGE}` stage, and the runtime section `COPY`s the binaries out.
+${PROJECT_IMAGE}` stage, and the runtime section `COPY`s the binaries out. A
+disabled project uses the empty `/install` fallback and is omitted.
 The kubeswap stage builds from the `LS_VERSION` source in a `golang`
 container and lands at `/usr/local/bin/kubeswap`.
 
