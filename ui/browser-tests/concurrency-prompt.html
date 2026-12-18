@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Concurrency prompt layout test</title>
+    <style>
+      html,
+      body,
+      main {
+        height: 100%;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <main></main>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import ConcurrencyInterface from "../src/components/playground/ConcurrencyInterface.svelte";
+
+      mount(ConcurrencyInterface, {
+        target: document.querySelector("main"),
+      });
+    </script>
+  </body>
+</html>

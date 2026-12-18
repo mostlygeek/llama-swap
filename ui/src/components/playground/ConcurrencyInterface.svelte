@@ -451,7 +451,7 @@
       </div>
       <Textarea
         id="concurrency-prompt"
-        class="resize-none text-sm"
+        class="resize-y max-h-[50dvh] text-sm"
         rows={3}
         bind:value={$promptStore}
         disabled={isRunning}
