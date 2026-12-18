@@ -1,9 +1,11 @@
 package router
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +33,7 @@ func newTestMatrix(t *testing.T, conf config.Config, sets config.OrderedSets, ev
 
 	logger := logmon.NewWriter(io.Discard)
 	swapper := &matrixSwapper{
-		solver: newMatrixSolver(matrix.Program(), matrix.ResolvedEvictCosts()),
+		solver: newMatrixSolver(matrix.Program(), matrix.ResolvedEvictCosts(), config.EvictionTieBreakerLexical),
 		logger: logger,
 	}
 	base, err := newBaseRouter("matrix", conf, processes, logger, swapper)
@@ -292,7 +294,7 @@ func TestMatrixSolver_TieBreakDefinitionOrder(t *testing.T) {
 
 	// No models running, request "a": both sets have cost 0 and contain a.
 	// Definition order: "first" wins.
-	result := s.Solve("a", nil, nil)
+	result := s.Solve("a", nil, nil, nil)
 	if result.SetName != "first" {
 		t.Errorf("SetName=%q want %q", result.SetName, "first")
 	}
@@ -308,7 +310,7 @@ func TestMatrixSolver_EvictCostsPreferred(t *testing.T) {
 		{Name: "a_with_b", DSL: "a & b"}, // would evict c (cost 1)
 	}, map[string]int{"b": 10, "c": 1}, "a", "b", "c")
 
-	result := s.Solve("a", []string{"b", "c"}, nil)
+	result := s.Solve("a", []string{"b", "c"}, nil, nil)
 	if result.SetName != "a_with_b" {
 		t.Errorf("SetName=%q want %q (keep expensive b)", result.SetName, "a_with_b")
 	}
@@ -330,5 +332,177 @@ func newTestMatrixSolver(t *testing.T, sets config.OrderedSets, evictCosts map[s
 	if err := config.ValidateMatrix(matrix, models); err != nil {
 		t.Fatalf("ValidateMatrix: %v", err)
 	}
-	return newMatrixSolver(matrix.Program(), matrix.ResolvedEvictCosts())
+	return newMatrixSolver(matrix.Program(), matrix.ResolvedEvictCosts(), config.EvictionTieBreakerLexical)
+}
+
+// TestMatrixSwapper_LRUFollowsIdleAges verifies that the swapper feeds the
+// idle source into the solver, that the decision follows the idlest model,
+// and that lru decisions are not cached: when idle ages move, the decision
+// moves with them.
+func TestMatrixSwapper_LRUFollowsIdleAges(t *testing.T) {
+	models := map[string]config.ModelConfig{"t": {}, "a": {}, "b": {}, "c": {}}
+	matrix := &config.MatrixConfig{
+		Sets: config.OrderedSets{
+			{Name: "pool", DSL: "(t | a | b | c)"},
+			{Name: "all", DSL: "+pool & +pool & +pool"},
+		},
+	}
+	if err := config.ValidateMatrix(matrix, models); err != nil {
+		t.Fatalf("ValidateMatrix: %v", err)
+	}
+	idles := map[string]time.Duration{"a": 10 * time.Minute, "b": time.Hour, "c": time.Minute}
+	consults := 0
+	sw := &matrixSwapper{
+		solver: newMatrixSolver(matrix.Program(), matrix.ResolvedEvictCosts(), config.EvictionTieBreakerLRU),
+		idleOf: func(id string, _ time.Time) time.Duration {
+			consults++
+			return idles[id]
+		},
+	}
+
+	if evict := sw.EvictionFor("t", []string{"a", "b", "c"}, nil); len(evict) != 1 || evict[0] != "b" {
+		t.Fatalf("Evict=%v want [b] (longest idle)", evict)
+	}
+	first := consults
+
+	// The same decision inputs are not reused under lru: the idle source is
+	// consulted again. The stored result exists for the OnSwapStart log,
+	// not for later decisions — idle ages advance with time and are not
+	// part of any cache key.
+	if evict := sw.EvictionFor("t", []string{"a", "b", "c"}, nil); len(evict) != 1 || evict[0] != "b" {
+		t.Fatalf("Evict=%v want [b] again", evict)
+	}
+	if consults == first {
+		t.Fatal("lru decisions must not be reused across EvictionFor calls")
+	}
+
+	// a becomes idlest; the next decision must follow.
+	idles["a"] = 2 * time.Hour
+	if evict := sw.EvictionFor("t", []string{"a", "b", "c"}, nil); len(evict) != 1 || evict[0] != "a" {
+		t.Fatalf("Evict=%v want [a] after idle ages changed", evict)
+	}
+}
+
+// TestMatrixSwapper_ONSwapStartLogsCommittedVictims verifies that the
+// decision log names the victims the scheduler actually committed. The
+// scheduler calls EvictionFor and then OnSwapStart with the same inputs;
+// between the two calls process state can change (a request completes, a
+// model becomes ready), and under lru a re-solve would see the advanced
+// idle ages and could name different victims than the models really being
+// stopped.
+func TestMatrixSwapper_ONSwapStartLogsCommittedVictims(t *testing.T) {
+	models := map[string]config.ModelConfig{"t": {}, "a": {}, "b": {}, "c": {}}
+	matrix := &config.MatrixConfig{
+		Sets: config.OrderedSets{
+			{Name: "pool", DSL: "(t | a | b | c)"},
+			{Name: "all", DSL: "+pool & +pool & +pool"},
+		},
+	}
+	if err := config.ValidateMatrix(matrix, models); err != nil {
+		t.Fatalf("ValidateMatrix: %v", err)
+	}
+	idles := map[string]time.Duration{"a": 10 * time.Minute, "b": time.Hour, "c": time.Minute}
+	var logBuf bytes.Buffer
+	sw := &matrixSwapper{
+		solver: newMatrixSolver(matrix.Program(), matrix.ResolvedEvictCosts(), config.EvictionTieBreakerLRU),
+		idleOf: func(id string, _ time.Time) time.Duration { return idles[id] },
+		logger: logmon.NewWriter(&logBuf),
+	}
+
+	// The committed decision evicts b (idlest at decision time).
+	evict := sw.EvictionFor("t", []string{"a", "b", "c"}, nil)
+	if len(evict) != 1 || evict[0] != "b" {
+		t.Fatalf("Evict=%v want [b]", evict)
+	}
+
+	// a becomes idlest: a re-solve would name a different victim. The
+	// scheduler, however, is stopping the models in the committed list.
+	idles["a"] = 2 * time.Hour
+
+	sw.OnSwapStart("t", []string{"a", "b", "c"}, nil)
+
+	if got := sw.lastResult.Evict; len(got) != 1 || got[0] != "b" {
+		t.Fatalf("lastResult.Evict=%v after OnSwapStart, want the committed [b]", got)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "evict=[b]") {
+		t.Fatalf("decision log %q does not name the committed victim b", logged)
+	}
+	if strings.Contains(logged, "evict=[a]") {
+		t.Fatalf("decision log %q names a victim the scheduler never stopped", logged)
+	}
+}
+
+// TestMatrixSwapper_LexicalCachesDecision verifies that the historical
+// (target, running, in-flight) decision cache still applies in lexical
+// mode.
+func TestMatrixSwapper_LexicalCachesDecision(t *testing.T) {
+	models := map[string]config.ModelConfig{"a": {}, "b": {}}
+	matrix := &config.MatrixConfig{
+		Sets: config.OrderedSets{{Name: "pair", DSL: "a & b"}},
+	}
+	if err := config.ValidateMatrix(matrix, models); err != nil {
+		t.Fatalf("ValidateMatrix: %v", err)
+	}
+	sw := &matrixSwapper{
+		solver: newMatrixSolver(matrix.Program(), matrix.ResolvedEvictCosts(), config.EvictionTieBreakerLexical),
+	}
+	sw.EvictionFor("a", []string{"b"}, nil)
+	if !sw.lastValid {
+		t.Fatal("lexical decisions should be cached")
+	}
+	if evict := sw.EvictionFor("a", []string{"b"}, nil); evict != nil {
+		t.Fatalf("Evict=%v want none (a and b may run together)", evict)
+	}
+}
+
+// TestMatrixSwapper_IdleAgesSkipsBusyAndNonIdle verifies the idle map the
+// swapper hands the solver: a model serving a request is not idle however
+// old its baseline, and a model whose idle source reports zero (not ready,
+// or baseline never set — a loading model's baseline is the epoch) is left
+// out entirely, so lru never prefers it over a genuinely idle model.
+func TestMatrixSwapper_IdleAgesSkipsBusyAndNonIdle(t *testing.T) {
+	idles := map[string]time.Duration{
+		"ready":   30 * time.Minute,
+		"loading": 0, // not ready: the idle source reports zero
+		"busy":    2 * time.Hour,
+	}
+	sw := &matrixSwapper{
+		solver: newMatrixSolver(nil, nil, config.EvictionTieBreakerLRU),
+		idleOf: func(id string, _ time.Time) time.Duration { return idles[id] },
+	}
+	inFlight := map[string]int{"busy": 1}
+
+	idle := sw.idleAges([]string{"ready", "loading", "busy"}, inFlight)
+	if len(idle) != 1 {
+		t.Fatalf("idleAges=%v want only the ready, unbusy model", idle)
+	}
+	if got := idle["ready"]; got != 30*time.Minute {
+		t.Fatalf("idle[ready]=%v want 30m", got)
+	}
+}
+
+// TestMatrixSwapper_IdleAgesShareOneTimestamp verifies that one decision
+// measures every model's idle window against a single captured instant,
+// rather than sampling time separately per model: the ages must be
+// mutually consistent so the lru comparison is a pure function of the
+// models' baselines.
+func TestMatrixSwapper_IdleAgesShareOneTimestamp(t *testing.T) {
+	var stamps []time.Time
+	sw := &matrixSwapper{
+		solver: newMatrixSolver(nil, nil, config.EvictionTieBreakerLRU),
+		idleOf: func(id string, now time.Time) time.Duration {
+			stamps = append(stamps, now)
+			return time.Hour
+		},
+	}
+	sw.idleAges([]string{"a", "b", "c"}, nil)
+	if len(stamps) != 3 {
+		t.Fatalf("idleOf consulted %d times, want 3", len(stamps))
+	}
+	for _, s := range stamps[1:] {
+		if !s.Equal(stamps[0]) {
+			t.Fatalf("idle ages sampled against different instants: %v vs %v", stamps[0], s)
+		}
+	}
 }
