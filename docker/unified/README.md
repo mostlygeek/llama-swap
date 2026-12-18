@@ -267,13 +267,14 @@ case; anything else stops the container rather than being read as "off". Setting
 additive and would otherwise merge the example models this image ships into your
 own set.
 
-`-version` and `-validate` are deliberately not mapped. `-version` as a
-variable would only make the container print a version and exit, and
-`LLAMA_SWAP_VERSION` is the name someone is most likely to already be using to
-record which release they run. `-validate` checks the config and exits instead
-of serving, so as a standing variable on a long-running container it would
-either do nothing or turn the container into something that exits right after
-start. Use `docker run <image> -version` or `-config /path -validate` instead.
+`-version`, `-validate` and `-print-config` are deliberately not mapped.
+`-version` as a variable would only make the container print a version and
+exit, and `LLAMA_SWAP_VERSION` is the name someone is most likely to already be
+using to record which release they run. `-validate` and `-print-config` check
+or print the config and exit instead of serving, so as a standing variable on a
+long-running container they would either do nothing or turn the container into
+something that exits right after start. Use `docker run <image> -version`,
+`-config /path -validate` or `-config /path -print-config .` instead.
 
 ### Backwards compatibility
 
