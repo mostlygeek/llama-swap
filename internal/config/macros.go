@@ -116,7 +116,10 @@ func resolveConfigMacros(yamlStr string) (map[string]any, configMacroConfig, err
 	// placeholder in a comment can expand into executable text, and the proxy
 	// default must exist now so its PORT placeholder participates in the same
 	// generic model pass as explicitly configured values.
-	models, _ := raw["models"].(map[string]any)
+	models, ok := raw["models"].(map[string]any)
+	if !ok && raw["models"] != nil {
+		return nil, configMacroConfig{}, fmt.Errorf("models: model IDs must be strings (quote numeric or boolean IDs)")
+	}
 	for modelID, value := range models {
 		model, ok := value.(map[string]any)
 		if !ok {
