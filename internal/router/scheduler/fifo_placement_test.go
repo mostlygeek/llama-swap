@@ -2559,7 +2559,7 @@ func TestFIFO_PlacementForceDoesNotFallBackToSplit(t *testing.T) {
 func TestFIFO_PlacementCancelledBeforePlacementActionForgetsDeadline(t *testing.T) {
 	now := placementNow
 	f := newFakePlacementEffects(oneGPU(24))
-	s := newPlacementFIFO(t, lifecycleConfig(f, &now, map[string]PlacementModel{"m": placementModel(10*placementGiB)}, time.Minute), f)
+	s := newPlacementFIFO(t, lifecycleConfig(f, &now, map[string]PlacementModel{"m": placementModel(10 * placementGiB)}, time.Minute), f)
 	req := reqCh("m")
 	s.reserved["m"] = 1
 	s.recordPlacementDeadline(req, now)
@@ -2577,7 +2577,7 @@ func TestFIFO_PlacementCancelledBeforePlacementActionForgetsDeadline(t *testing.
 func TestFIFO_PlacementServiceStartsPairByRequestID(t *testing.T) {
 	now := placementNow
 	f := newFakePlacementEffects(oneGPU(24))
-	s := newPlacementFIFO(t, placementConfig(f, &now, map[string]PlacementModel{"m": placementModel(10*placementGiB)}), f)
+	s := newPlacementFIFO(t, placementConfig(f, &now, map[string]PlacementModel{"m": placementModel(10 * placementGiB)}), f)
 	s.placement.serviceStarts["slow"] = placementServiceStart{physical: "m", at: now.Add(-10 * time.Second)}
 	s.placement.serviceStarts["fast"] = placementServiceStart{physical: "m", at: now.Add(-time.Second)}
 	s.inFlight["m"], s.reserved["m"] = 2, 2
