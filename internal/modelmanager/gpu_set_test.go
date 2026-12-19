@@ -578,6 +578,97 @@ func TestGPUConversionPreviewDiffContainsSeparateChunks(t *testing.T) {
 	}
 }
 
+func TestGPUConversionDiffAlignsRepeatedLinesAndAppliesExactly(t *testing.T) {
+	var before, after strings.Builder
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&before, "model-%03d:\n  env:\n    - --jinja\n\n", i)
+		value := "    - --jinja"
+		if i%7 == 3 {
+			value += " --gpu-layers 99"
+		}
+		fmt.Fprintf(&after, "model-%03d:\n  env:\n%s\n\n", i, value)
+	}
+	diff := configDiff([]byte(before.String()), []byte(after.String()))
+	removed, added := map[string]bool{}, map[string]bool{}
+	for _, line := range strings.Split(diff, "\n") {
+		if len(line) == 0 {
+			continue
+		}
+		if line[0] == '-' && !strings.HasPrefix(line, "---") {
+			removed[line[1:]] = true
+		}
+		if line[0] == '+' && !strings.HasPrefix(line, "+++") {
+			added[line[1:]] = true
+		}
+	}
+	for line := range removed {
+		if added[line] {
+			t.Fatalf("unchanged repeated line emitted as deletion and addition: %q\n%s", line, diff)
+		}
+	}
+	reconstructed, err := applyConfigDiffForTest([]byte(before.String()), diff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reconstructed.String() != after.String() {
+		t.Fatalf("applying diff did not reproduce target\nwant=%q\ngot=%q\ndiff:\n%s", after.String(), reconstructed.String(), diff)
+	}
+}
+
+func applyConfigDiffForTest(before []byte, diff string) (*bytes.Buffer, error) {
+	original := strings.Split(strings.TrimSuffix(string(before), "\n"), "\n")
+	var result bytes.Buffer
+	oldAt := 0
+	lines := strings.Split(strings.TrimSuffix(diff, "\n"), "\n")
+	for i := 0; i < len(lines); {
+		line := lines[i]
+		if !strings.HasPrefix(line, "@@ ") {
+			i++
+			continue
+		}
+		var oldStart, oldCount, newStart, newCount int
+		if _, err := fmt.Sscanf(line, "@@ -%d,%d +%d,%d @@", &oldStart, &oldCount, &newStart, &newCount); err != nil {
+			return nil, fmt.Errorf("parse hunk header %q: %w", line, err)
+		}
+		_ = oldCount
+		_ = newStart
+		_ = newCount
+		for oldAt < oldStart-1 {
+			result.WriteString(original[oldAt] + "\n")
+			oldAt++
+		}
+		i++
+		for i < len(lines) && !strings.HasPrefix(lines[i], "@@ ") {
+			entry := lines[i]
+			if entry == "" {
+				i++
+				continue
+			}
+			switch entry[0] {
+			case ' ':
+				if oldAt >= len(original) || original[oldAt] != entry[1:] {
+					return nil, fmt.Errorf("context mismatch at old line %d", oldAt+1)
+				}
+				result.WriteString(entry[1:] + "\n")
+				oldAt++
+			case '-':
+				if oldAt >= len(original) || original[oldAt] != entry[1:] {
+					return nil, fmt.Errorf("deletion mismatch at old line %d", oldAt+1)
+				}
+				oldAt++
+			case '+':
+				result.WriteString(entry[1:] + "\n")
+			}
+			i++
+		}
+	}
+	for oldAt < len(original) {
+		result.WriteString(original[oldAt] + "\n")
+		oldAt++
+	}
+	return &result, nil
+}
+
 func TestGPUCapacityUnitsInferGiBMiBAndRejectUnknown(t *testing.T) {
 	vram := int64(24576)
 	devices := []detectedGPU{{UUID: "GPU-0", VRAMMiB: vram}}
@@ -638,7 +729,14 @@ func TestGPUSetConversionPreviewIsReadOnlyAndApplyRequiresFingerprint(t *testing
 		t.Fatal(err)
 	}
 	m := New(path, "", nil)
-	m.Attach(cfg, &fakeRuntime{})
+	runtime := &fakeRuntime{}
+	m.Attach(cfg, runtime)
+	m.reload = func() {
+		updated, err := config.LoadConfig(path)
+		if err == nil {
+			m.Attach(updated, runtime)
+		}
+	}
 	request := map[string]any{"id": "q35", "mode": "fixed", "stage": "preview"}
 	w := call(m, "POST", "/api/manager/gpu-set/convert", "secret", request, nil)
 	if w.Code != http.StatusOK {
@@ -668,6 +766,27 @@ func TestGPUSetConversionPreviewIsReadOnlyAndApplyRequiresFingerprint(t *testing
 	w = call(m, "POST", "/api/manager/gpu-set/convert", "secret", apply, nil)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("reviewed apply status=%d body=%s", w.Code, w.Body)
+	}
+	var submitted Task
+	if err := json.Unmarshal(w.Body.Bytes(), &submitted); err != nil || submitted.ID == "" {
+		t.Fatalf("decode accepted conversion task: task=%+v err=%v", submitted, err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var found bool
+		for _, current := range m.queue.list() {
+			if current.ID == submitted.ID {
+				submitted, found = current, true
+				break
+			}
+		}
+		if found && submitted.State != TaskQueued && submitted.State != TaskRunning {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if submitted.State != TaskDone {
+		t.Fatalf("conversion task did not complete successfully: %+v", submitted)
 	}
 }
 

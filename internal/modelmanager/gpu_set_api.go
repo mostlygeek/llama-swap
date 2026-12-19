@@ -171,6 +171,64 @@ type lineDiffOp struct {
 type lineMatch struct{ a, b int }
 
 func compactLineDiff(a, b []string) []lineDiffOp {
+	prefix := 0
+	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < len(a)-prefix && suffix < len(b)-prefix && a[len(a)-1-suffix] == b[len(b)-1-suffix] {
+		suffix++
+	}
+	left, right := a[prefix:len(a)-suffix], b[prefix:len(b)-suffix]
+	ops := make([]lineDiffOp, 0, len(a)+len(b))
+	for _, line := range a[:prefix] {
+		ops = append(ops, lineDiffOp{' ', line})
+	}
+	if len(left) > 0 && len(right) > 0 && len(left) <= 8_000_000/(len(right)+1) {
+		ops = append(ops, lcsLineDiff(left, right)...)
+	} else {
+		ops = append(ops, patienceLineDiff(left, right)...)
+	}
+	for i := suffix; i > 0; i-- {
+		ops = append(ops, lineDiffOp{' ', a[len(a)-i]})
+	}
+	return ops
+}
+
+func lcsLineDiff(a, b []string) []lineDiffOp {
+	width := len(b) + 1
+	dp := make([]uint32, (len(a)+1)*width)
+	for i := len(a) - 1; i >= 0; i-- {
+		row, next := i*width, (i+1)*width
+		for j := len(b) - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				dp[row+j] = dp[next+j+1] + 1
+			} else if dp[next+j] >= dp[row+j+1] {
+				dp[row+j] = dp[next+j]
+			} else {
+				dp[row+j] = dp[row+j+1]
+			}
+		}
+	}
+	ops := make([]lineDiffOp, 0, len(a)+len(b))
+	for i, j := 0, 0; i < len(a) || j < len(b); {
+		switch {
+		case i < len(a) && j < len(b) && a[i] == b[j]:
+			ops = append(ops, lineDiffOp{' ', a[i]})
+			i++
+			j++
+		case i < len(a) && (j == len(b) || dp[(i+1)*width+j] >= dp[i*width+j+1]):
+			ops = append(ops, lineDiffOp{'-', a[i]})
+			i++
+		default:
+			ops = append(ops, lineDiffOp{'+', b[j]})
+			j++
+		}
+	}
+	return ops
+}
+
+func patienceLineDiff(a, b []string) []lineDiffOp {
 	type occurrence struct{ index, count int }
 	left, right := map[string]occurrence{}, map[string]occurrence{}
 	for i, line := range a {
