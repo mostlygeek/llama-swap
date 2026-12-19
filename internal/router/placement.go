@@ -324,6 +324,8 @@ func newPlacementConfig(conf config.Config, gpus []scheduler.GPU) (scheduler.Pla
 			ReplicaMinSavings:     time.Duration(model.Placement.ReplicaMinSavingsSeconds) * time.Second,
 			ReplicaQueueThreshold: model.Placement.ReplicaQueueThreshold,
 			ReplicaTTL:            time.Duration(model.Placement.ReplicaTTLSeconds) * time.Second,
+			TTL:                   time.Duration(model.UnloadAfter) * time.Second,
+			UnloadTimeout:         time.Duration(model.UnloadTimeout) * time.Second,
 		}
 	}
 

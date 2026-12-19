@@ -481,6 +481,15 @@ func TestRouterPlacement_ConstructorValidation(t *testing.T) {
 		require.Equal(t, []int64{6000 << 20, 4000 << 20}, request.Split, "split bytes must follow the configured GPU order, not map order")
 	})
 
+	t.Run("model TTL and unload timeout reach placement scheduler", func(t *testing.T) {
+		model := config.ModelConfig{Cmd: "/bin/echo m", UnloadAfter: 60, UnloadTimeout: 17, Placement: &config.ModelPlacement{SingleMiB: 8000}}
+		conf := placementConf(f, "http://127.0.0.1:1", model)
+		pc, err := newPlacementConfig(conf, placementGPUList(conf.Routing.Router.Settings.Capacity.Placement))
+		require.NoError(t, err)
+		require.Equal(t, 60*time.Second, pc.Models["m"].TTL)
+		require.Equal(t, 17*time.Second, pc.Models["m"].UnloadTimeout)
+	})
+
 	t.Run("manual placement flag", func(t *testing.T) {
 		model := config.ModelConfig{Cmd: "/bin/echo m", Placement: &config.ModelPlacement{SingleMiB: 8000}}
 		conf := placementConf(f, "http://127.0.0.1:1", model)
