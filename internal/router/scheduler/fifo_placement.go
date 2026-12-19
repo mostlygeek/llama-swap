@@ -1196,6 +1196,7 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 		if len(policy.GPUs) != 1 || !snapshotHasGPU(snapshot, policy.GPUs[0]) {
 			return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "forced GPU UUID is not configured"}, true
 		}
+		request.Split = nil
 		restrictSnapshotForRequest(snapshot, policy.GPUs, canonical)
 	case "split":
 		if len(policy.GPUs) < 2 || !placementVectorWithin(snapshot, request.Split, policy.GPUs) {
@@ -1253,6 +1254,9 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 	}
 	decision := s.placement.planner.PlanReplicas(now, snapshot, request, maxReplicas)
 	decision.Context = request.Signature.Context
+	if policy.Mode == "force" && decision.Action == ActionLoad && (len(decision.GPUs) != 1 || decision.GPUs[0] != policy.GPUs[0]) {
+		decision = Decision{Action: ActionReject, Reason: ReasonImpossible, Detail: "forced GPU target cannot satisfy the complete load"}
+	}
 	if preferredGPU != "" {
 		if decision.Action == ActionReuse || (decision.Action == ActionWait && (decision.Reason == ReasonCompatibleCommitted || decision.Reason == ReasonCompatibleLoading || decision.Reason == ReasonCompatibleSaturated)) {
 			// Keep an already compatible instance; a soft preference does not migrate it.
