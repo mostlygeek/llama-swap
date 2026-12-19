@@ -438,7 +438,7 @@ func (s *FIFO) PreviewPlacementMove(model string, target []string) (map[string]a
 	snapshot.Instances = kept
 	restrictSnapshotToGPUs(snapshot, target)
 	plan := s.placement.planner.Plan(s.placement.cfg.Clock(), snapshot, req)
-	if plan.Action == ActionReject && activeVictimWouldFreePlacement(s.placement.planner, s.placement.cfg.Clock(), snapshot, req) {
+	if plan.Action == ActionReject && temporaryCapacityWouldFreePlacement(s.placement.planner, s.placement.cfg.Clock(), snapshot, req) {
 		plan = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Detail: "target capacity is occupied by active inference"}
 	}
 	victims := make([]string, 0, len(plan.Victims))

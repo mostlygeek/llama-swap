@@ -248,14 +248,18 @@ func TestRouterPlacement_ReplicaFailureKeepsPrimary(t *testing.T) {
 	waitString(t, primary.started, "A on primary")
 
 	bDone := serveAsync(r, "m-alias")
+	lines := waitForRecordedLines(t, launches, 2)
+	require.Len(t, lines, 2)
+	require.Eventually(t, func() bool {
+		replicaProcess := r.processes[scheduler.ReplicaKey("m")]
+		return replicaProcess != nil && replicaProcess.State() == process.StateStopped
+	}, 10*time.Second, 5*time.Millisecond, "replica launch should fail before releasing the primary")
 	primary.unblock()
 	require.Equal(t, http.StatusOK, waitCode(t, aDone, "A"))
 	require.Equal(t, `{"model":"m-alias"}`, waitString(t, primary.started, "B retried on primary"))
 	require.Equal(t, process.StateReady, r.processes["m"].State(), "primary must survive a replica failure")
 	require.NotContains(t, r.PlacementRunningModels(), scheduler.ReplicaKey("m"))
 
-	lines := waitForRecordedLines(t, launches, 2)
-	require.Len(t, lines, 2)
 	uuid, argv := parseLaunch(t, lines[1])
 	require.Equal(t, testGPU1, uuid)
 	require.Contains(t, argv, fmt.Sprintf("--port %d", replicaPort))

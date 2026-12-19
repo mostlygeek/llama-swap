@@ -81,18 +81,20 @@ const (
 // Instance is one resident (or loading) process. Vector is indexed by the
 // Snapshot.GPUs slice order. Active counts requests currently being served.
 type Instance struct {
-	Key           string
-	LogicalID     string
-	Signature     ProcessSignature
-	State         InstanceState
-	Vector        []int64
-	Active        int
-	ServiceTime   time.Duration
-	Protected     bool
-	Committed     bool
-	Draining      bool
-	Opportunistic bool
-	LastActive    time.Time
+	Key                 string
+	LogicalID           string
+	Signature           ProcessSignature
+	State               InstanceState
+	Vector              []int64
+	Active              int
+	ServiceTime         time.Duration
+	Protected           bool
+	ConfiguredProtected bool
+	Transitioning       bool
+	Committed           bool
+	Draining            bool
+	Opportunistic       bool
+	LastActive          time.Time
 }
 
 // Reservation is capacity claimed by a pending load that is not yet an

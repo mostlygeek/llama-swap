@@ -128,6 +128,40 @@ func TestFIFO_PlacementImpossibleDestinationKeepsSource(t *testing.T) {
 	}
 }
 
+func TestTemporaryCapacityWouldFreeNonProtectedResidents(t *testing.T) {
+	makeSnapshot := func() Snapshot {
+		return Snapshot{
+			GPUs: []GPU{{UUID: "gpu-0", Capacity: 10 * placementGiB, Utilization: placementFresh(0)}},
+			Instances: []Instance{{
+				Key: "held", LogicalID: "held", Signature: placementSignature(),
+				State: InstanceReady, Vector: []int64{10 * placementGiB},
+			}},
+		}
+	}
+	planner := PhysicalPlanner{}
+	request := Request{LogicalID: "target", Signature: placementSignature(), Single: 10 * placementGiB}
+	tests := []struct {
+		name   string
+		mutate func(*Instance)
+		want   bool
+	}{
+		{name: "active", mutate: func(i *Instance) { i.Active = 1 }, want: true},
+		{name: "committed load", mutate: func(i *Instance) { i.Committed = true; i.State = InstanceLoading }, want: true},
+		{name: "transitioning", mutate: func(i *Instance) { i.Protected = true; i.Transitioning = true }, want: true},
+		{name: "draining", mutate: func(i *Instance) { i.Draining = true }, want: true},
+		{name: "configured protected", mutate: func(i *Instance) { i.Protected = true; i.ConfiguredProtected = true }, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			snapshot := makeSnapshot()
+			tt.mutate(&snapshot.Instances[0])
+			if got := temporaryCapacityWouldFreePlacement(planner, placementNow, snapshot, request); got != tt.want {
+				t.Fatalf("temporaryCapacityWouldFreePlacement() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFIFO_PlacementTemporaryDestinationWaitsWithoutUnloading(t *testing.T) {
 	now := placementNow
 	model := placementModel(10 * placementGiB)

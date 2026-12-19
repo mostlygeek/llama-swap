@@ -1089,18 +1089,20 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 			state = InstanceSaturated
 		}
 		snapshot.Instances = append(snapshot.Instances, Instance{
-			Key:           resident.key,
-			LogicalID:     resident.logicalID,
-			Signature:     resident.signature,
-			State:         state,
-			Vector:        append([]int64(nil), resident.vector...),
-			Active:        active,
-			ServiceTime:   resident.serviceTime,
-			Protected:     resident.protected || resident.transitioning,
-			Committed:     resident.committed,
-			Draining:      resident.draining,
-			Opportunistic: resident.key == ReplicaKey(resident.logicalID) && s.residentCount(resident.logicalID) > 1,
-			LastActive:    resident.lastActive,
+			Key:                 resident.key,
+			LogicalID:           resident.logicalID,
+			Signature:           resident.signature,
+			State:               state,
+			Vector:              append([]int64(nil), resident.vector...),
+			Active:              active,
+			ServiceTime:         resident.serviceTime,
+			Protected:           resident.protected || resident.transitioning,
+			ConfiguredProtected: resident.protected,
+			Transitioning:       resident.transitioning,
+			Committed:           resident.committed,
+			Draining:            resident.draining,
+			Opportunistic:       resident.key == ReplicaKey(resident.logicalID) && s.residentCount(resident.logicalID) > 1,
+			LastActive:          resident.lastActive,
 		})
 	}
 	return snapshot, true
@@ -1280,8 +1282,8 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 			decision = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: canonical, Context: request.Signature.Context, Detail: "another instance may load only as an eligible replica on a distinct empty GPU"}
 		}
 	}
-	if (policy.Mode == "force" || policy.Mode == "split") && decision.Action == ActionReject && decision.Reason == ReasonImpossible {
-		if activeVictimWouldFreePlacement(s.placement.planner, now, snapshot, request) {
+	if applyGuards && (policy.Mode == "force" || policy.Mode == "split") && decision.Action == ActionReject && decision.Reason == ReasonImpossible {
+		if temporaryCapacityWouldFreePlacement(s.placement.planner, now, snapshot, request) {
 			decision = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Detail: "target capacity is occupied by active inference"}
 		}
 	}
@@ -1392,23 +1394,18 @@ func cloneManualPlacementSnapshot(snapshot Snapshot) Snapshot {
 	return clone
 }
 
-func activeVictimWouldFreePlacement(planner PhysicalPlanner, now time.Time, snapshot Snapshot, request Request) bool {
+func temporaryCapacityWouldFreePlacement(planner PhysicalPlanner, now time.Time, snapshot Snapshot, request Request) bool {
 	simulated := cloneManualPlacementSnapshot(snapshot)
-	found := false
-	for i := range simulated.Instances {
-		instance := &simulated.Instances[i]
-		if instance.Active == 0 || instance.Protected || instance.Committed {
-			continue
+	kept := simulated.Instances[:0]
+	for _, instance := range simulated.Instances {
+		configuredProtected := instance.ConfiguredProtected || (instance.Protected && !instance.Transitioning)
+		if configuredProtected {
+			kept = append(kept, instance)
 		}
-		instance.Active = 0
-		instance.State = InstanceReady
-		found = true
 	}
-	if !found {
-		return false
-	}
+	simulated.Instances = kept
 	decision := planner.Plan(now, simulated, request)
-	return decision.Action == ActionLoad && len(decision.Victims) > 0
+	return decision.Action != ActionReject
 }
 
 func snapshotHasGPU(snapshot Snapshot, uuid string) bool {
@@ -1966,6 +1963,28 @@ func (s *FIFO) drainQueuePlacement() {
 	pending := append([]HandlerReq(nil), s.queued...)
 	var remaining []HandlerReq
 	transitionBarrier := make(map[string]bool)
+	transitionOwners := make(map[string]HandlerReq)
+	for _, req := range pending {
+		canonical := s.placement.canonical(req.Model)
+		if canonical == "" || reqCancelled(req) {
+			continue
+		}
+		if deadline, ok := s.placementDeadlineFor(req); ok && !now.Before(deadline.at) {
+			continue
+		}
+		if len(s.incompatiblePlacementResidents(req, canonical)) == 0 {
+			continue
+		}
+		if _, hasOwner := transitionOwners[canonical]; !hasOwner {
+			transitionOwners[canonical] = req
+		}
+	}
+	for canonical, owner := range transitionOwners {
+		if transition, ok := s.placement.contextTransitions[canonical]; ok && transition.respond != owner.Respond {
+			transition.respond = owner.Respond
+			s.placement.contextTransitions[canonical] = transition
+		}
+	}
 	drained := false
 	for index, req := range pending {
 		// A queued request may have been served or dispatched earlier in this
@@ -1990,6 +2009,7 @@ func (s *FIFO) drainQueuePlacement() {
 		}
 		if s.expiredPlacementWaiter(req, now) {
 			s.releasePlacementClaim(req)
+			s.releaseContextTransition(req)
 			continue
 		}
 		if canonical == "" {

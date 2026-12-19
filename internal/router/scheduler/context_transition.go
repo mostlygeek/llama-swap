@@ -17,6 +17,17 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 	p := s.placement
 	transition, ownsTransition := p.contextTransitions[canonical]
 	if ownsTransition && transition.respond != req.Respond {
+		if !s.queuedBeforeTransitionOwner(req, transition.respond) {
+			return true, true
+		}
+		snapshot, ok := s.placementSnapshot()
+		if !ok {
+			return true, true
+		}
+		decision, _ := s.placementPlanForRequestSnapshot(req, canonical, now, snapshot)
+		if decision.Action == ActionReuse || (isCompatibleWait(decision) && s.compatibleTransitionResident(req, canonical, snapshot, decision.Instance)) {
+			return false, false
+		}
 		return true, true
 	}
 	keys := s.incompatiblePlacementResidents(req, canonical)
@@ -25,6 +36,11 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 			s.releaseContextTransition(req)
 		}
 		return false, false
+	}
+	for otherModel, otherTransition := range p.contextTransitions {
+		if otherModel != canonical && otherTransition.respond != req.Respond {
+			return true, true
+		}
 	}
 
 	model := p.cfg.Models[canonical]
@@ -72,6 +88,20 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 		return false, false
 	}
 	if decision.Action == ActionReject {
+		simulated := cloneManualPlacementSnapshot(snapshot)
+		kept := simulated.Instances[:0]
+		for _, instance := range simulated.Instances {
+			configuredProtected := instance.ConfiguredProtected || (instance.Protected && !instance.Transitioning)
+			if configuredProtected {
+				kept = append(kept, instance)
+			}
+		}
+		simulated.Instances = kept
+		temporaryDecision, temporaryInventoryOK := s.planPlacementRequestSnapshot(req, canonical, now, simulated, false)
+		if temporaryInventoryOK && temporaryDecision.Action != ActionReject {
+			s.markContextTransition(req, canonical, keys)
+			return true, true
+		}
 		s.failContextTransition(req, canonical, fmt.Errorf("%s: requested placement for %s has no viable destination: %s", s.name, canonical, decision.Detail))
 		return false, true
 	}
@@ -143,6 +173,19 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 	return false, false
 }
 
+func (s *FIFO) queuedBeforeTransitionOwner(req HandlerReq, owner chan HandlerResp) bool {
+	requestAppeared := false
+	for _, queued := range s.queued {
+		if queued.Respond == req.Respond {
+			requestAppeared = true
+		}
+		if queued.Respond == owner {
+			return requestAppeared
+		}
+	}
+	return false
+}
+
 func isCompatibleWait(decision Decision) bool {
 	return decision.Action == ActionWait && (decision.Reason == ReasonCompatibleCommitted ||
 		decision.Reason == ReasonCompatibleLoading || decision.Reason == ReasonCompatibleSaturated)
@@ -187,7 +230,7 @@ func (s *FIFO) incompatiblePlacementResidents(req HandlerReq, canonical string) 
 	strict := policy.Mode == "force" || policy.Mode == "split"
 	var keys []string
 	for key, resident := range s.placement.residents {
-		if resident.logicalID != canonical {
+		if resident.logicalID != canonical || resident.protected {
 			continue
 		}
 		incompatible := resident.signature.Context != request.Signature.Context

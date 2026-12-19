@@ -248,12 +248,13 @@ previous override left a different context resident, llama-swap waits for its
 requests to finish, checks the configured-context plan against GPU budgets,
 then stops and reloads the copy. An explicit context override follows the same
 transition. If no feasible plan exists, it keeps the existing resident. For
-strict per-request `force` or `split` GPU targets, an idle incompatible copy
-can be reloaded on the requested GPUs after the destination plan is proven
-viable. Active requests finish first. `auto` and `prefer` do not move a copy.
-When `maxReplicas: 2` and replica admission allows it, a destination replica is
-loaded before any source copy is relocated. Policy changes alone do not move
-resident models; the next request needing the new strict target does. This
+strict `force` or `split` GPU targets set by a request or model policy, an idle
+incompatible copy can be reloaded on the requested GPUs after the destination
+plan is proven viable. Active requests finish first. `auto` and `prefer` do not
+move a copy. When `maxReplicas: 2` and replica admission allows it, a
+destination replica is loaded before any source copy is relocated. Policy
+changes alone do not move resident models; the next request needing the new
+strict target does. This
 budget check cannot prove the model's real KV-cache use, so verify long-context
 memory on the target hardware before enabling the override.
 
