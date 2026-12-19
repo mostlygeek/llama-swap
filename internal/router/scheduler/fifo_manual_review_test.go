@@ -520,3 +520,23 @@ func TestPlacement_Manual_MoveRequiresExactSplitGPUSet(t *testing.T) {
 		t.Fatal("apply accepted extra GPU outside split vector")
 	}
 }
+
+func TestPlacement_UnloadCancelsOnlyTargetPendingMove(t *testing.T) {
+	now := placementNow
+	f := newEvictionEffects(placementFreshGPUs(now))
+	s := newEvictionFIFO(t, f, map[string]PlacementModel{"m": placementModel(10 * placementGiB), "other": placementModel(10 * placementGiB)}, &now, 0)
+	seedEvictionResident(s, f, "m", "m", 10*placementGiB, 0, now)
+	s.placement.moves["m"] = PlacementPolicy{Mode: "force", GPUs: []string{"gpu-1"}}
+	s.placement.moves["other"] = PlacementPolicy{Mode: "force", GPUs: []string{"gpu-0"}}
+	s.placement.residents["m"].draining, s.placement.residents["m"].drainFor = true, "m"
+	s.OnUnload([]string{"m"}, time.Second)
+	if _, ok := s.placement.moves["m"]; ok {
+		t.Fatal("unload retained target move")
+	}
+	if _, ok := s.placement.moves["other"]; !ok {
+		t.Fatal("unload removed unrelated move")
+	}
+	if r := s.placement.residents["m"]; r != nil {
+		t.Fatalf("unload retained target resident: %+v", r)
+	}
+}

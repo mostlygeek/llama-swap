@@ -2436,6 +2436,14 @@ func (s *FIFO) onUnloadPlacement(targets []string, timeout time.Duration) {
 	}
 
 	for id := range targetsSet {
+		if id == s.placement.canonical(id) {
+			delete(s.placement.moves, id)
+			for _, resident := range s.placement.residents {
+				if resident.drainFor == id {
+					resident.draining, resident.drainFor, resident.drainRetry = false, "", time.Time{}
+				}
+			}
+		}
 		sw, ok := s.active[id]
 		if !ok || sw.placement == nil {
 			continue
