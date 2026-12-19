@@ -2035,6 +2035,8 @@ func (s *FIFO) drainQueuePlacement() {
 		// compatible resident from it.
 		s.queued = append(append([]HandlerReq(nil), remaining...), pending[index:]...)
 		drained = s.reconcileReplicaDrains(now) || drained
+		s.syncPlacementClaim()
+		s.ensurePlacementClaim(now)
 		canonical := s.placement.canonical(req.Model)
 		// A delayed OnCancel must not let a dead caller be admitted from the
 		// queue or start a load. Release its slot exactly once here.

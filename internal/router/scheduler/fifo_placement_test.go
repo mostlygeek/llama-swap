@@ -2490,3 +2490,33 @@ func TestFIFO_PlacementPreferUsesEmptyFallbackBeforeEvictingPreferredGPU(t *test
 		t.Fatalf("soft preference plan = %+v (valid=%t), want direct load on empty gpu-1", decision, ok)
 	}
 }
+
+func TestFIFO_PlacementClaimTransfersBeforePlanningYoungerRequest(t *testing.T) {
+	now := placementNow
+	f := newEvictionEffects(placementFreshGPUs(now))
+	s := newEvictionFIFO(t, f, map[string]PlacementModel{
+		"big":    placementSplitModel([]int64{20 * placementGiB, 20 * placementGiB}),
+		"busy-a": placementModel(10 * placementGiB), "busy-b": placementModel(10 * placementGiB),
+		"small": placementModel(12 * placementGiB),
+	}, &now, 0)
+	seedEvictionResident(s, f, "busy-a", "busy-a", 10*placementGiB, 0, now)
+	seedEvictionResident(s, f, "busy-b", "busy-b", 10*placementGiB, 1, now)
+	s.inFlight["busy-a"], s.inFlight["busy-b"] = 1, 1
+	s.reserved["busy-a"], s.reserved["busy-b"] = 1, 1
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := reqChWithCtx("big", ctx)
+	s.OnRequest(first)
+	head := reqCh("big")
+	s.OnRequest(head)
+	young := reqChWithPlacement("small", "force", "gpu-1")
+	s.OnRequest(young)
+	cancel()
+	s.drainQueuePlacement()
+	if len(f.starts) != 0 {
+		t.Fatalf("younger request started before new head claim: %+v", f.starts)
+	}
+	if claim := s.placement.claim; claim == nil || claim.respond != head.Respond {
+		t.Fatalf("claim=%+v, want new head", claim)
+	}
+}
