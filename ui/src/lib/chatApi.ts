@@ -343,27 +343,35 @@ export function parseChatCompletionsLine(line: string): StreamChunk | null {
     return { content: "", done: true };
   }
 
+  let parsed;
   try {
-    const parsed = JSON.parse(data);
-    const choice = parsed.choices?.[0];
-    const delta = choice?.delta;
-    const content = delta?.content || "";
-    const reasoning_content = delta?.reasoning_content || delta?.reasoning || "";
-    const tool_calls = Array.isArray(delta?.tool_calls) ? (delta.tool_calls as ToolCallDelta[]) : undefined;
-    const finish_reason = choice?.finish_reason || undefined;
-    const usageFields = parseUsageObject(parsed.usage);
-    const timingFields = parseTimingsObject(parsed.timings);
-    // usage wins for the token counts (its prompt_tokens is always the whole
-    // prompt); timings supply everything else.
-    const usage = usageFields || timingFields ? { ...timingFields, ...usageFields } : undefined;
-
-    if (content || reasoning_content || tool_calls || finish_reason || usage) {
-      return { content, reasoning_content, tool_calls, finish_reason, usage, done: false };
-    }
-    return null;
+    parsed = JSON.parse(data);
   } catch {
     return null;
   }
+  if (!parsed) return null;
+
+  // A model can fail to start after the loading stream has committed HTTP 200.
+  if (typeof parsed.error?.message === "string" && parsed.error.message) {
+    throw new Error(parsed.error.message);
+  }
+
+  const choice = parsed.choices?.[0];
+  const delta = choice?.delta;
+  const content = delta?.content || "";
+  const reasoning_content = delta?.reasoning_content || delta?.reasoning || "";
+  const tool_calls = Array.isArray(delta?.tool_calls) ? (delta.tool_calls as ToolCallDelta[]) : undefined;
+  const finish_reason = choice?.finish_reason || undefined;
+  const usageFields = parseUsageObject(parsed.usage);
+  const timingFields = parseTimingsObject(parsed.timings);
+  // usage wins for the token counts (its prompt_tokens is always the whole
+  // prompt); timings supply everything else.
+  const usage = usageFields || timingFields ? { ...timingFields, ...usageFields } : undefined;
+
+  if (content || reasoning_content || tool_calls || finish_reason || usage) {
+    return { content, reasoning_content, tool_calls, finish_reason, usage, done: false };
+  }
+  return null;
 }
 
 async function* parseChatCompletionsStream(
