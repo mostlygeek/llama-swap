@@ -2409,3 +2409,67 @@ func TestExponentialMovingAverageAdaptsToRecentSamples(t *testing.T) {
 		t.Fatalf("recent faster sample = %v/%d, want 4s/3", mean, count)
 	}
 }
+
+func TestRestrictSnapshotForRequest_ForceEvictsOnlyTargetGPU(t *testing.T) {
+	const mib = int64(1 << 20)
+	now := placementNow
+	snapshot := Snapshot{
+		GPUs: []GPU{
+			{UUID: "gpu-target", Rank: 0, Capacity: 24576 * mib, Margin: 600 * mib},
+			{UUID: "gpu-other", Rank: 1, Capacity: 24576 * mib, Margin: 600 * mib},
+		},
+		Instances: []Instance{
+			{Key: "gemma", LogicalID: "gemma", State: InstanceReady, Vector: []int64{19500 * mib, 0}, LastActive: now.Add(time.Second)},
+			{Key: "coder", LogicalID: "coder", State: InstanceReady, Vector: []int64{0, 20000 * mib}, LastActive: now},
+		},
+	}
+	restrictSnapshotForRequest(snapshot, []string{"gpu-target"}, "q35")
+	decision := (PhysicalPlanner{}).Plan(now, snapshot, Request{
+		LogicalID: "q35",
+		Single:    20000 * mib,
+		Split:     []int64{11500 * mib, 11500 * mib},
+	})
+	if decision.Action != ActionLoad || decision.Reason != ReasonEvictSingle || len(decision.Victims) != 1 || decision.Victims[0].Instance != "gemma" {
+		t.Fatalf("forced target decision = %+v, want eviction of gemma on gpu-target only", decision)
+	}
+}
+
+func TestFIFO_PlacementPreferEvictsOnPreferredGPU(t *testing.T) {
+	now := placementNow
+	f := newEvictionEffects(placementFreshGPUs(now))
+	q35 := placementModel(20 * placementGiB)
+	q35.Request.Split = []int64{11500 * int64(1<<20), 11500 * int64(1<<20)}
+	s := newEvictionFIFO(t, f, map[string]PlacementModel{
+		"q35":   q35,
+		"gemma": placementModel(19 * placementGiB),
+		"coder": placementModel(20 * placementGiB),
+	}, &now, 0)
+	seedEvictionResident(s, f, "gemma", "gemma", 19*placementGiB, 0, now.Add(time.Second))
+	seedEvictionResident(s, f, "coder", "coder", 20*placementGiB, 1, now)
+
+	req := reqChWithPlacement("q35", "prefer", "gpu-0")
+	decision, ok := s.placementPlanForRequest(req, "q35", now)
+	if !ok || decision.Action != ActionLoad || decision.Reason != ReasonEvictSingle || len(decision.GPUs) != 1 || decision.GPUs[0] != "gpu-0" || len(decision.Victims) != 1 || decision.Victims[0].Instance != "gemma" {
+		t.Fatalf("preferred plan = %+v (valid=%t), want gpu-0 with gemma victim", decision, ok)
+	}
+}
+
+func TestFIFO_PlacementPersistentForceEvictsOnlyTargetGPU(t *testing.T) {
+	now := placementNow
+	f := newEvictionEffects(placementFreshGPUs(now))
+	q35 := placementModel(20 * placementGiB)
+	q35.Request.Split = []int64{11500 * int64(1<<20), 11500 * int64(1<<20)}
+	q35.Policy = PlacementPolicy{Mode: "force", GPUs: []string{"gpu-0"}}
+	s := newEvictionFIFO(t, f, map[string]PlacementModel{
+		"q35":   q35,
+		"gemma": placementModel(19 * placementGiB),
+		"coder": placementModel(20 * placementGiB),
+	}, &now, 0)
+	seedEvictionResident(s, f, "gemma", "gemma", 19*placementGiB, 0, now.Add(time.Second))
+	seedEvictionResident(s, f, "coder", "coder", 20*placementGiB, 1, now)
+
+	decision, ok := s.placementPlanForRequest(reqCh("q35"), "q35", now)
+	if !ok || decision.Action != ActionLoad || decision.Reason != ReasonEvictSingle || len(decision.GPUs) != 1 || decision.GPUs[0] != "gpu-0" || len(decision.Victims) != 1 || decision.Victims[0].Instance != "gemma" {
+		t.Fatalf("persistent force plan = %+v (valid=%t), want gpu-0 with gemma victim", decision, ok)
+	}
+}

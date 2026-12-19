@@ -1263,7 +1263,8 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 			restrictSnapshotToGPUs(preferredSnapshot, []string{preferredGPU})
 			preferred := s.placement.planner.Plan(now, preferredSnapshot, directRequest)
 			preferred.Context = request.Signature.Context
-			if preferred.Action == ActionLoad && preferred.Reason == ReasonDirectSingle {
+			if preferred.Action == ActionLoad && len(preferred.GPUs) == 1 && preferred.GPUs[0] == preferredGPU &&
+				(preferred.Reason == ReasonDirectSingle || preferred.Reason == ReasonEvictSingle) {
 				decision = preferred
 			} else {
 				fallback := s.placement.planner.Plan(now, snapshot, directRequest)
@@ -1436,17 +1437,24 @@ func restrictSnapshotToGPUs(snapshot Snapshot, allowed []string) {
 		}
 	}
 	for i := range snapshot.Instances {
-		outside := false
+		outside, overlapsTarget := false, false
 		for gi, bytes := range snapshot.Instances[i].Vector {
-			if bytes > 0 && !keep[snapshot.GPUs[gi].UUID] {
+			if bytes == 0 {
+				continue
+			}
+			if keep[snapshot.GPUs[gi].UUID] {
+				overlapsTarget = true
+			} else {
 				outside = true
-				break
 			}
 		}
 		if outside {
-			// Keep the full vector, protection and active count for accounting and
-			// safe whole-process eviction, but do not treat an out-of-target or
-			// cross-GPU instance as a valid destination for this policy.
+			// Keep the full vector and active count for accounting. A force target
+			// may evict a cross-GPU resident that occupies the requested GPU, but
+			// must never evict a resident that uses only unrelated GPUs.
+			if !overlapsTarget {
+				snapshot.Instances[i].Protected = true
+			}
 			snapshot.Instances[i].LogicalID = "__manual-placement-outside-target__"
 			snapshot.Instances[i].Signature = ProcessSignature{Weights: "manual-placement-outside-target"}
 		}
