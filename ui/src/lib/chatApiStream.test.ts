@@ -149,13 +149,38 @@ describe("stop reasons on the other endpoints", () => {
     expect(chunks.at(-1)?.done).toBe(true);
   });
 
+  it.each([
+    { input_tokens: 7, cache_read_input_tokens: 2, cache_creation_input_tokens: 5 },
+    { input_tokens: 0, cache_read_input_tokens: 14 },
+  ])("includes cache reads and writes in the whole Messages prompt: %o", async (usage) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        sseResponse([
+          ...event("message_start", { message: { usage } }),
+          ...event("message_delta", { usage: { output_tokens: 3 } }),
+          ...event("message_stop", {}),
+        ])
+      )
+    );
+
+    const chunks = await collect({ endpoint: "v1/messages" });
+    expect(chunks[0]?.usage).toEqual({ prompt_tokens: 14, cached_tokens: usage.cache_read_input_tokens });
+    expect(chunks[1]?.usage).toEqual({ completion_tokens: 3 });
+  });
+
   it("reads a completed Responses stream as stop", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
         sseResponse([
           ...event("response.output_text.delta", { delta: "hi" }),
-          ...event("response.completed", { response: { status: "completed", usage: { input_tokens: 3, output_tokens: 1 } } }),
+          ...event("response.completed", {
+            response: {
+              status: "completed",
+              usage: { input_tokens: 3, input_tokens_details: { cached_tokens: 2 }, output_tokens: 1 },
+            },
+          }),
         ])
       )
     );
@@ -163,7 +188,7 @@ describe("stop reasons on the other endpoints", () => {
     const chunks = await collect({ endpoint: "v1/responses" });
     expect(chunks.find((c) => c.finish_reason)).toMatchObject({
       finish_reason: "stop",
-      usage: { prompt_tokens: 3, completion_tokens: 1 },
+      usage: { prompt_tokens: 3, cached_tokens: 2, completion_tokens: 1 },
     });
   });
 
