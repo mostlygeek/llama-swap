@@ -145,6 +145,7 @@ func detectNvidia(ctx context.Context, snapshot *HardwareSnapshot) ([]detectedAc
 		gb10 := isGB10(record.name)
 		accelerator := Accelerator{
 			Kind:              "gpu",
+			UUID:              strings.TrimSpace(record.uuid),
 			Vendor:            stringPtr("NVIDIA"),
 			Model:             nonEmptyStringPtr(record.name),
 			Architecture:      nonEmptyStringPtr(record.architecture),

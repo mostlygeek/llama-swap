@@ -204,6 +204,47 @@ func removeModels(raw []byte, ids []string) ([]byte, error) {
 			return nil, fmt.Errorf("model %s is not in the config file", id)
 		}
 	}
+	if selectors := child(root, "selectors"); selectors != nil && selectors.Kind == yaml.MappingNode {
+		sectionEnd := len(lines) + 1
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			if root.Content[i].Value == "selectors" && i+2 < len(root.Content) {
+				sectionEnd = start(root.Content[i+2].Line)
+			}
+		}
+		for i := 0; i+1 < len(selectors.Content); i += 2 {
+			key, value := selectors.Content[i], selectors.Content[i+1]
+			strategy := child(value, "strategy")
+			targets := child(value, "targets")
+			if strategy == nil || strategy.Value != config.SelectorStrategyFit || targets == nil {
+				continue
+			}
+			remaining := make([]string, 0, len(targets.Content))
+			for _, target := range targets.Content {
+				if slices.Contains(ids, target.Value) {
+					if targets.Style&yaml.FlowStyle != 0 {
+						return nil, fmt.Errorf("selector %s uses flow-style targets; cannot safely remove a target", key.Value)
+					}
+					drop[target.Line] = true
+				} else {
+					remaining = append(remaining, target.Value)
+				}
+			}
+			if len(remaining) == len(targets.Content) {
+				continue
+			}
+			if len(remaining) == 0 {
+				to := sectionEnd
+				if i+2 < len(selectors.Content) {
+					to = start(selectors.Content[i+2].Line)
+				}
+				for line := start(key.Line); line < to; line++ {
+					drop[line] = true
+				}
+			} else if targets.Style&yaml.FlowStyle != 0 {
+				return nil, fmt.Errorf("selector %s uses flow-style targets; cannot safely remove a target", key.Value)
+			}
+		}
+	}
 	if groups := groupsNode(root); groups != nil {
 		for i := 1; i < len(groups.Content); i += 2 {
 			members := child(groups.Content[i], "members")
@@ -255,6 +296,27 @@ func removeModels(raw []byte, ids []string) ([]byte, error) {
 		}
 		if len(ms) == 0 { // an emptied block parses as null
 			want["models"] = nil
+		}
+	}
+	if selectors, ok := want["selectors"].(map[string]any); ok {
+		for name, rawSelector := range selectors {
+			selector, ok := rawSelector.(map[string]any)
+			if !ok || selector["strategy"] != config.SelectorStrategyFit {
+				continue
+			}
+			targets, ok := selector["targets"].([]any)
+			if !ok {
+				continue
+			}
+			targets = slices.DeleteFunc(targets, func(v any) bool { target, _ := v.(string); return slices.Contains(ids, target) })
+			if len(targets) == 0 {
+				delete(selectors, name)
+			} else {
+				selector["targets"] = targets
+			}
+		}
+		if len(selectors) == 0 {
+			want["selectors"] = nil
 		}
 	}
 	if gs := groupMap(want); gs != nil {

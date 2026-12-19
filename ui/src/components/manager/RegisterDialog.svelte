@@ -16,6 +16,15 @@
 </Dialog.Header>
 {#if m.plan}
   {#if m.plan.estimate}<EstimateCard estimate={m.plan.estimate} />{/if}
+  {#if m.plan.gpuModels?.length}
+    <section class="space-y-2 rounded-md border p-3" aria-label="GPU copies preview">
+      <h3 class="font-medium">GPU set preview</h3>
+      {#each m.plan.gpuModels as copy (copy.id)}
+        <p class="text-sm">{copy.id} · {copy.uuid} · {copy.pool || "fixed GPU"} · {copy.capacityMiB ? (copy.capacityMiB / 1024).toFixed(1) + " GiB" : ""}</p>
+        {#if !copy.fits}<p class="text-sm text-destructive">This copy is estimated to exceed this GPU's VRAM.</p>{/if}
+      {/each}
+    </section>
+  {/if}
   <p>Context: {m.ctx.toLocaleString()} tokens · KV cache: {m.kv}</p>
   <pre class="min-w-0 overflow-auto rounded-md border bg-muted p-3 text-xs">{m.plan.diff}</pre>
   <p>llama-swap will back up and reload the configuration. The model loads on its first request.</p>
@@ -43,6 +52,28 @@
   >
     <fieldset disabled={m.loading} class="grid min-w-0 gap-4">
     <label class="grid gap-1.5">Model name<Input required minlength={2} maxlength={64} bind:value={m.name} /></label>
+
+    {#if m.status?.gpus?.length}
+      <label class="grid gap-1.5">GPU
+        <select class="h-9 rounded-md border border-input bg-background px-3" bind:value={m.gpu}>
+          <option value="">Default (single model)</option>
+          {#each m.status.gpus as gpu (gpu.uuid)}<option value={gpu.uuid}>GPU {gpu.index} · {gpu.name} · {(gpu.vramMiB / 1024).toFixed(1)} GiB</option>{/each}
+          <option value="auto" disabled={!m.status.fitSelectorAvailable}>Automatic · selector fit</option>
+        </select>
+      </label>
+      {#if m.gpu === "auto" && m.status.gpus.length === 1}<p class="text-sm text-muted-foreground">Only one GPU with a stable UUID was detected.</p>{/if}
+      {#each m.status.gpus.filter((gpu) => m.gpu === "auto" || m.gpu === gpu.uuid) as gpu (gpu.uuid)}
+        {#if m.gpu === "auto" || Object.keys(m.status.capacityPools ?? {}).length}
+          <label class="grid gap-1.5">Capacity pool for GPU {gpu.index}
+            <select class="h-9 rounded-md border border-input bg-background px-3" value={m.gpuPools[gpu.uuid] ?? m.status.gpuPoolAssignments?.[gpu.uuid] ?? ""} onchange={(event) => m.gpuPools[gpu.uuid] = event.currentTarget.value}>
+              <option value="">Choose a pool</option>
+              {#each Object.keys(m.status.capacityPools ?? {}) as pool}<option value={pool}>{pool}</option>{/each}
+            </select>
+          </label>
+        {/if}
+      {/each}
+      {#if !m.status.fitSelectorAvailable}<p class="text-sm text-muted-foreground">Automatic GPU sets require router capacity. {m.status.fitSelectorReason}</p>{/if}
+    {/if}
 
     <EstimateSettings local />
     <RegistrationContext />
