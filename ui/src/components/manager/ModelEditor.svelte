@@ -97,6 +97,24 @@
             <p id="placement-help" class="placement-help">
               A single copy runs on one GPU. With two copies enabled, another request can start a second copy on an empty GPU. A split model uses several GPUs together. Set a GPU to 0 MiB to exclude it.
             </p>
+            {#if placement.policyMode in form.values}
+              <label class="placement-row grid min-w-0 gap-1">
+                <span>{fieldLabel(placement.policyMode)}</span>
+                <select class="placement-select" bind:value={draft[placement.policyMode]}>
+                  {#each fieldChoices(placement.policyMode, form.choices) ?? [] as option}
+                    <option value={option}>{displayValue(placement.policyMode, option)}</option>
+                  {/each}
+                </select>
+                <span class="placement-hint">Saved with model settings; the runtime selector applies changes without moving a resident.</span>
+              </label>
+            {/if}
+            {#if placement.policyGpus in form.values}
+              <label class="placement-row grid min-w-0 gap-1">
+                <span>{fieldLabel(placement.policyGpus)}</span>
+                <Input class="placement-input" bind:value={draft[placement.policyGpus]} placeholder="GPU-…" />
+                <span class="placement-hint">Use the complete configured split GPU set for split mode.</span>
+              </label>
+            {/if}
             {#if placement.single in form.values}
               <label class="placement-row grid min-w-0 gap-1">
                 <span>{fieldLabel(placement.single)}</span>

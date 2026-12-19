@@ -36,6 +36,8 @@ it("labels placement fields and keeps legacy labels", () => {
   expect(fieldLabel(placement.single)).toBe("Single-GPU memory (MiB)");
   expect(fieldLabel(placement.replicas)).toBe("Simultaneous copies");
   expect(fieldLabel(placement.protected)).toBe("Eviction protection");
+  expect(fieldLabel(placement.policyMode)).toBe("Default GPU policy");
+  expect(fieldLabel(placement.policyGpus)).toBe("Policy GPU UUIDs (comma-separated)");
   expect(fieldLabel(placement.split + gpu0)).toBe(`GPU ${gpu0}`);
   expect(fieldLabel("ttl")).toBe("Idle timeout (seconds)");
 });
@@ -43,6 +45,7 @@ it("labels placement fields and keeps legacy labels", () => {
 it("offers the exact placement choices and keeps server choices", () => {
   expect(fieldChoices(placement.replicas, {})).toEqual(["0", "1", "2"]);
   expect(fieldChoices(placement.protected, {})).toEqual(["false", "true"]);
+  expect(fieldChoices(placement.policyMode, {})).toEqual(["auto", "prefer", "force", "split"]);
   expect(fieldChoices("unlisted", { unlisted: ["false", "true"] })).toEqual(["false", "true"]);
 });
 

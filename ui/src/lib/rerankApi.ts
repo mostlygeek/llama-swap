@@ -1,4 +1,4 @@
-import { playgroundSessionHeaders } from "./playgroundSession";
+import { playgroundRequestHeaders } from "./playgroundSession";
 import { apiFetch } from "./uiAuth";
 
 export interface RerankResult {
@@ -21,7 +21,7 @@ export async function rerank(
 ): Promise<RerankResponse> {
   const response = await apiFetch("/v1/rerank", {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...playgroundSessionHeaders },
+    headers: { "Content-Type": "application/json", ...playgroundRequestHeaders() },
     body: JSON.stringify({ model, query, documents }),
     signal,
   });

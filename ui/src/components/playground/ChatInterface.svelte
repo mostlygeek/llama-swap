@@ -12,12 +12,14 @@
   import { appendImageFiles, pasteImageFiles } from "../../lib/chatImages";
   import ChatMessageComponent from "./ChatMessage.svelte";
   import ModelSelector from "./ModelSelector.svelte";
+  import PlacementOverride from "./PlacementOverride.svelte";
   import ChatComposer from "./ChatComposer.svelte";
   import EmptyState from "../EmptyState.svelte";
   import { Settings, Paperclip, SquarePen } from "@lucide/svelte";
   import HistoryMenu from "./HistoryMenu.svelte";
   import HistorySettings from "./HistorySettings.svelte";
   import { createChatHistory } from "../../stores/chatHistory";
+  import { placementRevision, playgroundEffectiveInstance } from "../../stores/manualPlacement";
   import { useConversation } from "../../lib/hooks/conversation.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
@@ -88,6 +90,11 @@
   let attachedImages = $state<string[]>([]);
   let fileInput = $state<HTMLInputElement | null>(null);
   let imageError = $state<string | null>(null);
+
+  function recordPlacementResponse(response: Response) {
+    playgroundEffectiveInstance.set(response.headers.get("X-Llama-Swap-Instance"));
+    placementRevision.update((revision) => revision + 1);
+  }
 
   let userScrolledUp = $state(false);
 
@@ -349,6 +356,7 @@
     messages = [...messages, { role: "assistant", content: "" }];
 
     isStreaming = true;
+    playgroundEffectiveInstance.set(null);
     isReasoning = false;
     reasoningStartTime = 0;
     abortController = new AbortController();
@@ -366,6 +374,7 @@
         requestMessages(),
         abortController.signal,
         {
+          onResponse: recordPlacementResponse,
           endpoint: $endpointStore,
           temperature: $parameterEnabledStore.temperature ? $temperatureStore : undefined,
           top_p: $parameterEnabledStore.topP ? $topPStore : undefined,
@@ -451,6 +460,7 @@
       disabled={isStreaming}
       match={{ inputModalities: ["text", "image"], outputModalities: ["text"] }}
     />
+    <PlacementOverride model={$selectedModelStore} disabled={isStreaming || conversation.loading} />
     <div class="flex shrink-0 gap-2">
       <Button variant="outline" size="icon" onclick={() => (showSettings = true)} title="Chat settings">
         <Settings />

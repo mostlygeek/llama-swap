@@ -10,6 +10,7 @@
   import { Check, Copy } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Tabs, TabsContent, TabsList, TabsTrigger } from "$lib/components/ui/tabs/index.js";
+  import ManualPlacementPanel from "../components/ManualPlacementPanel.svelte";
 
   let hardware = $state<HardwareResponse | null>(null);
   let loading = $state(true);
@@ -144,6 +145,8 @@
       >.
     </p>
   </div>
+
+  <ManualPlacementPanel view="hardware" />
 
   {#if loading}
     <div class="rounded-lg border p-6 text-sm text-muted-foreground">Loading hardware profile…</div>

@@ -1,5 +1,5 @@
 import type { ImageGenerationRequest, ImageGenerationResponse } from "./types";
-import { playgroundSessionHeaders } from "./playgroundSession";
+import { playgroundRequestHeaders } from "./playgroundSession";
 import { apiFetch } from "./uiAuth";
 
 export async function generateImage(
@@ -19,7 +19,7 @@ export async function generateImage(
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...playgroundSessionHeaders,
+      ...playgroundRequestHeaders(),
     },
     body: JSON.stringify(request),
     signal,

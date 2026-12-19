@@ -9,6 +9,8 @@ GPU selectors are stable configured UUIDs, never CUDA indices.
 
 `GET /api/placement` returns:
 
+- `models`: each configured model's current desired `mode` and GPU UUID set,
+  plus `splitGPUs` when its memory vector supports a split policy.
 - `gpus`: UUID, configured capacity, scheduler used bytes, claim/reservation
   bytes, effective remaining bytes, optional utilization (`null` when unknown),
   and whether the utilization sample is fresh.
@@ -95,6 +97,10 @@ incompatible or split instance cannot be selected as an individual GPU. The
 scheduler still enforces active inference protection, VRAM budgets, model
 compatibility and older claims. Overrides never duplicate a model when elastic
 replicas are disabled.
+
+When placement is enabled, local inference responses include
+`X-Llama-Swap-Instance` with the physical instance ID that served the request.
+The UI resolves its GPU UUIDs from the current `GET /api/placement` snapshot.
 
 ## Status codes and events
 

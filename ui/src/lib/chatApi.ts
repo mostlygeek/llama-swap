@@ -1,5 +1,5 @@
 import type { ChatMessage, ContentPart } from "./types";
-import { playgroundSessionHeaders } from "./playgroundSession";
+import { playgroundRequestHeaders } from "./playgroundSession";
 import { apiFetch } from "./uiAuth";
 
 export type Endpoint = "v1/chat/completions" | "v1/messages" | "v1/responses";
@@ -75,6 +75,8 @@ export interface ChatOptions {
    * last one. Defaults to on; see perTokenTimingsWanted.
    */
   timingsPerToken?: boolean;
+  /** Receives the HTTP response before stream status validation. */
+  onResponse?: (response: Response) => void;
 }
 
 function parseDataUrl(url: string): { media_type: string; data: string } {
@@ -543,10 +545,13 @@ export async function* streamChatCompletion(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...playgroundSessionHeaders,
+        ...playgroundRequestHeaders(),
       },
       body: JSON.stringify(body),
       signal,
+    }).then((response) => {
+      options?.onResponse?.(response);
+      return response;
     });
   };
 

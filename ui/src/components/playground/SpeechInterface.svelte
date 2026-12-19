@@ -11,7 +11,7 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import { RefreshCw, Download } from "@lucide/svelte";
-  import { playgroundSessionHeaders } from "../../lib/playgroundSession";
+  import { playgroundRequestHeaders } from "../../lib/playgroundSession";
   import { isSubmitEnter } from "../../lib/ime";
 
   const iface = createPlaygroundInterface("playground-speech-model", playgroundStores.speechGenerating);
@@ -103,7 +103,7 @@
     try {
       const response = await apiFetch(`/v1/audio/voices?model=${encodeURIComponent(model)}`, {
         cache: "no-store",
-        headers: playgroundSessionHeaders,
+        headers: playgroundRequestHeaders(),
       });
       if (!response.ok) {
         // Fall back to default voices if API call fails

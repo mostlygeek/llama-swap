@@ -31,12 +31,15 @@
               "placement.singleMiB": "12000",
               "placement.maxReplicas": "0",
               "placement.protected": "false",
+              "placement.policy.mode": "auto",
+              "placement.policy.gpus": "",
               [`placement.splitMiB.${gpu0}`]: "8000",
               [`placement.splitMiB.${gpu1}`]: "4000",
             },
             choices: {
               "placement.maxReplicas": ["0", "1", "2"],
               "placement.protected": ["false", "true"],
+              "placement.policy.mode": ["auto", "prefer", "force", "split"],
             },
           };
 

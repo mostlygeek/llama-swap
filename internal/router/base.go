@@ -330,6 +330,9 @@ func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
 // notification rather than blocking the HTTP goroutine forever.
 func (b *baseRouter) trackedServe(modelID, requestID string, p process.Process) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if placementMode(b.config) {
+			w.Header().Set("X-Llama-Swap-Instance", modelID)
+		}
 		setLocalHint(r, p)
 		defer func() {
 			select {

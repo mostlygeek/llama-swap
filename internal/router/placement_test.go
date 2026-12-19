@@ -270,6 +270,19 @@ func TestRouterPlacement_AliasConcurrentRequestsShareOneStart(t *testing.T) {
 // A split-only placement sends one request through the real capacity router,
 // launches exactly one child spanning both configured GPUs with the complete
 // per-GPU vector, and serves the response. The request uses an alias.
+func TestRouterPlacementResponseNamesServingInstance(t *testing.T) {
+	f := newFakeLlamaServer(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	r := newPlacementCapacity(t, placementConf(f, upstream.URL, config.ModelConfig{Placement: &config.ModelPlacement{SingleMiB: 8000}}))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, newRequest("m"))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "m", w.Header().Get("X-Llama-Swap-Instance"))
+}
+
 func TestRouterPlacement_SplitRequestLaunchesOneDualProcess(t *testing.T) {
 	f := newFakeLlamaServer(t)
 	var served atomic.Int32

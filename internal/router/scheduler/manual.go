@@ -63,10 +63,18 @@ type ManualRequestStatus struct {
 }
 
 type ManualPlacementStatus struct {
+	Models    []ManualModelStatus    `json:"models"`
 	GPUs      []ManualGPUStatus      `json:"gpus"`
 	Instances []ManualInstanceStatus `json:"instances"`
 	Requests  []ManualRequestStatus  `json:"requests"`
 	Moves     []ManualMoveStatus     `json:"moves"`
+}
+
+type ManualModelStatus struct {
+	Model     string   `json:"model"`
+	Mode      string   `json:"mode"`
+	GPUs      []string `json:"gpus"`
+	SplitGPUs []string `json:"splitGPUs"`
 }
 
 type ManualMoveStatus struct {
@@ -85,7 +93,13 @@ func (s *FIFO) PlacementStatus() (ManualPlacementStatus, error) {
 		return ManualPlacementStatus{}, fmt.Errorf("GPU inventory is unavailable")
 	}
 	used, available := placementResources(snapshot)
-	out := ManualPlacementStatus{}
+	out := ManualPlacementStatus{
+		Models:    []ManualModelStatus{},
+		GPUs:      []ManualGPUStatus{},
+		Instances: []ManualInstanceStatus{},
+		Requests:  []ManualRequestStatus{},
+		Moves:     []ManualMoveStatus{},
+	}
 	now := s.placement.cfg.Clock()
 	for i, gpu := range snapshot.GPUs {
 		status := ManualGPUStatus{UUID: gpu.UUID, Capacity: gpu.Capacity}
@@ -134,6 +148,26 @@ func (s *FIFO) PlacementStatus() (ManualPlacementStatus, error) {
 			}
 		}
 		out.Instances = append(out.Instances, ManualInstanceStatus{Model: inst.LogicalID, ID: inst.Key, Role: role, State: inst.State, Active: inst.Active, Slots: s.limit(inst.LogicalID), GPUs: gpus, Draining: inst.Draining})
+	}
+	modelIDs := make([]string, 0, len(s.placement.cfg.Models))
+	for model := range s.placement.cfg.Models {
+		modelIDs = append(modelIDs, model)
+	}
+	sort.Strings(modelIDs)
+	for _, modelID := range modelIDs {
+		model := s.placement.cfg.Models[modelID]
+		mode := model.Policy.Mode
+		if mode == "" {
+			mode = "auto"
+		}
+		splitGPUs := make([]string, 0, len(model.Request.Split))
+		for i, bytes := range model.Request.Split {
+			if bytes > 0 && i < len(s.placement.gpuOrder) {
+				splitGPUs = append(splitGPUs, s.placement.gpuOrder[i])
+			}
+		}
+		policyGPUs := append([]string{}, model.Policy.GPUs...)
+		out.Models = append(out.Models, ManualModelStatus{Model: modelID, Mode: mode, GPUs: policyGPUs, SplitGPUs: splitGPUs})
 	}
 	for _, req := range s.placement.manualRequests {
 		if req.State == "pending" && req.Destination == "" {

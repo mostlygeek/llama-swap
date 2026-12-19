@@ -24,6 +24,7 @@ import { appendActivityFilters, type ActivityFilters } from "../lib/activityFilt
 import { connectServerEvents } from "../lib/serverEvents";
 import { apiFetch } from "../lib/uiAuth";
 import { connectionState } from "./theme";
+import { placementRevision } from "./manualPlacement";
 
 // Stores
 export const models = writable<Model[]>([]);
@@ -198,6 +199,11 @@ export function handleAPIEventMessage(data: string): void {
       const state = JSON.parse(message.data) as { paused: boolean };
       pauseRevision++;
       inferencePaused.set(state.paused);
+      break;
+    }
+
+    case "placementChanged": {
+      placementRevision.update((revision) => revision + 1);
       break;
     }
   }

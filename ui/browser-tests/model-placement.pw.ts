@@ -55,6 +55,8 @@ test("edits and review keep placement values as strings", async ({ page }) => {
   await single.fill("8192");
   await replicas.selectOption({ label: "Up to two copies" });
   await protection.selectOption({ label: "Protected" });
+  await fieldset.getByLabel("Default GPU policy").selectOption("prefer");
+  await fieldset.getByLabel("Policy GPU UUIDs (comma-separated)").fill(gpu0);
   for (const split of splits) await split.fill("0");
 
   expect(await single.inputValue()).toBe("8192");
@@ -72,6 +74,8 @@ test("edits and review keep placement values as strings", async ({ page }) => {
   expect(changes["placement.singleMiB"]).toBe("8192");
   expect(changes["placement.maxReplicas"]).toBe("2");
   expect(changes["placement.protected"]).toBe("true");
+  expect(changes["placement.policy.mode"]).toBe("prefer");
+  expect(changes["placement.policy.gpus"]).toBe(gpu0);
   expect(changes[`placement.splitMiB.${gpu0}`]).toBe("0");
   expect(changes[`placement.splitMiB.${gpu1}`]).toBe("0");
 });

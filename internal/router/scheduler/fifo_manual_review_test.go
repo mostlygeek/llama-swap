@@ -316,6 +316,23 @@ func TestPlacement_Manual_Review_CancelKeepsReassignedRevision(t *testing.T) {
 	}
 }
 
+func TestPlacement_Manual_StatusIncludesModelPolicies(t *testing.T) {
+	s, _, _ := elasticFixture(t, 3, 1, 0)
+	setPolicy(s, "split", "gpu-0", "gpu-2")
+	m := s.placement.cfg.Models["m"]
+	m.Request.Split = []int64{5 * placementGiB, 0, 5 * placementGiB}
+	s.placement.cfg.Models["m"] = m
+	status, err := s.PlacementStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Models) != 3 || status.Models[0].Model != "m" || status.Models[0].Mode != "split" ||
+		!equalStrings(status.Models[0].GPUs, []string{"gpu-0", "gpu-2"}) ||
+		!equalStrings(status.Models[0].SplitGPUs, []string{"gpu-0", "gpu-2"}) {
+		t.Fatalf("model placement policy missing from status: %+v", status.Models)
+	}
+}
+
 func TestPlacement_Manual_Review_SeededEventInvariants(t *testing.T) {
 	const seed int64 = 20261219
 	rng := rand.New(rand.NewSource(seed))
@@ -446,12 +463,17 @@ func TestPlacement_Manual_Review_SeededEventInvariants(t *testing.T) {
 			}
 			s.drainQueuePlacement()
 			check()
-			if len(s.queued) == 0 && len(s.active) == 0 && len(s.placement.deadlines) == 0 && s.placement.claim == nil {
+			if len(s.queued) == 0 && len(s.active) == 0 && len(s.placement.deadlines) == 0 && len(s.placement.moves) == 0 && s.placement.claim == nil {
 				break
 			}
 		}
-		if len(s.queued) != 0 || len(s.active) != 0 || len(s.placement.deadlines) != 0 || s.placement.claim != nil {
-			t.Fatalf("seed=%d trial=%d: work did not quiesce: queued=%d active=%d deadlines=%d claim=%v", seed, trial, len(s.queued), len(s.active), len(s.placement.deadlines), s.placement.claim)
+		if len(s.queued) != 0 || len(s.active) != 0 || len(s.placement.deadlines) != 0 || len(s.placement.moves) != 0 || s.placement.claim != nil {
+			t.Fatalf("seed=%d trial=%d: work did not quiesce: queued=%d active=%d deadlines=%d moves=%d claim=%v", seed, trial, len(s.queued), len(s.active), len(s.placement.deadlines), len(s.placement.moves), s.placement.claim)
+		}
+		for key, active := range s.inFlight {
+			if active != 0 {
+				t.Fatalf("seed=%d trial=%d: %s retained %d active inferences", seed, trial, key, active)
+			}
 		}
 		for model, reserved := range s.reserved {
 			if reserved != 0 {
