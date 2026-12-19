@@ -453,6 +453,9 @@ func CreateUpstreamInflightMiddleware(t *inflightTracker, cfg config.Config) cha
 			tracked.URL.Path = remainingPath
 			id := t.Add(tracked, cancel)
 			defer t.Remove(id)
+			r = r.WithContext(swaputil.WithInflightGPUReporter(r.Context(), func(gpus []string) {
+				t.SetGPUs(id, gpus)
+			}))
 
 			next.ServeHTTP(&inflightResponseWriter{ResponseWriter: w, tracker: t, id: id}, r)
 		})

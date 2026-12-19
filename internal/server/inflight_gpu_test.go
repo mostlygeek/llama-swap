@@ -45,6 +45,20 @@ func TestInflightMiddlewarePublishesGPUAssignment(t *testing.T) {
 	require.Empty(t, tracker.Current().Requests)
 }
 
+func TestUpstreamInflightMiddlewarePublishesGPUAssignment(t *testing.T) {
+	tracker := newInflightTrackerWithPublisher(8, func(swaputil.InFlightRequestsEvent) {})
+	cfg := config.Config{Models: map[string]config.ModelConfig{"m": {Proxy: "http://127.0.0.1:1"}}}
+	handler := CreateUpstreamInflightMiddleware(tracker, cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		swaputil.ReportInflightGPUs(r.Context(), []string{"GPU-1"})
+		require.Equal(t, []string{"GPU-1"}, tracker.Current().Requests[0].GPUs)
+		w.WriteHeader(http.StatusOK)
+	}))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/upstream/m/v1/chat/completions", nil))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Empty(t, tracker.Current().Requests)
+}
+
 func TestInflightEntryOmitsUnknownGPUAndSelector(t *testing.T) {
 	encoded, err := json.Marshal(swaputil.InflightRequestEntry{ID: "1", Model: "m"})
 	require.NoError(t, err)
