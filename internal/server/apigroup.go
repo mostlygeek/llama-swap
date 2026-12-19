@@ -595,6 +595,7 @@ const (
 	msgTypeUIConfig    messageType = "uiConfig"
 	msgTypeProfile     messageType = "profileChanged"
 	msgTypePause       messageType = "pauseChanged"
+	msgTypePlacement   messageType = "placementChanged"
 )
 
 // sendDropReportInterval is how often an SSE handler reports messages that
@@ -743,6 +744,11 @@ func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 			event.On(func(e ActivityLogEvent) { sendActivity(e.Metrics.ID) }),
 			event.On(func(e swaputil.InFlightRequestsEvent) { sendInFlight(e) }),
 			event.On(func(e swaputil.InferencePausedEvent) { sendPause() }),
+			event.On(func(e swaputil.PlacementChangedEvent) {
+				if data, err := json.Marshal(map[string]string{"model": e.Model}); err == nil {
+					send(messageEnvelope{Type: msgTypePlacement, Data: string(data)})
+				}
+			}),
 		}
 
 		// initial payload

@@ -19,6 +19,7 @@ import (
 type PlacementModel struct {
 	Request   Request
 	Protected bool
+	Policy    PlacementPolicy
 	// MaxReplicas opts into a second replica of this logical model. Zero (or
 	// one) is the legacy single-copy behavior; values above two are rejected
 	// at EnablePlacement.
@@ -155,6 +156,9 @@ type placementState struct {
 	contextTransitions map[string]contextTransition
 	timings            map[string]replicaTiming
 	serviceStarts      map[string][]time.Time
+	moves              map[string]PlacementPolicy
+	manualRequests     map[string]ManualRequestStatus
+	manualRequestOrder []string
 }
 
 // EnablePlacement opts an otherwise ordinary FIFO into placement mode. It is
@@ -275,6 +279,8 @@ func (s *FIFO) EnablePlacement(cfg PlacementConfig) error {
 		contextTransitions: make(map[string]contextTransition),
 		timings:            make(map[string]replicaTiming),
 		serviceStarts:      make(map[string][]time.Time),
+		moves:              make(map[string]PlacementPolicy),
+		manualRequests:     make(map[string]ManualRequestStatus),
 	}
 	s.placement = p
 
@@ -469,6 +475,13 @@ func (s *FIFO) placementClaimNeedFor(req HandlerReq, now time.Time) map[string]i
 		return nil
 	}
 	decision, inventoryOK := s.placementPlanForRequest(req, canonical, now)
+	if req.RequestID != "" {
+		destination := strings.Join(decision.GPUs, ",")
+		if decision.Action == ActionReuse {
+			destination = decision.Instance
+		}
+		s.updateManualRequest(req, "pending", destination, string(decision.Reason)+": "+decision.Detail)
+	}
 	if !inventoryOK || !claimableWait(decision) {
 		return nil
 	}
@@ -580,6 +593,13 @@ func (s *FIFO) tryPlacement(req HandlerReq, alreadyAdmitted bool) {
 		}
 		s.recordPlacementDeadline(req, p.cfg.Clock())
 	}
+	if req.RequestID != "" {
+		if _, exists := p.manualRequests[req.RequestID]; !exists {
+			p.manualRequestOrder = append(p.manualRequestOrder, req.RequestID)
+		}
+		p.manualRequests[req.RequestID] = ManualRequestStatus{ID: req.RequestID, Revision: req.Revision, Model: req.Model, Client: req.Client, State: "pending"}
+		s.pruneManualRequestHistory()
+	}
 	// The caller may have disconnected right after admission, before a
 	// delayed OnCancel reaches the scheduler. Drop it now instead of holding
 	// its slot or starting work for nobody.
@@ -588,6 +608,11 @@ func (s *FIFO) tryPlacement(req HandlerReq, alreadyAdmitted bool) {
 		s.forgetPlacementDeadline(req)
 		s.releaseContextTransition(req)
 		s.release(canonical)
+		s.updateManualRequest(req, "cancelled", "", "client cancelled before dispatch")
+		return
+	}
+	if _, moving := p.moves[canonical]; moving {
+		s.enqueue(req)
 		return
 	}
 	if len(s.queued) > 0 {
@@ -1028,6 +1053,10 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 	for _, id := range ids {
 		resident := p.residents[id]
 		state := resident.state
+		signature := resident.signature
+		if resident.draining {
+			signature = ProcessSignature{Weights: "draining-placement-instance"}
+		}
 		if resident.committed {
 			state = InstanceLoading
 		}
@@ -1038,7 +1067,7 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 		snapshot.Instances = append(snapshot.Instances, Instance{
 			Key:           resident.key,
 			LogicalID:     resident.logicalID,
-			Signature:     resident.signature,
+			Signature:     signature,
 			State:         state,
 			Vector:        append([]int64(nil), resident.vector...),
 			Active:        active,
@@ -1102,9 +1131,55 @@ func (s *FIFO) placementPlanForRequest(req HandlerReq, canonical string, now tim
 		request.Split = nil
 		maxReplicas = 1
 	}
+	policy := model.Policy
+	if req.PlacementMode != "" {
+		if policy.Mode == "split" && req.PlacementMode != "split" {
+			return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "request override cannot route a split model as a single-GPU instance"}, true
+		}
+		policy = PlacementPolicy{Mode: req.PlacementMode, GPUs: append([]string(nil), req.GPUUUIDs...)}
+		maxReplicas = 1
+	}
 	snapshot, ok := s.placementSnapshot()
 	if !ok {
 		return Decision{Action: ActionWait, Reason: ReasonInvalidInput, Detail: "GPU inventory changed since placement was enabled"}, false
+	}
+	preferredGPU := ""
+	switch policy.Mode {
+	case "", "auto":
+	case "prefer":
+		if len(policy.GPUs) != 1 || !snapshotHasGPU(snapshot, policy.GPUs[0]) {
+			return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "preferred GPU UUID is not configured"}, true
+		}
+		preferredGPU = policy.GPUs[0]
+		preferGPUOrder(snapshot, preferredGPU)
+	case "force":
+		if len(policy.GPUs) != 1 || !snapshotHasGPU(snapshot, policy.GPUs[0]) {
+			return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "forced GPU UUID is not configured"}, true
+		}
+		restrictSnapshotToGPUs(snapshot, policy.GPUs)
+	case "split":
+		if len(policy.GPUs) < 2 || !placementVectorWithin(snapshot, request.Split, policy.GPUs) {
+			return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "split policy requires a compatible configured split vector and GPU set"}, true
+		}
+		request.Single = 0
+		restrictSnapshotToGPUs(snapshot, policy.GPUs)
+	case "instance":
+		if len(policy.GPUs) != 1 {
+			return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "instance policy requires one physical instance ID"}, true
+		}
+		resident := s.placement.residents[policy.GPUs[0]]
+		if resident == nil || resident.logicalID != canonical || resident.signature != request.Signature {
+			return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "requested instance is not a compatible resident"}, true
+		}
+		if resident.draining {
+			return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Instance: resident.key, Detail: "instance is draining"}, true
+		}
+		if resident.committed || resident.state == InstanceLoading || s.inFlight[resident.key] >= s.limit(canonical) {
+			return Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: resident.key}, true
+		}
+		return Decision{Action: ActionReuse, Reason: ReasonCompatibleReady, Instance: resident.key, Context: request.Signature.Context}, true
+	default:
+		return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "unknown placement policy"}, true
 	}
 	if req.placementExcludedGPU != "" {
 		used, _ := placementResources(snapshot)
@@ -1138,6 +1213,24 @@ func (s *FIFO) placementPlanForRequest(req HandlerReq, canonical string, now tim
 	}
 	decision := s.placement.planner.PlanReplicas(now, snapshot, request, maxReplicas)
 	decision.Context = request.Signature.Context
+	if preferredGPU != "" {
+		fallbackGPU := ""
+		if decision.Action == ActionLoad && len(decision.GPUs) == 1 && decision.GPUs[0] != preferredGPU {
+			fallbackGPU = decision.GPUs[0]
+		} else if decision.Action == ActionReuse {
+			if resident := s.placement.residents[decision.Instance]; resident != nil {
+				for i, bytes := range resident.vector {
+					if bytes > 0 && snapshot.GPUs[i].UUID != preferredGPU {
+						fallbackGPU = snapshot.GPUs[i].UUID
+						break
+					}
+				}
+			}
+		}
+		if fallbackGPU != "" {
+			decision.Detail = "preferred GPU " + preferredGPU + " unavailable; fell back to GPU " + fallbackGPU
+		}
+	}
 	if decision.Action == ActionReject && s.maybeDrainReplicaFor(canonical, req.ContextTokens, now) {
 		return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Instance: canonical, Context: request.Signature.Context}, true
 	}
@@ -1146,6 +1239,77 @@ func (s *FIFO) placementPlanForRequest(req HandlerReq, canonical string, now tim
 		return Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: canonical, Context: request.Signature.Context}, true
 	}
 	return decision, true
+}
+
+func snapshotHasGPU(snapshot Snapshot, uuid string) bool {
+	for _, gpu := range snapshot.GPUs {
+		if gpu.UUID == uuid {
+			return true
+		}
+	}
+	return false
+}
+
+func preferGPUOrder(snapshot Snapshot, uuid string) {
+	preferredRank := 0
+	for i := range snapshot.GPUs {
+		if snapshot.GPUs[i].UUID == uuid {
+			preferredRank = snapshot.GPUs[i].Rank
+			break
+		}
+	}
+	for i := range snapshot.GPUs {
+		if snapshot.GPUs[i].UUID == uuid {
+			snapshot.GPUs[i].Rank = -1
+		} else if snapshot.GPUs[i].Rank <= -1 {
+			snapshot.GPUs[i].Rank = preferredRank + 1
+		}
+	}
+}
+
+func restrictSnapshotToGPUs(snapshot Snapshot, allowed []string) {
+	keep := make(map[string]bool, len(allowed))
+	for _, uuid := range allowed {
+		keep[uuid] = true
+	}
+	used, _ := placementResources(snapshot)
+	for i := range snapshot.GPUs {
+		if keep[snapshot.GPUs[i].UUID] {
+			continue
+		}
+		gpu := &snapshot.GPUs[i]
+		gpu.Capacity = addClamp(gpu.Margin, addClamp(gpu.External, used[i]))
+		for j := range snapshot.Instances {
+			if snapshot.Instances[j].Vector[i] > 0 {
+				snapshot.Instances[j].LogicalID = "__manual-placement-outside-target__"
+				snapshot.Instances[j].Signature = ProcessSignature{Weights: "manual-placement-outside-target"}
+				snapshot.Instances[j].Protected = true
+			}
+		}
+	}
+}
+
+func placementVectorWithin(snapshot Snapshot, vector []int64, allowed []string) bool {
+	if len(vector) != len(snapshot.GPUs) {
+		return false
+	}
+	keep := make(map[string]bool, len(allowed))
+	for _, uuid := range allowed {
+		if !snapshotHasGPU(snapshot, uuid) || keep[uuid] {
+			return false
+		}
+		keep[uuid] = true
+	}
+	used := 0
+	for i, bytes := range vector {
+		if bytes > 0 {
+			used++
+			if !keep[snapshot.GPUs[i].UUID] {
+				return false
+			}
+		}
+	}
+	return used >= 2
 }
 
 func (s *FIFO) placementQueueDemand(canonical string, current *HandlerReq) int {
@@ -1239,6 +1403,9 @@ func (s *FIFO) reconcileReplicaDrains(now time.Time) bool {
 	}
 	changed := false
 	queuedTarget := func(target string) bool {
+		if _, moving := p.moves[target]; moving {
+			return true
+		}
 		for _, req := range s.queued {
 			if p.canonical(req.Model) == target && !reqCancelled(req) {
 				return true
@@ -1265,6 +1432,18 @@ func (s *FIFO) reconcileReplicaDrains(now time.Time) bool {
 		if resident.drainRetry.After(now) {
 			continue
 		}
+		if p.claim != nil && p.claim.canonical != resident.drainFor {
+			reserved := false
+			for i, bytes := range resident.vector {
+				if bytes > 0 && i < len(p.gpuOrder) && p.claim.need[p.gpuOrder[i]] > 0 {
+					reserved = true
+					break
+				}
+			}
+			if reserved {
+				continue
+			}
+		}
 		resident.drainRetry = time.Time{}
 		p.effects.StopProcesses(p.stopTimeout(), []string{key})
 		state, known := p.effects.ModelState(key)
@@ -1278,6 +1457,55 @@ func (s *FIFO) reconcileReplicaDrains(now time.Time) bool {
 		changed = true
 	}
 	return changed
+}
+
+func (s *FIFO) startPendingMoves(now time.Time) {
+	p := s.placement
+	for model, policy := range p.moves {
+		stillResident := false
+		for _, resident := range p.residents {
+			if resident.logicalID == model {
+				stillResident = true
+				break
+			}
+		}
+		if stillResident {
+			continue
+		}
+		req := HandlerReq{Model: model, PlacementMode: policy.Mode, GPUUUIDs: append([]string(nil), policy.GPUs...)}
+		decision, ok := s.placementPlanForRequest(req, model, now)
+		if !ok || decision.Action != ActionLoad {
+			// No unsafe speculative swap: retain the move as pending until a new
+			// inventory or capacity event makes a direct target load possible.
+			continue
+		}
+		if p.claim != nil && p.claim.canonical != model {
+			blocked := false
+			for _, uuid := range decision.GPUs {
+				if p.claim.need[uuid] > 0 {
+					blocked = true
+					break
+				}
+			}
+			if blocked {
+				continue
+			}
+		}
+		if len(decision.Victims) > 0 {
+			for _, victim := range decision.Victims {
+				resident := p.residents[victim.Instance]
+				if resident == nil || resident.protected || resident.committed || s.inFlight[victim.Instance] > 0 {
+					continue
+				}
+				resident.draining, resident.drainFor = true, model
+			}
+			if s.reconcileReplicaDrains(now) {
+				s.startPendingMoves(now)
+			}
+			continue
+		}
+		s.startPlacementLoadWaiters(nil, model, model, decision, now)
+	}
 }
 
 // replicaAdmissionAllowed compares measured queue/service ETA against a cold
@@ -1461,8 +1689,10 @@ func (s *FIFO) grantPhysical(req HandlerReq, physical, canonical string) {
 		s.inFlight[physical]++
 		s.placement.serviceStarts[physical] = append(s.placement.serviceStarts[physical], s.placement.cfg.Clock())
 		s.placement.logicalByPhysical[physical] = canonical
+		s.updateManualRequest(req, "active", physical, "dispatched")
 	} else {
 		s.release(canonical)
+		s.updateManualRequest(req, "cancelled", "", "client disconnected before dispatch")
 	}
 	s.forgetPlacementDeadline(req)
 }
@@ -1473,7 +1703,10 @@ func (s *FIFO) grantPhysical(req HandlerReq, physical, canonical string) {
 func (s *FIFO) drainQueuePlacement() {
 	s.syncPlacementClaim()
 	if len(s.queued) == 0 {
-		s.reconcileReplicaDrains(s.placement.cfg.Clock())
+		now := s.placement.cfg.Clock()
+		if s.reconcileReplicaDrains(now) {
+			s.startPendingMoves(now)
+		}
 		return
 	}
 	now := s.placement.cfg.Clock()
@@ -1505,6 +1738,13 @@ func (s *FIFO) drainQueuePlacement() {
 			s.grantError(req, ErrModelNotFound)
 			continue
 		}
+		// A confirmed move is an operator-controlled drain/reload transaction.
+		// New inference for this logical model waits until the replacement is
+		// ready instead of being served by a fallback placement mid-move.
+		if _, moving := s.placement.moves[canonical]; moving {
+			remaining = append(remaining, req)
+			continue
+		}
 		if s.placement.unaccounted {
 			remaining = append(remaining, req)
 			continue
@@ -1516,6 +1756,13 @@ func (s *FIFO) drainQueuePlacement() {
 			continue
 		}
 		decision, inventoryOK := s.placementPlanForRequest(req, canonical, now)
+		if req.RequestID != "" {
+			destination := strings.Join(decision.GPUs, ",")
+			if decision.Action == ActionReuse {
+				destination = decision.Instance
+			}
+			s.updateManualRequest(req, "pending", destination, string(decision.Reason)+": "+decision.Detail)
+		}
 		if !inventoryOK {
 			remaining = append(remaining, req)
 			continue
@@ -1536,6 +1783,7 @@ func (s *FIFO) drainQueuePlacement() {
 	broadcastQueuePositions(s.queued)
 	s.ensurePlacementClaim(now)
 	if s.reconcileReplicaDrains(now) {
+		s.startPendingMoves(now)
 		s.drainQueuePlacement()
 	}
 }
@@ -1565,6 +1813,15 @@ func (s *FIFO) onSwapDonePlacement(ev SwapDone) {
 	processReady := stateOK && state == process.StateReady
 	ready := ev.Err == nil && processReady && inventoryOK
 	confirmedStopped := stateOK && (state == process.StateStopped || state == process.StateShutdown)
+	if _, moving := s.placement.moves[logical]; moving {
+		delete(s.placement.moves, logical)
+		if !ready {
+			if resident := s.placement.residents[ev.ModelID]; resident != nil {
+				resident.draining = false
+				resident.drainFor = ""
+			}
+		}
+	}
 
 	if resident := s.placement.residents[ev.ModelID]; resident != nil {
 		switch {
@@ -1708,6 +1965,10 @@ func (s *FIFO) onServeDonePlacement(ev ServeDoneEvent) {
 		resident.lastActive = now
 		resident.ttlRetry = time.Time{}
 	}
+	if record, ok := s.placement.manualRequests[ev.RequestID]; ok && ev.RequestID != "" {
+		record.State = "completed"
+		s.placement.manualRequests[ev.RequestID] = record
+	}
 	if s.inFlight[ev.ModelID] <= 0 {
 		delete(s.inFlight, ev.ModelID)
 		if _, resident := s.placement.residents[ev.ModelID]; !resident {
@@ -1788,6 +2049,7 @@ func (s *FIFO) onCancelPlacement(req HandlerReq) {
 	}
 
 	if removed {
+		s.updateManualRequest(req, "cancelled", "", "client cancelled before dispatch")
 		s.logger.Debugf("%s: cancelled request for model %s pruned from placement scheduler", s.name, req.Model)
 		broadcastQueuePositions(s.queued)
 		s.reconcileReplicaDrains(s.placement.cfg.Clock())

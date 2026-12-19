@@ -158,7 +158,7 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 	tpl := f.Values["template"]
 	if name, ok := changes["template"]; ok {
 		if !slices.Contains(f.Choices["template"], name) {
-			return nil, unsafeEdit
+			return nil, errUnsafeEdit
 		}
 		cmd = templates[name] + strings.TrimPrefix(cmd, templates[tpl])
 		tpl = name
@@ -167,10 +167,10 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 		value := changes[k]
 		old, ok := f.Values[k]
 		if !ok || old == value || len(value) > 1024 || strings.ContainsAny(value, "$\r\n\x00") {
-			return nil, unsafeEdit
+			return nil, errUnsafeEdit
 		}
 		if options, ok := f.Choices[k]; ok && !slices.Contains(options, value) {
-			return nil, unsafeEdit
+			return nil, errUnsafeEdit
 		}
 		if strings.HasPrefix(k, placementPrefix) {
 			if err := placementChange(cfg, k, value); err != nil {
@@ -186,7 +186,7 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 			fields[k] = value
 		case "concurrencyLimit":
 			if !inRange(value, 0, 65535) {
-				return nil, unsafeEdit
+				return nil, errUnsafeEdit
 			}
 			fields[k] = value
 		case "ttl":
@@ -211,12 +211,12 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 		case "threads":
 			var env []string
 			if a := child(n, "env"); a != nil && a.Decode(&env) != nil {
-				return nil, unsafeEdit
+				return nil, errUnsafeEdit
 			}
 			env = slices.DeleteFunc(env, func(s string) bool { return strings.HasPrefix(s, "OMP_NUM_THREADS=") })
 			if value != "" {
 				if !inRange(value, 1, 4096) {
-					return nil, unsafeEdit
+					return nil, errUnsafeEdit
 				}
 				env = append(env, "OMP_NUM_THREADS="+value)
 			}
@@ -230,14 +230,14 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 				groups[name] = g
 			}
 			if groupsError(groups, cfg) != nil {
-				return nil, unsafeEdit
+				return nil, errUnsafeEdit
 			}
 			req.Groups = groups
 		case "template":
 		default:
 			names := editFlags[k]
 			if len(names) == 0 {
-				return nil, unsafeEdit
+				return nil, errUnsafeEdit
 			}
 			if k == "layers" && !inRange(value, 0, 9999) {
 				return nil, errors.New("GPU layers must be between 0 and 9999")
@@ -249,7 +249,7 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 				if a := child(n, "capabilities"); child(a, "context") != nil {
 					var caps map[string]any
 					if a.Decode(&caps) != nil || caps == nil {
-						return nil, unsafeEdit
+						return nil, errUnsafeEdit
 					}
 					caps["context"], _ = strconv.Atoi(value)
 					fields["capabilities"] = inlineJSON(caps)
@@ -261,7 +261,7 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 			} else {
 				i := slices.IndexFunc(tokens, func(s string) bool { return slices.Contains(names, s) })
 				if i < 0 || i+1 >= len(tokens) || tokens[i+1] != old {
-					return nil, unsafeEdit
+					return nil, errUnsafeEdit
 				}
 				if value == "" {
 					tokens = slices.Delete(tokens, i, i+2)
@@ -302,7 +302,7 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 	}
 	next, err := setRouting(raw, req)
 	if err != nil || req.Groups != nil && !groupsMatch(req.Groups, fileGroupSpecs(next)) {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	return next, nil
 }

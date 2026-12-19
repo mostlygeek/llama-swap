@@ -365,3 +365,14 @@ func TestRouterPlacement_ContextModeRequiresActivePlacement(t *testing.T) {
 	require.Zero(t, placementContextLimit(map[string]config.ModelConfig{"m": model}, "missing"))
 	require.Zero(t, placementContextLimit(map[string]config.ModelConfig{"m": {}}, "m"))
 }
+
+func TestPlacement_Manual_M14(t *testing.T) {
+	capacity, upstream := placementContextRouter(t, 1024)
+	req := placementContextModelRequest("m")
+	req.Header.Set(placementGPUHeader, "force:"+testGPU0)
+	recorder := httptest.NewRecorder()
+	capacity.ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusForbidden, recorder.Code)
+	require.Empty(t, req.Header.Get(placementGPUHeader), "rejected override must be consumed")
+	require.Empty(t, upstream.requests(), "unauthorized override must not reach upstream")
+}

@@ -29,8 +29,8 @@ type editForm struct {
 	Choices map[string][]string `json:"choices"`
 }
 
-var staleEdit = errors.New("configuration changed; reopen the editor and review again")
-var unsafeEdit = errors.New("unsupported or invalid model change; check the selected values and configuration")
+var errStaleEdit = errors.New("configuration changed; reopen the editor and review again")
+var errUnsafeEdit = errors.New("unsupported or invalid model change; check the selected values and configuration")
 
 func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor string, cfg config.Config, path string) {
 	raw, err := m.readConfig()
@@ -45,18 +45,18 @@ func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor strin
 		d := json.NewDecoder(r.Body)
 		d.DisallowUnknownFields()
 		if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || len(req.Changes) == 0 {
-			writeErr(w, 400, unsafeEdit)
+			writeErr(w, 400, errUnsafeEdit)
 			return
 		}
 		if req.Base != sha(raw) {
-			writeErr(w, 409, staleEdit)
+			writeErr(w, 409, errStaleEdit)
 			return
 		}
 	}
 	mc, ok := cfg.Models[req.ID]
 	var doc yaml.Node
 	if !ok || yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) != 1 {
-		writeErr(w, 400, unsafeEdit)
+		writeErr(w, 400, errUnsafeEdit)
 		return
 	}
 	n := child(child(doc.Content[0], "models"), req.ID)
@@ -83,12 +83,12 @@ func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor strin
 	}
 	// Fail closed if YAML anchors or config overlays affect another model.
 	if len(cfg.Models) != len(wanted.Models) {
-		writeErr(w, 409, staleEdit)
+		writeErr(w, 409, errStaleEdit)
 		return
 	}
 	for id, other := range cfg.Models {
 		if id != req.ID && !reflect.DeepEqual(other, wanted.Models[id]) {
-			writeErr(w, 409, staleEdit)
+			writeErr(w, 409, errStaleEdit)
 			return
 		}
 	}
@@ -98,7 +98,7 @@ func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor strin
 		return
 	}
 	if !validLaunchEdit(mc, target, req.Changes) {
-		writeErr(w, 400, unsafeEdit)
+		writeErr(w, 400, errUnsafeEdit)
 		return
 	}
 	// Bind the reviewed result to the resolved model as well as the YAML.
@@ -112,7 +112,7 @@ func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor strin
 		return
 	}
 	if digest != req.Preview {
-		writeErr(w, 409, staleEdit)
+		writeErr(w, 409, errStaleEdit)
 		return
 	}
 	t, err := m.queue.add("edit", req.ID, actor, func(ctx context.Context, t *Task) (any, error) {
@@ -122,13 +122,13 @@ func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor strin
 		backup, err := m.changeConfig(actor, configChange{ctx: ctx, task: t, action: "edit", detail: map[string]any{"model": req.ID, "fields": slices.Sorted(maps.Keys(req.Changes))},
 			edit: func(current []byte) ([]byte, error) {
 				if sha(current) != req.Base {
-					return nil, staleEdit
+					return nil, errStaleEdit
 				}
 				return next, ctx.Err()
 			},
 			check: func(c config.Config) error {
 				if !reflect.DeepEqual(c.Models[req.ID], target) || !reflect.DeepEqual(c.Routing, wanted.Routing) {
-					return staleEdit
+					return errStaleEdit
 				}
 				return ctx.Err()
 			},

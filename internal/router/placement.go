@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/auth"
@@ -20,6 +21,78 @@ import (
 )
 
 const placementBytesPerMiB = int64(1 << 20)
+
+const placementGPUHeader = "X-Llama-Swap-GPU"
+
+func placementGPUOverride(r *http.Request, enabled bool) (mode string, gpus []string, status int, err error) {
+	values := r.Header.Values(placementGPUHeader)
+	r.Header.Del(placementGPUHeader)
+	if len(values) == 0 {
+		return "", nil, 0, nil
+	}
+	if len(values) != 1 || !enabled {
+		return "", nil, http.StatusBadRequest, fmt.Errorf("%s must appear once on a capacity placement request", placementGPUHeader)
+	}
+	if !placementContextAuthorized(r) {
+		return "", nil, http.StatusForbidden, fmt.Errorf("%s requires a credentialed root grant", placementGPUHeader)
+	}
+	value := strings.TrimSpace(values[0])
+	switch {
+	case value == "auto":
+		return "auto", nil, 0, nil
+	case strings.HasPrefix(value, "prefer:") || strings.HasPrefix(value, "force:"):
+		mode, uuid, _ := strings.Cut(value, ":")
+		if !validPlacementUUID(uuid) {
+			return "", nil, http.StatusBadRequest, fmt.Errorf("%s requires a GPU UUID", placementGPUHeader)
+		}
+		return mode, []string{uuid}, 0, nil
+	case strings.HasPrefix(value, "split:"):
+		parts := strings.Split(strings.TrimPrefix(value, "split:"), ",")
+		seen := map[string]bool{}
+		for _, uuid := range parts {
+			if !validPlacementUUID(uuid) || seen[uuid] {
+				return "", nil, http.StatusBadRequest, fmt.Errorf("%s has an invalid or duplicate GPU UUID", placementGPUHeader)
+			}
+			seen[uuid] = true
+		}
+		if len(parts) < 2 {
+			return "", nil, http.StatusBadRequest, fmt.Errorf("split override requires at least two GPU UUIDs")
+		}
+		return "split", parts, 0, nil
+	case strings.HasPrefix(value, "instance:"):
+		instance := strings.TrimPrefix(value, "instance:")
+		if !validPlacementInstance(instance) {
+			return "", nil, http.StatusBadRequest, fmt.Errorf("%s has an invalid instance ID", placementGPUHeader)
+		}
+		return "instance", []string{instance}, 0, nil
+	default:
+		return "", nil, http.StatusBadRequest, fmt.Errorf("%s has an unsupported value", placementGPUHeader)
+	}
+}
+
+func validPlacementInstance(value string) bool {
+	if value == "" || len(value) > 256 {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.#/", r)) {
+			return false
+		}
+	}
+	return true
+}
+
+func validPlacementUUID(value string) bool {
+	if len(value) != 40 || !strings.HasPrefix(value, "GPU-") {
+		return false
+	}
+	for _, r := range value[4:] {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // placementGPUList converts validated per-GPU MiB budgets into the planner's
 // byte-based snapshot. The configured UUID order is frozen as the stable rank
@@ -232,6 +305,7 @@ func newPlacementConfig(conf config.Config, gpus []scheduler.GPU) (scheduler.Pla
 				Split:     split,
 			},
 			Protected:             model.Placement.Protected,
+			Policy:                schedulerPolicy(model.Placement.Policy),
 			MaxReplicas:           model.Placement.MaxReplicas,
 			ReplicaMinSavings:     time.Duration(model.Placement.ReplicaMinSavingsSeconds) * time.Second,
 			ReplicaQueueThreshold: model.Placement.ReplicaQueueThreshold,
@@ -248,6 +322,13 @@ func newPlacementConfig(conf config.Config, gpus []scheduler.GPU) (scheduler.Pla
 		QueueTimeout:              time.Duration(placement.QueueTimeoutSeconds) * time.Second,
 		MaxQueuedRequestsPerModel: placement.MaxQueuedRequestsPerModel,
 	}, nil
+}
+
+func schedulerPolicy(policy *config.ManualPlacementPolicy) scheduler.PlacementPolicy {
+	if policy == nil {
+		return scheduler.PlacementPolicy{Mode: "auto"}
+	}
+	return scheduler.PlacementPolicy{Mode: policy.Mode, GPUs: append([]string(nil), policy.GPUs...)}
 }
 
 // StartPlacement implements scheduler.PlacementEffects. It keeps StartSwap's

@@ -581,6 +581,13 @@ func (s *Server) routes() {
 	rt.handleFunc("GET /api/performance", grant.Operator, s.handleAPIPerformance)
 	rt.handleFunc("GET /api/version", grant.Operator, s.handleAPIVersion)
 	rt.handleFunc("GET /api/hardware", grant.Operator, s.handleAPIHardware)
+	if s.cfg.Routing.Router.Use == "capacity" && s.cfg.Routing.Router.Settings.Capacity != nil && s.cfg.Routing.Router.Settings.Capacity.Placement != nil {
+		rt.handleFunc("GET /api/placement", grant.Operator, s.handleAPIPlacementStatus)
+		rt.handleFunc("PUT /api/placement/policy", grant.Operator, s.handleAPIPlacementPolicy)
+		rt.handleFunc("POST /api/placement/move/preview", grant.Operator, s.handleAPIPlacementMovePreview)
+		rt.handleFunc("POST /api/placement/move", grant.Operator, s.handleAPIPlacementMove)
+		rt.handleFunc("POST /api/placement/requests/{id}", grant.Operator, s.handleAPIPlacementReassign)
+	}
 	rt.handleFunc("GET /api/tailcat", grant.Operator, s.handleAPITailcat)
 	rt.handleFunc("GET /api/peers", grant.Operator, s.handleAPIPeers)
 	rt.handleFunc("POST /api/peers/{peer}/refresh", grant.Operator, s.handleAPIRefreshPeer)

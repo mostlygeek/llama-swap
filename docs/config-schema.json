@@ -161,6 +161,16 @@
         "modelPlacement": {
             "type": "object",
             "properties": {
+                "policy": {
+                    "type": "object",
+                    "properties": {
+                        "mode": {"type": "string", "enum": ["auto", "prefer", "force", "split"]},
+                        "gpus": {"type": "array", "items": {"type": "string", "pattern": "^GPU-[0-9a-fA-F-]{36}$"}, "uniqueItems": true}
+                    },
+                    "required": ["mode"],
+                    "additionalProperties": false,
+                    "description": "Persistent placement preference using stable GPU UUIDs."
+                },
                 "singleMiB": {
                     "type": "integer",
                     "minimum": 0,

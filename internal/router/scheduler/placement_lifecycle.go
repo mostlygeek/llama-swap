@@ -150,12 +150,14 @@ func (s *FIFO) expiredPlacementWaiter(req HandlerReq, now time.Time) bool {
 		if canonical != "" {
 			s.release(canonical)
 		}
+		s.updateManualRequest(req, "cancelled", "", "client cancelled before placement timeout")
 		return true
 	}
 	s.logger.Debugf("%s: request for %s timed out after %s waiting for placement", s.name, req.Model, deadline.timeout)
 	if canonical != "" {
 		s.release(canonical)
 	}
+	s.updateManualRequest(req, "error", "", "placement queue timeout")
 	s.effects.GrantError(req, PlacementTimeoutError{Model: canonical, Timeout: deadline.timeout})
 	return true
 }

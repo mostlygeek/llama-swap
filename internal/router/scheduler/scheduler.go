@@ -142,6 +142,14 @@ func New(conf config.Config, name string, logger *logmon.Monitor, planner Swappe
 type HandlerReq struct {
 	Model string
 	Ctx   context.Context
+	// RequestID and Revision identify a queued request to operator controls.
+	RequestID string
+	Revision  uint64
+	Sequence  uint64
+	Client    string
+	// PlacementMode/GPUUUIDs are an authorized, per-request routing override.
+	PlacementMode string
+	GPUUUIDs      []string
 	// ContextTokens is the authorized context override for this request, or
 	// zero when it uses the model's configured context. Placement planning
 	// folds it into the requested process signature.
@@ -152,6 +160,11 @@ type HandlerReq struct {
 	Admit                chan error
 	Respond              chan HandlerResp
 	PositionCh           chan int
+}
+
+type PlacementPolicy struct {
+	Mode string
+	GPUs []string
 }
 
 // HandlerResp is the routing decision returned to a HandlerReq's caller: either
@@ -170,5 +183,6 @@ type SwapDone struct {
 
 // ServeDoneEvent is reported when a tracked ServeHTTP handler returns.
 type ServeDoneEvent struct {
-	ModelID string
+	ModelID   string
+	RequestID string
 }

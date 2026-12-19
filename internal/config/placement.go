@@ -45,16 +45,24 @@ type PlacementGPU struct {
 
 // ModelPlacement declares how a model may be placed on configured GPUs.
 type ModelPlacement struct {
-	SingleMiB                int64            `yaml:"singleMiB"`
-	SplitMiB                 map[string]int64 `yaml:"splitMiB,omitempty"`
-	Protected                bool             `yaml:"protected"`
-	MaxReplicas              int              `yaml:"maxReplicas,omitempty"`
-	ReplicaMinSavingsSeconds int              `yaml:"replicaMinSavingsSeconds,omitempty"`
-	ReplicaQueueThreshold    int              `yaml:"replicaQueueThreshold,omitempty"`
-	ReplicaTTLSeconds        int              `yaml:"replicaTTLSeconds,omitempty"`
+	Policy                   *ManualPlacementPolicy `yaml:"policy,omitempty"`
+	SingleMiB                int64                  `yaml:"singleMiB"`
+	SplitMiB                 map[string]int64       `yaml:"splitMiB,omitempty"`
+	Protected                bool                   `yaml:"protected"`
+	MaxReplicas              int                    `yaml:"maxReplicas,omitempty"`
+	ReplicaMinSavingsSeconds int                    `yaml:"replicaMinSavingsSeconds,omitempty"`
+	ReplicaQueueThreshold    int                    `yaml:"replicaQueueThreshold,omitempty"`
+	ReplicaTTLSeconds        int                    `yaml:"replicaTTLSeconds,omitempty"`
 	// MaxContextTokens caps authorized per-request context overrides; 0
 	// disables them. The operator's GPU budgets must cover this context.
 	MaxContextTokens int `yaml:"maxContextTokens,omitempty"`
+}
+
+// ManualPlacementPolicy is a persistent placement preference. GPU values are
+// stable device UUIDs, never CUDA ordinals.
+type ManualPlacementPolicy struct {
+	Mode string   `yaml:"mode"`
+	GPUs []string `yaml:"gpus,omitempty"`
 }
 
 // UnmarshalYAML accepts only known placement fields with integer values and
@@ -179,6 +187,29 @@ func (m *ModelPlacement) UnmarshalYAML(node *yaml.Node) error {
 		case "maxContextTokens":
 			if err := requirePlacementInteger(value, "model placement maxContextTokens"); err != nil {
 				return err
+			}
+		case "policy":
+			if value.Kind != yaml.MappingNode {
+				return fmt.Errorf("model placement policy must be a mapping")
+			}
+			for j := 0; j+1 < len(value.Content); j += 2 {
+				field, fieldValue := value.Content[j], value.Content[j+1]
+				if field.Tag != "!!str" || (field.Value != "mode" && field.Value != "gpus") {
+					return fmt.Errorf("unknown model placement policy field %q", field.Value)
+				}
+				if field.Value == "mode" && (fieldValue.Kind != yaml.ScalarNode || fieldValue.Tag != "!!str") {
+					return fmt.Errorf("model placement policy.mode must be a string")
+				}
+				if field.Value == "gpus" {
+					if fieldValue.Kind != yaml.SequenceNode {
+						return fmt.Errorf("model placement policy.gpus must be a sequence")
+					}
+					for _, uuid := range fieldValue.Content {
+						if uuid.Kind != yaml.ScalarNode || uuid.Tag != "!!str" {
+							return fmt.Errorf("model placement policy.gpus entries must be strings")
+						}
+					}
+				}
 			}
 		case "splitMiB":
 			if value.Kind != yaml.MappingNode {
@@ -309,6 +340,44 @@ func validatePlacementModels(budgets map[string]int64, models map[string]ModelCo
 }
 
 func validateModelPlacement(id string, p *ModelPlacement, budgets map[string]int64) error {
+	if p.Policy != nil {
+		policy := p.Policy
+		seen := make(map[string]bool, len(policy.GPUs))
+		for _, uuid := range policy.GPUs {
+			if _, ok := budgets[uuid]; !ok || seen[uuid] {
+				return fmt.Errorf("model %q: placement.policy references an unknown or duplicate GPU UUID %q", id, uuid)
+			}
+			seen[uuid] = true
+		}
+		switch policy.Mode {
+		case "auto":
+			if len(policy.GPUs) != 0 {
+				return fmt.Errorf("model %q: auto placement.policy must not name GPUs", id)
+			}
+		case "prefer", "force":
+			if len(policy.GPUs) != 1 {
+				return fmt.Errorf("model %q: placement.policy %s requires exactly one GPU UUID", id, policy.Mode)
+			}
+			if p.SingleMiB <= 0 {
+				return fmt.Errorf("model %q: placement.policy %s requires singleMiB", id, policy.Mode)
+			}
+		case "split":
+			if len(policy.GPUs) < 2 {
+				return fmt.Errorf("model %q: split placement.policy requires at least two GPU UUIDs", id)
+			}
+			selected := 0
+			for _, uuid := range policy.GPUs {
+				if p.SplitMiB[uuid] > 0 {
+					selected++
+				}
+			}
+			if selected != len(policy.GPUs) || selected != len(p.SplitMiB) {
+				return fmt.Errorf("model %q: split placement.policy must match the complete splitMiB GPU set", id)
+			}
+		default:
+			return fmt.Errorf("model %q: placement.policy.mode must be auto, prefer, force or split", id)
+		}
+	}
 	if p.SingleMiB < 0 {
 		return fmt.Errorf("model %q: placement.singleMiB must be a nonnegative integer", id)
 	}

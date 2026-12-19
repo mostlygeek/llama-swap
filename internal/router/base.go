@@ -59,10 +59,12 @@ type baseRouter struct {
 	shutdownCh  chan shutdownReq
 	unloadCh    chan unloadReq
 	evictionsCh chan evictionsReq
+	controlCh   chan func()
 	swapDoneCh  chan scheduler.SwapDone
 	serveDoneCh chan scheduler.ServeDoneEvent
 
-	runDone chan struct{}
+	runDone         chan struct{}
+	requestSequence atomic.Uint64
 
 	// startGate, when set, is called before every swap. A non-nil error
 	// refuses the swap: nothing is stopped or started and the swap's waiters
@@ -110,6 +112,7 @@ func newBaseRouter(
 		shutdownCh:  make(chan shutdownReq),
 		unloadCh:    make(chan unloadReq),
 		evictionsCh: make(chan evictionsReq),
+		controlCh:   make(chan func()),
 		swapDoneCh:  make(chan scheduler.SwapDone),
 		serveDoneCh: make(chan scheduler.ServeDoneEvent),
 		runDone:     make(chan struct{}),
@@ -192,6 +195,9 @@ func (b *baseRouter) run() {
 
 		case req := <-b.evictionsCh:
 			req.respond <- b.schedule.Evictions(req.targets)
+
+		case control := <-b.controlCh:
+			control()
 
 		case ev := <-b.swapDoneCh:
 			b.schedule.OnSwapDone(ev)
@@ -289,7 +295,7 @@ func (b *baseRouter) GrantError(req scheduler.HandlerReq, err error) {
 // the router would never again be willing to evict this model.
 func (b *baseRouter) GrantServe(req scheduler.HandlerReq, modelID string) bool {
 	p := b.processes[modelID]
-	return b.grant(req, scheduler.HandlerResp{HandleFunc: b.trackedServe(modelID, p)})
+	return b.grant(req, scheduler.HandlerResp{HandleFunc: b.trackedServe(modelID, req.RequestID, p)})
 }
 
 // StopProcesses implements scheduler.Effects, stopping the named processes in
@@ -322,12 +328,12 @@ func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
 // The select on shutdownCtx.Done() is a release valve: if the router is
 // already shutting down, nobody is reading serveDoneCh, so we drop the
 // notification rather than blocking the HTTP goroutine forever.
-func (b *baseRouter) trackedServe(modelID string, p process.Process) http.HandlerFunc {
+func (b *baseRouter) trackedServe(modelID, requestID string, p process.Process) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		setLocalHint(r, p)
 		defer func() {
 			select {
-			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID}:
+			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID, RequestID: requestID}:
 			case <-b.shutdownCtx.Done():
 			}
 		}()
@@ -652,6 +658,114 @@ func (b *baseRouter) Evictions(ctx context.Context, targets ...string) (map[stri
 	}
 }
 
+func (b *baseRouter) runControl(ctx context.Context, fn func()) error {
+	if b.shuttingDown.Load() {
+		return fmt.Errorf("%s is shutting down", b.name)
+	}
+	done := make(chan struct{})
+	select {
+	case b.controlCh <- func() { fn(); close(done) }:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-b.runDone:
+		return fmt.Errorf("%s is shutting down", b.name)
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (b *baseRouter) PlacementStatus(ctx context.Context) (status scheduler.ManualPlacementStatus, err error) {
+	var resultErr error
+	err = b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface {
+			PlacementStatus() (scheduler.ManualPlacementStatus, error)
+		})
+		if !ok {
+			resultErr = fmt.Errorf("manual placement is not enabled")
+			return
+		}
+		status, resultErr = controller.PlacementStatus()
+	})
+	if err == nil {
+		err = resultErr
+	}
+	return
+}
+
+func (b *baseRouter) UpdatePlacementPolicy(ctx context.Context, model string, policy scheduler.PlacementPolicy) error {
+	var resultErr error
+	runErr := b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface {
+			UpdatePlacementPolicy(string, scheduler.PlacementPolicy) error
+		})
+		if !ok {
+			resultErr = fmt.Errorf("manual placement is not enabled")
+			return
+		}
+		resultErr = controller.UpdatePlacementPolicy(model, policy)
+	})
+	if runErr != nil {
+		return runErr
+	}
+	return resultErr
+}
+
+func (b *baseRouter) ReassignPlacementRequest(ctx context.Context, id string, revision uint64, model, mode string, gpus []string) (status scheduler.ManualRequestStatus, err error) {
+	var resultErr error
+	err = b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface {
+			ReassignPlacementRequest(string, uint64, string, string, []string) (scheduler.ManualRequestStatus, error)
+		})
+		if !ok {
+			resultErr = fmt.Errorf("manual placement is not enabled")
+			return
+		}
+		status, resultErr = controller.ReassignPlacementRequest(id, revision, model, mode, gpus)
+	})
+	if err == nil {
+		err = resultErr
+	}
+	return
+}
+
+func (b *baseRouter) PreviewPlacementMove(ctx context.Context, model string, target []string) (impact map[string]any, err error) {
+	var resultErr error
+	err = b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface {
+			PreviewPlacementMove(string, []string) (map[string]any, error)
+		})
+		if !ok {
+			resultErr = fmt.Errorf("manual placement is not enabled")
+			return
+		}
+		impact, resultErr = controller.PreviewPlacementMove(model, target)
+	})
+	if err == nil {
+		err = resultErr
+	}
+	return
+}
+
+func (b *baseRouter) ApplyPlacementMove(ctx context.Context, model string, target []string) error {
+	var resultErr error
+	runErr := b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface{ ApplyPlacementMove(string, []string) error })
+		if !ok {
+			resultErr = fmt.Errorf("manual placement is not enabled")
+			return
+		}
+		resultErr = controller.ApplyPlacementMove(model, target)
+	})
+	if runErr != nil {
+		return runErr
+	}
+	return resultErr
+}
+
 func (b *baseRouter) Shutdown(timeout time.Duration) error {
 	if !b.shuttingDown.CompareAndSwap(false, true) {
 		return fmt.Errorf("%s shutdown already in progress", b.name)
@@ -668,6 +782,11 @@ func (b *baseRouter) Shutdown(timeout time.Duration) error {
 func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if b.shuttingDown.Load() {
 		swaputil.SendError(w, req, fmt.Errorf("%s is shutting down", b.name))
+		return
+	}
+	placementModeOverride, gpuUUIDs, overrideStatus, overrideErr := placementGPUOverride(req, placementMode(b.config))
+	if overrideErr != nil {
+		swaputil.SendResponse(w, req, overrideStatus, overrideErr.Error())
 		return
 	}
 
@@ -715,10 +834,17 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	requestSequence := b.requestSequence.Add(1)
 	hr := scheduler.HandlerReq{
 		Model:         data.ModelID,
 		Ctx:           req.Context(),
 		ContextTokens: contextTokens,
+		RequestID:     fmt.Sprintf("r-%016x", requestSequence),
+		Revision:      1,
+		Sequence:      requestSequence,
+		Client:        req.UserAgent(),
+		PlacementMode: placementModeOverride,
+		GPUUUIDs:      gpuUUIDs,
 		// Unbuffered: a successful send on Respond proves the waiter is
 		// alive and consuming. grant() relies on this to avoid handing a
 		// handleFunc to a cancelled waiter and leaking the inFlight count.

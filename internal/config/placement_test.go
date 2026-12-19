@@ -864,3 +864,21 @@ func TestConfig_PlacementShapeErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestConfig_PlacementManualPolicy(t *testing.T) {
+	base := strings.Replace(placementModels, "      singleMiB: 8000\n", "      singleMiB: 8000\n      policy: {mode: prefer, gpus: [GPU-11111111-1111-1111-1111-111111111111]}\n", 1)
+	cfg, err := LoadConfigFromReader(strings.NewReader(base + placementRouting))
+	require.NoError(t, err)
+	require.Equal(t, "prefer", cfg.Models["alpha"].Placement.Policy.Mode)
+	require.Equal(t, []string{"GPU-11111111-1111-1111-1111-111111111111"}, cfg.Models["alpha"].Placement.Policy.GPUs)
+	for _, policy := range []string{
+		"{mode: force, gpus: [GPU-99999999-9999-9999-9999-999999999999]}",
+		"{mode: prefer}",
+		"{mode: split, gpus: [GPU-11111111-1111-1111-1111-111111111111]}",
+		"{mode: unknown}",
+	} {
+		input := strings.Replace(placementModels, "      singleMiB: 8000\n", "      singleMiB: 8000\n      policy: "+policy+"\n", 1)
+		_, err := LoadConfigFromReader(strings.NewReader(input + placementRouting))
+		require.Error(t, err, "policy %s", policy)
+	}
+}

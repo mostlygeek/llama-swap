@@ -1,7 +1,9 @@
 package scheduler
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,6 +194,23 @@ func TestFIFO_Elastic_R11(t *testing.T) {
 	}
 }
 
+func TestFIFO_Elastic_R11CancellationClearsDrain(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	f.stopConfirms = true
+	elasticLoadPair(t, s, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	pending := reqChWithCtx("other", ctx)
+	s.OnRequest(pending)
+	if r := s.placement.residents[ReplicaKey("m")]; r == nil || !r.draining {
+		t.Fatal("competing demand did not mark replica draining")
+	}
+	cancel()
+	s.OnCancel(pending)
+	if r := s.placement.residents[ReplicaKey("m")]; r == nil || r.draining {
+		t.Fatal("cancelling the competing demand did not clear DRAINING")
+	}
+}
+
 func TestFIFO_Elastic_R12(t *testing.T) {
 	s, f, _ := elasticFixture(t, 2, 1, 1)
 	elasticLoadPair(t, s, f)
@@ -358,6 +377,217 @@ func TestFIFO_Elastic_ReplicaInheritsModelTTL(t *testing.T) {
 	if f.states[ReplicaKey("m")] != process.StateStopped {
 		t.Fatal("replica did not inherit model TTL")
 	}
+}
+
+func TestPlacement_Manual_M01(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	s.OnRequest(reqCh("m"))
+	if len(f.starts) != 1 || f.starts[0].plan.GPUs[0] != "gpu-0" {
+		t.Fatalf("auto policy diverged from V4 rank: %+v", f.starts)
+	}
+}
+
+func TestPlacement_Manual_M06(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	f.stopConfirms = true
+	elasticLoadPair(t, s, f)
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	before := len(f.starts)
+	impact, err := s.PreviewPlacementMove("m", []string{"gpu-1"})
+	if err != nil || impact["requiresReload"] != true {
+		t.Fatalf("move preview: %v %v", impact, err)
+	}
+	if len(f.starts) != before {
+		t.Fatal("preview moved the process")
+	}
+	if err := s.ApplyPlacementMove("m", []string{"gpu-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.starts) != before+1 || f.starts[before].plan.GPUs[0] != "gpu-1" {
+		t.Fatalf("confirmed move did not reload on target: %+v", f.starts[before:])
+	}
+}
+
+func TestPlacement_Manual_MoveQueuesNewRequests(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	f.stopConfirms = true
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	if err := s.ApplyPlacementMove("m", []string{"gpu-1"}); err != nil {
+		t.Fatal(err)
+	}
+	starts := len(f.starts)
+	req := reqCh("m")
+	s.OnRequest(req)
+	if len(f.starts) != starts || len(s.queued) != 1 {
+		t.Fatalf("new request bypassed the pending move: starts=%d queued=%d", len(f.starts), len(s.queued))
+	}
+}
+
+func TestPlacement_Manual_M08(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	elasticLoadPair(t, s, f)
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	policy := s.placement.cfg.Models["m"].Policy
+	s.OnRequest(reqChWithPlacement("m", "instance", ReplicaKey("m")))
+	if lastGrant(t, f).model != ReplicaKey("m") || s.placement.cfg.Models["m"].Policy.Mode != policy.Mode {
+		t.Fatalf("request override missed replica or changed policy: grants=%+v policy=%+v", f.grants, s.placement.cfg.Models["m"].Policy)
+	}
+}
+
+func TestPlacement_Manual_M10(t *testing.T) {
+	s, f, clock := elasticFixture(t, 2, 1, 0)
+	s.placement.cfg.QueueTimeout = time.Minute
+	f.gpus[0].External, f.gpus[1].External = 20*placementGiB, 20*placementGiB
+	first := reqCh("m")
+	first.RequestID, first.Revision = "req-1", 1
+	second := reqCh("small")
+	second.RequestID, second.Revision = "req-2", 1
+	s.OnRequest(first)
+	s.OnRequest(second)
+	deadline := s.placement.deadlines[first.Respond]
+	status, err := s.ReassignPlacementRequest("req-1", 1, "other", "", nil)
+	if err != nil || status.Revision != 2 {
+		t.Fatalf("reassign result %+v, %v", status, err)
+	}
+	if len(s.queued) != 2 || s.queued[0].RequestID != "req-1" || s.queued[1].RequestID != "req-2" {
+		t.Fatalf("queue position changed: %+v", s.queued)
+	}
+	if s.placement.deadlines[first.Respond] != deadline || s.reserved["m"] != 0 || s.reserved["other"] != 1 {
+		t.Fatalf("deadline/reservations not moved atomically: deadline=%+v reserved=%v", s.placement.deadlines[first.Respond], s.reserved)
+	}
+	*clock = clock.Add(time.Second)
+}
+
+func TestPlacement_Manual_M11(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	req := reqCh("m")
+	req.RequestID, req.Revision = "req-dispatched", 1
+	s.OnRequest(req)
+	completeReplicaLoad(t, s, f, "m")
+	if _, err := s.ReassignPlacementRequest(req.RequestID, 1, "other", "", nil); err == nil || !strings.Contains(err.Error(), "dispatched") {
+		t.Fatalf("dispatched request was editable: %v", err)
+	}
+}
+
+func TestPlacement_Manual_M02(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	m := s.placement.cfg.Models["m"]
+	m.Policy = PlacementPolicy{Mode: "prefer", GPUs: []string{"gpu-1"}}
+	s.placement.cfg.Models["m"] = m
+	s.OnRequest(reqCh("m"))
+	if got := f.starts[0].plan.GPUs; len(got) != 1 || got[0] != "gpu-1" {
+		t.Fatalf("prefer policy chose %v", got)
+	}
+}
+
+func TestPlacement_Manual_M03(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	m := s.placement.cfg.Models["m"]
+	m.Policy = PlacementPolicy{Mode: "prefer", GPUs: []string{"gpu-1"}}
+	s.placement.cfg.Models["m"] = m
+	f.gpus[1].External = 20 * placementGiB
+	s.OnRequest(reqCh("m"))
+	if len(f.starts) != 1 || f.starts[0].plan.GPUs[0] != "gpu-0" || !strings.Contains(f.starts[0].plan.Detail, "fell back") {
+		t.Fatalf("prefer fallback not explained: %+v", f.starts)
+	}
+}
+
+func TestPlacement_Manual_M04(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	f.gpus[1].External = 20 * placementGiB
+	s.OnRequest(reqChWithPlacement("m", "force", "gpu-1"))
+	if len(f.starts) != 0 || len(s.queued) != 1 {
+		t.Fatalf("force policy fell back or interrupted: starts=%+v queue=%d", f.starts, len(s.queued))
+	}
+}
+
+func TestPlacement_Manual_M05(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	s.OnRequest(reqChWithPlacement("m", "force", "missing-gpu"))
+	if len(f.starts) != 0 || f.errored("") != 1 {
+		t.Fatalf("invalid strict target was silently accepted: starts=%+v errors=%d", f.starts, f.errored(""))
+	}
+}
+
+func TestPlacement_Manual_M07(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	elasticLoadPair(t, s, f)
+	before := len(f.starts)
+	m := s.placement.cfg.Models["m"]
+	m.Policy = PlacementPolicy{Mode: "auto"}
+	s.placement.cfg.Models["m"] = m
+	if len(f.starts) != before || len(f.stops) != 0 {
+		t.Fatal("resetting policy moved or unloaded a model")
+	}
+}
+
+func TestPlacement_Manual_M09(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	m := s.placement.cfg.Models["m"]
+	m.MaxReplicas = 1
+	s.placement.cfg.Models["m"] = m
+	s.OnRequest(reqChWithPlacement("m", "force", "gpu-1"))
+	if len(f.starts) != 1 || len(s.queued)+f.errored("") != 1 {
+		t.Fatalf("strict request duplicated/moved primary or vanished: starts=%+v queue=%d errors=%d", f.starts, len(s.queued), f.errored(""))
+	}
+}
+
+func TestPlacement_Manual_M12(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	elasticLoadPair(t, s, f)
+	s.placement.residents[ReplicaKey("m")].draining = true
+	s.placement.residents[ReplicaKey("m")].drainFor = "other"
+	s.OnRequest(reqChWithPlacement("m", "force", "gpu-1"))
+	if f.served(ReplicaKey("m")) != 1 {
+		t.Fatal("manual request was granted to a draining replica")
+	}
+}
+
+func TestPlacement_Manual_M13(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	m := s.placement.cfg.Models["m"]
+	m.Request.Split = []int64{5 * placementGiB, 5 * placementGiB}
+	m.Policy = PlacementPolicy{Mode: "split", GPUs: []string{"gpu-0", "gpu-1"}}
+	s.placement.cfg.Models["m"] = m
+	s.OnRequest(reqChWithPlacement("m", "force", "gpu-0"))
+	if len(f.starts) != 0 || f.errored("") != 1 {
+		t.Fatalf("split model was treated as a single-GPU instance: %+v", f.starts)
+	}
+}
+
+func TestPlacement_Manual_M15(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	older := reqCh("other")
+	s.placement.claim = &placementClaim{respond: older.Respond, canonical: "other", need: map[string]int64{"gpu-1": placementGiB}}
+	s.queued = append(s.queued, older)
+	request := reqChWithPlacement("m", "force", "gpu-1")
+	if !s.placementClaimBlocks(request, Decision{Action: ActionLoad, GPUs: []string{"gpu-1"}}) || len(f.starts) != 0 {
+		t.Fatal("manual override bypassed another model's capacity claim")
+	}
+}
+
+func TestPlacement_Manual_M16(t *testing.T) {
+	s, f, _ := elasticFixture(t, 3, 1, 0)
+	m := s.placement.cfg.Models["m"]
+	m.Policy = PlacementPolicy{Mode: "prefer", GPUs: []string{"gpu-2"}}
+	s.placement.cfg.Models["m"] = m
+	f.gpus[0], f.gpus[2] = f.gpus[2], f.gpus[0]
+	s.OnRequest(reqCh("m"))
+	if got := f.starts[0].plan.GPUs; len(got) != 1 || got[0] != "gpu-2" {
+		t.Fatalf("CUDA index permutation changed UUID target: %v", got)
+	}
+}
+
+func reqChWithPlacement(model, mode string, gpus ...string) HandlerReq {
+	req := reqCh(model)
+	req.PlacementMode = mode
+	req.GPUUUIDs = gpus
+	return req
 }
 
 func TestReplicaETAPureEstimator(t *testing.T) {

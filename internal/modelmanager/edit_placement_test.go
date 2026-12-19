@@ -158,6 +158,8 @@ func TestEditPlacement_PreviewApplyReopen(t *testing.T) {
 		"placement.singleMiB":                 "8000",
 		"placement.maxReplicas":               "0",
 		"placement.protected":                 "false",
+		"placement.policy.mode":               "auto",
+		"placement.policy.gpus":               "",
 		"placement.splitMiB." + placementGPUA: "5000",
 		"placement.splitMiB." + placementGPUB: "4000",
 	} {
@@ -180,6 +182,8 @@ func TestEditPlacement_PreviewApplyReopen(t *testing.T) {
 		"placement.protected":                 "true",
 		"placement.splitMiB." + placementGPUA: "6000",
 		"placement.splitMiB." + placementGPUB: "3000",
+		"placement.policy.mode":               "prefer",
+		"placement.policy.gpus":               placementGPUB,
 	}}
 	w, req := previewEdit(t, m, req)
 	if w.Code != http.StatusOK || req.Preview == "" {
@@ -199,6 +203,9 @@ func TestEditPlacement_PreviewApplyReopen(t *testing.T) {
 	if a.Placement == nil || a.Placement.SingleMiB != 9000 || a.Placement.MaxReplicas != 1 ||
 		!a.Placement.Protected || !reflect.DeepEqual(a.Placement.SplitMiB, map[string]int64{placementGPUA: 6000, placementGPUB: 3000}) {
 		t.Fatalf("saved placement %+v", a.Placement)
+	}
+	if a.Placement.Policy == nil || a.Placement.Policy.Mode != "prefer" || !slices.Equal(a.Placement.Policy.GPUs, []string{placementGPUB}) {
+		t.Fatalf("saved manual policy %+v", a.Placement.Policy)
 	}
 	if a.UnloadAfter != 120 {
 		t.Fatalf("ttl %d", a.UnloadAfter)

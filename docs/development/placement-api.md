@@ -1,0 +1,104 @@
+# Manual placement API (M1)
+
+All endpoints below exist only when `routing.router.use: capacity` and
+`routing.router.settings.capacity.placement` are configured. They use the
+existing `operator` access grant. The API returns no prompt text or credentials.
+GPU selectors are stable configured UUIDs, never CUDA indices.
+
+## State
+
+`GET /api/placement` returns:
+
+- `gpus`: UUID, configured capacity, scheduler used bytes, claim/reservation
+  bytes, effective remaining bytes, optional utilization (`null` when unknown),
+  and whether the utilization sample is fresh.
+- `instances`: model, physical instance ID, role (`primary`, `replica`, or
+  `split`), state, active count, concurrency slots, GPU UUIDs and DRAINING.
+- `requests`: stable request ID, revision, model, optional User-Agent client,
+  state, predicted/actual destination and decision reason.
+- `moves`: operator initiated reloads and their requested GPU sets, with state
+  `draining` or `loading`.
+
+This is a read-only snapshot and does not reserve capacity.
+
+## Model policy
+
+`PUT /api/placement/policy` accepts one JSON object:
+
+```json
+{"model":"models/example","mode":"prefer","gpus":["GPU-11111111-1111-1111-1111-111111111111"]}
+```
+
+Modes are `auto` (no GPUs), `prefer` (one UUID, soft preference), `force` (one
+UUID, strict), and `split` (two or more UUIDs matching the model's configured
+`splitMiB` vector). Updating the live policy does not move a resident. It
+returns `moved:false`. To persist the policy in configuration, use the model
+manager editor's `placement.policy.mode` and `placement.policy.gpus` fields;
+then PUT the same policy to apply it to the current scheduler without restarting
+processes.
+
+## Preview and move
+
+`POST /api/placement/move/preview` accepts `{"model":"...","gpus":[...]}`.
+It returns `model`, sorted `currentGPUs` and `targetGPUs`, `requiresReload`,
+`activeRequests`, planner `planAction`, `planReason` and `planDetail`, eligible
+`victims`, and `claimBlocked`. Preview has no side effects. A move already in
+progress is reported as `planAction:"move_pending"`; a conflicting target is
+rejected.
+
+`POST /api/placement/move` accepts the same object plus `"confirm":true`.
+Without confirmation it returns 409. Confirmed movement marks current copies
+DRAINING, lets assigned inference finish, confirms process exit and starts a
+replacement on the requested device set. New requests wait during the move.
+A foreign queued capacity claim blocks movement. One UUID means a single-GPU
+instance; two or more require a compatible configured split vector.
+
+## Reassign a queued request
+
+`POST /api/placement/requests/{id}` accepts:
+
+```json
+{"revision":1,"model":"models/example","mode":"force","gpus":["GPU-..."]}
+```
+
+`model` is required. `mode` and `gpus` are optional; when absent the model's
+current policy applies. The scheduler checks the revision and changes the
+request in one event-loop turn. Its deadline, queue order and response stream
+are retained. A waiter attached to a shared load is detached without cancelling
+the other waiters. A request already handed to a process returns 409. A stale
+revision also returns 409.
+
+## Per-request inference override
+
+Send `X-Llama-Swap-GPU` on a local inference request. Supported values:
+
+- `auto`
+- `prefer:<GPU-UUID>`
+- `force:<GPU-UUID>`
+- `split:<GPU-UUID>,<GPU-UUID>[,...]`
+- `instance:<physical-instance-id>` (a compatible primary or replica)
+
+The header requires a real credential carrying the existing `root` grant. It is
+removed before placement or any upstream call, including malformed and refused
+requests. Refusal is 403 for missing authorization and 400 for malformed,
+duplicate or unsupported values. The override applies only to this request and
+does not change model policy. Strict targets never fall back. A draining,
+incompatible or split instance cannot be selected as an individual GPU. The
+scheduler still enforces active inference protection, VRAM budgets, model
+compatibility and older claims. Overrides never duplicate a model when elastic
+replicas are disabled.
+
+## Status codes and events
+
+- 200: read or policy update accepted.
+- 202: confirmed move accepted; inspect `GET /api/placement` for completion.
+- 400: malformed body, policy or GPU set.
+- 403: missing grant or unauthorized inference override.
+- 404: manual placement disabled or model/request unknown.
+- 409: stale/already-dispatched request, missing move confirmation, or a
+  conflicting capacity claim.
+- 503: placement inventory or run loop unavailable.
+
+The existing `GET /api/events` SSE stream publishes `placementChanged` after
+operator policy, move and reassignment actions. Clients should fetch the state
+endpoint after that event.

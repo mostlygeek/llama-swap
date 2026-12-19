@@ -52,3 +52,12 @@ models:
 The ETA settings are admission policy, not measured performance guarantees.
 Use production timing telemetry to choose the savings margin; no fixed GPU
 throughput assumptions are built into the scheduler.
+
+## Manual routing controls
+
+Capacity placement can store a per-model `placement.policy` with mode `auto`,
+`prefer`, `force`, or `split` and stable GPU UUIDs. Runtime operator controls,
+request overrides, queue reassignment and safe move confirmation are documented
+in [the placement API contract](../../../development/placement-api.md). Changing
+a policy does not move a resident; use the separate preview and confirmed move
+action when a running model must be reloaded onto the selected devices.

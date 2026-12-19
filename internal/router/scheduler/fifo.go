@@ -378,6 +378,9 @@ func (s *FIFO) grantHandler(req HandlerReq, modelID string) {
 // grantError reports a post-admission error to the caller and releases the
 // request's reserved concurrency slot.
 func (s *FIFO) grantError(req HandlerReq, err error) {
+	if s.placement != nil && req.RequestID != "" {
+		s.updateManualRequest(req, "error", "", err.Error())
+	}
 	s.release(req.Model)
 	s.effects.GrantError(req, err)
 }

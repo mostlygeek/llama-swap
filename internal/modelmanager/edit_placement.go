@@ -32,7 +32,14 @@ func samePlacement(a, b *config.ModelPlacement) bool {
 		return a == b
 	}
 	return a.SingleMiB == b.SingleMiB && a.MaxReplicas == b.MaxReplicas &&
-		a.Protected == b.Protected && maps.Equal(a.SplitMiB, b.SplitMiB)
+		a.Protected == b.Protected && maps.Equal(a.SplitMiB, b.SplitMiB) && sameManualPolicy(a.Policy, b.Policy)
+}
+
+func sameManualPolicy(a, b *config.ManualPlacementPolicy) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Mode == b.Mode && slices.Equal(a.GPUs, b.GPUs)
 }
 
 // literalNode reports whether n is written out in full: no YAML anchor,
@@ -77,8 +84,17 @@ func addPlacementFields(f *editForm, id string, n *yaml.Node, cfg config.Config)
 	f.Values[placementPrefix+"singleMiB"] = strconv.FormatInt(p.SingleMiB, 10)
 	f.Values[placementPrefix+"maxReplicas"] = strconv.Itoa(p.MaxReplicas)
 	f.Values[placementPrefix+"protected"] = strconv.FormatBool(p.Protected)
+	policyMode := "auto"
+	var policyGPUs []string
+	if p.Policy != nil {
+		policyMode = p.Policy.Mode
+		policyGPUs = p.Policy.GPUs
+	}
+	f.Values[placementPrefix+"policy.mode"] = policyMode
+	f.Values[placementPrefix+"policy.gpus"] = strings.Join(policyGPUs, ",")
 	f.Choices[placementPrefix+"maxReplicas"] = []string{"0", "1", "2"}
 	f.Choices[placementPrefix+"protected"] = []string{"false", "true"}
+	f.Choices[placementPrefix+"policy.mode"] = []string{"auto", "prefer", "force", "split"}
 	for _, gpu := range cfg.Routing.Router.Settings.Capacity.Placement.GPUs {
 		f.Values[placementPrefix+"splitMiB."+gpu.UUID] = strconv.FormatInt(p.SplitMiB[gpu.UUID], 10)
 	}
@@ -130,6 +146,21 @@ func placementChange(cfg config.Config, key, value string) error {
 		if value != "false" && value != "true" {
 			return errors.New("placement.protected must be false or true")
 		}
+	case rest == "policy.mode":
+		if !slices.Contains([]string{"auto", "prefer", "force", "split"}, value) {
+			return errors.New("placement.policy.mode must be auto, prefer, force or split")
+		}
+	case rest == "policy.gpus":
+		if value == "" {
+			return nil
+		}
+		seen := map[string]bool{}
+		for _, uuid := range strings.Split(value, ",") {
+			if _, ok := gpuBudget(cfg, uuid); !ok || seen[uuid] {
+				return fmt.Errorf("placement.policy.gpus contains an unknown or duplicate GPU UUID %q", uuid)
+			}
+			seen[uuid] = true
+		}
 	case strings.HasPrefix(rest, "splitMiB."):
 		uuid := strings.TrimPrefix(rest, "splitMiB.")
 		need, err := amount("placement.splitMiB." + uuid)
@@ -144,7 +175,7 @@ func placementChange(cfg config.Config, key, value string) error {
 			return fmt.Errorf("placement.splitMiB.%s exceeds the GPU budget (%d MiB)", uuid, budget)
 		}
 	default:
-		return unsafeEdit
+		return errUnsafeEdit
 	}
 	return nil
 }
@@ -154,12 +185,12 @@ func placementChange(cfg config.Config, key, value string) error {
 func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]string) ([]byte, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.Content) != 1 {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	root := doc.Content[0]
 	models := child(root, "models")
 	if models == nil || models.Kind != yaml.MappingNode || models.Style&yaml.FlowStyle != 0 {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	index := -1
 	for i := 0; i+1 < len(models.Content); i += 2 {
@@ -168,7 +199,7 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 		}
 	}
 	if index < 0 || models.Content[index+1].Kind != yaml.MappingNode {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	model := models.Content[index+1]
 	ki := -1
@@ -178,7 +209,7 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 		}
 	}
 	if ki < 0 || !placementEditable(model.Content[ki+1], cfg.Models[id].Placement) {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	key, node := model.Content[ki], model.Content[ki+1]
 
@@ -217,6 +248,64 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 		}
 		set(field.key, field.tag, value)
 	}
+	mode, modeSet := changes[placementPrefix+"policy.mode"]
+	newGPUs, gpuSet := changes[placementPrefix+"policy.gpus"]
+	if modeSet || gpuSet {
+		policyNode := child(node, "policy")
+		if !modeSet {
+			mode = "auto"
+			if oldMode := child(policyNode, "mode"); oldMode != nil {
+				mode = oldMode.Value
+			}
+		}
+		gpus := []string(nil)
+		if mode == "auto" {
+			gpus = nil
+		} else if gpuSet {
+			if newGPUs != "" {
+				gpus = strings.Split(newGPUs, ",")
+			}
+		} else if policyNode != nil {
+			if oldGPUs := child(policyNode, "gpus"); oldGPUs != nil {
+				_ = oldGPUs.Decode(&gpus)
+			}
+		}
+		validCount := (mode == "auto" && len(gpus) == 0) || ((mode == "prefer" || mode == "force") && len(gpus) == 1) || (mode == "split" && len(gpus) >= 2)
+		if !validCount {
+			return nil, fmt.Errorf("placement.policy %s has an invalid GPU set", mode)
+		}
+		policy := policyNode
+		if policy == nil {
+			policy = &yaml.Node{Kind: yaml.MappingNode}
+			node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "policy"}, policy)
+		}
+		modeNode := child(policy, "mode")
+		if modeNode == nil {
+			policy.Content = append(policy.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "mode"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: mode})
+		} else {
+			setScalar(modeNode, "!!str", mode)
+		}
+		gpuNode := child(policy, "gpus")
+		if len(gpus) == 0 {
+			if gpuNode != nil {
+				drop(policy, "gpus")
+			}
+		} else {
+			seq := &yaml.Node{Kind: yaml.SequenceNode}
+			for _, uuid := range gpus {
+				seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: uuid})
+			}
+			if gpuNode == nil {
+				policy.Content = append(policy.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "gpus"}, seq)
+			} else {
+				for i := range policy.Content {
+					if policy.Content[i] == gpuNode {
+						policy.Content[i] = seq
+					}
+				}
+			}
+		}
+	}
 	var uuids []string
 	for k := range changes {
 		if uuid, ok := strings.CutPrefix(k, placementPrefix+"splitMiB."); ok {
@@ -252,7 +341,7 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 
 	var want config.ModelPlacement
 	if err := node.Decode(&want); err != nil {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 
 	wrapper := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
@@ -263,10 +352,10 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if err := enc.Encode(wrapper); err != nil {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	if err := enc.Close(); err != nil {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	indent := strings.Repeat(" ", key.Column-1)
 	var block strings.Builder
@@ -286,7 +375,7 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 	ranges := topRanges(root, lines)
 	modelRange, ok := ranges["models"]
 	if !ok {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	end := modelRange[1]
 	if index+2 < len(models.Content) {
@@ -300,7 +389,7 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 	}
 	start := key.Line
 	if start < 1 || end <= start || end > len(lines)+1 {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	// Nothing but the placement block's own lines may fall in the range.
 	for l := start + 1; l < end; l++ {
@@ -309,7 +398,7 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 			continue
 		}
 		if len(text)-len(strings.TrimLeft(text, " ")) <= key.Column-1 {
-			return nil, unsafeEdit
+			return nil, errUnsafeEdit
 		}
 	}
 
@@ -327,12 +416,12 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 
 	var check yaml.Node
 	if err := yaml.Unmarshal(edited, &check); err != nil || len(check.Content) != 1 {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	saved := child(child(child(check.Content[0], "models"), id), "placement")
 	var got config.ModelPlacement
 	if saved == nil || saved.Decode(&got) != nil || !samePlacement(&got, &want) {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	return edited, nil
 }

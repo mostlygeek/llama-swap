@@ -13,6 +13,11 @@ const ProcessLoadingEventID = 0x0A
 const InferencePausedEventID = 0x0B
 const UpstreamDetectedEventID = 0x0C
 const PeerCatalogChangedEventID = 0x0D
+const PlacementChangedEventID = 0x0E
+
+type PlacementChangedEvent struct{ Model string }
+
+func (PlacementChangedEvent) Type() uint32 { return PlacementChangedEventID }
 
 // ProcessStateChangeEvent is emitted whenever a process transitions between
 // lifecycle states. States are carried as strings so this package stays a leaf
