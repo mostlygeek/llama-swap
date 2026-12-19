@@ -1,13 +1,16 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { Check, Copy, LoaderCircle } from "@lucide/svelte";
-  import { hasListedModels, playgroundModels } from "../../stores/api";
+  import { activeProfile, hasListedModels, playgroundModels, profiles } from "../../stores/api";
   import { createPlaygroundInterface } from "../../lib/playgroundInterface";
   import { embeddings } from "../../lib/embeddingsApi";
+  import { embedRoutedArtwork, themeEmbeddings, type EmbeddingArtwork } from "../../lib/embeddingThemes";
   import { randomQuote } from "../../lib/embeddingQuotes";
   import { copyText } from "../../lib/clipboard";
   import { isComposingKey } from "../../lib/ime";
   import { matchesModel, type ModelMatcher } from "../../lib/modelUtils";
   import { formatEmbeddingValue } from "../../lib/embeddingMatrix";
+  import { loginRequired } from "../../lib/uiAuth";
   import { persistentStore } from "../../stores/persistent";
   import { selectedPlaygroundTab } from "../../stores/playground";
   import { playgroundStores } from "../../stores/playgroundActivity";
@@ -32,27 +35,46 @@
   const PROGRESS_DELAY_MS = 300;
   const AUTO_DEBOUNCE_MS = 400;
   const viewStore = persistentStore("playground-embeddings-view", "art");
-  const autoStore = persistentStore("playground-embeddings-auto", false);
   const splitStore = persistentStore("playground-embeddings-split", false);
 
-  const inputStore = persistentStore<string>("playground-embeddings-input", defaultInput);
-  const comparisonStore = persistentStore("playground-embeddings-comparison", "");
+  let auto = $state(false);
+  let input = $state(defaultInput);
+  let comparisonDraft = $state("");
   let isLoading = $derived($loadingStore);
   let showProgress = $state(false);
   let split = $derived($viewStore === "art" && $splitStore);
-  let comparisonInput = $derived(split && $comparisonStore.trim() ? $comparisonStore : "");
-  let requestKey = $derived(JSON.stringify([$selectedModelStore, $inputStore, comparisonInput]));
+  let comparisonInput = $derived(split && comparisonDraft.trim() ? comparisonDraft : "");
+  let profilePin = $derived($profiles.find(({ id }) => id === $activeProfile)?.pins[$selectedModelStore]);
+  let requestKey = $derived(JSON.stringify([$selectedModelStore, profilePin, input, comparisonInput]));
   let lastRequestKey = $state<string>();
-  let result = $state.raw<{
-    model: string;
+  interface EmbeddingResult {
     vector: number[];
     comparison?: number[];
     usage?: { prompt_tokens: number; total_tokens: number };
-  } | null>(null);
+    artwork: () => Promise<EmbeddingArtwork>;
+  }
+  let result = $state.raw<EmbeddingResult | null>(null);
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
-  let hasInput = $derived($hasListedModels && Boolean($selectedModelStore) && $inputStore.trim() !== "");
+  let hasInput = $derived($hasListedModels && Boolean($selectedModelStore) && input.trim() !== "");
+
+  onMount(() => {
+    try {
+      localStorage.removeItem("playground-embeddings-input");
+      localStorage.removeItem("playground-embeddings-comparison");
+      localStorage.removeItem("playground-embeddings-auto");
+    } catch {
+      // The playground also works when browser storage is unavailable.
+    }
+  });
+
+  $effect(() => {
+    if (!$loginRequired) return;
+    iface.cancel();
+    auto = false;
+    resetDrafts();
+  });
 
   $effect(() => {
     if (!isLoading) return;
@@ -76,8 +98,8 @@
   });
 
   $effect(() => {
-    if (!$autoStore || $currentRoute !== "/playground" || $selectedPlaygroundTab !== "embeddings") return;
-    if (!$inputStore.trim()) {
+    if (!auto || $loginRequired || $currentRoute !== "/playground" || $selectedPlaygroundTab !== "embeddings") return;
+    if (!input.trim()) {
       result = null;
       $error = null;
     }
@@ -108,17 +130,34 @@
   });
 
   async function submit() {
-    if (!hasInput || isLoading) return;
+    if (!hasInput || isLoading || $loginRequired) return;
 
     const model = $selectedModelStore;
-    const input = $inputStore;
+    const text = input;
     const comparison = comparisonInput;
+    const routed = $profiles.some(({ pins }) => Object.hasOwn(pins, model)) ||
+      $playgroundModels.some(({ id, playgroundType }) =>
+        id === model && (playgroundType === "profile" || playgroundType === "selector")
+      );
+    const pairArtwork = routed && $viewStore === "art";
     lastRequestKey = requestKey;
     copied = false;
 
     await iface.run(async (signal) => {
+      let artworkError: Error | undefined;
       try {
-        const response = await embeddings(model, comparison ? [input, comparison] : input, signal);
+        if (pairArtwork) {
+          try {
+            const artwork = await embedRoutedArtwork(model, text, comparison, signal);
+            if (!signal.aborted) result = { ...artwork, artwork: () => Promise.resolve(artwork) };
+            return;
+          } catch (e) {
+            if (signal.aborted || $loginRequired) return;
+            artworkError = e instanceof Error ? e : new Error(String(e));
+          }
+        }
+
+        const response = await embeddings(model, comparison ? [text, comparison] : text, signal);
         if (signal.aborted) return;
 
         const data = response.data;
@@ -128,7 +167,32 @@
         if (!Array.isArray(vector) || (comparison && !Array.isArray(otherVector))) {
           throw new Error("The response contained an invalid embedding vector");
         }
-        result = { model, vector, comparison: otherVector, usage: response.usage };
+
+        let pairedArtwork: Promise<EmbeddingArtwork> | undefined;
+        const next: EmbeddingResult = {
+          vector,
+          comparison: otherVector,
+          usage: response.usage,
+          artwork: async () => {
+            if (artworkError) throw artworkError;
+            if (!routed) {
+              const themes = await themeEmbeddings(model, response.model);
+              return { vector, comparison: otherVector, themes };
+            }
+
+            // A result first viewed as numbers still needs a fresh, paired batch for art.
+            return pairedArtwork ??= embedRoutedArtwork(model, text, comparison, new AbortController().signal)
+              .then((artwork) => {
+                if (result === next) result = { ...artwork, artwork: next.artwork };
+                return artwork;
+              })
+              .catch((error) => {
+                pairedArtwork = undefined;
+                throw error;
+              });
+          },
+        };
+        result = next;
       } catch (e) {
         if (signal.aborted) return;
         result = null;
@@ -139,7 +203,7 @@
 
   function embedRandom() {
     if (isLoading) return;
-    $inputStore = randomQuote($inputStore);
+    input = randomQuote(input);
     submit();
   }
 
@@ -150,8 +214,12 @@
 
   function clear() {
     if (isLoading) return;
-    $inputStore = defaultInput;
-    if (split) $comparisonStore = "";
+    resetDrafts();
+  }
+
+  function resetDrafts() {
+    input = defaultInput;
+    comparisonDraft = "";
     lastRequestKey = requestKey;
     result = null;
     copied = false;
@@ -165,7 +233,7 @@
     }
   }
 
-  let isCleared = $derived($inputStore === defaultInput && (!split || !$comparisonStore) && !result && !$error);
+  let isCleared = $derived(input === defaultInput && !comparisonDraft && !result && !$error);
 </script>
 
 {#snippet emptyResult()}
@@ -191,7 +259,7 @@
       {#if $hasListedModels}
         <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
           <div class="flex items-center gap-2">
-            <Switch id="embeddings-auto" bind:checked={$autoStore} />
+            <Switch id="embeddings-auto" bind:checked={auto} />
             <Label for="embeddings-auto">Auto</Label>
           </div>
           {#if $viewStore === "art"}
@@ -210,8 +278,8 @@
             id="embeddings-input"
             class={split ? "h-20 resize-none @3xl:h-24" : "h-20 resize-none @3xl:h-48"}
             placeholder="Text to embed..."
-            bind:value={$inputStore}
-            readonly={isLoading && !$autoStore}
+            bind:value={input}
+            readonly={isLoading && !auto}
             onkeydown={handleKeyDown}
           />
         </div>
@@ -223,8 +291,8 @@
               id="embeddings-comparison"
               class="h-20 resize-none @3xl:h-24"
               placeholder="Text to compare..."
-              bind:value={$comparisonStore}
-              readonly={isLoading && !$autoStore}
+              bind:value={comparisonDraft}
+              readonly={isLoading && !auto}
               onkeydown={handleKeyDown}
             />
           </div>
@@ -295,9 +363,8 @@
             {#if $viewStore === "art"}
               {#if result || split}
                 <EmbeddingArt
-                  model={result?.model ?? ""}
-                  vector={result?.vector}
-                  comparison={comparisonInput ? result?.comparison : undefined}
+                  artwork={result?.artwork}
+                  hasComparison={Boolean(comparisonInput && result?.comparison)}
                   {split}
                   loading={showProgress}
                   comparisonLoading={showProgress && Boolean(comparisonInput)}

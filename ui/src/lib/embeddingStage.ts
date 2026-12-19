@@ -127,6 +127,7 @@ export interface World {
 export interface EmbeddingScene {
   /** Grows the picture the first time, and turns the one on display into the next after that. */
   show(vector: number[], themes: number[][]): void;
+  handleKeyDown(event: KeyboardEvent): void;
   /** Releases the GPU resources. */
   dispose(): void;
 }
@@ -185,12 +186,40 @@ export function createStage<T>(canvas: HTMLCanvasElement, still: boolean, option
   // Redraw only after a change: an idle view should not drain a phone.
   let dirty = true;
   controls.addEventListener("change", () => (dirty = true));
+  function restoreContext() {
+    dirty = true;
+    renderer.shadowMap.needsUpdate = true;
+  }
+  canvas.addEventListener("webglcontextrestored", restoreContext);
+
+  function handleKeyDown(event: KeyboardEvent) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const angle = Math.PI / 18;
+    const zoom = 0.9;
+    let move: () => void;
+    switch (event.key) {
+      case "ArrowLeft": move = () => controls.rotateLeft(angle); break;
+      case "ArrowRight": move = () => controls.rotateLeft(-angle); break;
+      case "ArrowUp": move = () => controls.rotateUp(angle); break;
+      case "ArrowDown": move = () => controls.rotateUp(-angle); break;
+      case "=":
+      case "+": move = () => controls.dollyIn(zoom); break;
+      case "-": move = () => controls.dollyOut(zoom); break;
+      default: return;
+    }
+    event.preventDefault();
+    controls.autoRotate = false;
+    move();
+  }
 
   let requested: T | null = null;
   let shown = false;
   let settled = 0;
   let animating = false;
+  let previousFrame: number | undefined;
   function render(now: number) {
+    const elapsed = previousFrame === undefined ? 0 : (now - previousFrame) / 1000;
+    previousFrame = now;
     if (requested) {
       settled = Math.max(settled, subject.show(requested, now));
       requested = null;
@@ -205,7 +234,7 @@ export function createStage<T>(canvas: HTMLCanvasElement, still: boolean, option
       animating = time < settled;
       dirty = true;
     }
-    controls.update();
+    controls.update(elapsed);
     if (!dirty) return;
     dirty = false;
     renderer.render(scene, camera);
@@ -225,7 +254,11 @@ export function createStage<T>(canvas: HTMLCanvasElement, still: boolean, option
   resizing.observe(canvas);
 
   // Playground tabs stay mounted while hidden, so stop drawing when unseen.
-  const visibility = new IntersectionObserver(([entry]) => {
+  let disposed = false;
+  const visibility = new IntersectionObserver((entries) => {
+    const entry = entries.at(-1);
+    if (disposed || !entry) return;
+    if (!entry.isIntersecting) previousFrame = undefined;
     renderer.setAnimationLoop(entry.isIntersecting ? render : null);
   });
   visibility.observe(canvas);
@@ -234,10 +267,14 @@ export function createStage<T>(canvas: HTMLCanvasElement, still: boolean, option
     show(vector, themes) {
       requested = options.describe(vector, themes);
     },
+    handleKeyDown,
     dispose() {
+      if (disposed) return;
+      disposed = true;
       renderer.setAnimationLoop(null);
       resizing.disconnect();
       visibility.disconnect();
+      canvas.removeEventListener("webglcontextrestored", restoreContext);
       controls.dispose();
       const geometries = new Set<BufferGeometry>();
       const materials = new Set<Material>();

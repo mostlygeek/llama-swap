@@ -1,5 +1,6 @@
 <script lang="ts">
   import * as Select from "$lib/components/ui/select/index.js";
+  import type { EmbeddingArtwork } from "../../lib/embeddingThemes";
   import { persistentStore } from "../../stores/persistent";
   import EmbeddingArtCanvas from "./EmbeddingArtCanvas.svelte";
 
@@ -11,39 +12,40 @@
   };
   type Picture = keyof typeof pictures;
 
-  let { model, vector, comparison, split, loading, comparisonLoading }: {
-    model: string;
-    vector?: number[];
-    comparison?: number[];
+  let { artwork, hasComparison, split, loading, comparisonLoading }: {
+    artwork?: () => Promise<EmbeddingArtwork>;
+    hasComparison: boolean;
     split: boolean;
     loading: boolean;
     comparisonLoading: boolean;
   } = $props();
 
+  const helpId = $props.id();
   const pictureStore = persistentStore<Picture>("playground-embeddings-picture", "bouquet");
   let picture = $derived(Object.hasOwn(pictures, $pictureStore) ? $pictureStore : "bouquet");
 </script>
 
 <div class="relative grid min-h-72 flex-1 gap-2 {split ? 'grid-cols-2' : 'grid-cols-1'}">
   <EmbeddingArtCanvas
-    {model}
-    {vector}
+    {artwork}
     {picture}
+    {helpId}
     load={pictures[picture].load}
     label={split ? "Embedding A" : undefined}
     placeholder={loading ? "Embedding..." : "Embed text to visualize it."}
   />
   {#if split}
     <EmbeddingArtCanvas
-      {model}
-      vector={comparison}
+      artwork={hasComparison ? artwork : undefined}
+      comparison
       {picture}
+      {helpId}
       load={pictures[picture].load}
       label="Embedding B"
       placeholder={comparisonLoading ? "Embedding..." : "Embed a second text to compare."}
     />
   {/if}
-  {#if vector}
+  {#if artwork}
     <div class="absolute top-2 left-2 z-10">
       <Select.Root type="single" value={picture} onValueChange={(v) => v && pictureStore.set(v as Picture)}>
         <Select.Trigger class="bg-background/80 dark:bg-background/80 h-8 w-32" aria-label="Visualization style">
@@ -58,8 +60,8 @@
     </div>
   {/if}
 </div>
-{#if vector}
-  <div class="text-muted-foreground pt-2 text-center text-xs">
-    Drag to rotate · Scroll or pinch to zoom
+{#if artwork}
+  <div id={helpId} class="text-muted-foreground pt-2 text-center text-xs">
+    Rotate with drag or arrow keys · Zoom with scroll, pinch, or +/−
   </div>
 {/if}
