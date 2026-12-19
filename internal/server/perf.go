@@ -127,6 +127,7 @@ type apiPerfDev struct {
 	hardwareID    string
 	HardwareIndex *int   `json:"hardwareIndex,omitempty"`
 	ID            string `json:"id"`
+	UUID          string `json:"uuid,omitempty"`
 	Kind          string `json:"kind"`
 	Index         int    `json:"index"`
 	Name          string `json:"name"`
@@ -169,6 +170,9 @@ func perfSeriesResponse(history []perf.Metric, after time.Time) apiPerformance {
 		// different monitors are not in time order
 		if !m.Time().Before(devAt[d.ID]) {
 			dev.Index, dev.Name = d.Index, d.Name
+			if d.VendorUUID != "" {
+				dev.UUID = d.VendorUUID
+			}
 			devAt[d.ID] = m.Time()
 		}
 

@@ -155,9 +155,11 @@ func TestServer_PerfSeriesResponse(t *testing.T) {
 
 func TestServer_APIPerformance(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	gpu := nvidiaGPU
+	gpu.VendorUUID = "GPU-test-uuid"
 	s.perf = &fakePerf{enabled: true, history: []perf.Metric{
 		tm(perf.MetricMemUsed, sysDevice, 2*mib, perfT0),
-		tm(perf.MetricGPUTemp, nvidiaGPU, 65, secondTime),
+		tm(perf.MetricGPUTemp, gpu, 65, secondTime),
 	}}
 
 	w := httptest.NewRecorder()
@@ -169,6 +171,7 @@ func TestServer_APIPerformance(t *testing.T) {
 	assert.True(t, body.Enabled)
 	assert.NotZero(t, body.Now)
 	assert.Len(t, body.Devices, 2)
+	assert.Equal(t, "GPU-test-uuid", body.Devices[1].UUID)
 	assert.Len(t, body.Series, 2)
 	assert.Equal(t, []string{}, body.WaitingForModel)
 

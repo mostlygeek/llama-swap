@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -335,6 +337,7 @@ func (b *baseRouter) trackedServe(modelID, requestID string, inference bool, p p
 			w.Header().Set("X-Llama-Swap-Instance", modelID)
 		}
 		setLocalHint(r, p)
+		swaputil.ReportInflightGPUs(r.Context(), b.inflightGPUIDs(r.Context(), modelID))
 		defer func() {
 			select {
 			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID, RequestID: requestID, Inference: inference}:
@@ -343,6 +346,59 @@ func (b *baseRouter) trackedServe(modelID, requestID string, inference bool, p p
 		}()
 		p.ServeHTTP(w, r)
 	}
+}
+
+func (b *baseRouter) inflightGPUIDs(ctx context.Context, physicalID string) []string {
+	if placementMode(b.config) {
+		status, err := b.PlacementStatus(ctx)
+		if err != nil {
+			return nil
+		}
+		return placementInstanceGPUs(status.Instances, physicalID)
+	}
+	modelID := b.logicalModelID(physicalID)
+	model, ok := b.config.Models[modelID]
+	if !ok {
+		model, ok = b.config.Models[physicalID]
+	}
+	if !ok {
+		return nil
+	}
+	inherited, inheritedSet := os.LookupEnv("CUDA_VISIBLE_DEVICES")
+	return cudaVisibleDevices(model.Env, inherited, inheritedSet)
+}
+
+func cudaVisibleDevices(modelEnv []string, inherited string, inheritedSet bool) []string {
+	value, found := "", false
+	for _, entry := range modelEnv {
+		key, item, ok := strings.Cut(entry, "=")
+		if ok && key == "CUDA_VISIBLE_DEVICES" {
+			value, found = item, true
+		}
+	}
+	if !found && inheritedSet {
+		value, found = inherited, true
+	}
+	if !found || strings.TrimSpace(value) == "" {
+		return nil
+	}
+	devices := strings.Split(value, ",")
+	out := make([]string, 0, len(devices))
+	for _, device := range devices {
+		if device = strings.TrimSpace(device); device != "" {
+			out = append(out, device)
+		}
+	}
+	return out
+}
+
+func placementInstanceGPUs(instances []scheduler.ManualInstanceStatus, physicalID string) []string {
+	for _, instance := range instances {
+		if instance.ID == physicalID {
+			return append([]string(nil), instance.GPUs...)
+		}
+	}
+	return nil
 }
 
 // setLocalHint tells the metrics middleware, through the request's hint,

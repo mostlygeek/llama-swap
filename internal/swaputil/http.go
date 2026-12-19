@@ -24,6 +24,22 @@ type contextkey struct {
 	name string
 }
 
+type inflightGPUReporterKey struct{}
+
+// WithInflightGPUReporter attaches a callback that routers invoke when they
+// assign a concrete local process to an in-flight inference.
+func WithInflightGPUReporter(ctx context.Context, report func([]string)) context.Context {
+	return context.WithValue(ctx, inflightGPUReporterKey{}, report)
+}
+
+// ReportInflightGPUs reports the selected physical process GPUs when the
+// request is tracked. Queued and peer requests leave this unset.
+func ReportInflightGPUs(ctx context.Context, gpus []string) {
+	if report, ok := ctx.Value(inflightGPUReporterKey{}).(func([]string)); ok && report != nil {
+		report(append([]string(nil), gpus...))
+	}
+}
+
 type ReqContextData struct {
 	ApiKey           string
 	Model            string

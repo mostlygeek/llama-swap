@@ -154,6 +154,8 @@ export interface InflightRequestEntry {
   id: string;
   timestamp: string;
   model: string;
+  requested_model?: string;
+  gpus?: string[];
   req_path: string;
   method: string;
   req_headers: Record<string, string>;
@@ -186,6 +188,7 @@ export interface UIConfig {
 export interface PerfDevice {
   hardwareIndex?: number;
   id: string;
+  uuid?: string;
   kind: "system" | "cpu" | "net" | "gpu" | string;
   index: number;
   name: string;

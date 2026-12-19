@@ -1,3 +1,36 @@
+import type { PerfDevice } from "./types";
+
+export interface InflightGPUDisplay {
+  label: string;
+  title: string;
+}
+
+export function inflightGPUDisplay(ids: string[] | undefined, devices: PerfDevice[]): InflightGPUDisplay {
+  if (!ids?.length) return { label: "—", title: "GPU assignment unavailable" };
+  const resolved = ids.map((id) => {
+    const normalized = id.toLowerCase();
+    const device = devices.find((candidate) =>
+      candidate.uuid?.toLowerCase() === normalized ||
+      candidate.id.toLowerCase() === normalized ||
+      candidate.id.toLowerCase() === `uuid:${normalized}`
+    ) ?? (/^\d+$/.test(id)
+      ? devices.find((candidate) => candidate.index === Number(id))
+      : undefined);
+    const label = device ? String(device.index) : id;
+    const identity = device?.uuid || id;
+    const title = device ? `${device.name} · ${identity}` : id;
+    return { label, title };
+  });
+  return {
+    label: resolved.map((item) => item.label).join(" + "),
+    title: resolved.map((item) => item.title).join("; "),
+  };
+}
+
+export function inflightModelLabel(model: string, requestedModel?: string): string {
+  return requestedModel && requestedModel !== model ? `${requestedModel} → ${model}` : model;
+}
+
 export function requestHeader(
   headers: Record<string, string> | undefined,
   name: string

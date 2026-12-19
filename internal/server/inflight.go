@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,6 +99,7 @@ func (t *inflightTracker) Add(r *http.Request, cancel context.CancelFunc) string
 		entry.Model = data.ModelID
 		entry.Metadata = copyMetadata(data.Metadata)
 	}
+	entry.RequestedModel = selectorFromContext(r.Context())
 
 	t.mu.Lock()
 	req := &inflightRequest{entry: entry, cancel: cancel, lastEmitted: time.Now()}
@@ -105,6 +107,18 @@ func (t *inflightTracker) Add(r *http.Request, cancel context.CancelFunc) string
 	t.enqueueLocked(upsertInflightEvent(req.entry))
 	t.mu.Unlock()
 	return id
+}
+
+func (t *inflightTracker) SetGPUs(id string, gpus []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	req, ok := t.requests[id]
+	if !ok || slices.Equal(req.entry.GPUs, gpus) {
+		return
+	}
+	req.entry.GPUs = append([]string(nil), gpus...)
+	req.lastEmitted = time.Now()
+	t.enqueueLocked(upsertInflightEvent(req.entry))
 }
 
 func (t *inflightTracker) Remove(id string) {
@@ -271,6 +285,7 @@ func upsertInflightEvent(entry swaputil.InflightRequestEntry) swaputil.InFlightR
 
 func copyInflightEntry(entry swaputil.InflightRequestEntry) swaputil.InflightRequestEntry {
 	entry.Metadata = copyMetadata(entry.Metadata)
+	entry.GPUs = append([]string(nil), entry.GPUs...)
 	entry.ReqHeaders = copyStringMap(entry.ReqHeaders)
 	entry.RespHeaders = copyStringMap(entry.RespHeaders)
 	setInflightElapsed(&entry)
@@ -394,6 +409,9 @@ func CreateInflightMiddleware(t *inflightTracker, cfg config.Config) chain.Middl
 			r = r.WithContext(ctx)
 			id := t.Add(r, cancel)
 			defer t.Remove(id)
+			r = r.WithContext(swaputil.WithInflightGPUReporter(r.Context(), func(gpus []string) {
+				t.SetGPUs(id, gpus)
+			}))
 
 			next.ServeHTTP(&inflightResponseWriter{ResponseWriter: w, tracker: t, id: id}, r)
 		})
