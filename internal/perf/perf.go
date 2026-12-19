@@ -101,7 +101,14 @@ const (
 type Device struct {
 	// HardwareID links an alternate OS identity to the primary monitor ID.
 	HardwareID string `json:"-"`
-	Kind       DeviceKind
+
+	// VendorUUID is the vendor's own GPU UUID, e.g. nvidia-smi's
+	// "GPU-1234...". It is kept even when ID uses a PCI address, so
+	// consumers can still recognize the card by the identity its vendor
+	// reports. See GPUUtilizationByUUID.
+	VendorUUID string `json:"-"`
+
+	Kind DeviceKind
 
 	// ID is unique across all monitors and stable between readings. Two
 	// monitors reporting the same physical device must use the same ID so

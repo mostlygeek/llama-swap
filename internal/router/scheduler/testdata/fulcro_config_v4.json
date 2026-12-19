@@ -1,0 +1,1684 @@
+{
+  "schema": "fulcro-decision-lab",
+  "version": 4,
+  "conditions": [
+    {
+      "id": "cR",
+      "code": "R",
+      "name": "Listo",
+      "desc": "El modelo compatible ya existe y tiene un slot libre.",
+      "builtin": true
+    },
+    {
+      "id": "cL",
+      "code": "L",
+      "name": "En curso",
+      "desc": "El mismo modelo está cargándose o está ocupado sin slots libres. No crear otra copia.",
+      "builtin": true
+    },
+    {
+      "id": "cF0",
+      "code": "F0",
+      "name": "Cabe G0",
+      "desc": "Cabe ahora en GPU0 sin expulsar.",
+      "builtin": true
+    },
+    {
+      "id": "cF1",
+      "code": "F1",
+      "name": "Cabe G1",
+      "desc": "Cabe ahora en GPU1 sin expulsar.",
+      "builtin": true
+    },
+    {
+      "id": "cB",
+      "code": "B",
+      "name": "Cabe ambas",
+      "desc": "Un único modelo cabe repartido entre ambas GPU sin expulsar.",
+      "builtin": true
+    },
+    {
+      "id": "cE0",
+      "code": "E0",
+      "name": "Liberar G0",
+      "desc": "Hay un plan de carga en GPU0 expulsando solo modelos inactivos y no protegidos.",
+      "builtin": true
+    },
+    {
+      "id": "cE1",
+      "code": "E1",
+      "name": "Liberar G1",
+      "desc": "Hay un plan de carga en GPU1 expulsando solo modelos inactivos y no protegidos.",
+      "builtin": true
+    },
+    {
+      "id": "cJ0",
+      "code": "J0",
+      "name": "Dual: liberar G0",
+      "desc": "El plan dual viable con expulsiones requiere liberar GPU0; J1 indica si también necesita GPU1.",
+      "builtin": true
+    },
+    {
+      "id": "cJ1",
+      "code": "J1",
+      "name": "Dual: liberar G1",
+      "desc": "El plan dual viable con expulsiones requiere liberar GPU1; J0 indica si también necesita GPU0.",
+      "builtin": true
+    },
+    {
+      "id": "cW",
+      "code": "W",
+      "name": "Puede esperar",
+      "desc": "Si no hay plan inmediato, puede liberarse capacidad más adelante.",
+      "builtin": true
+    },
+    {
+      "id": "cT",
+      "code": "T",
+      "name": "LRU favorece G0",
+      "desc": "Si E0=E1=1, el plan de GPU0 conserva las víctimas más recientes (criterio experimental: mayor antigüedad mínima entre víctimas); empate GPU0.",
+      "builtin": true
+    },
+    {
+      "id": "cU",
+      "code": "U",
+      "name": "Preferir una GPU",
+      "desc": "En el conflicto reparto sin expulsión frente a expulsión individual: 1 prefiere una GPU con LRU (acordado); 0 permite explorar la alternativa.",
+      "builtin": true
+    },
+    {
+      "id": "cC",
+      "code": "C",
+      "name": "Carga favorece G0",
+      "desc": "Si F0=F1=1, GPU0 tiene menor carga de procesamiento o empate (preferir GPU inactiva si solo una está activa). 0 favorece GPU1.",
+      "builtin": true
+    }
+  ],
+  "actions": [
+    {
+      "id": "aR",
+      "code": "R",
+      "name": "Reutilizar",
+      "desc": "Usar el modelo existente.",
+      "builtin": true
+    },
+    {
+      "id": "aW",
+      "code": "W",
+      "name": "Esperar",
+      "desc": "Esperar un arranque, slot o capacidad.",
+      "builtin": true
+    },
+    {
+      "id": "aG0",
+      "code": "G0",
+      "name": "Cargar G0",
+      "desc": "Cargar en GPU0; G0 y G1 juntos significan un solo modelo repartido.",
+      "builtin": true
+    },
+    {
+      "id": "aG1",
+      "code": "G1",
+      "name": "Cargar G1",
+      "desc": "Cargar en GPU1; G0 y G1 juntos significan un solo modelo repartido.",
+      "builtin": true
+    },
+    {
+      "id": "aE0",
+      "code": "E0",
+      "name": "Expulsar G0",
+      "desc": "Liberar solo víctimas inactivas y no protegidas de GPU0.",
+      "builtin": true
+    },
+    {
+      "id": "aE1",
+      "code": "E1",
+      "name": "Expulsar G1",
+      "desc": "Liberar solo víctimas inactivas y no protegidas de GPU1.",
+      "builtin": true
+    },
+    {
+      "id": "aX",
+      "code": "X",
+      "name": "Rechazar",
+      "desc": "No existe plan permitido o se decide no esperar.",
+      "builtin": true
+    }
+  ],
+  "cases": [
+    {
+      "id": "case-1",
+      "name": "Ambas GPU tienen espacio",
+      "category": "Carga",
+      "description": "Ambas GPU admiten el modelo; GPU0 tiene menor carga de procesamiento o empate.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 1,
+        "cF1": 1,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 1
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-2",
+      "name": "Solo GPU0 tiene espacio",
+      "category": "Carga",
+      "description": "GPU1 ocupada; el modelo cabe directamente en GPU0.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 1,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-3",
+      "name": "Solo GPU1 tiene espacio",
+      "category": "Carga",
+      "description": "35B residente en GPU0; el modelo cabe en GPU1.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 1,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-4",
+      "name": "Modelo ya listo",
+      "category": "Residencia",
+      "description": "Mismo GGUF compatible, incluso alias thinking ON/OFF o distintos agentes.",
+      "inputs": {
+        "cR": 1,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 1,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-5",
+      "name": "Modelo en carga o sin slots",
+      "category": "Residencia",
+      "description": "Otra petición al mismo modelo: esperar, no duplicar.",
+      "inputs": {
+        "cR": 0,
+        "cL": 1,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 1,
+        "aG0": 0,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-6",
+      "name": "Liberar GPU0",
+      "category": "Expulsión",
+      "description": "No cabe directamente; solo GPU0 dispone de víctimas elegibles.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 1,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-7",
+      "name": "Liberar GPU1",
+      "category": "Expulsión",
+      "description": "No cabe directamente; solo GPU1 dispone de víctimas elegibles.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 1,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-8",
+      "name": "Ambas expulsiones son viables",
+      "category": "Expulsión",
+      "description": "Ambos planes liberan suficiente VRAM; las víctimas de GPU0 son menos recientes.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 1,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 1,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-9",
+      "name": "Evitar expulsión innecesaria",
+      "category": "Expulsión",
+      "description": "GPU0 admite expulsión, pero GPU1 tiene espacio libre.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 1,
+        "cB": 0,
+        "cE0": 1,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-10",
+      "name": "Ambas ocupadas y activas",
+      "category": "Expulsión",
+      "description": "No se puede cargar sin interrumpir; esperar capacidad.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 1,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 1,
+        "aG0": 0,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-11",
+      "name": "Modelo grande sin expulsar",
+      "category": "Reparto",
+      "description": "Un modelo necesita ambas tarjetas; plan viable, simétrico o asimétrico.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 1,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-12",
+      "name": "Modelo grande: liberar ambas",
+      "category": "Reparto",
+      "description": "El plan dual requiere liberar víctimas elegibles en ambas GPU.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 1,
+        "cJ1": 1,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 1,
+        "aE0": 1,
+        "aE1": 1,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-13",
+      "name": "Modelo grande: liberar GPU0",
+      "category": "Reparto",
+      "description": "GPU1 tiene espacio para su parte; el plan necesita liberar GPU0.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 1,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 1,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-14",
+      "name": "Modelo grande: liberar GPU1",
+      "category": "Reparto",
+      "description": "GPU0 tiene espacio para su parte; el plan necesita liberar GPU1.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 1,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 1,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-15",
+      "name": "Una GPU o reparto",
+      "category": "Reparto",
+      "description": "Cabe en GPU1 y también repartido; preferencia inicial por una sola tarjeta.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 1,
+        "cB": 1,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-16",
+      "name": "Repartir o expulsar (preferir expulsión)",
+      "category": "Reparto",
+      "description": "Cabe repartido sin expulsar o en GPU0 liberando un modelo. Política acordada: preferir una GPU y expulsar por LRU.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 1,
+        "cE0": 1,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 1,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-17",
+      "name": "Modelo incompatible",
+      "category": "Límites",
+      "description": "No existe plan directo, con expulsión ni espera viable.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 1
+      }
+    },
+    {
+      "id": "case-18",
+      "name": "Worker junto al orquestador",
+      "category": "Enjambre",
+      "description": "Orquestador activo en GPU0; worker distinto cabe en GPU1.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 1,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-19",
+      "name": "GPU1 menos reciente",
+      "category": "LRU",
+      "description": "Ambos planes son viables; GPU1 tiene las víctimas menos recientes.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 1,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 1,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-20",
+      "name": "Empate exacto",
+      "category": "LRU",
+      "description": "Ambos planes viables tienen igual antigüedad mínima de víctimas; desempate determinista GPU0.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 1,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 1,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-21",
+      "name": "Modelo más antiguo activo",
+      "category": "LRU",
+      "description": "El modelo antiguo de GPU0 está generando; solo GPU1 puede liberar suficiente.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 1,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-22",
+      "name": "Modelo más antiguo protegido",
+      "category": "LRU",
+      "description": "GPU0 contiene modelo protegido; GPU1 puede liberar suficiente.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 1,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-23",
+      "name": "Una víctima no basta",
+      "category": "LRU",
+      "description": "GPU0 necesita expulsar varios modelos inactivos en orden LRU; GPU1 no es viable.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 1,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-24",
+      "name": "La víctima más antigua no basta",
+      "category": "LRU",
+      "description": "GPU0 tiene una víctima antigua pero ni todas las elegibles liberan suficiente; GPU1 sí.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 1,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-25",
+      "name": "Evitar expulsar una víctima reciente",
+      "category": "LRU",
+      "description": "GPU0 requiere víctima antigua y otra reciente; GPU1 víctima intermedia. Hipótesis de comparación: maximizar la antigüedad mínima.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 1,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 1,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-26",
+      "name": "Modelo compartido como víctima",
+      "category": "LRU",
+      "description": "Modelo inactivo repartido ocupa ambas tarjetas; expulsarlo completo permite cargar en GPU0. E0 indica objetivo, la liberación de GPU1 es efecto del mismo proceso.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 1,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-27",
+      "name": "Preferir una GPU con LRU (confirmado)",
+      "category": "Reparto",
+      "description": "Puede repartir sin expulsión, pero la política experimental prioriza una GPU. Política acordada: preferir una GPU y expulsar por LRU.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 1,
+        "cE0": 1,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 1,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-28",
+      "name": "Preferir una GPU con LRU en G1",
+      "category": "Reparto",
+      "description": "Puede repartir sin expulsión; ambas expulsiones son viables y GPU1 gana LRU. Política acordada: preferir una GPU y expulsar por LRU.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 1,
+        "cE0": 1,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 1,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 1,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-29",
+      "name": "Reparto o dos expulsiones viables (LRU G0)",
+      "category": "Reparto",
+      "description": "La política base conserva los modelos residentes si el reparto directo es viable. Política acordada: preferir una GPU y expulsar por LRU.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 1,
+        "cE0": 1,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 1,
+        "cU": 1,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-30",
+      "name": "Una GPU o reparto con expulsiones",
+      "category": "Reparto",
+      "description": "Existe un plan individual con expulsión y otro dual con expulsiones; preferencia provisional por una GPU.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 1,
+        "cE1": 0,
+        "cJ0": 1,
+        "cJ1": 1,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-31",
+      "name": "Reserva concurrente",
+      "category": "Residencia",
+      "description": "Dos peticiones al mismo modelo; la primera ya reservó recursos. La segunda espera.",
+      "inputs": {
+        "cR": 0,
+        "cL": 1,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 1,
+        "aG0": 0,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-32",
+      "name": "Slots agotados con GPU libre",
+      "category": "Residencia",
+      "description": "El mismo modelo está saturado; otra GPU libre no justifica duplicarlo.",
+      "inputs": {
+        "cR": 0,
+        "cL": 1,
+        "cF0": 0,
+        "cF1": 1,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 1,
+        "aG0": 0,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-33",
+      "name": "VRAM externa o reserva pendiente",
+      "category": "Límites",
+      "description": "No cabe con los presupuestos efectivos y ninguna víctima es elegible; esperar si es transitorio.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 1,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 1,
+        "aG0": 0,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-34",
+      "name": "Sin espacio y sin espera",
+      "category": "Límites",
+      "description": "No hay plan viable ni posibilidad de esperar.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 1
+      }
+    },
+    {
+      "id": "case-35",
+      "name": "Ambas GPU y reparto viables",
+      "category": "Carga",
+      "description": "Ambas GPU admiten el modelo; GPU0 tiene menor carga de procesamiento o empate.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 1,
+        "cF1": 1,
+        "cB": 1,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 1
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-36",
+      "name": "Ambas caben: GPU1 menos cargada",
+      "category": "Carga",
+      "description": "Ambas admiten el modelo; GPU1 tiene menor carga de procesamiento.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 1,
+        "cF1": 1,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-37",
+      "name": "Ambas caben: GPU0 activa, GPU1 inactiva",
+      "category": "Carga",
+      "description": "Worker cabe en ambas; priorizar GPU1 inactiva.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 1,
+        "cF1": 1,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-38",
+      "name": "Ambas caben: GPU1 activa, GPU0 inactiva",
+      "category": "Carga",
+      "description": "Worker cabe en ambas; priorizar GPU0 inactiva.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 1,
+        "cF1": 1,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 1
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-39",
+      "name": "Ambas caben y reparto: GPU1 menos cargada",
+      "category": "Carga",
+      "description": "Una GPU es preferible; GPU1 menos cargada.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 1,
+        "cF1": 1,
+        "cB": 1,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-40",
+      "name": "LRU: dos víctimas antiguas frente a una reciente",
+      "category": "LRU",
+      "description": "GPU0 requiere dos víctimas de 60 y 30 min; GPU1 una de 15 min.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 1,
+        "cE1": 1,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 1,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 1,
+        "aG1": 0,
+        "aE0": 1,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-41",
+      "name": "Modelo grande al frente de la cola",
+      "category": "Cola",
+      "description": "Hay tareas activas; esperar, impedir admisiones incompatibles y reservar progresivamente recursos.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 1,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 1,
+        "aG0": 0,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-42",
+      "name": "Reintento tras fallo en GPU0",
+      "category": "Recuperación",
+      "description": "Después de confirmar la salida y liberar la reserva, GPU1 admite el único reintento autorizado.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 1,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 0,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 0,
+        "aG0": 0,
+        "aG1": 1,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    },
+    {
+      "id": "case-43",
+      "name": "Reserva para cambio a dual",
+      "category": "Cola",
+      "description": "Peticiones activas bloquean temporalmente el reparto; drenar sin interrumpir.",
+      "inputs": {
+        "cR": 0,
+        "cL": 0,
+        "cF0": 0,
+        "cF1": 0,
+        "cB": 0,
+        "cE0": 0,
+        "cE1": 0,
+        "cJ0": 0,
+        "cJ1": 0,
+        "cW": 1,
+        "cT": 0,
+        "cU": 0,
+        "cC": 0
+      },
+      "outputs": {
+        "aR": 0,
+        "aW": 1,
+        "aG0": 0,
+        "aG1": 0,
+        "aE0": 0,
+        "aE1": 0,
+        "aX": 0
+      }
+    }
+  ],
+  "weights": [
+    {
+      "id": "w0",
+      "name": "Reutilizar modelos residentes",
+      "value": 100
+    },
+    {
+      "id": "w1",
+      "name": "Evitar interrupciones de inferencia",
+      "value": 100
+    },
+    {
+      "id": "w2",
+      "name": "Evitar nuevas copias",
+      "value": 100
+    },
+    {
+      "id": "w3",
+      "name": "Evitar expulsiones cuando cabe en una GPU",
+      "value": 90
+    },
+    {
+      "id": "w4",
+      "name": "Proteger el modelo principal",
+      "value": 85
+    },
+    {
+      "id": "w5",
+      "name": "Minimizar fragmentación entre GPU",
+      "value": 75
+    },
+    {
+      "id": "w6",
+      "name": "Reducir tiempos de carga",
+      "value": 80
+    },
+    {
+      "id": "w7",
+      "name": "Maximizar concurrencia",
+      "value": 60
+    },
+    {
+      "id": "w8",
+      "name": "Menor carga de procesamiento (colocación directa)",
+      "value": 100
+    },
+    {
+      "id": "w9",
+      "name": "Reducir consumo energético",
+      "value": 20
+    },
+    {
+      "id": "w10",
+      "name": "Antigüedad LRU de víctimas elegibles",
+      "value": 100
+    }
+  ],
+  "policies": [
+    {
+      "id": "p0",
+      "name": "No duplicar modelos involuntariamente",
+      "value": 1
+    },
+    {
+      "id": "p1",
+      "name": "No interrumpir inferencias activas",
+      "value": 1
+    },
+    {
+      "id": "p2",
+      "name": "No superar VRAM por GPU",
+      "value": 1
+    },
+    {
+      "id": "p3",
+      "name": "Reservar recursos antes de cargar",
+      "value": 1
+    },
+    {
+      "id": "p4",
+      "name": "Reutilizar modelos compatibles",
+      "value": 1
+    },
+    {
+      "id": "p5",
+      "name": "Permitir modelos repartidos",
+      "value": 1
+    },
+    {
+      "id": "p6",
+      "name": "LRU entre víctimas elegibles y planes viables",
+      "value": 1
+    },
+    {
+      "id": "p7",
+      "name": "Repartir siempre los modelos",
+      "value": 0
+    },
+    {
+      "id": "p8",
+      "name": "Equilibrar siempre ocupación",
+      "value": 0
+    },
+    {
+      "id": "p9",
+      "name": "Mantener permanentemente el 35B",
+      "value": 0
+    },
+    {
+      "id": "p10",
+      "name": "Permitir réplicas voluntarias",
+      "value": 0
+    }
+  ],
+  "lru": {
+    "cap": [
+      24,
+      24
+    ],
+    "margin": 1,
+    "need": 20,
+    "split": true,
+    "ratio": 50,
+    "request": "new",
+    "wait": true,
+    "preferSingle": true,
+    "external": [
+      0,
+      0
+    ],
+    "models": [
+      {
+        "id": "m1",
+        "name": "Qwen 35B",
+        "g0": 20,
+        "g1": 0,
+        "age": 25,
+        "active": false,
+        "protected": false
+      },
+      {
+        "id": "m2",
+        "name": "Coder 30B",
+        "g0": 0,
+        "g1": 20,
+        "age": 5,
+        "active": false,
+        "protected": false
+      }
+    ],
+    "load0": 0,
+    "load1": 0
+  },
+  "simulator": {
+    "cap0": 24,
+    "cap1": 24,
+    "used0": 20,
+    "used1": 0,
+    "active0": true,
+    "active1": false,
+    "need": 18,
+    "margin": 1,
+    "split": true,
+    "ratio": 50,
+    "load0": 0,
+    "load1": 0
+  },
+  "decisions": [
+    {
+      "id": "01",
+      "title": "Menor carga",
+      "rule": "GPU con menor carga de procesamiento entre planes directos; si solo una GPU está activa, preferir la inactiva."
+    },
+    {
+      "id": "02",
+      "title": "Una GPU frente a reparto",
+      "rule": "Preferir una GPU con expulsión LRU viable antes que repartir sin expulsión."
+    },
+    {
+      "id": "03",
+      "title": "Múltiples víctimas",
+      "rule": "Permitir expulsar varias víctimas antiguas. Ejemplo: 60 y 30 min antes que una de 15 min."
+    },
+    {
+      "id": "04",
+      "title": "Desempate",
+      "rule": "GPU0 si el criterio correspondiente empata."
+    },
+    {
+      "id": "05",
+      "title": "GPU activa",
+      "rule": "Si ambas caben, preferir la GPU inactiva frente a la activa."
+    },
+    {
+      "id": "06",
+      "title": "Cola de modelo grande",
+      "rule": "Al llegar su turno, bloquear nuevas admisiones incompatibles y reservar progresivamente; no interrumpir trabajos."
+    },
+    {
+      "id": "07",
+      "title": "Última actividad",
+      "rule": "Actualizar al finalizar la petición; no expulsar mientras esté activa."
+    },
+    {
+      "id": "08",
+      "title": "Fallo al cargar",
+      "rule": "Confirmar salida y liberar reserva; reintentar una sola vez en la otra GPU si el plan es viable. Si falla, error controlado."
+    },
+    {
+      "id": "09",
+      "title": "Contexto incompatible",
+      "rule": "Esperar y recargar solo con autorización explícita de la petición. Sin autorización, no recargar."
+    },
+    {
+      "id": "10",
+      "title": "Cambio a dual",
+      "rule": "Esperar y reservar las GPU cuando finalicen las tareas; arranque solo con el plan completo reservado."
+    },
+    {
+      "id": "11",
+      "title": "Modelo saturado",
+      "rule": "Cola con tiempo máximo; nunca crear una réplica automática."
+    },
+    {
+      "id": "12",
+      "title": "TTL por modelo",
+      "rule": "TTL configurable por modelo, desde la última actividad completada; no descargar un modelo activo."
+    }
+  ],
+  "parameters": {
+    "queueTimeoutSeconds": null,
+    "defaultTTLSeconds": null,
+    "modelTTLs": {},
+    "loadMetric": null,
+    "multiVictimComparison": "max_min_age_provisional"
+  },
+  "pending": [
+    "Definir medición de carga GPU (ventana de muestreo y métrica).",
+    "Elegir tiempo máximo de espera y TTL por defecto y por modelo.",
+    "Confirmar cómo comparar planes con víctimas de antigüedades mixtas; se usa provisionalmente la víctima más reciente de cada plan.",
+    "Decidir qué cuenta como final de actividad ante cancelación o error y cómo tratar peticiones en cola al vencer TTL.",
+    "Definir respuesta exacta sin autorización de cambio de contexto y fallo de un plan dual.",
+    "Precisar orden de cola y reservas progresivas ante múltiples solicitudes grandes; evitar interbloqueos."
+  ]
+}

@@ -283,7 +283,12 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 
 	switch cfg.Routing.Router.Use {
 	case "capacity":
-		local, err = router.NewCapacity(cfg, logs)
+		// a nil *perf.Controller must stay a nil interface
+		var metrics router.MetricSnapshot
+		if perfCtl != nil {
+			metrics = perfCtl
+		}
+		local, err = router.NewCapacityWithMetrics(cfg, logs, metrics)
 		if err != nil {
 			return nil, fmt.Errorf("creating capacity router: %w", err)
 		}

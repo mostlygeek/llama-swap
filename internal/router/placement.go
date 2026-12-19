@@ -1,0 +1,410 @@
+package router
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"math"
+	"net/http"
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/mostlygeek/llama-swap/internal/auth"
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
+	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/process"
+	"github.com/mostlygeek/llama-swap/internal/router/scheduler"
+)
+
+const placementBytesPerMiB = int64(1 << 20)
+
+// placementGPUList converts validated per-GPU MiB budgets into the planner's
+// byte-based snapshot. The configured UUID order is frozen as the stable rank
+// so every later decision and launch uses the same GPU identities.
+func placementGPUList(placement *config.PlacementConfig) []scheduler.GPU {
+	gpus := make([]scheduler.GPU, len(placement.GPUs))
+	for i, gpu := range placement.GPUs {
+		gpus[i] = scheduler.GPU{
+			UUID:     gpu.UUID,
+			Rank:     i,
+			Capacity: gpu.CapacityMiB * placementBytesPerMiB,
+			Margin:   gpu.MarginMiB * placementBytesPerMiB,
+			External: gpu.ExternalMiB * placementBytesPerMiB,
+		}
+	}
+	return gpus
+}
+
+// placementAliases maps every name a request may use to its canonical model:
+// explicit aliases plus filters.setParamsByID keys, which config loading also
+// registers as aliases. Conflicting definitions are rejected instead of being
+// resolved by map iteration order.
+func placementAliases(models map[string]config.ModelConfig) (map[string]string, error) {
+	type aliasPair struct{ alias, canonical string }
+	var pairs []aliasPair
+	for id, model := range models {
+		for _, alias := range model.Aliases {
+			pairs = append(pairs, aliasPair{alias: alias, canonical: id})
+		}
+		for alias := range model.Filters.SetParamsByID {
+			if alias != id {
+				pairs = append(pairs, aliasPair{alias: alias, canonical: id})
+			}
+		}
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].alias != pairs[j].alias {
+			return pairs[i].alias < pairs[j].alias
+		}
+		return pairs[i].canonical < pairs[j].canonical
+	})
+
+	aliases := make(map[string]string, len(pairs))
+	for _, pair := range pairs {
+		if pair.alias == "" {
+			return nil, fmt.Errorf("model %q has an empty alias", pair.canonical)
+		}
+		if _, canonical := models[pair.alias]; canonical {
+			return nil, fmt.Errorf("model %q alias %q conflicts with an existing model ID", pair.canonical, pair.alias)
+		}
+		if existing, ok := aliases[pair.alias]; ok {
+			if existing == pair.canonical {
+				continue
+			}
+			return nil, fmt.Errorf("alias %q is defined by both model %q and model %q", pair.alias, existing, pair.canonical)
+		}
+		aliases[pair.alias] = pair.canonical
+	}
+	return aliases, nil
+}
+
+// placementReplicaIDs returns the sorted canonical IDs that opted into a
+// second process copy.
+func placementReplicaIDs(models map[string]config.ModelConfig) []string {
+	var ids []string
+	for id, model := range models {
+		if model.Placement != nil && model.Placement.MaxReplicas >= 2 {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// placementSignature commits to the effective command and environment without
+// revealing either. Env values may hold secrets, so only the digest is kept.
+func placementSignature(model config.ModelConfig) (scheduler.ProcessSignature, error) {
+	args, err := model.SanitizedCommand()
+	if err != nil {
+		return scheduler.ProcessSignature{}, fmt.Errorf("sanitizing command: %w", err)
+	}
+	hash := sha256.New()
+	var length [8]byte
+	writeValues := func(kind string, values []string) {
+		hash.Write([]byte(kind))
+		for _, value := range values {
+			binary.LittleEndian.PutUint64(length[:], uint64(len(value)))
+			hash.Write(length[:])
+			hash.Write([]byte(value))
+		}
+	}
+	writeValues("cmd", args)
+	writeValues("env", model.Env)
+	return scheduler.ProcessSignature{Options: "sha256:" + hex.EncodeToString(hash.Sum(nil))}, nil
+}
+
+// placementSplitVector converts configured SplitMiB entries into the complete
+// byte vector indexed by the frozen configured GPU order. Keys are sorted only
+// to make validation errors deterministic; the vector never depends on map
+// iteration order.
+func placementSplitVector(splitMiB map[string]int64, gpus []scheduler.GPU) ([]int64, error) {
+	if len(splitMiB) == 0 {
+		return nil, nil
+	}
+	positions := make(map[string]int, len(gpus))
+	for i, gpu := range gpus {
+		positions[gpu.UUID] = i
+	}
+	uuids := make([]string, 0, len(splitMiB))
+	for uuid := range splitMiB {
+		uuids = append(uuids, uuid)
+	}
+	sort.Strings(uuids)
+
+	vector := make([]int64, len(gpus))
+	for _, uuid := range uuids {
+		position, ok := positions[uuid]
+		if !ok {
+			return nil, fmt.Errorf("splitMiB references unknown GPU %q", uuid)
+		}
+		mib := splitMiB[uuid]
+		if mib <= 0 {
+			return nil, fmt.Errorf("splitMiB.%s must be a positive integer", uuid)
+		}
+		if mib > math.MaxInt64/placementBytesPerMiB {
+			return nil, fmt.Errorf("splitMiB.%s overflows byte conversion", uuid)
+		}
+		vector[position] = mib * placementBytesPerMiB
+	}
+	return vector, nil
+}
+
+// placementMode reports whether this router runs the capacity placement
+// scheduler. Only that mode interprets the context override header; every
+// other router keeps forwarding the header untouched.
+func placementMode(conf config.Config) bool {
+	capacity := conf.Routing.Router.Settings.Capacity
+	return conf.Routing.Router.Use == "capacity" && capacity != nil && capacity.Placement != nil
+}
+
+// placementContextLimit returns the per-request context cap configured for
+// modelID. A model without placement keeps overrides disabled.
+func placementContextLimit(models map[string]config.ModelConfig, modelID string) int {
+	model, ok := models[modelID]
+	if !ok || model.Placement == nil {
+		return 0
+	}
+	return model.Placement.MaxContextTokens
+}
+
+// placementContextAuthorized reports whether the caller may change a model's
+// context: a real credential carrying the root grant. The allow hook grants
+// root without a credential, which is not enough.
+func placementContextAuthorized(r *http.Request) bool {
+	id := auth.FromRequest(r)
+	return id != nil && id.Credential() != auth.CredentialNone && auth.Has(r, grant.Root)
+}
+
+// placementContextRefusal consumes the context override header and reports the
+// requested token count, or the HTTP status and error that must refuse the
+// request. The header is always deleted, including when overrides are disabled,
+// so it can never reach an upstream.
+//
+// A non-empty header is refused with 400 when it is malformed or overrides are
+// disabled, and with 403 when the caller is not a credentialed root. A valid
+// authorized override is returned as requested tokens; the caller decides
+// whether it can be honored.
+func placementContextRefusal(r *http.Request, maxTokens int) (tokens, status int, err error) {
+	values := r.Header.Values(contextTokensHeader)
+	tokens, err = placementContextRequest(r, maxTokens)
+	if err == nil {
+		return tokens, 0, nil
+	}
+	status = http.StatusBadRequest
+	if len(values) == 1 && values[0] != "" && maxTokens > 0 && !placementContextAuthorized(r) {
+		status = http.StatusForbidden
+	}
+	return 0, status, err
+}
+
+// newPlacementConfig assembles the scheduler's opt-in placement configuration
+// from config that ValidateCapacity already accepted. A model's split demand
+// is passed as a complete vector in configured GPU order so the planner and the
+// launch layer agree on every GPU's bytes.
+func newPlacementConfig(conf config.Config, gpus []scheduler.GPU) (scheduler.PlacementConfig, error) {
+	placement := conf.Routing.Router.Settings.Capacity.Placement
+	aliases, err := placementAliases(conf.Models)
+	if err != nil {
+		return scheduler.PlacementConfig{}, err
+	}
+
+	models := make(map[string]scheduler.PlacementModel, len(conf.Models))
+	for id, model := range conf.Models {
+		if model.Placement == nil {
+			return scheduler.PlacementConfig{}, fmt.Errorf("model %q: placement is required when capacity placement is active", id)
+		}
+		signature, err := placementSignature(model)
+		if err != nil {
+			return scheduler.PlacementConfig{}, fmt.Errorf("model %q: %w", id, err)
+		}
+		split, err := placementSplitVector(model.Placement.SplitMiB, gpus)
+		if err != nil {
+			return scheduler.PlacementConfig{}, fmt.Errorf("model %q: %w", id, err)
+		}
+		models[id] = scheduler.PlacementModel{
+			Request: scheduler.Request{
+				LogicalID: id,
+				Signature: signature,
+				Single:    model.Placement.SingleMiB * placementBytesPerMiB,
+				Split:     split,
+			},
+			Protected:   model.Placement.Protected,
+			MaxReplicas: model.Placement.MaxReplicas,
+		}
+	}
+
+	return scheduler.PlacementConfig{
+		Models:                    models,
+		Aliases:                   aliases,
+		Clock:                     time.Now,
+		GPUs:                      func() []scheduler.GPU { return append([]scheduler.GPU(nil), gpus...) },
+		UtilizationMaxAge:         time.Duration(placement.LoadMaxAgeSeconds) * time.Second,
+		QueueTimeout:              time.Duration(placement.QueueTimeoutSeconds) * time.Second,
+		MaxQueuedRequestsPerModel: placement.MaxQueuedRequestsPerModel,
+	}, nil
+}
+
+// StartPlacement implements scheduler.PlacementEffects. It keeps StartSwap's
+// shutdown and start-gate barrier: the gate runs before anything is launched,
+// and the returned function cancels the load and blocks until its goroutine has
+// exited, without depending on OnSwapDone.
+func (b *baseRouter) StartPlacement(modelID string, generation uint64, plan scheduler.Decision) func() {
+	ctx, cancel := context.WithCancel(b.shutdownCtx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if gate := b.startGate.Load(); gate != nil {
+			if err := (*gate)(); err != nil {
+				b.reportSwapDone(ctx, modelID, generation, err)
+				return
+			}
+		}
+		b.doPlacement(ctx, modelID, generation, plan)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// doPlacement launches exactly the planned process and reports the generation
+// only once it is ready or its cleanup is verified. A failed or cancelled
+// placement never falls back to an unplaced launch.
+func (b *baseRouter) doPlacement(ctx context.Context, modelID string, generation uint64, plan scheduler.Decision) {
+	placement, err := b.gpuPlacement(plan)
+	if err != nil {
+		b.logger.Warnf("%s: placement for %s failed: %v", b.name, modelID, err)
+		b.reportSwapDone(ctx, modelID, generation, err)
+		return
+	}
+	target, ok := b.processes[modelID]
+	if !ok {
+		err := fmt.Errorf("%s: placement model %s is not handled", b.name, modelID)
+		b.reportSwapDone(ctx, modelID, generation, err)
+		return
+	}
+	starter, ok := target.(interface {
+		EnsureReadyPlaced(context.Context, time.Duration, process.GPUPlacement) error
+	})
+	if !ok {
+		err := fmt.Errorf("%s: process for %s does not support GPU placement", b.name, modelID)
+		b.reportSwapDone(ctx, modelID, generation, err)
+		return
+	}
+
+	err = starter.EnsureReadyPlaced(ctx, b.healthCheckTimeout(), placement)
+	if err == nil {
+		b.reportSwapDone(ctx, modelID, generation, nil)
+		return
+	}
+	// A failed start can still own a live child: cancellation may have
+	// returned to us while the process loop was starting it, and a ready
+	// process with a different placement is not settled either. Stop joins
+	// the start (the loop aborts it) before the generation is reported.
+	if state := target.State(); state != process.StateStopped && state != process.StateShutdown {
+		b.stopPlacement(target, modelID)
+	}
+	if ctx.Err() != nil {
+		b.reportSwapDone(ctx, modelID, generation, ctx.Err())
+		return
+	}
+	b.logger.Warnf("%s: starting %s failed: %v", b.name, modelID, err)
+	b.reportSwapDone(ctx, modelID, generation, err)
+}
+
+// stopPlacement tears down a child whose placement generation is being
+// abandoned and checks that it really reached a settled state.
+func (b *baseRouter) stopPlacement(target process.Process, modelID string) {
+	if err := target.Stop(b.unloadTimeout(modelID)); err != nil {
+		b.logger.Warnf("%s: stopping cancelled placement of %s failed: %v", b.name, modelID, err)
+	}
+	if state := target.State(); state != process.StateStopped && state != process.StateShutdown {
+		b.logger.Warnf("%s: cancelled placement of %s left process in state %s", b.name, modelID, state)
+	}
+}
+
+// gpuPlacement translates one planner decision into the exact immutable GPU
+// identities and byte budgets handed to the process. Only direct single-GPU and
+// direct split loads are supported; eviction plans are launched through their
+// own path, and anything else is an explicit error. It never degrades to an
+// unplaced launch.
+func (b *baseRouter) gpuPlacement(plan scheduler.Decision) (process.GPUPlacement, error) {
+	if plan.Action != scheduler.ActionLoad {
+		return process.GPUPlacement{}, fmt.Errorf("placement action %q is not a load", plan.Action)
+	}
+	switch plan.Reason {
+	case scheduler.ReasonDirectSingle, scheduler.ReasonDirectSplit:
+	default:
+		return process.GPUPlacement{}, fmt.Errorf("placement plan %q is not supported: only direct single-GPU and split loads are implemented", plan.Reason)
+	}
+	if len(plan.Victims) != 0 {
+		return process.GPUPlacement{}, fmt.Errorf("placement plan with %d victims is not supported", len(plan.Victims))
+	}
+	if len(plan.Vector) != len(b.placementGPUs) {
+		return process.GPUPlacement{}, fmt.Errorf("placement vector has %d entries, want %d", len(plan.Vector), len(b.placementGPUs))
+	}
+
+	if plan.Reason == scheduler.ReasonDirectSingle {
+		if len(plan.GPUs) != 1 {
+			return process.GPUPlacement{}, fmt.Errorf("placement reason %q does not allow a split placement across %d GPUs", plan.Reason, len(plan.GPUs))
+		}
+		uuid := plan.GPUs[0]
+		matched := -1
+		for i, gpu := range b.placementGPUs {
+			if gpu.UUID == uuid {
+				matched = i
+				continue
+			}
+			if plan.Vector[i] != 0 {
+				return process.GPUPlacement{}, fmt.Errorf("placement reserves bytes on unplanned GPU %s", gpu.UUID)
+			}
+		}
+		if matched < 0 {
+			return process.GPUPlacement{}, fmt.Errorf("placement references unknown GPU %q", uuid)
+		}
+		if plan.Vector[matched] <= 0 {
+			return process.GPUPlacement{}, fmt.Errorf("placement reserves %d bytes on GPU %s", plan.Vector[matched], uuid)
+		}
+		return process.GPUPlacement{UUIDs: []string{uuid}, Bytes: []int64{plan.Vector[matched]}, Context: plan.Context}, nil
+	}
+
+	positions := make(map[string]int, len(b.placementGPUs))
+	for i, gpu := range b.placementGPUs {
+		if _, duplicate := positions[gpu.UUID]; duplicate {
+			return process.GPUPlacement{}, fmt.Errorf("configured GPU %q appears more than once", gpu.UUID)
+		}
+		positions[gpu.UUID] = i
+	}
+	referenced := make(map[string]bool, len(plan.GPUs))
+	for _, uuid := range plan.GPUs {
+		if referenced[uuid] {
+			return process.GPUPlacement{}, fmt.Errorf("placement references GPU %q more than once", uuid)
+		}
+		referenced[uuid] = true
+		if _, ok := positions[uuid]; !ok {
+			return process.GPUPlacement{}, fmt.Errorf("placement references unknown GPU %q", uuid)
+		}
+	}
+
+	var uuids []string
+	var budgets []int64
+	for i, gpu := range b.placementGPUs {
+		switch bytes := plan.Vector[i]; {
+		case bytes < 0:
+			return process.GPUPlacement{}, fmt.Errorf("placement reserves negative bytes on GPU %s", gpu.UUID)
+		case bytes > 0:
+			uuids = append(uuids, gpu.UUID)
+			budgets = append(budgets, bytes)
+		}
+	}
+	if len(uuids) < 2 {
+		return process.GPUPlacement{}, fmt.Errorf("direct split placement spans %d GPUs, want at least two", len(uuids))
+	}
+	if !slices.Equal(uuids, plan.GPUs) {
+		return process.GPUPlacement{}, fmt.Errorf("placement GPUs %v do not match the positive vector entries %v in configured order", plan.GPUs, uuids)
+	}
+	return process.GPUPlacement{UUIDs: uuids, Bytes: budgets, Context: plan.Context}, nil
+}

@@ -77,6 +77,7 @@ func newEditForm(id string, raw []byte, n *yaml.Node, cfg config.Config, groups 
 			}
 		}
 	}
+	addPlacementFields(&f, id, n, cfg)
 	model, _, _, _ := launchArgs(cfg.Models[id].Cmd)
 	c := child(n, "cmd")
 	if model == "" || c == nil || c.Kind != yaml.ScalarNode || strings.ContainsAny(c.Value, "'\"\\#") {
@@ -148,6 +149,7 @@ func inlineJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[string]groupSpec, templates, changes map[string]string) ([]byte, error) {
 	fields := map[string]string{}
 	req := routingRequest{fields: map[string]map[string]string{f.ID: fields}}
+	placementChanges := map[string]string{}
 	cmd := ""
 	if c := child(n, "cmd"); c != nil {
 		cmd = strings.TrimSpace(c.Value)
@@ -169,6 +171,13 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 		}
 		if options, ok := f.Choices[k]; ok && !slices.Contains(options, value) {
 			return nil, unsafeEdit
+		}
+		if strings.HasPrefix(k, placementPrefix) {
+			if err := placementChange(cfg, k, value); err != nil {
+				return nil, err
+			}
+			placementChanges[k] = value
+			continue
 		}
 		switch k {
 		case "name", "description":
@@ -283,6 +292,13 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 			}
 		}
 		fields["cmd"] = quote(cmd)
+	}
+	if len(placementChanges) > 0 {
+		edited, err := editPlacement(raw, f.ID, cfg, placementChanges)
+		if err != nil {
+			return nil, err
+		}
+		raw = edited
 	}
 	next, err := setRouting(raw, req)
 	if err != nil || req.Groups != nil && !groupsMatch(req.Groups, fileGroupSpecs(next)) {

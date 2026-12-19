@@ -9,23 +9,43 @@ import (
 )
 
 // CapacityConfig declares independent resource limits in operator-chosen units.
-// Each model uses the same units as the pools it references.
+// Pools use shared resource units; placement uses per-GPU MiB budgets instead.
+// Pools and placement are mutually exclusive.
 type CapacityConfig struct {
-	Pools map[string]int64 `yaml:"pools"`
+	Pools     map[string]int64 `yaml:"pools,omitempty"`
+	Placement *PlacementConfig `yaml:"placement,omitempty"`
 }
 
-// UnmarshalYAML accepts only a pools mapping with integer resource limits.
+// UnmarshalYAML accepts only a pools or placement mapping with integer values.
 func (c *CapacityConfig) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
 		return fmt.Errorf("capacity must be a mapping")
 	}
-	for i := 0; i < len(node.Content); i += 2 {
-		if key := node.Content[i].Value; key != "pools" {
+	seen := make(map[string]struct{}, len(node.Content)/2)
+	hasPools, hasPlacement := false, false
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key := node.Content[i].Value
+		if _, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("capacity setting %q is already defined", key)
+		}
+		seen[key] = struct{}{}
+		switch key {
+		case "pools":
+			hasPools = true
+			if err := validateCapacityMap(node.Content[i+1], "capacity.pools"); err != nil {
+				return err
+			}
+		case "placement":
+			hasPlacement = true
+			if node.Content[i+1].Kind != yaml.MappingNode {
+				return fmt.Errorf("capacity.placement must be a mapping")
+			}
+		default:
 			return fmt.Errorf("unknown capacity setting %q", key)
 		}
-		if err := validateCapacityMap(node.Content[i+1], "capacity.pools"); err != nil {
-			return err
-		}
+	}
+	if hasPools && hasPlacement {
+		return fmt.Errorf("capacity.pools and capacity.placement are mutually exclusive")
 	}
 	type rawCapacity CapacityConfig
 	return node.Decode((*rawCapacity)(c))
@@ -71,6 +91,16 @@ func validateModelCapacity(model ModelConfig) error {
 func ValidateCapacity(c *CapacityConfig, models map[string]ModelConfig) error {
 	if c == nil {
 		return fmt.Errorf("capacity configuration is required")
+	}
+	if c.Placement != nil {
+		if c.Pools != nil {
+			return fmt.Errorf("capacity.pools and capacity.placement are mutually exclusive")
+		}
+		budgets, err := validatePlacementBudget(c.Placement)
+		if err != nil {
+			return err
+		}
+		return validatePlacementModels(budgets, models)
 	}
 	if len(c.Pools) == 0 {
 		return fmt.Errorf("pools must contain at least one resource limit")

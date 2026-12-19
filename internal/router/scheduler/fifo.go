@@ -18,11 +18,16 @@ const defaultConcurrencyLimit = 10
 
 // activeSwap tracks one in-flight swap and the callers waiting on it.
 type activeSwap struct {
-	modelID    string
-	generation uint64
-	cancel     func()
-	evict      []string
-	waiters    []HandlerReq
+	modelID          string
+	generation       uint64
+	placementRetries uint8
+	cancel           func()
+	evict            []string
+	waiters          []HandlerReq
+	// placement is non-nil when this swap was launched by placement mode. It
+	// records the exact plan so a reused resident can be checked against a
+	// victim committed by another load.
+	placement *Decision
 }
 
 // FIFO is the default scheduler. Requests are handled in a first-in, first-out order.
@@ -47,6 +52,10 @@ type FIFO struct {
 	reserved map[string]int
 	inFlight map[string]int
 	queued   []HandlerReq
+
+	// placement is nil in legacy mode (the default). EnablePlacement is the
+	// only way to populate it; no production config wires it yet.
+	placement *placementState
 
 	nextGeneration uint64
 }
@@ -100,6 +109,11 @@ func NewFIFO(name string, logger *logmon.Monitor, planner Swapper, cfg config.Fi
 //  6. Otherwise — start a new swap. This may run in parallel with other active
 //     swaps when their evict sets don't intersect.
 func (s *FIFO) OnRequest(req HandlerReq) {
+	if s.placement != nil {
+		s.onRequestPlacement(req)
+		return
+	}
+
 	// (1) Unknown model.
 	state, ok := s.effects.ModelState(req.Model)
 	if !ok {
@@ -154,6 +168,11 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 // will find no waiters and simply clean up. This prevents drainQueue from ever
 // starting a model load for a caller that is no longer there.
 func (s *FIFO) OnCancel(req HandlerReq) {
+	if s.placement != nil {
+		s.onCancelPlacement(req)
+		return
+	}
+
 	removed := false
 
 	// Prune from the queue.
@@ -195,6 +214,11 @@ func (s *FIFO) OnCancel(req HandlerReq) {
 // that no longer collide with the remaining active set. FIFO order is preserved:
 // items still blocked stay in place.
 func (s *FIFO) OnSwapDone(ev SwapDone) {
+	if s.placement != nil {
+		s.onSwapDonePlacement(ev)
+		return
+	}
+
 	sw, ok := s.active[ev.ModelID]
 	if !ok || sw.generation != ev.Generation {
 		return
@@ -217,6 +241,11 @@ func (s *FIFO) OnSwapDone(ev SwapDone) {
 // zero, retries the queue: requests whose swap was deferred because they would
 // have evicted this (now-idle) process can now proceed.
 func (s *FIFO) OnServeDone(ev ServeDoneEvent) {
+	if s.placement != nil {
+		s.onServeDonePlacement(ev)
+		return
+	}
+
 	s.inFlight[ev.ModelID]--
 	s.release(ev.ModelID)
 	if s.inFlight[ev.ModelID] <= 0 {
@@ -229,6 +258,11 @@ func (s *FIFO) OnServeDone(ev ServeDoneEvent) {
 // Stop (synchronously, via Effects) so callers of Unload remain blocked until
 // each targeted process has exited, then drains the queue.
 func (s *FIFO) OnUnload(targets []string, timeout time.Duration) {
+	if s.placement != nil {
+		s.onUnloadPlacement(targets, timeout)
+		return
+	}
+
 	unloadErr := fmt.Errorf("%s: model unloaded", s.name)
 
 	targetSet := make(map[string]bool, len(targets))
@@ -277,6 +311,10 @@ func (s *FIFO) OnUnload(targets []string, timeout time.Duration) {
 
 // Evictions plans each target with the same inputs as OnRequest.
 func (s *FIFO) Evictions(targets []string) map[string]Eviction {
+	if s.placement != nil {
+		return s.evictionsPlacement(targets)
+	}
+
 	out := make(map[string]Eviction, len(targets))
 	for _, target := range targets {
 		state, ok := s.effects.ModelState(target)
@@ -304,6 +342,11 @@ func (s *FIFO) Evictions(targets []string) map[string]Eviction {
 
 // OnShutdown grants err to every waiter still held by the scheduler.
 func (s *FIFO) OnShutdown(err error) {
+	if s.placement != nil {
+		s.onShutdownPlacement(err)
+		return
+	}
+
 	for _, sw := range s.active {
 		sw.cancel()
 		for _, w := range sw.waiters {

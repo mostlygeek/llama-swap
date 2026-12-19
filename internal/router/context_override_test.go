@@ -1,0 +1,76 @@
+package router
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/mostlygeek/llama-swap/internal/auth"
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
+	"github.com/stretchr/testify/require"
+)
+
+func contextOverrideRequest(values ...string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	for _, value := range values {
+		r.Header.Add(contextTokensHeader, value)
+	}
+	return r
+}
+
+func contextOverrideIdentity(r *http.Request, credential auth.Credential, grants ...grant.Grant) *http.Request {
+	id := &auth.Identity{}
+	id.SetCredential(credential)
+	for _, g := range grants {
+		id.Grants().Set(g)
+	}
+	return r.WithContext(auth.NewContext(r.Context(), id))
+}
+
+func TestRouterPlacement_PlacementContextOverride(t *testing.T) {
+	const maxTokens = 65536
+	credentialedRoot := func(values ...string) *http.Request {
+		return contextOverrideIdentity(contextOverrideRequest(values...), auth.CredentialBearer, grant.Root)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		request    *http.Request
+		maxTokens  int
+		wantTokens int
+		wantErr    string
+	}{
+		{name: "missing header", request: contextOverrideRequest(), maxTokens: maxTokens},
+		{name: "empty header", request: contextOverrideRequest(""), maxTokens: maxTokens},
+		{name: "no identity", request: contextOverrideRequest("1024"), maxTokens: maxTokens, wantErr: "credential"},
+		{name: "anonymous root", request: contextOverrideIdentity(contextOverrideRequest("1024"), auth.CredentialNone, grant.Root), maxTokens: maxTokens, wantErr: "credential"},
+		{name: "model grant only", request: contextOverrideIdentity(contextOverrideRequest("1024"), auth.CredentialBearer, grant.Model("m")), maxTokens: maxTokens, wantErr: "root"},
+		{name: "credentialed root", request: credentialedRoot("65536"), maxTokens: maxTokens, wantTokens: 65536},
+		{name: "credentialed root smallest", request: contextOverrideIdentity(contextOverrideRequest("1"), auth.CredentialHeader, grant.Root), maxTokens: maxTokens, wantTokens: 1},
+		{name: "disabled", request: credentialedRoot("1024"), maxTokens: 0, wantErr: "not enabled"},
+		{name: "negative maximum", request: credentialedRoot("1024"), maxTokens: -1, wantErr: "not enabled"},
+		{name: "zero", request: credentialedRoot("0"), maxTokens: maxTokens, wantErr: "positive"},
+		{name: "letters", request: credentialedRoot("12k"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "fraction", request: credentialedRoot("1.5"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "sign", request: credentialedRoot("+1"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "negative", request: credentialedRoot("-1"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "leading space", request: credentialedRoot(" 1"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "trailing space", request: credentialedRoot("1 "), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "comma list", request: credentialedRoot("1,2"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "overflow", request: credentialedRoot("999999999999999999999999999"), maxTokens: maxTokens, wantErr: "range"},
+		{name: "oversize", request: credentialedRoot("65537"), maxTokens: maxTokens, wantErr: "maximum"},
+		{name: "duplicate", request: credentialedRoot("1024", "2048"), maxTokens: maxTokens, wantErr: "once"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tokens, err := placementContextRequest(tc.request, tc.maxTokens)
+			require.Empty(t, tc.request.Header.Values(contextTokensHeader), "the override header must be consumed before forwarding")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Zero(t, tokens)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantTokens, tokens)
+		})
+	}
+}

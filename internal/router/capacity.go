@@ -8,32 +8,107 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
+	"github.com/mostlygeek/llama-swap/internal/router/scheduler"
 )
 
 // Capacity shares process and scheduling machinery with Group and Matrix.
 type Capacity struct{ *baseRouter }
 
 // NewCapacity validates resource limits and starts a router using the shared
-// process lifecycle and scheduler with capacity-based eviction planning.
+// process lifecycle and scheduler with capacity-based eviction planning. When
+// capacity.placement is configured it opts FIFO into placement mode before the
+// run loop starts; otherwise the legacy pools lifecycle is unchanged.
 func NewCapacity(conf config.Config, logs *logmon.Group) (*Capacity, error) {
+	return NewCapacityWithMetrics(conf, logs, nil)
+}
+
+// NewCapacityWithMetrics is NewCapacity with a source of GPU utilization
+// metrics. In placement mode each GPU snapshot merges the latest sample by GPU
+// UUID; a nil metrics source keeps the legacy behavior.
+func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics MetricSnapshot) (*Capacity, error) {
 	capacity := conf.Routing.Router.Settings.Capacity
 	if err := config.ValidateCapacity(capacity, conf.Models); err != nil {
 		return nil, err
 	}
+
+	placementEnabled := capacity.Placement != nil
+	var placementGPUs []scheduler.GPU
+	var placementConfig scheduler.PlacementConfig
+	var replicaIDs []string
+	var replicaModels map[string]config.ModelConfig
+	if placementEnabled {
+		for _, id := range slices.Sorted(maps.Keys(conf.Models)) {
+			model := conf.Models[id]
+			if err := process.ValidateGPUCommand(model); err != nil {
+				return nil, fmt.Errorf("model %q: %w", id, err)
+			}
+			if model.Placement == nil {
+				return nil, fmt.Errorf("model %q: placement is required when capacity placement is active", id)
+			}
+			if model.Placement.SingleMiB <= 0 && len(model.Placement.SplitMiB) == 0 {
+				return nil, fmt.Errorf("model %q: placement.singleMiB must be positive unless splitMiB is configured", id)
+			}
+		}
+		placementGPUs = placementGPUList(capacity.Placement)
+		var err error
+		placementConfig, err = newPlacementConfig(conf, placementGPUs)
+		if err != nil {
+			return nil, err
+		}
+		replicaIDs = placementReplicaIDs(conf.Models)
+		if len(replicaIDs) > 0 {
+			replicaModels, err = config.ReplicaCommands(conf.Models, replicaIDs, conf.StartPort)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	planner := &capacitySwapper{capacity: capacity, models: conf.Models, logger: logs.ProxyLogs}
 	processes := make(map[string]process.Process, len(conf.Models))
 	base, err := newBaseRouter("capacity", conf, processes, logs.ProxyLogs, planner)
 	if err != nil {
 		return nil, fmt.Errorf("creating base router: %w", err)
 	}
+	cleanup := func() {
+		base.shutdownFn()
+		base.procCancel()
+	}
 	for id, model := range conf.Models {
 		p, err := process.New(base.procCtx, id, model, logmon.NewWriter(logs.UpstreamLogs), logs.ProxyLogs)
 		if err != nil {
-			base.shutdownFn()
-			base.procCancel()
+			cleanup()
 			return nil, fmt.Errorf("creating process for %q: %w", id, err)
 		}
 		processes[id] = p
+	}
+	if len(replicaIDs) > 0 {
+		base.logicalByProcess = make(map[string]string, len(replicaIDs))
+	}
+	for _, id := range replicaIDs {
+		physical := scheduler.ReplicaKey(id)
+		p, err := process.New(base.procCtx, physical, replicaModels[id], logmon.NewWriter(logs.UpstreamLogs), logs.ProxyLogs)
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("creating replica process for %q: %w", id, err)
+		}
+		processes[physical] = p
+		base.logicalByProcess[physical] = id
+	}
+	if placementEnabled {
+		fifo, ok := base.schedule.(*scheduler.FIFO)
+		if !ok {
+			cleanup()
+			return nil, fmt.Errorf("capacity placement requires the fifo scheduler")
+		}
+		if metrics != nil {
+			placementConfig.GPUs = placementGPUsWithMetrics(placementConfig.GPUs, metrics)
+		}
+		base.placementGPUs = placementGPUs
+		if err := fifo.EnablePlacement(placementConfig); err != nil {
+			cleanup()
+			return nil, fmt.Errorf("enabling capacity placement: %w", err)
+		}
 	}
 	go base.run()
 	return &Capacity{baseRouter: base}, nil

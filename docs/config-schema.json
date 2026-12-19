@@ -84,6 +84,167 @@
             "additionalProperties": false,
             "description": "Timeout settings for proxy connections."
         },
+        "placementGPU": {
+            "type": "object",
+            "required": [
+                "uuid",
+                "capacityMiB"
+            ],
+            "properties": {
+                "uuid": {
+                    "type": "string",
+                    "pattern": "^GPU-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "description": "Stable GPU identity as a canonical lowercase UUID with a GPU- prefix, for example GPU-11111111-1111-1111-1111-111111111111. Positional indices are not accepted."
+                },
+                "capacityMiB": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8796093022207,
+                    "description": "Effective GPU memory budget in MiB. Must be positive and fit in int64 bytes."
+                },
+                "marginMiB": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8796093022207,
+                    "default": 0,
+                    "description": "Memory held back for allocator variance in MiB. marginMiB plus externalMiB must be less than capacityMiB."
+                },
+                "externalMiB": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8796093022207,
+                    "default": 0,
+                    "description": "Memory already used outside llama-swap on this GPU in MiB. marginMiB plus externalMiB must be less than capacityMiB."
+                }
+            },
+            "additionalProperties": false
+        },
+        "capacityPlacement": {
+            "type": "object",
+            "required": [
+                "gpus"
+            ],
+            "properties": {
+                "gpus": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "$ref": "#/definitions/placementGPU"
+                    },
+                    "description": "Ordered GPU budgets. Each UUID may appear only once."
+                },
+		"queueTimeoutSeconds": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9223372036,
+					"default": 120,
+					"description": "Maximum seconds a request may wait for placement capacity. 0 selects the default. Must fit in time.Duration."
+				},
+				"loadMaxAgeSeconds": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9223372036,
+					"default": 5,
+					"description": "Maximum age in seconds of a GPU load sample used for placement. 0 selects the default. Must fit in time.Duration."
+				},
+				"maxQueuedRequestsPerModel": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 10000,
+					"default": 10,
+					"description": "Maximum number of requests that may wait in the queue for a logical model, in addition to the active concurrencyLimit * maxReplicas slots. Default 10; must be nonnegative."
+				}
+            },
+            "additionalProperties": false,
+            "description": "Per-GPU MiB budgets for the placement capacity router. Mutually exclusive with pools."
+        },
+        "modelPlacement": {
+            "type": "object",
+            "properties": {
+                "singleMiB": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8796093022207,
+                    "default": 0,
+                    "description": "Memory in MiB required to place this model on one GPU. Must fit in int64 bytes."
+                },
+                "splitMiB": {
+                    "type": "object",
+                    "minProperties": 2,
+                    "propertyNames": {
+                        "pattern": "^GPU-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                    },
+                    "additionalProperties": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 8796093022207
+                    },
+                    "description": "Memory in MiB required on each participating GPU for a single distributed instance. Keys must be configured GPU UUIDs and at least two participants are required."
+                },
+                "protected": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Prevent automatic eviction and TTL unloading of this model."
+                },
+                "maxReplicas": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2,
+                    "default": 0,
+                    "description": "Maximum simultaneous single-GPU replicas. 0 or 1 means no voluntary replica; 2 requires singleMiB to fit on at least two configured GPUs."
+                },
+                "maxContextTokens": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "default": 0,
+                    "description": "Maximum context tokens an authorized request may select with X-Llama-Swap-Context-Tokens. 0 (the default) disables overrides. The operator's GPU capacityMiB budgets must cover the KV cache for this maximum; llama-swap cannot verify that assumption. Overrides require a credentialed root identity, so anonymous requests are always rejected."
+                }
+            },
+            "additionalProperties": false,
+            "anyOf": [
+                {
+                    "required": [
+                        "singleMiB"
+                    ],
+                    "properties": {
+                        "singleMiB": {
+                            "minimum": 1
+                        }
+                    }
+                },
+                {
+                    "required": [
+                        "splitMiB"
+                    ]
+                }
+            ],
+            "allOf": [
+                {
+                    "if": {
+                        "required": [
+                            "maxReplicas"
+                        ],
+                        "properties": {
+                            "maxReplicas": {
+                                "const": 2
+                            }
+                        }
+                    },
+                    "then": {
+                        "required": [
+                            "singleMiB"
+                        ],
+                        "properties": {
+                            "singleMiB": {
+                                "minimum": 1
+                            }
+                        }
+                    }
+                }
+            ],
+            "description": "How a model may be placed on configured GPUs. Declare a positive singleMiB, a splitMiB plan, or both."
+        },
         "groupsConfig": {
             "type": "object",
             "additionalProperties": {
@@ -1037,6 +1198,9 @@
                         "default": 0,
                         "description": "Manual cost of evicting this model in the capacity router. Higher costs favor retention. Minimize summed cost, then eviction count, then sorted model IDs; a bounded search may return a feasible nonoptimal plan."
                     },
+                    "placement": {
+                        "$ref": "#/definitions/modelPlacement"
+                    },
                     "cmd": {
                         "type": "string",
                         "minLength": 1,
@@ -1700,8 +1864,7 @@
                                 },
                                 "capacity": {
                                     "type": "object",
-                                    "description": "Independent resource limits in operator-chosen integer units. Model capacities use the same units as their referenced pools. No automatic measurement.",
-                                    "required": ["pools"],
+                                    "description": "Independent resource limits. Pools use operator-chosen integer units shared with model capacities; placement uses per-GPU MiB budgets instead. Pools and placement are mutually exclusive, and no automatic measurement is performed.",
                                     "properties": {
                                         "pools": {
                                             "type": "object",
@@ -1712,9 +1875,16 @@
                                                 "minimum": 1,
                                                 "maximum": 9223372036854775807
                                             }
+                                        },
+                                        "placement": {
+                                            "$ref": "#/definitions/capacityPlacement"
                                         }
                                     },
-                                    "additionalProperties": false
+                                    "additionalProperties": false,
+                                    "oneOf": [
+                                        {"required": ["pools"]},
+                                        {"required": ["placement"]}
+                                    ]
                                 }
                             },
                             "additionalProperties": false

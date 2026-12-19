@@ -3,8 +3,8 @@ title: Manage GGUF models
 summary: Estimate GPU and host memory from a launch template, download, register and edit GGUF models, move them between disks, or delete unused files.
 category: guides
 tags: [model-manager, gguf, hugging-face, downloads, memory, storage]
-config_keys: [modelManager.enabled, modelManager.apiKeys, modelManager.dirs, modelManager.templates, modelManager.freeMarginPercent, routing.router.use, routing.router.settings.groups, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost]
-updated: 2026-12-14
+config_keys: [modelManager.enabled, modelManager.apiKeys, modelManager.dirs, modelManager.templates, modelManager.freeMarginPercent, routing.router.use, routing.router.settings.groups, routing.router.settings.capacity.pools, routing.router.settings.capacity.placement, models.*.capacities, models.*.evict_cost, models.*.placement.maxReplicas, models.*.placement.maxContextTokens]
+updated: 2026-12-18
 ---
 
 # Manage GGUF models
@@ -197,6 +197,57 @@ Two cards under **Settings**, signed in with the same key, each with its own
   alone, only when they have none. RAM becomes a pool when some model leaves
   weights or KV cache on the CPU, and stays one while the file has a RAM
   pool or a model with a RAM reservation.
+
+Capacity can also use explicit per-GPU memory budgets instead of shared
+resource pools. These values are operator-provided; llama-swap does not
+measure free VRAM for admission. In a config that defines the `server-p40`
+macro, a placement router can be set up like this:
+
+```yaml
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        placement:
+          gpus:
+            - {uuid: GPU-11111111-1111-1111-1111-111111111111, capacityMiB: 24576, marginMiB: 1024}
+            - {uuid: GPU-22222222-2222-2222-2222-222222222222, capacityMiB: 24576, marginMiB: 1024}
+models:
+  qwen:
+    cmd: '${server-p40} -m /models/qwen.gguf'
+    placement:
+      singleMiB: 18000
+      maxReplicas: 2
+      maxContextTokens: 65536
+```
+
+`singleMiB` must cover the whole single-GPU process at the largest context you
+allow, including its KV cache. `maxReplicas: 2` opts into at most one extra
+single-GPU copy when a second GPU has enough budget; it does not duplicate a
+split model. Leave it at 0 or 1 to disable replicas. Concurrent requests
+otherwise share the same resident up to its configured concurrency limit and
+wait in the bounded placement queue when it is full.
+
+To serialize inference for a GPU-bound model in llama-swap, set
+`models.<id>.concurrencyLimit: 1`. This limit applies to that logical model
+across all clients; llama-swap does not identify which OpenClaw chat produced a
+request. With `maxReplicas: 0` or `1`, one request runs at a time, and the
+others wait up to `maxQueuedRequestsPerModel` (default 10); excess requests are
+rejected with HTTP 429. With `maxReplicas: 2`, a single-GPU model can serve one
+request per process when a second GPU is truly available. A split model remains
+one process across its GPUs and is still limited to one active request when its
+`concurrencyLimit` is 1.
+
+`maxContextTokens` enables the `X-Llama-Swap-Context-Tokens` request header up
+to that limit. Only a credentialed identity with the root grant may set it;
+the header is removed before forwarding to the inference server. If the
+requested context differs from the resident, llama-swap waits for active
+requests to finish, checks the new plan against the configured GPU budgets,
+then stops the incompatible copy and reloads. If no feasible plan exists, it
+keeps the existing resident. This budget check cannot prove the model's real
+KV-cache use, so verify long-context memory on the target hardware before
+enabling the override.
 
 Saving the first time moves top-level `groups` under
 `routing.router.settings`, comments included; they stay there, so switching
