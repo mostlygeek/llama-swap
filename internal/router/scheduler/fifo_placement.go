@@ -1853,7 +1853,9 @@ func (s *FIFO) grantPhysical(req HandlerReq, physical, canonical string) {
 	}
 	if s.effects.GrantServe(req, physical) {
 		s.inFlight[physical]++
-		s.placement.serviceStarts[physical] = append(s.placement.serviceStarts[physical], s.placement.cfg.Clock())
+		if req.Inference {
+			s.placement.serviceStarts[physical] = append(s.placement.serviceStarts[physical], s.placement.cfg.Clock())
+		}
 		s.placement.logicalByPhysical[physical] = canonical
 		s.updateManualRequest(req, "active", physical, "dispatched")
 	} else {
@@ -2010,9 +2012,6 @@ func (s *FIFO) onSwapDonePlacement(ev SwapDone) {
 			resident.generation = 0
 			resident.lastActive = now
 			resident.ttlRetry = time.Time{}
-			if elapsed := now.Sub(resident.loadStarted); elapsed > 0 {
-				s.observeReplicaLoad(logical, elapsed)
-			}
 		default:
 			resident.state = InstanceSaturated
 			resident.committed = false
@@ -2035,6 +2034,13 @@ func (s *FIFO) onSwapDonePlacement(ev SwapDone) {
 			continue
 		}
 		live = append(live, waiter)
+	}
+	if ready && placementHasInferenceWaiter(live) {
+		if resident := s.placement.residents[ev.ModelID]; resident != nil {
+			if elapsed := now.Sub(resident.loadStarted); elapsed > 0 {
+				s.observeReplicaLoad(logical, elapsed)
+			}
+		}
 	}
 
 	if !ready {
@@ -2135,11 +2141,13 @@ func (s *FIFO) onServeDonePlacement(ev ServeDoneEvent) {
 	s.release(logical)
 
 	now := s.placement.cfg.Clock()
-	if starts := s.placement.serviceStarts[ev.ModelID]; len(starts) > 0 {
-		elapsed := now.Sub(starts[0])
-		s.placement.serviceStarts[ev.ModelID] = starts[1:]
-		if elapsed > 0 {
-			s.observeReplicaService(logical, ev.ModelID, elapsed)
+	if ev.Inference {
+		if starts := s.placement.serviceStarts[ev.ModelID]; len(starts) > 0 {
+			elapsed := now.Sub(starts[0])
+			s.placement.serviceStarts[ev.ModelID] = starts[1:]
+			if elapsed > 0 {
+				s.observeReplicaService(logical, ev.ModelID, elapsed)
+			}
 		}
 	}
 	if resident := s.placement.residents[ev.ModelID]; resident != nil {
@@ -2165,32 +2173,41 @@ func (s *FIFO) onServeDonePlacement(ev ServeDoneEvent) {
 
 func (s *FIFO) observeReplicaLoad(logical string, sample time.Duration) {
 	t := s.placement.timings[logical]
-	t.load, t.loads = meanDuration(t.load, t.loads, sample)
+	t.load, t.loads = exponentialMovingAverage(t.load, t.loads, sample)
 	s.placement.timings[logical] = t
 }
 
 func (s *FIFO) observeReplicaService(logical, physical string, sample time.Duration) {
 	t := s.placement.timings[logical]
-	t.service, t.services = meanDuration(t.service, t.services, sample)
+	t.service, t.services = exponentialMovingAverage(t.service, t.services, sample)
 	s.placement.timings[logical] = t
 	if resident := s.placement.residents[physical]; resident != nil {
-		resident.serviceTime, resident.serviceCount = meanDuration(resident.serviceTime, resident.serviceCount, sample)
+		resident.serviceTime, resident.serviceCount = exponentialMovingAverage(resident.serviceTime, resident.serviceCount, sample)
 	}
 }
 
-func meanDuration(mean time.Duration, count int, sample time.Duration) (time.Duration, int) {
+func placementHasInferenceWaiter(waiters []HandlerReq) bool {
+	for _, waiter := range waiters {
+		if waiter.Inference {
+			return true
+		}
+	}
+	return false
+}
+
+func exponentialMovingAverage(mean time.Duration, count int, sample time.Duration) (time.Duration, int) {
 	if count <= 0 {
 		return sample, 1
 	}
-	divisor := count
-	if count < math.MaxInt {
-		divisor++
+	delta := (sample - mean) / 4
+	if delta == 0 && sample != mean {
+		if sample > mean {
+			delta = 1
+		} else {
+			delta = -1
+		}
 	}
-	if sample >= mean {
-		mean += (sample - mean) / time.Duration(divisor)
-	} else {
-		mean -= (mean - sample) / time.Duration(divisor)
-	}
+	mean += delta
 	if count < math.MaxInt {
 		count++
 	}

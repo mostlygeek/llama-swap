@@ -18,13 +18,7 @@ export const playgroundSessionHeaders = {
   "X-Session-ID": playgroundSessionID,
 } as const;
 
-let gpuOverride = "";
-
-export function setPlaygroundGPUOverride(value: string): void {
-  gpuOverride = value;
-}
-
-export function playgroundRequestHeaders(): Record<string, string> {
+export function playgroundRequestHeaders(gpuOverride = ""): Record<string, string> {
   return {
     ...playgroundSessionHeaders,
     ...(gpuOverride ? { "X-Llama-Swap-GPU": gpuOverride } : {}),

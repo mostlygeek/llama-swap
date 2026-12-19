@@ -59,6 +59,8 @@ export interface StreamChunk {
 }
 
 export interface ChatOptions {
+  /** One-shot GPU destination override for this chat request only. */
+  gpuOverride?: string;
   temperature?: number;
   /** Nucleus sampling. 1 is a no-op; sent on every endpoint. */
   top_p?: number;
@@ -545,7 +547,7 @@ export async function* streamChatCompletion(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...playgroundRequestHeaders(),
+        ...playgroundRequestHeaders(options?.gpuOverride),
       },
       body: JSON.stringify(body),
       signal,

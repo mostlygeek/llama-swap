@@ -19,7 +19,7 @@
   import HistoryMenu from "./HistoryMenu.svelte";
   import HistorySettings from "./HistorySettings.svelte";
   import { createChatHistory } from "../../stores/chatHistory";
-  import { placementRevision, playgroundEffectiveInstance } from "../../stores/manualPlacement";
+  import { placementRevision, playgroundEffectiveInstance, playgroundGPUOverride, playgroundOverrideReset } from "../../stores/manualPlacement";
   import { useConversation } from "../../lib/hooks/conversation.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
@@ -360,6 +360,9 @@
     isReasoning = false;
     reasoningStartTime = 0;
     abortController = new AbortController();
+    const gpuOverride = get(playgroundGPUOverride);
+    playgroundGPUOverride.set("");
+    playgroundOverrideReset.update((value) => value + 1);
 
     // Stats are refreshed on every chunk and, so the clocks keep moving while
     // the backend is quiet (prompt processing, a slow token), on a timer too.
@@ -374,6 +377,7 @@
         requestMessages(),
         abortController.signal,
         {
+          gpuOverride,
           onResponse: recordPlacementResponse,
           endpoint: $endpointStore,
           temperature: $parameterEnabledStore.temperature ? $temperatureStore : undefined,

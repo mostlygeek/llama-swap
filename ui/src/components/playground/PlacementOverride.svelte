@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { fetchManualPlacement, placementRevision, playgroundEffectiveInstance } from "../../stores/manualPlacement";
+  import { fetchManualPlacement, placementRevision, playgroundEffectiveInstance, playgroundGPUOverride, playgroundOverrideReset } from "../../stores/manualPlacement";
   import { playgroundModels } from "../../stores/api";
-  import { setPlaygroundGPUOverride } from "../../lib/playgroundSession";
   import { PlacementAPIError } from "../../stores/manualPlacement";
   import type { ManualPlacementStatus } from "../../lib/types";
 
@@ -10,11 +9,17 @@
   let status = $state<ManualPlacementStatus | null>(null);
   let unavailable = $state(false);
   let forbidden = $state(false);
-  let mode = $state("auto");
+  let mode = $state("policy");
   let gpu = $state("");
   let instance = $state("");
   let failed = $state("");
   let epoch = 0;
+  let priorModel = $state<string | null>(null);
+  const gpuLabel = (uuid: string) => {
+    const index = status?.gpus.findIndex((device) => device.uuid === uuid) ?? -1;
+    const abbreviated = uuid.length > 14 ? `${uuid.slice(0, 8)}…${uuid.slice(-4)}` : uuid;
+    return index < 0 ? abbreviated : `GPU ${index} · ${abbreviated}`;
+  };
 
   let canonicalModel = $derived($playgroundModels.find((entry) => entry.id === model || entry.aliases?.includes(model))?.id ?? model);
   let modelConfig = $derived(status?.models.find((entry) => entry.model === canonicalModel));
@@ -32,8 +37,8 @@
       unavailable = next === null;
       forbidden = false;
       failed = "";
-      if (mode === "split" && (modelConfig?.splitGPUs.length ?? 0) < 2) chooseMode("auto");
-      if (mode === "instance" && !modelInstances.some((entry) => entry.id === instance)) chooseMode("auto");
+      if (mode === "split" && (modelConfig?.splitGPUs.length ?? 0) < 2) chooseMode("policy");
+      if (mode === "instance" && !modelInstances.some((entry) => entry.id === instance)) chooseMode("policy");
     } catch (cause) {
       if (request !== epoch) return;
       unavailable = false;
@@ -51,14 +56,22 @@
 
   function updateHeader() {
     let value = "";
+    if (mode === "auto") value = "auto";
     if (mode === "prefer" || mode === "force") value = gpu ? `${mode}:${gpu}` : "";
     if (mode === "split") value = modelConfig && modelConfig.splitGPUs.length > 1 ? `split:${modelConfig.splitGPUs.join(",")}` : "";
     if (mode === "instance") value = instance ? `instance:${instance}` : "";
-    setPlaygroundGPUOverride(value);
+    playgroundGPUOverride.set(value);
   }
 
   $effect(() => {
     canonicalModel;
+    if (priorModel === null) {
+      priorModel = model;
+    } else if (model !== priorModel) {
+      priorModel = model;
+      mode = "policy";
+      playgroundGPUOverride.set("");
+    }
     status?.instances;
     if (mode === "instance" && !modelInstances.some((entry) => entry.id === instance)) {
       instance = modelInstances[0]?.id ?? "";
@@ -73,9 +86,14 @@
       if (firstRevision) { firstRevision = false; return; }
       if (active) void load();
     });
+    let firstReset = true;
+    const unsubscribeReset = playgroundOverrideReset.subscribe(() => {
+      if (firstReset) { firstReset = false; return; }
+      mode = "policy";
+    });
     void load();
     const timer = setInterval(() => { if (document.visibilityState === "visible") void load(); }, 5000);
-    return () => { active = false; unsubscribe(); clearInterval(timer); epoch++; setPlaygroundGPUOverride(""); };
+    return () => { active = false; unsubscribe(); unsubscribeReset(); clearInterval(timer); epoch++; playgroundGPUOverride.set(""); };
   });
 </script>
 
@@ -86,6 +104,7 @@
     {:else if status}
       <label class="sr-only" for="playground-gpu-mode">GPU destination for next Playground request</label>
       <select id="playground-gpu-mode" class="h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm" bind:value={mode} disabled={disabled || status.gpus.length === 0} onchange={(event) => chooseMode(event.currentTarget.value)}>
+        <option value="policy">Model policy</option>
         <option value="auto">Auto</option>
         <option value="prefer" disabled={status.gpus.length === 0}>Prefer GPU</option>
         <option value="force" disabled={status.gpus.length === 0}>Force GPU</option>
@@ -95,20 +114,20 @@
       {#if mode === "prefer" || mode === "force"}
         <label class="sr-only" for="playground-gpu-target">Target GPU</label>
         <select id="playground-gpu-target" class="h-8 w-full min-w-0 rounded-md border bg-background px-2 text-xs" bind:value={gpu} disabled={disabled} onchange={updateHeader}>
-          {#each status.gpus as device (device.uuid)}<option value={device.uuid} title={device.uuid}>{device.uuid.length > 18 ? `${device.uuid.slice(0, 12)}…${device.uuid.slice(-4)}` : device.uuid}</option>{/each}
+          {#each status.gpus as device (device.uuid)}<option value={device.uuid} title={device.uuid}>{gpuLabel(device.uuid)}</option>{/each}
         </select>
       {:else if mode === "instance"}
         <label class="sr-only" for="playground-instance-target">Target model instance</label>
         <select id="playground-instance-target" class="h-8 w-full min-w-0 rounded-md border bg-background px-2 text-xs" bind:value={instance} disabled={disabled} onchange={updateHeader}>
-          {#each modelInstances as item (item.id)}<option value={item.id}>{item.id} · {item.gpus.map((id) => id.length > 18 ? `${id.slice(0, 12)}…${id.slice(-4)}` : id).join(", ")}</option>{/each}
+          {#each modelInstances as item (item.id)}<option value={item.id} title={item.gpus.join(", ")}>{item.id} · {item.gpus.map(gpuLabel).join(", ")}</option>{/each}
         </select>
       {:else if mode === "split"}
-        <p class="text-xs text-muted-foreground">Configured split: {modelConfig?.splitGPUs.map((id) => id.length > 18 ? `${id.slice(0, 12)}…${id.slice(-4)}` : id).join(" + ")}</p>
+        <p class="text-xs text-muted-foreground" title={modelConfig?.splitGPUs.join(", ")}>Configured split: {modelConfig?.splitGPUs.map(gpuLabel).join(" + ")}</p>
       {/if}
       {#if $playgroundEffectiveInstance}
-        <p class="truncate text-xs text-muted-foreground" title={$playgroundEffectiveInstance}>Served by: {$playgroundEffectiveInstance}{effective ? ` · ${effective.gpus.join(", ")}` : " · GPU details refreshing"}</p>
+        <p class="truncate text-xs text-muted-foreground" title={effective?.gpus.join(", ") ?? $playgroundEffectiveInstance}>Served by: {$playgroundEffectiveInstance}{effective ? ` · ${effective.gpus.map(gpuLabel).join(", ")}` : " · GPU details refreshing"}</p>
       {/if}
-      <p class="hidden text-xs text-muted-foreground xl:block">Overrides apply to the next request only; root grant required.</p>
+      <p class="hidden text-xs text-muted-foreground xl:block">GPU overrides apply to the next text chat request only; Model policy follows the saved default. Root grant required.</p>
     {:else if failed}
       <p class="max-w-56 text-xs text-destructive" role="alert">{failed}</p>
     {/if}

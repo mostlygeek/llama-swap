@@ -65,7 +65,7 @@ func (s *Server) handleAPIPlacementPolicy(w http.ResponseWriter, r *http.Request
 		return
 	}
 	event.Emit(swaputil.PlacementChangedEvent{Model: body.Model})
-	writeManualJSON(w, http.StatusOK, map[string]any{"model": body.Model, "policy": body, "applied": true, "moved": false})
+	writeManualJSON(w, http.StatusOK, map[string]any{"model": body.Model, "policy": map[string]any{"mode": body.Mode, "gpus": body.GPUs}})
 }
 
 func (s *Server) handleAPIPlacementMovePreview(w http.ResponseWriter, r *http.Request) {

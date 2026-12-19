@@ -627,11 +627,12 @@ func TestFIFO_Elastic_UsesMeasuredETAAndMargin(t *testing.T) {
 	m.ReplicaMinSavings = 2 * time.Second
 	s.placement.cfg.Models["m"] = m
 	first := reqCh("m")
+	first.Inference = true
 	s.OnRequest(first)
 	*clock = clock.Add(time.Second)
 	completeReplicaLoad(t, s, f, "m")
 	*clock = clock.Add(10 * time.Second)
-	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	s.OnServeDone(ServeDoneEvent{ModelID: "m", Inference: true})
 	if got := s.placement.timings["m"]; got.loads != 1 || got.services != 1 {
 		t.Fatalf("scheduler did not collect both samples: %+v", got)
 	}
@@ -642,6 +643,21 @@ func TestFIFO_Elastic_UsesMeasuredETAAndMargin(t *testing.T) {
 	s.OnRequest(waiter)
 	if s.active[ReplicaKey("m")] == nil {
 		t.Fatalf("9 second ETA saving did not clear the 2 second minimum: starts=%+v", f.starts)
+	}
+}
+
+func TestFIFO_PlacementNonInferenceDoesNotTrainTimings(t *testing.T) {
+	s, f, clock := elasticFixture(t, 2, 1, 0)
+	s.OnRequest(reqCh("m"))
+	*clock = clock.Add(time.Second)
+	completeReplicaLoad(t, s, f, "m")
+	if got := s.placement.timings["m"]; got.loads != 0 || got.services != 0 {
+		t.Fatalf("non-inference model load trained timings: %+v", got)
+	}
+	*clock = clock.Add(time.Second)
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	if got := s.placement.timings["m"]; got.loads != 0 || got.services != 0 {
+		t.Fatalf("non-inference model request trained timings: %+v", got)
 	}
 }
 

@@ -147,6 +147,9 @@ type HandlerReq struct {
 	Revision  uint64
 	Sequence  uint64
 	Client    string
+	// Inference marks endpoints that produce inference results. Non-inference
+	// model routes still occupy scheduler slots but do not train replica timing.
+	Inference bool
 	// PlacementMode/GPUUUIDs are an authorized, per-request routing override.
 	PlacementMode string
 	GPUUUIDs      []string
@@ -185,4 +188,5 @@ type SwapDone struct {
 type ServeDoneEvent struct {
 	ModelID   string
 	RequestID string
+	Inference bool
 }

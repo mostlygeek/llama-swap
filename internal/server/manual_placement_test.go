@@ -54,6 +54,12 @@ func TestServer_PlacementManualAPI(t *testing.T) {
 	s.ServeHTTP(w, jsonRequest(http.MethodPut, "/api/placement/policy", `{"model":"m","mode":"prefer","gpus":["GPU-11111111-1111-1111-1111-111111111111"]}`))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "prefer", local.policy.Mode)
+	var policyResponse map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &policyResponse))
+	responsePolicy := policyResponse["policy"].(map[string]any)
+	require.Len(t, responsePolicy, 2)
+	require.Equal(t, "prefer", responsePolicy["mode"])
+	require.Contains(t, responsePolicy, "gpus")
 	local.reassignErr = scheduler.ErrPlacementReassignModel
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, jsonRequest(http.MethodPost, "/api/placement/requests/r1", `{"revision":1,"model":"other"}`))

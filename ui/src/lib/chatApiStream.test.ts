@@ -35,6 +35,15 @@ async function collect(options?: ChatOptions): Promise<StreamChunk[]> {
 }
 
 describe("streamChatCompletion", () => {
+  it("scopes the GPU override to an explicit chat request", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okStream());
+    vi.stubGlobal("fetch", fetchMock);
+    await collect({ gpuOverride: "force:GPU-123" });
+    await collect();
+    expect((fetchMock.mock.calls[0][1] as RequestInit).headers).toMatchObject({ "X-Llama-Swap-GPU": "force:GPU-123" });
+    expect((fetchMock.mock.calls[1][1] as RequestInit).headers).not.toHaveProperty("X-Llama-Swap-GPU");
+  });
+
   it("asks for per-chunk timings and streams the reply", async () => {
     const fetchMock = vi.fn().mockResolvedValue(okStream());
     vi.stubGlobal("fetch", fetchMock);

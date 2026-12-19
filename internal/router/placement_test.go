@@ -27,6 +27,28 @@ const (
 	testGPU1 = "GPU-22222222-2222-2222-2222-222222222222"
 )
 
+func TestPlacementInferenceRequestClassifier(t *testing.T) {
+	for _, tc := range []struct {
+		method, path string
+		want         bool
+	}{
+		{http.MethodPost, "/v1/chat/completions", true},
+		{http.MethodPost, "/v1/audio/speech", true},
+		{http.MethodGet, "/v1/realtime", true},
+		{http.MethodPost, "/health", false},
+		{http.MethodGet, "/props", false},
+		{http.MethodGet, "/upstream/health", false},
+		{http.MethodPost, "/upstream/v1/chat/completions", false},
+		{http.MethodGet, "/v1/models", false},
+		{http.MethodGet, "/v1/chat/completions", false},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			require.Equal(t, tc.want, placementInferenceRequest(req))
+		})
+	}
+}
+
 // fakeLlamaServer is a real local child process named llama-server. It records
 // each launch and its effective argv/env, then idles until the router stops it.
 type fakeLlamaServer struct {

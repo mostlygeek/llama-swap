@@ -24,6 +24,22 @@ const placementBytesPerMiB = int64(1 << 20)
 
 const placementGPUHeader = "X-Llama-Swap-GPU"
 
+func placementInferenceRequest(r *http.Request) bool {
+	if r.Method != http.MethodPost && !(r.Method == http.MethodGet && r.URL.Path == "/v1/realtime") {
+		return false
+	}
+	switch r.URL.Path {
+	case "/v1/chat/completions", "/v1/responses", "/v1/completions", "/v1/messages", "/v1/realtime",
+		"/completion", "/infill", "/v1/embeddings", "/rerank", "/reranking", "/v1/rerank", "/v1/reranking",
+		"/v1/images/generations", "/sdapi/v1/txt2img", "/v1/images/edits", "/sdapi/v1/img2img",
+		"/v1/audio/speech", "/v1/audio/transcriptions", "/v1/systemone", "/v1/tasks/run",
+		"/chat/completions", "/responses", "/completions", "/messages", "/embeddings":
+		return true
+	default:
+		return false
+	}
+}
+
 // StripPlacementGPUOverride removes scheduler-only metadata before a request
 // leaves this process through a peer or generic upstream route.
 func StripPlacementGPUOverride(r *http.Request) {

@@ -2381,3 +2381,18 @@ func TestFIFO_PlacementContextOverrideSuppressesFanout(t *testing.T) {
 		t.Errorf("primary served %d callers, want all 4", f.served("m"))
 	}
 }
+
+func TestExponentialMovingAverageAdaptsToRecentSamples(t *testing.T) {
+	mean, count := exponentialMovingAverage(0, 0, 4*time.Second)
+	if mean != 4*time.Second || count != 1 {
+		t.Fatalf("first sample = %v/%d, want 4s/1", mean, count)
+	}
+	mean, count = exponentialMovingAverage(mean, count, 8*time.Second)
+	if mean != 5*time.Second || count != 2 {
+		t.Fatalf("second sample = %v/%d, want 5s/2", mean, count)
+	}
+	mean, count = exponentialMovingAverage(mean, count, time.Second)
+	if mean != 4*time.Second || count != 3 {
+		t.Fatalf("recent faster sample = %v/%d, want 4s/3", mean, count)
+	}
+}

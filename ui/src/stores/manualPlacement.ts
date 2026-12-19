@@ -12,6 +12,8 @@ export class PlacementAPIError extends Error {
 export const placementRevision = writable(0);
 export const placementStatus = writable<ManualPlacementStatus | null>(null);
 export const playgroundEffectiveInstance = writable<string | null>(null);
+export const playgroundGPUOverride = writable("");
+export const playgroundOverrideReset = writable(0);
 
 async function request(path: string, init?: RequestInit): Promise<Response> {
   const response = await apiFetch(path, init);

@@ -295,7 +295,7 @@ func (b *baseRouter) GrantError(req scheduler.HandlerReq, err error) {
 // the router would never again be willing to evict this model.
 func (b *baseRouter) GrantServe(req scheduler.HandlerReq, modelID string) bool {
 	p := b.processes[modelID]
-	return b.grant(req, scheduler.HandlerResp{HandleFunc: b.trackedServe(modelID, req.RequestID, p)})
+	return b.grant(req, scheduler.HandlerResp{HandleFunc: b.trackedServe(modelID, req.RequestID, req.Inference, p)})
 }
 
 // StopProcesses implements scheduler.Effects, stopping the named processes in
@@ -328,7 +328,7 @@ func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
 // The select on shutdownCtx.Done() is a release valve: if the router is
 // already shutting down, nobody is reading serveDoneCh, so we drop the
 // notification rather than blocking the HTTP goroutine forever.
-func (b *baseRouter) trackedServe(modelID, requestID string, p process.Process) http.HandlerFunc {
+func (b *baseRouter) trackedServe(modelID, requestID string, inference bool, p process.Process) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if placementMode(b.config) {
 			w.Header().Set("X-Llama-Swap-Instance", modelID)
@@ -336,7 +336,7 @@ func (b *baseRouter) trackedServe(modelID, requestID string, p process.Process) 
 		setLocalHint(r, p)
 		defer func() {
 			select {
-			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID, RequestID: requestID}:
+			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID, RequestID: requestID, Inference: inference}:
 			case <-b.shutdownCtx.Done():
 			}
 		}()
@@ -861,6 +861,7 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		RequestID:     fmt.Sprintf("r-%016x", requestSequence),
 		Revision:      1,
 		Sequence:      requestSequence,
+		Inference:     placementMode(b.config) && placementInferenceRequest(req),
 		Client:        req.UserAgent(),
 		PlacementMode: placementModeOverride,
 		GPUUUIDs:      gpuUUIDs,

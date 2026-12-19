@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { playgroundRequestHeaders, playgroundSessionHeaders, playgroundSessionID, setPlaygroundGPUOverride } from "./playgroundSession";
+import { playgroundRequestHeaders, playgroundSessionHeaders, playgroundSessionID } from "./playgroundSession";
 
 describe("playground session", () => {
   it("creates one five-character Playground session id", () => {
@@ -7,10 +7,8 @@ describe("playground session", () => {
     expect(playgroundSessionHeaders["X-Session-ID"]).toBe(playgroundSessionID);
   });
 
-  it("adds only the selected destination override to inference headers", () => {
-    setPlaygroundGPUOverride("force:GPU-123");
-    expect(playgroundRequestHeaders()).toEqual({ "X-Session-ID": playgroundSessionID, "X-Llama-Swap-GPU": "force:GPU-123" });
-    setPlaygroundGPUOverride("");
+  it("keeps non-chat inference headers free of chat-only GPU overrides", () => {
     expect(playgroundRequestHeaders()).toEqual({ "X-Session-ID": playgroundSessionID });
+    expect(playgroundRequestHeaders("force:GPU-123")).toEqual({ "X-Session-ID": playgroundSessionID, "X-Llama-Swap-GPU": "force:GPU-123" });
   });
 });
