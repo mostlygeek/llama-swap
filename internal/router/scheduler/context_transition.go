@@ -306,6 +306,7 @@ func (s *FIFO) failContextTransition(req HandlerReq, canonical string, err error
 	s.releasePlacementClaim(req)
 	s.forgetPlacementDeadline(req)
 	s.release(canonical)
+	s.updateManualRequest(req, "error", "", err.Error())
 	s.effects.GrantError(req, err)
 }
 

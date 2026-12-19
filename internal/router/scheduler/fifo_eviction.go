@@ -116,13 +116,18 @@ func (s *FIFO) applyPlacementEviction(req HandlerReq, canonical string, decision
 
 	if !allStopped {
 		s.logger.Debugf("%s: eviction victims %v for %s did not stop", s.name, keys, canonical)
+		err := fmt.Errorf("%s: could not stop eviction victims for %s", s.name, canonical)
+		s.forgetPlacementDeadline(req)
 		s.release(canonical)
-		s.effects.GrantError(req, fmt.Errorf("%s: could not stop eviction victims for %s", s.name, canonical))
+		s.updateManualRequest(req, "error", "", err.Error())
+		s.effects.GrantError(req, err)
 		return false
 	}
 
 	if reqCancelled(req) {
+		s.forgetPlacementDeadline(req)
 		s.release(canonical)
+		s.updateManualRequest(req, "cancelled", "", "client cancelled during placement eviction")
 		return false
 	}
 	if p.unaccounted {

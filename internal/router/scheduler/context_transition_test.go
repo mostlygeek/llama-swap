@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -53,6 +54,19 @@ func TestFIFO_PlacementAuthorizedContextChangeReloadsIdleResident(t *testing.T) 
 	}
 	if resident := s.placement.residents["m"]; resident == nil || resident.signature.Context != 65536 {
 		t.Fatalf("resident = %+v, want context 65536", resident)
+	}
+}
+
+func TestFIFO_PlacementContextTransitionFailureTerminatesManualRequest(t *testing.T) {
+	s, _, _ := contextTransitionFixture(t, 0)
+	req := reqCh("m")
+	s.reserved["m"] = 1
+	req.RequestID = "context-failure"
+	req.Revision = 1
+	s.placement.manualRequests[req.RequestID] = ManualRequestStatus{ID: req.RequestID, Revision: 1, State: "pending"}
+	s.failContextTransition(req, "m", fmt.Errorf("stop failed"))
+	if got := s.placement.manualRequests[req.RequestID].State; got != "error" {
+		t.Fatalf("manual state = %q, want error", got)
 	}
 }
 
