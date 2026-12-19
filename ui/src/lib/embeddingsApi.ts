@@ -16,7 +16,7 @@ export interface EmbeddingsResponse {
 
 export async function embeddings(
   model: string,
-  input: string,
+  input: string | string[],
   signal: AbortSignal
 ): Promise<EmbeddingsResponse> {
   const response = await apiFetch("/v1/embeddings", {
