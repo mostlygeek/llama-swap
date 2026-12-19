@@ -1196,7 +1196,6 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 		if len(policy.GPUs) != 1 || !snapshotHasGPU(snapshot, policy.GPUs[0]) {
 			return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "forced GPU UUID is not configured"}, true
 		}
-		request.Split = nil
 		restrictSnapshotForRequest(snapshot, policy.GPUs, canonical)
 	case "split":
 		if len(policy.GPUs) < 2 || !placementVectorWithin(snapshot, request.Split, policy.GPUs) {
@@ -1254,9 +1253,6 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 	}
 	decision := s.placement.planner.PlanReplicas(now, snapshot, request, maxReplicas)
 	decision.Context = request.Signature.Context
-	if policy.Mode == "force" && decision.Action == ActionLoad && (len(decision.GPUs) != 1 || decision.GPUs[0] != policy.GPUs[0]) {
-		decision = Decision{Action: ActionReject, Reason: ReasonImpossible, Detail: "forced GPU target cannot satisfy the complete load"}
-	}
 	if preferredGPU != "" {
 		if decision.Action == ActionReuse || (decision.Action == ActionWait && (decision.Reason == ReasonCompatibleCommitted || decision.Reason == ReasonCompatibleLoading || decision.Reason == ReasonCompatibleSaturated)) {
 			// Keep an already compatible instance; a soft preference does not migrate it.
@@ -2027,16 +2023,19 @@ func (s *FIFO) drainQueuePlacement() {
 			s.placement.contextTransitions[canonical] = transition
 		}
 	}
-	drained := false
+	drained := s.reconcileReplicaDrains(now)
+	queueChanged := false
 	for index, req := range pending {
-		// A queued request may have been served or dispatched earlier in this
-		// drain pass. Reconcile only the demand that is still pending before
-		// planning the next request, so stale replica drains do not hide a
-		// compatible resident from it.
-		s.queued = append(append([]HandlerReq(nil), remaining...), pending[index:]...)
-		drained = s.reconcileReplicaDrains(now) || drained
-		s.syncPlacementClaim()
-		s.ensurePlacementClaim(now)
+		// A blocked request leaves the logical queue unchanged. Rebuild the live
+		// view only after a request leaves it, avoiding a full suffix copy for
+		// every waiter in a blocked pass.
+		if queueChanged {
+			s.queued = append(append(s.queued[:0], remaining...), pending[index:]...)
+			drained = s.reconcileReplicaDrains(now) || drained
+			s.syncPlacementClaim()
+			s.ensurePlacementClaim(now)
+			queueChanged = false
+		}
 		canonical := s.placement.canonical(req.Model)
 		// A delayed OnCancel must not let a dead caller be admitted from the
 		// queue or start a load. Release its slot exactly once here.
@@ -2049,17 +2048,20 @@ func (s *FIFO) drainQueuePlacement() {
 				s.release(canonical)
 			}
 			s.updateManualRequest(req, "cancelled", "", "client cancelled while queued")
+			queueChanged = true
 			continue
 		}
 		if s.expiredPlacementWaiter(req, now) {
 			s.releasePlacementClaim(req)
 			s.releaseContextTransition(req)
+			queueChanged = true
 			continue
 		}
 		if canonical == "" {
 			s.forgetPlacementDeadline(req)
 			s.releasePlacementClaim(req)
 			s.grantError(req, ErrModelNotFound)
+			queueChanged = true
 			continue
 		}
 		if transitionBarrier[canonical] {
@@ -2084,6 +2086,8 @@ func (s *FIFO) drainQueuePlacement() {
 			if wait {
 				remaining = append(remaining, req)
 				transitionBarrier[canonical] = true
+			} else {
+				queueChanged = true
 			}
 			continue
 		}
@@ -2109,6 +2113,7 @@ func (s *FIFO) drainQueuePlacement() {
 		} else {
 			s.releasePlacementClaim(req)
 			s.releaseContextTransition(req)
+			queueChanged = true
 		}
 		if ownsTransition || (needsTransition && decision.Action != ActionReject) {
 			transitionBarrier[canonical] = true

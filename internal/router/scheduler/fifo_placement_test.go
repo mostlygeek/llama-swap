@@ -2520,3 +2520,20 @@ func TestFIFO_PlacementClaimTransfersBeforePlanningYoungerRequest(t *testing.T) 
 		t.Fatalf("claim=%+v, want new head", claim)
 	}
 }
+
+func BenchmarkFIFO_PlacementDrainBlockedQueue(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		now := placementNow
+		f := newEvictionEffects(placementFreshGPUs(now)[:1])
+		cfg := placementConfig(f.fakePlacementEffects, &now, map[string]PlacementModel{"m": placementModel(20 * placementGiB), "resident": placementModel(15 * placementGiB)})
+		s := NewFIFO("bench", logmon.NewWriter(io.Discard), &stubPlanner{}, config.FifoConfig{}, nil, f)
+		if err := s.EnablePlacement(cfg); err != nil {
+			b.Fatal(err)
+		}
+		seedEvictionResident(s, f, "resident", "resident", 15*placementGiB, 0, now)
+		for n := 0; n < 128; n++ {
+			s.queued = append(s.queued, reqCh("m"))
+		}
+		s.drainQueuePlacement()
+	}
+}
