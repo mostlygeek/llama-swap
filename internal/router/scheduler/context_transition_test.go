@@ -191,3 +191,22 @@ func TestFIFO_PlacementContextTransitionRejectsUnviablePlanBeforeStopping(t *tes
 		t.Fatalf("unviable context plan changed resident or missed error: grants=%+v", f.grants)
 	}
 }
+
+func TestFIFO_PlacementContextTransitionBoundsStopByQueueDeadline(t *testing.T) {
+	s, f, now := contextTransitionFixture(t, time.Second)
+	s.placement.cfg.StopTimeout = 30 * time.Second
+	loadContextResident(t, s, f, 16384, true)
+	f.onStop = func() { *now = now.Add(2 * time.Second) }
+	req := reqCh("m")
+	req.ContextTokens = 65536
+	s.OnRequest(req)
+	if len(f.stops) != 1 || f.stops[0].timeout != time.Second {
+		t.Fatalf("stop timeout=%v, want remaining queue deadline 1s", f.stops)
+	}
+	if len(f.starts) != 1 {
+		t.Fatalf("expired transition started replacement: %+v", f.starts)
+	}
+	if f.errored("m") != 1 {
+		t.Fatalf("expired transition errors=%d, want 1", f.errored("m"))
+	}
+}

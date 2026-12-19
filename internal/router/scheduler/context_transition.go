@@ -145,7 +145,17 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 		}
 	}
 
-	s.effects.StopProcesses(p.stopTimeout(), keys)
+	if s.expiredPlacementWaiter(req, now) {
+		return false, true
+	}
+	stopTimeout := p.stopTimeout()
+	if deadline, ok := s.placementDeadlineFor(req); ok {
+		remaining := deadline.at.Sub(now)
+		if remaining < stopTimeout {
+			stopTimeout = remaining
+		}
+	}
+	s.effects.StopProcesses(stopTimeout, keys)
 	stopped := make(map[string]bool, len(keys))
 	allStopped := true
 	for _, key := range keys {
@@ -168,7 +178,10 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 			resident.state = InstanceSaturated
 		}
 	}
-	s.reconcileResidents(now)
+	s.reconcileResidents(p.cfg.Clock())
+	if s.expiredPlacementWaiter(req, p.cfg.Clock()) {
+		return false, true
+	}
 	if !allStopped {
 		s.failContextTransition(req, canonical, fmt.Errorf("%s: could not stop every incompatible resident for placement transition", s.name))
 		return false, true
