@@ -1043,7 +1043,7 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 			Vector:        append([]int64(nil), resident.vector...),
 			Active:        active,
 			ServiceTime:   resident.serviceTime,
-			Protected:     resident.protected || (resident.key == ReplicaKey(resident.logicalID) && s.residentCount(resident.logicalID) == 1),
+			Protected:     resident.protected,
 			Committed:     resident.committed,
 			Draining:      resident.draining,
 			Opportunistic: resident.key == ReplicaKey(resident.logicalID) && s.residentCount(resident.logicalID) > 1,
@@ -1256,7 +1256,10 @@ func (s *FIFO) reconcileReplicaDrains(now time.Time) bool {
 			resident.drainRetry = time.Time{}
 			continue
 		}
-		if s.inFlight[key] != 0 {
+		// A committed load owns this physical allocation even when it has not
+		// granted any inference slots yet. Keep its resident and VRAM accounted
+		// until SwapDone has delivered its assigned waiters.
+		if s.inFlight[key] != 0 || s.active[key] != nil {
 			continue
 		}
 		if resident.drainRetry.After(now) {
@@ -1406,6 +1409,9 @@ func (s *FIFO) placementLoadFor(canonical, preferred string) (*activeSwap, strin
 		}
 		seen[key] = true
 		if sw, ok := s.active[key]; ok && sw.placement != nil {
+			if resident := s.placement.residents[key]; resident != nil && resident.draining {
+				continue
+			}
 			return sw, key
 		}
 	}

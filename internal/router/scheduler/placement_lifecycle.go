@@ -202,10 +202,7 @@ func (s *FIFO) ttlDeadline(resident *placementResident) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
-	ttl := model.TTL
-	if resident.key == ReplicaKey(resident.logicalID) {
-		ttl = model.ReplicaTTL
-	}
+	ttl := s.residentTTL(model, resident)
 	if ttl <= 0 {
 		return time.Time{}, false
 	}
@@ -223,6 +220,15 @@ func (s *FIFO) ttlDeadline(resident *placementResident) (time.Time, bool) {
 		deadline = resident.ttlRetry
 	}
 	return deadline, true
+}
+
+// residentTTL lets an explicitly configured replica timeout override the
+// model timeout. A zero replica timeout inherits the model's normal TTL.
+func (s *FIFO) residentTTL(model PlacementModel, resident *placementResident) time.Duration {
+	if resident != nil && resident.key == ReplicaKey(resident.logicalID) && model.ReplicaTTL > 0 {
+		return model.ReplicaTTL
+	}
+	return model.TTL
 }
 
 // placementReusePending reports whether a queued or loading request would be
@@ -273,10 +279,7 @@ func (s *FIFO) expirePlacementTTL(now time.Time) {
 		state, known := s.effects.ModelState(key)
 		if !known || (state != process.StateStopped && state != process.StateShutdown) {
 			s.logger.Warnf("%s: TTL unload of %s did not settle (state %v), keeping its memory accounted", s.name, key, state)
-			ttl := model.TTL
-			if resident.key == ReplicaKey(resident.logicalID) {
-				ttl = model.ReplicaTTL
-			}
+			ttl := s.residentTTL(model, resident)
 			resident.ttlRetry = now.Add(ttl)
 			continue
 		}

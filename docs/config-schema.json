@@ -203,7 +203,7 @@
                 },
                 "replicaTTLSeconds": {
                     "type": "integer", "minimum": 0, "maximum": 9223372036, "default": 0,
-                    "description": "Optional idle TTL for a replica, independent of the primary model TTL. Active requests are never interrupted."
+                    "description": "Optional idle TTL override for a replica. Unset or 0 inherits the model TTL. Active requests are never interrupted."
                 },
                 "maxContextTokens": {
                     "type": "integer",

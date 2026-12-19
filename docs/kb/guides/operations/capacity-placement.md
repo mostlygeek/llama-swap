@@ -29,11 +29,12 @@ needs its memory. New requests use the primary or queue; active requests finish
 before the process is stopped and its exit is confirmed. An impossible request
 does not drain a replica, and protected models remain protected.
 
-`replicaTTLSeconds` is an optional idle timeout for the secondary copy. It is
-independent of the primary model's TTL and never stops an active inference. A
-failed replica load is settled once and its callers return to the primary queue.
-If the primary disappears, a compatible ready copy can serve as the surviving
-instance; the scheduler never evicts the sole copy as an opportunistic replica.
+`replicaTTLSeconds` optionally overrides the model's idle TTL for the secondary
+copy. If unset or zero, the replica inherits the model TTL. Neither timeout
+stops an active inference. A failed replica load is settled once and its callers
+return to the primary queue. If the primary disappears, a compatible ready copy
+serves as an ordinary model instance: it remains eligible for normal LRU
+eviction (unless the model is protected) and uses the model TTL by default.
 
 Example:
 

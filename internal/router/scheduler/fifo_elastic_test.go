@@ -1,7 +1,6 @@
 package scheduler
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -152,6 +151,7 @@ func TestFIFO_Elastic_R10(t *testing.T) {
 	f.stopConfirms = true
 	elasticLoadPair(t, s, f)
 	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	before := len(f.starts)
 	s.OnRequest(reqCh("other"))
 	if len(f.stops) == 0 || f.stops[len(f.stops)-1].ids[0] != ReplicaKey("m") {
 		t.Fatalf("idle replica was not recovered first: %+v", f.stops)
@@ -159,22 +159,18 @@ func TestFIFO_Elastic_R10(t *testing.T) {
 	if f.states[ReplicaKey("m")] != process.StateStopped {
 		t.Fatal("replica stop was not confirmed")
 	}
+	if len(f.starts) != before+1 || f.starts[before].model != "other" {
+		t.Fatalf("target did not start exactly once after confirmed stop: %+v", f.starts[before:])
+	}
 }
 
 func TestFIFO_Elastic_R11(t *testing.T) {
-	s, f, _ := elasticFixture(t, 2, 1, 1)
-	f.stopConfirms = true
+	s, f, clock := elasticFixture(t, 2, 1, 1)
+	f.stopConfirms = false
 	elasticLoadPair(t, s, f)
-	ctx, cancel := context.WithCancel(context.Background())
-	pending := reqChWithCtx("other", ctx)
-	s.OnRequest(pending)
+	s.OnRequest(reqCh("other"))
 	if r := s.placement.residents[ReplicaKey("m")]; r == nil || !r.draining {
 		t.Fatal("active replica was not marked DRAINING")
-	}
-	cancel()
-	s.OnCancel(pending)
-	if r := s.placement.residents[ReplicaKey("m")]; r == nil || r.draining {
-		t.Fatal("cancelled demand left the replica draining")
 	}
 	s.OnRequest(reqCh("other"))
 	if r := s.placement.residents[ReplicaKey("m")]; r == nil || !r.draining {
@@ -184,8 +180,15 @@ func TestFIFO_Elastic_R11(t *testing.T) {
 		t.Fatal("active inference was interrupted")
 	}
 	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
-	if f.states[ReplicaKey("m")] != process.StateStopped {
-		t.Fatal("idle drained replica was not stopped")
+	before := len(f.starts)
+	if f.states[ReplicaKey("m")] != process.StateReady || len(f.starts) != before {
+		t.Fatal("unconfirmed stop freed VRAM or started target")
+	}
+	f.stopConfirms = true
+	*clock = clock.Add(2 * time.Second)
+	s.OnPlacementTimer()
+	if f.states[ReplicaKey("m")] != process.StateStopped || len(f.starts) != before+1 || f.starts[before].model != "other" {
+		t.Fatalf("retry did not confirm stop then start exactly once: starts=%+v state=%v stops=%+v resident=%+v queue=%d", f.starts[before:], f.states[ReplicaKey("m")], f.stops, s.placement.residents[ReplicaKey("m")], len(s.queued))
 	}
 }
 
@@ -214,10 +217,14 @@ func TestFIFO_Elastic_R13(t *testing.T) {
 
 func TestFIFO_Elastic_R14(t *testing.T) {
 	s, f, _ := elasticFixture(t, 2, 1, 1)
+	f.stopConfirms = true
 	elasticLoadPair(t, s, f)
 	// A large split-style demand remains a claim while a replica serves; it may
 	// never force an active inference to stop.
-	s.placement.cfg.Models["other"] = PlacementModel{Request: Request{LogicalID: "other", Signature: placementSignature(), Split: []int64{15 * placementGiB, 15 * placementGiB}}}
+	otherRequest := placementModel(15 * placementGiB).Request
+	otherRequest.LogicalID = "other"
+	otherRequest.Split = []int64{15 * placementGiB, 15 * placementGiB}
+	s.placement.cfg.Models["other"] = PlacementModel{Request: otherRequest}
 	s.OnRequest(reqCh("other"))
 	if s.placement.claim == nil {
 		t.Fatal("large blocked demand did not retain its progressive claim")
@@ -227,6 +234,14 @@ func TestFIFO_Elastic_R14(t *testing.T) {
 	}
 	if r := s.placement.residents[ReplicaKey("m")]; r == nil || !r.draining {
 		t.Fatal("large claim did not reserve replica recovery as the first drain step")
+	}
+	before := len(f.starts)
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	if f.states[ReplicaKey("m")] != process.StateStopped {
+		t.Fatal("large claim did not confirm replica stop")
+	}
+	if len(f.starts) != before+1 || f.starts[before].model != "other" {
+		t.Fatalf("large target did not start exactly once after confirmed recovery: %+v", f.starts[before:])
 	}
 }
 
@@ -285,6 +300,63 @@ func TestFIFO_Elastic_R18(t *testing.T) {
 	s.OnRequest(r)
 	if g := lastGrant(t, f); g.req.Respond != r.Respond || g.model != ReplicaKey("m") {
 		t.Fatalf("sole surviving replica was not promoted for routing: %+v", g)
+	}
+}
+
+func TestFIFO_Elastic_DrainingLoadKeepsReservation(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 2, 1)
+	s.OnRequest(reqCh("m"))
+	f.setState("m", process.StateReady)
+	s.OnSwapDone(SwapDone{ModelID: "m", Generation: f.starts[0].generation})
+	s.OnRequest(reqCh("m"))
+	s.OnRequest(reqCh("m"))
+	if len(f.starts) != 2 || s.active[ReplicaKey("m")] == nil {
+		t.Fatalf("setup did not create an in-flight replica: %+v", f.starts)
+	}
+	f.stopConfirms = true
+	s.OnRequest(reqCh("other"))
+	r := s.placement.residents[ReplicaKey("m")]
+	if r == nil || !r.draining || s.active[ReplicaKey("m")] == nil {
+		t.Fatalf("loading replica was removed instead of drained: resident=%+v active=%v", r, s.active)
+	}
+	beforeWaiters := len(s.active[ReplicaKey("m")].waiters)
+	s.OnRequest(reqCh("m"))
+	if got := len(s.active[ReplicaKey("m")].waiters); got != beforeWaiters {
+		t.Fatalf("new request joined draining replica load: waiters %d->%d", beforeWaiters, got)
+	}
+	if s.placement.residents[ReplicaKey("m")] == nil {
+		t.Fatal("draining allocation was forgotten before load completion")
+	}
+}
+
+func TestFIFO_Elastic_SoleReplicaIsOrdinaryEvictionCandidate(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	f.stopConfirms = true
+	elasticLoadPair(t, s, f)
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	f.setState("m", process.StateStopped)
+	before := len(f.starts)
+	s.OnRequest(reqCh("other"))
+	if len(f.starts) != before+1 || f.starts[before].model != "other" {
+		t.Fatalf("sole surviving replica prevented target placement: starts=%+v stops=%+v", f.starts[before:], f.stops)
+	}
+}
+
+func TestFIFO_Elastic_ReplicaInheritsModelTTL(t *testing.T) {
+	s, f, clock := elasticFixture(t, 2, 1, 1)
+	f.stopConfirms = true
+	elasticLoadPair(t, s, f)
+	m := s.placement.cfg.Models["m"]
+	m.TTL = 5 * time.Second
+	m.ReplicaTTL = 0
+	s.placement.cfg.Models["m"] = m
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	*clock = clock.Add(6 * time.Second)
+	s.OnPlacementTimer()
+	if f.states[ReplicaKey("m")] != process.StateStopped {
+		t.Fatal("replica did not inherit model TTL")
 	}
 }
 
