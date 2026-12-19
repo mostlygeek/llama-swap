@@ -7,8 +7,20 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/auth/grant"
+	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/stretchr/testify/require"
 )
+
+type contextHeaderCaptureProcess struct {
+	*fakeProcess
+	contextHeader string
+}
+
+func (p *contextHeaderCaptureProcess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.contextHeader = r.Header.Get(contextTokensHeader)
+	p.fakeProcess.ServeHTTP(w, r)
+}
 
 func contextOverrideRequest(values ...string) *http.Request {
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -73,4 +85,24 @@ func TestRouterPlacement_PlacementContextOverride(t *testing.T) {
 			require.Equal(t, tc.wantTokens, tokens)
 		})
 	}
+}
+
+func TestRouterLegacy_PreservesContextHeaderForUpstream(t *testing.T) {
+	proc := &contextHeaderCaptureProcess{fakeProcess: newFakeProcess("m")}
+	proc.markReady()
+	conf := config.Config{
+		Routing: groupRouting(map[string]config.GroupConfig{
+			"g": {Swap: true, Members: []string{"m"}},
+		}),
+		Models: map[string]config.ModelConfig{"m": {}},
+	}
+	router := newTestGroup(t, conf, map[string]process.Process{"m": proc})
+
+	request := newRequest("m")
+	request.Header.Set(contextTokensHeader, "8192")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, "8192", proc.contextHeader, "legacy routers should forward the uninterpreted header")
 }

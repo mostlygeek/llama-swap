@@ -841,8 +841,6 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		contextTokens = tokens
-	} else {
-		req.Header.Del(contextTokensHeader)
 	}
 
 	// Ignored websocket connections are deliberately kept outside the
