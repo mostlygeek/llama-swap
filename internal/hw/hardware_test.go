@@ -105,7 +105,7 @@ func TestHardware_ParseNvidiaCSV(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 1 || records[0].memoryBytes != 24564*1024*1024 || records[0].powerLimit != 450 {
+	if len(records) != 1 || records[0].memoryBytes != 24564*1024*1024 || records[0].powerLimit != 450 || records[0].uuid != "GPU-abc" {
 		t.Fatalf("parseNvidiaCSV() = %+v", records)
 	}
 }

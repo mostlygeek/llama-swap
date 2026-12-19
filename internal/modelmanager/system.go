@@ -38,9 +38,17 @@ func (m *Manager) SetHardware(s *hw.HardwareSnapshot) {
 }
 
 type detected struct {
-	VRAMGiB float64 `json:"vramGiB"`
-	RAMGiB  float64 `json:"ramGiB"`
-	GPU     string  `json:"gpu"`
+	VRAMGiB float64       `json:"vramGiB"`
+	RAMGiB  float64       `json:"ramGiB"`
+	GPU     string        `json:"gpu"`
+	GPUs    []detectedGPU `json:"gpus"`
+}
+
+type detectedGPU struct {
+	Index   int    `json:"index"`
+	UUID    string `json:"uuid"`
+	Name    string `json:"name"`
+	VRAMMiB int64  `json:"vramMiB"`
 }
 
 // detected returns the largest dedicated GPU memory (templates target one
@@ -64,6 +72,13 @@ func (m *Manager) detected() detected {
 	for _, a := range s.Accelerators {
 		if a.Memory.Kind != "dedicated" || a.Memory.CapacityBytes == nil {
 			continue
+		}
+		if a.Kind == "gpu" && a.UUID != "" {
+			name := "GPU"
+			if a.Model != nil && *a.Model != "" {
+				name = *a.Model
+			}
+			d.GPUs = append(d.GPUs, detectedGPU{Index: a.Index, UUID: a.UUID, Name: name, VRAMMiB: int64(*a.Memory.CapacityBytes / (1024 * 1024))})
 		}
 		if v := float64(*a.Memory.CapacityBytes) / gib; v > d.VRAMGiB {
 			d.VRAMGiB = v

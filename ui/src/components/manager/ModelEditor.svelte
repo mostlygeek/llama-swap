@@ -13,6 +13,7 @@
   const changes = $derived(changedFields(form.values, draft));
   const count = $derived(Object.keys(changes).length);
   let review = $state<EditReview>();
+  let confirmDivergent = $state(false);
   function close() {
     if (!m.loading && (!count || confirm("Discard unsaved changes?"))) {
       m.error = "";
@@ -51,6 +52,12 @@
         {#if review.memory !== undefined}<p>Review any manual capacity reservations in Settings after saving.</p>{/if}
         <p class="text-muted-foreground">The task waits until no models are loaded and no requests are active, then backs up the configuration and reloads it. You can cancel while waiting.</p>
       {:else}
+        {#if form.divergent?.length}
+          <div class="rounded-md border border-amber-500 p-3 text-sm" role="alert">
+            <p>These GPU copies have different saved values: {form.divergent.map((key) => labels[key] ?? key).join(", ")}.</p>
+            <label class="mt-2 flex items-start gap-2"><input type="checkbox" bind:checked={confirmDivergent} />Apply the reviewed shared changes to every copy, including those different values.</label>
+          </div>
+        {/if}
         {#each sections as [title, keys]}
           <fieldset disabled={m.loading} class="grid min-w-0 grid-cols-1 gap-3 border-t pt-3 sm:grid-cols-2">
             <legend class="pr-3 font-semibold">{title}</legend>
@@ -87,11 +94,11 @@
       <div class="flex flex-wrap justify-end gap-2">
         {#if review}
           <Button variant="outline" disabled={m.loading} onclick={() => { review = undefined; m.error = ""; }}>Back</Button>
-          <Button disabled={m.loading} onclick={() => m.applyEdit(changes, review!.preview)}>Save when idle</Button>
+          <Button disabled={m.loading} onclick={() => m.applyEdit(changes, review!.preview, confirmDivergent)}>Save when idle</Button>
         {:else}
           <Button variant="ghost" disabled={m.loading || !count} onclick={() => { draft = { ...form.values }; m.error = ""; }}>Reset</Button>
           <Button variant="outline" disabled={m.loading} onclick={close}>Cancel</Button>
-          <Button disabled={m.loading || !count} onclick={() => m.reviewEdit(changes, (r) => review = r)}>Review changes ({count})</Button>
+          <Button disabled={m.loading || !count || !!form.divergent?.length && !confirmDivergent} onclick={() => m.reviewEdit(changes, confirmDivergent, (r) => review = r)}>Review changes ({count})</Button>
         {/if}
       </div>
     </div>

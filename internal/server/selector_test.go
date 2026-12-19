@@ -557,6 +557,45 @@ func TestServer_SelectorMiddleware_FitRewritesModel(t *testing.T) {
 	assert.Equal(t, "small", received.ModelID)
 }
 
+func TestServer_ModelManagerGeneratedFitGPUSetServesSelectedCopy(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+models:
+  q35-g0:
+    cmd: echo ${PORT}
+    env: [CUDA_VISIBLE_DEVICES=GPU-0]
+    capacities: {gpu0: 12000}
+    unlisted: true
+  q35-g1:
+    cmd: echo ${PORT}
+    env: [CUDA_VISIBLE_DEVICES=GPU-1]
+    capacities: {gpu1: 12000}
+    unlisted: true
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        pools: {gpu0: 16000, gpu1: 16000}
+selectors:
+  q35:
+    strategy: fit
+    targets: [q35-g0, q35-g1]
+`))
+	require.NoError(t, err)
+	local := newStubRouter([]string{"q35-g0", "q35-g1"}, "")
+	local.evictions = map[string]router.Eviction{"q35-g0": {Models: []string{"busy"}, Cost: 5}, "q35-g1": {}}
+	var received swaputil.ReqContextData
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		received, _ = swaputil.ReadContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}
+	s := selectorTestServer(t, cfg, local)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, chatRequest("q35"))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "q35-g1", received.ModelID)
+}
+
 func TestServer_SelectorMiddleware_FitNoEvict429(t *testing.T) {
 	cfg := fitTestConfig(t, true)
 	local := newStubRouter([]string{"big", "medium", "small"}, "")

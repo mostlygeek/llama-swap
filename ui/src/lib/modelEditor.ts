@@ -3,6 +3,7 @@ export type EditForm = {
   base: string;
   values: Record<string, string>;
   choices: Record<string, string[]>;
+  divergent?: string[];
 };
 
 export type EditReview = {
@@ -12,7 +13,7 @@ export type EditReview = {
 
 export const sections = [
   ["Details", ["name", "unlisted", "description", "aliases"]],
-  ["Routing and limits", ["group", "ttl", "concurrencyLimit", "threads"]],
+  ["Routing and limits", ["group", "ttl", "evictCost", "concurrencyLimit", "threads"]],
   ["Startup flags", ["template", "context", "cacheK", "cacheV", "layers", "reasoning", "projector"]],
 ] as const;
 
@@ -23,6 +24,7 @@ export const labels: Record<string, string> = {
   unlisted: "Visibility",
   group: "Group",
   ttl: "Idle timeout (seconds)",
+  evictCost: "Eviction cost",
   concurrencyLimit: "Concurrent requests",
   threads: "OMP_NUM_THREADS",
   context: "Context (tokens)",

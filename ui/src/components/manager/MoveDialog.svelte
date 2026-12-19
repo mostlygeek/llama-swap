@@ -5,6 +5,7 @@
   import { useManager } from "$lib/managerStore.svelte";
   const m = useManager();
   let { file }: { file: Local } = $props();
+  const gpuSets = $derived(m.status?.gpuSets?.filter((set) => set.targets.some((id) => file.registered?.includes(id))) ?? []);
   let target = $derived(m.disks.find((d) => d.id === m.target && d.id !== file.dir));
   let fits = $derived(hasRoom(target, file.size, m.margin));
 </script>
@@ -34,6 +35,7 @@
     {file.registered.join(", ")} will point to the new path. The config is updated when the server is idle, then llama-swap
     reloads.
   </p>
+  {#each gpuSets as set (set.id)}<p>The public selector {set.id} and every GPU copy will continue to point to the moved GGUF.</p>{/each}
 {/if}
 <Dialog.Footer>
   <Button variant="outline" disabled={m.loading} onclick={() => m.close()}>Cancel</Button>

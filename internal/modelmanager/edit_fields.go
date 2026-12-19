@@ -37,9 +37,9 @@ func editTemplates(root *yaml.Node, mm config.ModelManagerConfig) map[string]str
 }
 
 func newEditForm(id string, raw []byte, n *yaml.Node, cfg config.Config, groups map[string]groupSpec, templates map[string]string, listProjectors bool) editForm {
-	v := map[string]string{"ttl": "-1", "name": "", "description": "", "unlisted": "false", "concurrencyLimit": "0"}
+	v := map[string]string{"ttl": "-1", "name": "", "description": "", "unlisted": "false", "concurrencyLimit": "0", "evictCost": "0"}
 	choices := map[string][]string{"unlisted": {"false", "true"}}
-	f := editForm{id, sha(raw), v, choices}
+	f := editForm{id, sha(raw), v, choices, nil}
 	for k := range v {
 		if a := child(n, k); a != nil {
 			if a.Kind != yaml.ScalarNode || strings.Contains(a.Value, "${") {
@@ -49,6 +49,7 @@ func newEditForm(id string, raw []byte, n *yaml.Node, cfg config.Config, groups 
 			}
 		}
 	}
+	v["evictCost"] = strconv.FormatInt(cfg.Models[id].EvictCost, 10)
 	var aliases []string
 	if a := child(n, "aliases"); a == nil || a.Decode(&aliases) == nil {
 		if !slices.ContainsFunc(aliases, func(s string) bool { return !editAlias.MatchString(s) }) {
@@ -186,6 +187,12 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 			}
 			req.TTLs = map[string]int{}
 			req.TTLs[f.ID], _ = strconv.Atoi(value)
+		case "evictCost":
+			if !inRange(value, 0, 1<<31-1) {
+				return nil, unsafeEdit
+			}
+			cost, _ := strconv.ParseInt(value, 10, 64)
+			req.Models = map[string]map[string]int64{f.ID: {"evictCost": cost}}
 		case "aliases":
 			list := []string{}
 			if value != "" {

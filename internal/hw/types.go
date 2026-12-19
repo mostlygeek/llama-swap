@@ -76,6 +76,7 @@ type SystemMemory struct {
 type Accelerator struct {
 	DeviceID        string            `json:"-"`
 	Index           int               `json:"index"`
+	UUID            string            `json:"uuid,omitempty"`
 	Kind            string            `json:"kind"`
 	RawKind         *string           `json:"raw_kind,omitempty"`
 	Vendor          *string           `json:"vendor"`

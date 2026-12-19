@@ -285,14 +285,15 @@ func groupsError(groups map[string]groupSpec, cfg config.Config) error {
 }
 
 type routingRequest struct {
-	commands  map[string]string
-	fields    map[string]map[string]string // internal, validated model edits only
-	ConfigSHA string                       `json:"configSha"`
-	Use       string                       `json:"use"` // group | capacity; "" keeps the router
-	Pools     map[string]int64             `json:"pools"`
-	Models    map[string]map[string]int64  `json:"models"` // id -> {vram, ram, evictCost}, each optional
-	Groups    map[string]groupSpec         `json:"groups"` // nil keeps the groups as they are
-	TTLs      map[string]int               `json:"ttls"`   // id -> seconds; -1 removes ttl (globalTTL)
+	commands    map[string]string
+	fields      map[string]map[string]string // internal, validated model edits only
+	ConfigSHA   string                       `json:"configSha"`
+	Use         string                       `json:"use"` // group | capacity; "" keeps the router
+	Pools       map[string]int64             `json:"pools"`
+	Models      map[string]map[string]int64  `json:"models"` // id -> {vram, ram, evictCost}, each optional
+	Groups      map[string]groupSpec         `json:"groups"` // nil keeps the groups as they are
+	TTLs        map[string]int               `json:"ttls"`   // id -> seconds; -1 removes ttl (globalTTL)
+	replaceCaps map[string]bool              // internal: replace, rather than merge, a model's capacity map
 }
 
 func (m *Manager) handleRoutingPost(w http.ResponseWriter, r *http.Request, actor string) {
@@ -535,7 +536,7 @@ func setRouting(raw []byte, req routingRequest) ([]byte, error) {
 		}
 		if keys["capacities"] != "" && child(v, "capacities") != nil {
 			values := map[string]int64{}
-			if old := child(v, "capacities"); old != nil {
+			if old := child(v, "capacities"); old != nil && !req.replaceCaps[k.Value] {
 				if err := old.Decode(&values); err != nil {
 					return nil, err
 				}
@@ -543,9 +544,9 @@ func setRouting(raw []byte, req routingRequest) ([]byte, error) {
 			if values == nil {
 				values = map[string]int64{}
 			}
-			for _, pool := range []string{poolVRAM, poolRAM} {
-				if x, ok := req.Models[k.Value][pool]; ok {
-					values[pool] = x
+			for pool, usage := range req.Models[k.Value] {
+				if pool != "evictCost" {
+					values[pool] = usage
 				}
 			}
 
@@ -674,10 +675,22 @@ func setRouting(raw []byte, req routingRequest) ([]byte, error) {
 func modelKeys(caps map[string]int64, ttls map[string]int, id string) map[string]string {
 	keys := map[string]string{}
 	var pools []string
-	for _, p := range []string{poolVRAM, poolRAM} {
-		if v, ok := caps[p]; ok {
-			pools = append(pools, fmt.Sprintf("%s: %d", p, v))
+	poolNames := make([]string, 0, len(caps))
+	for _, pool := range []string{poolVRAM, poolRAM} {
+		if _, ok := caps[pool]; ok {
+			poolNames = append(poolNames, pool)
 		}
+	}
+	var extra []string
+	for pool := range caps {
+		if pool != "evictCost" && pool != poolVRAM && pool != poolRAM {
+			extra = append(extra, pool)
+		}
+	}
+	slices.Sort(extra)
+	poolNames = append(poolNames, extra...)
+	for _, p := range poolNames {
+		pools = append(pools, fmt.Sprintf("%s: %d", p, caps[p]))
 	}
 	if len(pools) > 0 {
 		keys["capacities"] = "{" + strings.Join(pools, ", ") + "}"

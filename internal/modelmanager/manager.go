@@ -257,6 +257,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleMove(w, r, actor)
 	case r.Method == http.MethodPost && (path == "/register/preview" || path == "/register/apply"):
 		m.handleRegister(w, r, actor, path == "/register/apply")
+	case r.Method == http.MethodPost && path == "/gpu-set/convert":
+		m.handleGPUSetConvert(w, r, actor, cfg)
 	default:
 		writeErr(w, http.StatusNotFound, errors.New("not found"))
 	}
@@ -296,11 +298,38 @@ func (m *Manager) handleStatus(w http.ResponseWriter, cfg config.Config) {
 		}
 	}
 	vram, ram, vramSrc, ramSrc := m.limits(mm)
+	detectedHW := m.detected()
+	fitAvailable, fitReason := fitSelectorAvailability(cfg)
+	var capacityPools map[string]int64
+	if cfg.Routing.Router.Settings.Capacity != nil {
+		capacityPools = cfg.Routing.Router.Settings.Capacity.Pools
+	}
+	poolAssignments := map[string]string{}
+	for _, gpu := range detectedHW.GPUs {
+		if pool := inferPoolForGPU(cfg, gpu.UUID); pool != "" {
+			poolAssignments[gpu.UUID] = pool
+		}
+	}
+	sets, children := gpuSetsStatus(cfg, running, detectedHW.GPUs)
+	registered := make([]string, 0, len(cfg.Models)+len(sets))
+	for id := range cfg.Models {
+		if !children[id] {
+			registered = append(registered, id)
+		}
+	}
+	for _, set := range sets {
+		registered = append(registered, set.ID)
+	}
+	slices.Sort(registered)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"registered": slices.Sorted(maps.Keys(cfg.Models)),
+		"registered": registered,
 		"dirs":       dirInfos(mm), "templates": tpls, "allowedFlags": mm.AllowedFlags,
 		"vramGiB": vram, "ramGiB": ram, "vramSource": vramSrc, "ramSource": ramSrc, "running": running, "busy": m.queue.busy(),
 		"hfToken": m.hfToken() != "", "freeMarginPercent": mm.FreeMarginPercent,
+		"gpus": detectedHW.GPUs, "fitSelectorAvailable": fitAvailable, "fitSelectorReason": fitReason,
+		"capacityPools":      capacityPools,
+		"gpuPoolAssignments": poolAssignments,
+		"gpuSets":            sets,
 	})
 }
 
@@ -621,10 +650,8 @@ func (m *Manager) handleRegister(w http.ResponseWriter, r *http.Request, actor s
 		return
 	}
 	candidate, err := m.loadCandidate(realPath, p.newRaw)
-	if err == nil {
-		if _, ok := candidate.Models[p.Name]; !ok {
-			err = errors.New("new model missing after validation")
-		}
+	if err == nil && !registerPlanPresent(candidate, candidate, p, req) {
+		err = errors.New("new model or selector missing after validation")
 	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -663,7 +690,7 @@ func (m *Manager) handleRegister(w http.ResponseWriter, r *http.Request, actor s
 	}
 	m.audit(actor, "register", map[string]any{"model": p.Name, "group": p.Group, "cmd": p.Cmd, "backup": backup})
 	if err := m.awaitReload(generation, func(c config.Config) bool {
-		return reflect.DeepEqual(c.Models[p.Name], candidate.Models[p.Name]) && reflect.DeepEqual(c.Routing, candidate.Routing)
+		return registerPlanPresent(c, candidate, p, req) && reflect.DeepEqual(c.Routing, candidate.Routing)
 	}); err != nil {
 		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"backup": backup, "saved": true,
 			"error": fmt.Sprintf("config saved (backup: %s), but the reload was not confirmed: %v", backup, err)})

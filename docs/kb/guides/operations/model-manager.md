@@ -4,7 +4,7 @@ summary: Estimate GPU and host memory from a launch template, download, register
 category: guides
 tags: [model-manager, gguf, hugging-face, downloads, memory, storage]
 config_keys: [modelManager.enabled, modelManager.apiKeys, modelManager.dirs, modelManager.templates, modelManager.freeMarginPercent, routing.router.use, routing.router.settings.groups, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost]
-updated: 2026-12-14
+updated: 2026-12-19
 ---
 
 # Manage GGUF models
@@ -230,3 +230,34 @@ with (`-config`, `-config-dir`, `-listen`, `-tls-cert-file`,
 `LLAMA_SWAP_*` variables of the Docker image. They are not part of
 `config.yaml`: change them in the systemd unit or container environment and
 restart llama-swap.
+
+## Automatic GPU sets
+
+On a `capacity` router, **Local → Register → GPU → Automatic** registers one
+hidden local model for each detected GPU with a stable UUID, then creates a
+public `fit` selector using the requested ID. Clients continue to send that
+public ID. The copies point to the same GGUF path; the manager does not copy
+model files. Each copy records its GPU UUID and estimated VRAM use in the
+selected capacity pool. The preview lists every destination and warns when an
+estimate exceeds a card's detected VRAM.
+
+The manager maps a GPU to a pool only when existing model configuration makes
+that relation unambiguous. Otherwise choose a pool for each card in the form;
+the manager never assigns pools by GPU order. Automatic registration is not
+available unless the active router is `capacity`. With one detected card the
+manager explains that the resulting selector has only one target.
+
+In **Registered**, expand the public model row to inspect each card and its
+loaded state. **Edit set** applies shared context, launch flags, TTL and
+eviction-cost changes to all copies. If values differ, the form identifies
+them and requires an explicit confirmation before applying the reviewed
+changes. **Convert to fixed GPU** keeps the first copy and removes the other
+copies and set selectors. A normal registration can be converted to an
+automatic set; select a pool for each detected card when the mapping is not
+known.
+
+Moving the GGUF updates every registration that points to it, so all copies
+continue to share the destination file. Deleting a registered GGUF removes
+its model entries and any fit selectors whose targets were removed; a
+partially shared fit selector keeps only its remaining valid targets. The
+manager validates the resulting configuration before writing it.
