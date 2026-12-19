@@ -170,7 +170,23 @@ Building:
   Auth middleware checks the key in the cookie through the current hook chain
   and strips the cookie before the request goes downstream. Explicit API
   credentials take precedence. The encryption key is process-local and
-  survives a config reload.
+  survives a config reload, unless `ui.session.secret` sets it.
+- The cookie seals the key with the sign-in time, the last renewal, an expiry
+  set from `ui.session.ttl` and capped at `ui.session.maxLifetime` after
+  sign-in, and the Secure flag and cookie path sign-in chose, which renewal
+  and sign-out reuse whatever the later request shows. A session past its
+  expiry, unused for the current ttl since its last renewal, or older than the
+  current maxLifetime is no session at all, so lowering either applies to
+  sessions already issued. `GET /api/ui/session` renews it only when the probe
+  sends `X-Llama-Swap-Renew: 1`, which the UI does on load and when someone
+  clicks or types, at most once a minute; the probe after a refused request
+  and requests in the background never renew. An event or log stream a session
+  opened ends when that session would under the current settings
+  (`uiSessions.end`, `uiSessionStreamContext`), judged from the cookie that
+  opened it, so a stream in use reconnects about once per ttl with the renewed
+  cookie; the UI's event, log and model log views all reconnect. `DELETE
+  /api/ui/session` expires the cookie, from the UI's own pages only; sessions
+  are not stored, so a copied cookie lasts until it expires.
 
 ## Grant hooks
 
