@@ -936,3 +936,37 @@ func TestBaseRouter_SetsLocalHint(t *testing.T) {
 		t.Errorf("hint = %+v, want local vllm", *h)
 	}
 }
+
+func TestBaseRouter_RunControlWaitsForDispatchedCallbackAfterCancel(t *testing.T) {
+	a := newFakeProcess("a")
+	b := newTestBase(t, map[string]process.Process{"a": a}, &stubPlanner{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		result <- b.runControl(ctx, func() {
+			close(started)
+			<-release
+		})
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-result:
+		close(release)
+		t.Fatalf("runControl returned %v before its dispatched callback finished", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("runControl returned nil after its context was canceled")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("runControl did not return after its callback finished")
+	}
+}

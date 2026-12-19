@@ -678,6 +678,7 @@ func (b *baseRouter) runControl(ctx context.Context, fn func()) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
+		<-done
 		return ctx.Err()
 	}
 }
