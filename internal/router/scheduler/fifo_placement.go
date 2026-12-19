@@ -1849,7 +1849,10 @@ func (s *FIFO) replicaKeyForLoad(canonical string) string {
 // placementLoadFor returns an in-flight placement load for a logical ID,
 // preferring preferred when it names one. Primary is checked before secondary.
 func (s *FIFO) placementLoadFor(canonical, preferred string) (*activeSwap, string) {
-	keys := []string{canonical, ReplicaKey(canonical)}
+	keys := []string{canonical}
+	if s.replicaCopies(canonical) == 2 {
+		keys = append(keys, ReplicaKey(canonical))
+	}
 	if preferred != "" {
 		keys = append([]string{preferred}, keys...)
 	}

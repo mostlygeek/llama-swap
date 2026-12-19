@@ -1113,3 +1113,13 @@ func TestFIFO_PlacementFanoutStaleOrPressure(t *testing.T) {
 // takes only its per-process limit of waiters; the excess waits in the queue
 // and is granted as slots free. Extra waiters are seeded on the primary load
 // because a coalesced burst is already capped at that limit.
+
+func TestFIFO_PlacementLoadLookupDoesNotJoinForbiddenReplicaKey(t *testing.T) {
+	f := newFakePlacementEffects(placementFreshGPUs(placementNow))
+	s, _ := newReplicaFIFO(t, f, map[string]PlacementModel{"plain": replicaModel(10*placementGiB, 0), "plain#replica": replicaModel(10*placementGiB, 0)}, nil, 10)
+	s.active[ReplicaKey("plain")] = &activeSwap{modelID: ReplicaKey("plain"), placement: &Decision{Context: 4096}}
+	_, got := s.placementLoadFor("plain", "")
+	if got != "" {
+		t.Fatalf("non-replicating model joined active load at %q", got)
+	}
+}
