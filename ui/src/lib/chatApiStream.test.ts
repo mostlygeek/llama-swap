@@ -45,6 +45,27 @@ describe("streamChatCompletion", () => {
     expect(chunks[0]).toMatchObject({ content: "ok" });
   });
 
+  it("reports a model startup failure after the loading stream has sent HTTP 200", async () => {
+    const failure = {
+      src: "llama-swap",
+      error: { message: "upstream command exited prematurely", type: "server_error", param: null, code: "internal_error" },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        sseResponse([
+          'data: {"choices":[{"delta":{"reasoning_content":"Loading model"}}]}',
+          "",
+          `data: ${JSON.stringify(failure)}`,
+          "",
+          "data: [DONE]",
+        ])
+      )
+    );
+
+    await expect(collect()).rejects.toThrow(failure.error.message);
+  });
+
   it("reads chat completion SSE data fields without a space after the colon", async () => {
     vi.stubGlobal(
       "fetch",
