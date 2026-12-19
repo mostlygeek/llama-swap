@@ -32,6 +32,9 @@ $ ./wol-proxy -mac BA:DC:0F:FE:E0:00 -upstream http://192.168.1.13:8080 \
     # API key sent as Bearer token to the upstream SSE endpoint
     # (can also be set via the LLAMA_SWAP_API_KEY env var; the flag wins if both are set)
     -api-key <key> \
+    # address for the WoL packet; on a host with several interfaces a
+    # directed broadcast picks the one facing the server (default 255.255.255.255)
+    -broadcast 192.168.1.255 \
     # do not wake the server automatically, ask for confirmation first
     -require-confirm
 ```
@@ -40,7 +43,7 @@ $ ./wol-proxy -mac BA:DC:0F:FE:E0:00 -upstream http://192.168.1.13:8080 \
 
 - wol-proxy keeps an SSE connection open to the upstream's `/api/events`. While it is connected the upstream is "ready". If it fails or closes, the upstream is "not ready" and wol-proxy retries with a growing delay (up to 10 seconds).
 - Every 10 seconds it also requests the upstream's `/wol-health`. If that gets no response within 5 seconds (for example the machine suspended without closing the connection), the upstream is marked not ready.
-- A request that arrives while the upstream is not ready sends a Wake-on-LAN packet (UDP broadcast to port 9) and waits for the upstream to become ready. Requests to `/api/events` do not wake the server.
+- A request that arrives while the upstream is not ready sends a Wake-on-LAN packet (UDP broadcast to port 9, to `-broadcast`) and waits for the upstream to become ready. On a router, `255.255.255.255` follows the default route out of the WAN port; set `-broadcast` to the LAN's directed broadcast address. Requests to `/api/events` do not wake the server.
 - If `llama-swap` uses `apiKeys`, pass `-api-key` (or `LLAMA_SWAP_API_KEY`), otherwise wol-proxy cannot read `/api/events` and never sees the upstream as ready.
 - Wake-on-LAN must be enabled on the server's network card (and BIOS), and the packet is a LAN broadcast, so wol-proxy has to be on the same network segment as the server.
 

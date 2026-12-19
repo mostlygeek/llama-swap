@@ -18,7 +18,11 @@ import (
 // TestServer_RouteAccess pins which grant each route needs. A new route must
 // be added here, which makes choosing its grant part of reviewing it.
 func TestServer_RouteAccess(t *testing.T) {
-	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	cfg := config.Config{Routing: config.RoutingConfig{Router: config.RouterConfig{
+		Use:      "capacity",
+		Settings: config.RouterSettings{Capacity: &config.CapacityConfig{Placement: &config.PlacementConfig{}}},
+	}}}
+	s := newTestServerWithConfig(cfg, newStubRouter(nil, ""), newStubRouter(nil, ""))
 	t.Cleanup(func() { s.store.Close() })
 
 	const (
@@ -69,6 +73,12 @@ func TestServer_RouteAccess(t *testing.T) {
 		"GET /api/performance":               operator,
 		"GET /api/version":                   operator,
 		"GET /api/hardware":                  operator,
+		"GET /api/placement":                 operator,
+		"PUT /api/placement/policy":          operator,
+		"POST /api/placement/move/preview":   operator,
+		"POST /api/placement/move":           operator,
+		"DELETE /api/placement/move":         operator,
+		"POST /api/placement/requests/{id}":  operator,
 		"GET /api/tailcat":                   operator,
 		"GET /api/peers":                     operator,
 		"POST /api/peers/{peer}/refresh":     operator,
@@ -143,7 +153,7 @@ func TestServer_RouteGrants(t *testing.T) {
 		{"ui sign-in without operator", []grant.Grant{grant.Inference, grant.Model("**")}, signIn, http.StatusForbidden, "operator not granted"},
 		{"ui sign-in with operator", []grant.Grant{grant.Operator}, signIn, http.StatusNoContent, ""},
 		{"upstream without upstream", []grant.Grant{grant.Inference, grant.Model("**")}, get("/upstream/m1/"), http.StatusForbidden, "upstream not granted"},
-		{"root reaches operator pages", []grant.Grant{grant.Root}, get("/running"), http.StatusOK, ""},
+		{"full access reaches operator pages", grant.FullAccess, get("/running"), http.StatusOK, ""},
 		{"public route needs nothing", nil, get("/health"), http.StatusOK, ""},
 	}
 	for _, c := range cases {
@@ -201,7 +211,7 @@ selectors:
 	assert.Equal(t, []string{"a", "alias-a", "remote/x"},
 		list(grant.Inference, grant.Model("a"), grant.Model("remote/x")))
 	assert.Equal(t, []string{"b", "sel-b"}, list(grant.Inference, grant.Model("b")))
-	assert.Equal(t, []string{"a", "alias-a", "b", "remote/x", "remote/y", "sel-b"}, list(grant.Root))
+	assert.Equal(t, []string{"a", "alias-a", "b", "remote/x", "remote/y", "sel-b"}, list(grant.FullAccess...))
 	assert.Empty(t, list(grant.Inference))
 }
 

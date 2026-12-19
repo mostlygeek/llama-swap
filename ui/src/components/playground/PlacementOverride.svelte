@@ -43,7 +43,7 @@
       if (request !== epoch) return;
       unavailable = false;
       forbidden = cause instanceof PlacementAPIError && cause.status === 403;
-      failed = forbidden ? "403: placement controls require operator access; this inference override requires the root grant." : cause instanceof Error ? cause.message : "Placement status unavailable.";
+      failed = forbidden ? "403: placement controls require operator access; a GPU override requires a credential with allowHeaderFlag: gpu." : cause instanceof Error ? cause.message : "Placement status unavailable.";
     }
   }
 
@@ -127,7 +127,7 @@
       {#if $playgroundEffectiveInstance}
         <p class="truncate text-xs text-muted-foreground" title={effective?.gpus.join(", ") ?? $playgroundEffectiveInstance}>Served by: {$playgroundEffectiveInstance}{effective ? ` · ${effective.gpus.map(gpuLabel).join(", ")}` : " · GPU details refreshing"}</p>
       {/if}
-      <p class="hidden text-xs text-muted-foreground xl:block">GPU overrides apply to the next text chat request only; Model policy follows the saved default. Root grant required.</p>
+      <p class="hidden text-xs text-muted-foreground xl:block">GPU overrides apply to the next text chat request only; Model policy follows the saved default. A credential with allowHeaderFlag: gpu is required.</p>
     {:else if failed}
       <p class="max-w-56 text-xs text-destructive" role="alert">{failed}</p>
     {/if}

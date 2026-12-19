@@ -56,13 +56,10 @@ func (b *Bag) Merge(o *Bag) {
 	}
 }
 
-// Has reports whether the bag covers q. Root covers everything.
+// Has reports whether the bag covers q.
 func (b *Bag) Has(q Grant) bool {
 	if b == nil || q.kind == nil {
 		return false
-	}
-	if _, ok := b.entries[Root.kind]; ok {
-		return true
 	}
 	stored, ok := b.entries[q.kind]
 	if !ok {

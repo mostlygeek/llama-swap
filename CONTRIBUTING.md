@@ -16,8 +16,9 @@ of this project.
 ## Opening pull requests
 
 - Squash all commits first.
-- The PR's title and body should match the first line and body of the commit message format.
-- It is encouraged to disclose if and which model was used to write the contribution.
+- Use the [commit and pull request format](docs/development/commit-rules.md).
+  Copy the commit subject to the PR title and use the same body content with
+  unwrapped paragraphs and bullets.
 - Use the strongest development model you have available. Opus, Sol, GLM5.3 class
   models are preferred. The smaller the model the more the human contributor
   is expected to critically review the output first.

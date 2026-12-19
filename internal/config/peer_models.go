@@ -55,8 +55,9 @@ func parsePeerModelEntry(entry string) (kind, value string) {
 	return "", entry
 }
 
-// normalizePeerModels validates the models list and enables the catalog when
-// the list has add or remove rules or is omitted.
+// normalizePeerModels validates the models list and enables the catalog.
+// Every peer fetches its catalog so literal models can carry the peer's
+// metadata; only add/remove rules turn discovery on.
 func normalizePeerModels(c *rawPeerConfig) error {
 	if len(c.Models) == 0 {
 		// An omitted models list discovers everything the peer lists.
@@ -94,6 +95,10 @@ func normalizePeerModels(c *rawPeerConfig) error {
 	if hasRules && c.Catalog == nil {
 		c.Catalog = &PeerCatalogConfig{}
 	}
+	if c.Catalog == nil {
+		c.Catalog = &PeerCatalogConfig{}
+		c.catalogImplicit = true
+	}
 
 	if cat := c.Catalog; cat != nil {
 		if cat.Path == "" {
@@ -118,9 +123,11 @@ func normalizePeerModels(c *rawPeerConfig) error {
 	return nil
 }
 
-// Discovery reports whether the peer's models are discovered from its catalog.
+// Discovery reports whether add/remove rules discover models from the
+// peer's catalog. Literal-only peers still fetch the catalog for metadata but
+// do not admit other models.
 func (c PeerConfig) Discovery() bool {
-	return c.Catalog != nil
+	return !c.catalogImplicit && c.Catalog != nil
 }
 
 // LiteralModels returns the models list entries that name a model, leaving

@@ -1,11 +1,12 @@
 # Fulcro GPU scheduler: final assessment
 
-Date: 2026-12-19. Branch `fulcro/v4-implementation`, based on `b153565`.
+Date: 2026-12-19. Branch `fulcro/v4-main`, merged with `origin/main` at
+`14a4602` on top of `fulcro/v4-implementation` (`9aa5365`).
 Implementation: Codex. Design contracts, review and independent verification:
 Claude.
 
-**Status: accepted for development. Not validated on physical GPUs, not
-deployed, and not yet compatible with the current `main`.**
+**Status: accepted for development and compatible with current `main` at the
+merge above. Not validated on physical GPUs and not deployed.**
 
 ## Delivered
 
@@ -20,7 +21,7 @@ deployed, and not yet compatible with the current `main`.**
 Placement is active only with `routing.router.settings.capacity.placement`.
 Without it the scheduler keeps its previous code path.
 
-## Verified on `9901509` in a separate clone
+## Verified on the implementation branch before the main merge
 
 | Check | Result |
 |---|---|
@@ -47,9 +48,16 @@ scenario number in their name.
 - **Physical GPUs.** Real VRAM use, load times, throughput, replica savings and
   `singleMiB`/`marginMiB` values are unmeasured. Budgets are operator
   estimates; a wrong one makes a load fail, not a safe plan.
-- **Current `main`.** It merges without text conflicts but does not build with
-  this branch: the auth changes there removed `grant.Root`. The override authorization must be redesigned first.
 - **LiteLLM.** Whether it forwards `X-Llama-Swap-GPU` is untested.
+
+## Main compatibility validation
+
+The `fulcro/v4-main` merge adds credential-bound `allowHeaderFlag: gpu` and
+`allowHeaderFlag: context-tokens` grants, preserves refused-header context so
+placement returns 403 before admission, and strips placement controls before
+peer forwarding. `make test-dev`, `make test-all`, svelte-check, Vitest,
+production UI build, and Playwright all pass on this merged tree. Staticcheck
+still reports existing warnings; `make test-dev` treats those as non-fatal.
 
 ## Provisional, configurable decisions
 

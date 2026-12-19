@@ -279,6 +279,43 @@ apiKeys:
 #     settings:
 #       keys: ["${env.API_KEY_1}"]
 
+# grants: add grants to requests auth already allowed, by what is true of them
+# - optional; every hook runs and each match adds its grants
+# - never lets in a request auth refused
+# - mostly useful with authFile: apiKeys and allow already give full access
+#   (inference, operator, upstream, model "**", allowHeaderFlag "*"), but
+#   not skipCapture
+# - hooks (use), with the condition in settings:
+#   - sourceIP: the direct peer's address is in settings.cidrs
+#     (X-Forwarded-For is ignored)
+#   - keyName: the authFile key's name matches settings.names (* wildcard)
+#   - header: header settings.name is present, or equals one of
+#     settings.values. Clients can send any header: use it only behind a
+#     proxy that sets or strips it
+#   - rules: settings.rules[].when combines sourceIP(...), keyName(...) and
+#     header(name, values...) with &, | and (); each rule has its own grants
+#     and the hook's grants stay empty
+# - grants use the authFile syntax; allowHeaderFlag: <flag> lets a request
+#   send x-llama-swap-<flag>, e.g. no-capture, gpu, or context-tokens;
+#   gpu and context-tokens are separate placement permissions and require
+#   a real credential as well as their exact allowHeaderFlag grant
+#   skipCapture stores no captures for the request, header or not
+# - kept commented because this example sets apiKeys above
+#
+# grants:
+#   - use: sourceIP
+#     settings:
+#       cidrs: ["192.168.1.0/24"]
+#     grants: [operator]
+#   - use: rules
+#     settings:
+#       rules:
+#         - when: "sourceIP(10.0.0.0/8) & keyName(ci-*)"
+#           grants:
+#             - allowHeaderFlag: no-capture
+#             - allowHeaderFlag: gpu
+#             - allowHeaderFlag: context-tokens
+
 # security: settings that control who may talk to llama-swap
 # - optional, omit the whole block to allow any origin (the legacy default)
 # - llama-swap only sends Access-Control-* headers when the request carries an
@@ -669,6 +706,12 @@ models:
     #   no effect for this model
     disableKeepAlives: false
 
+    # disablePassthroughAuth: strip the client's credentials before proxying
+    # - optional, default: false
+    # - when true, the Authorization and x-api-key headers are removed so the
+    #   key a client uses for llama-swap never reaches this model's upstream
+    disablePassthroughAuth: false
+
     # capabilities: defines what the model accepts for input, output and other metadata
     # - optional; omitted or all-zero means no capabilities
     # - used in v1/models to inform clients what the model can do
@@ -705,6 +748,23 @@ models:
       # - default: 0
       # - must be an integer > 0
       context: 32000
+
+      # reasoning: the model accepts a reasoning effort selector
+      # - default: false
+      # - discovered from llama-server, halogen, radiance, tensorfold and
+      #   other upstreams that publish reasoning capability metadata
+      # - may also be written as an object: {supported: true, efforts: [...]}
+      reasoning: true
+
+      # reasoning_efforts: ordered list of reasoning levels the model accepts
+      # - default: []
+      # - shown in /v1/models client reasoning shapes and meta.llamaswap.reasoning.efforts
+      # - set by hand for upstreams that support effort but do not list levels
+      reasoning_efforts:
+        - low
+        - medium
+        - high
+
 
       # voices: list of voice names for a speech model
       # - default: []
@@ -999,7 +1059,9 @@ peers:
     # - the keyword and regex are separated by whitespace
     # - rules run top to bottom, like: grep 'a' | grep -v 'b' | grep 'c'
     # - remove rules never drop plain string model IDs
-    # - any add or remove rule enables the catalog
+    # - any add or remove rule enables model discovery
+    # - the catalog is fetched for every peer, so plain model IDs also get
+    #   the peer's catalog metadata without adding other models
     # - quote a rule whose regex contains ": " or starts with a YAML symbol
     models:
       - model_a
@@ -1009,9 +1071,9 @@ peers:
   # A peer whose models are discovered from its model list
   llama-swap-kitchen:
     proxy: http://192.168.1.24
-    # catalog: discover the peer's models automatically
-    # - optional, enabled when present, when models has add or remove
-    #   rules, or when models is omitted
+    # catalog: fetch the peer's model list for discovery and metadata
+    # - optional, fetched for every peer regardless of models rules
+    # - add/remove rules in models decide which extra models are discovered
     # - the model list is fetched in the background and the last good list
     #   is kept when a fetch fails
     # - the last good list is cached in the store, so discovered models
@@ -1056,6 +1118,14 @@ peers:
     # - key will be injected into headers: Authorization: Bearer <key> and x-api-key: <key>
     # - can be a string or a macro
     apiKey: ${env.OPENROUTER_API_KEY}
+    # enablePassthroughAuth: forward the client's credentials to the peer
+    # - optional, default: false
+    # - by default the client's Authorization and x-api-key headers are
+    #   stripped, and only apiKey (if set) is sent
+    # - DANGEROUS: when true, the key a client uses for llama-swap is sent to
+    #   the peer, which can leak secrets to a third party
+    # - apiKey, when set, still replaces the forwarded headers
+    enablePassthroughAuth: false
     models:
       - meta-llama/llama-3.1-8b-instruct
       - qwen/qwen3-235b-a22b-2507

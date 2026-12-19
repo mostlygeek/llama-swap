@@ -7,8 +7,8 @@ export function parseSSEChat(text: string): SSEChat {
   const result: SSEChat = { reasoning: "", content: "" };
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
-    if (!trimmed || !trimmed.startsWith("data: ")) continue;
-    const data = trimmed.slice(6);
+    if (!trimmed.startsWith("data:")) continue;
+    const data = trimmed.slice(5).trimStart();
     if (data === "[DONE]") continue;
     try {
       const parsed = JSON.parse(data);

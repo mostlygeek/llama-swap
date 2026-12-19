@@ -58,8 +58,8 @@ func placementContextRouter(t *testing.T, maxTokens int) (*Capacity, *contextHea
 	return r, upstream
 }
 
-func placementContextRootRequest(model string, values ...string) *http.Request {
-	return contextOverrideIdentity(placementContextModelRequest(model, values...), auth.CredentialBearer, grant.Root)
+func placementContextGrantedRequest(model string, values ...string) *http.Request {
+	return contextOverrideIdentity(placementContextModelRequest(model, values...), auth.CredentialBearer, grant.AllowHeaderFlag(auth.FlagContextTokens))
 }
 
 func TestRouterPlacement_ContextHeaderConsumedBeforeUpstream(t *testing.T) {
@@ -95,7 +95,7 @@ func TestRouterPlacement_ContextOverrideColdLoad(t *testing.T) {
 	model := config.ModelConfig{Placement: &config.ModelPlacement{SingleMiB: 8000, MaxContextTokens: 65536}}
 	r := newPlacementCapacity(t, placementConf(f, srv.URL, model))
 
-	request := placementContextRootRequest("m", "65536")
+	request := placementContextGrantedRequest("m", "65536")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, request)
 
@@ -137,13 +137,13 @@ func TestRouterPlacement_ContextOverrideRejections(t *testing.T) {
 		status  int
 		body    string
 	}{
-		{name: "oversize", request: placementContextRootRequest("m", "65537"), status: http.StatusBadRequest, body: "maximum"},
-		{name: "malformed", request: placementContextRootRequest("m", "12k"), status: http.StatusBadRequest, body: "decimal"},
-		{name: "zero", request: placementContextRootRequest("m", "0"), status: http.StatusBadRequest, body: "positive"},
-		{name: "duplicate", request: placementContextRootRequest("m", "1024", "2048"), status: http.StatusBadRequest, body: "once"},
+		{name: "oversize", request: placementContextGrantedRequest("m", "65537"), status: http.StatusBadRequest, body: "maximum"},
+		{name: "malformed", request: placementContextGrantedRequest("m", "12k"), status: http.StatusBadRequest, body: "decimal"},
+		{name: "zero", request: placementContextGrantedRequest("m", "0"), status: http.StatusBadRequest, body: "positive"},
+		{name: "duplicate", request: placementContextGrantedRequest("m", "1024", "2048"), status: http.StatusBadRequest, body: "once"},
 		{name: "unauthenticated", request: placementContextModelRequest("m", "1024"), status: http.StatusForbidden, body: "credential"},
-		{name: "anonymous root", request: contextOverrideIdentity(placementContextModelRequest("m", "1024"), auth.CredentialNone, grant.Root), status: http.StatusForbidden, body: "credential"},
-		{name: "model grant", request: contextOverrideIdentity(placementContextModelRequest("m", "1024"), auth.CredentialBearer, grant.Model("m")), status: http.StatusForbidden, body: "root"},
+		{name: "anonymous flag grant", request: contextOverrideIdentity(placementContextModelRequest("m", "1024"), auth.CredentialNone, grant.AllowHeaderFlag(auth.FlagContextTokens)), status: http.StatusForbidden, body: "credential"},
+		{name: "model grant", request: contextOverrideIdentity(placementContextModelRequest("m", "1024"), auth.CredentialBearer, grant.Model("m")), status: http.StatusForbidden, body: "allowHeaderFlag"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -163,7 +163,7 @@ func TestRouterPlacement_ContextOverrideRejections(t *testing.T) {
 func TestRouterPlacement_ContextOverrideDisabledConsumesHeader(t *testing.T) {
 	r, upstream := placementContextRouter(t, 0)
 
-	request := placementContextRootRequest("m", "1024")
+	request := placementContextGrantedRequest("m", "1024")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, request)
 
@@ -173,7 +173,7 @@ func TestRouterPlacement_ContextOverrideDisabledConsumesHeader(t *testing.T) {
 	require.Empty(t, upstream.requests())
 }
 
-// A credentialed root may replace an idle resident after the requested
+// A credential with the context flag may replace an idle resident after the requested
 // context has passed placement feasibility checks.
 func TestRouterPlacement_AuthorizedContextOverrideReloadsIdleResident(t *testing.T) {
 	f := newFakeLlamaServer(t)
@@ -182,7 +182,7 @@ func TestRouterPlacement_AuthorizedContextOverrideReloadsIdleResident(t *testing
 	r := newPlacementCapacity(t, placementConf(f, srv.URL, model))
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, placementContextRootRequest("m", "65536"))
+	r.ServeHTTP(w, placementContextGrantedRequest("m", "65536"))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Len(t, waitForFileLines(t, f.launchFile, 1), 1)
 	initialArgs := fileLines(t, f.argsFile)
@@ -194,7 +194,7 @@ func TestRouterPlacement_AuthorizedContextOverrideReloadsIdleResident(t *testing
 	require.Len(t, upstream.requests(), 1)
 
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, placementContextRootRequest("m", "1024"))
+	r.ServeHTTP(w, placementContextGrantedRequest("m", "1024"))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Len(t, waitForFileLines(t, f.launchFile, 2), 2, "the authorized context change must reload the process")
 	requireArgValue(t, initialArgs, "--ctx-size", "65536")
@@ -235,7 +235,7 @@ func TestRouterPlacement_AuthorizedContextOverrideDrainsActiveLoad(t *testing.T)
 	first := make(chan int, 1)
 	go func() {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, placementContextRootRequest("m", "65536"))
+		r.ServeHTTP(w, placementContextGrantedRequest("m", "65536"))
 		first <- w.Code
 	}()
 	waitForFileLines(t, f.launchFile, 1)
@@ -244,7 +244,7 @@ func TestRouterPlacement_AuthorizedContextOverrideDrainsActiveLoad(t *testing.T)
 	second := make(chan int, 1)
 	go func() {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, placementContextRootRequest("m", "1024"))
+		r.ServeHTTP(w, placementContextGrantedRequest("m", "1024"))
 		second <- w.Code
 	}()
 	select {
@@ -296,7 +296,7 @@ func TestRouterPlacement_AuthorizedContextOverrideWaitsForActiveInference(t *tes
 	first := make(chan int, 1)
 	go func() {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, placementContextRootRequest("m", "16384"))
+		r.ServeHTTP(w, placementContextGrantedRequest("m", "16384"))
 		first <- w.Code
 	}()
 	select {
@@ -310,7 +310,7 @@ func TestRouterPlacement_AuthorizedContextOverrideWaitsForActiveInference(t *tes
 	second := make(chan int, 1)
 	go func() {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, placementContextRootRequest("m", "65536"))
+		r.ServeHTTP(w, placementContextGrantedRequest("m", "65536"))
 		second <- w.Code
 	}()
 	select {

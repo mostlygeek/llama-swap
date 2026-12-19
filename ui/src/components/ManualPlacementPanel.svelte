@@ -70,7 +70,7 @@
       const statusCode = cause instanceof PlacementAPIError ? cause.status : 0;
       unavailable = false;
       error = statusCode === 403
-        ? "403: manual GPU controls require operator access. Playground overrides also require the root grant."
+        ? "403: manual GPU controls require operator access. GPU overrides also require a credential with allowHeaderFlag: gpu."
         : cause instanceof Error ? cause.message : "Unable to read placement status.";
     } finally {
       if (request === epoch) loading = false;

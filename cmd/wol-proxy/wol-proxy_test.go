@@ -146,3 +146,25 @@ func TestProxy_StaleWakeIsNotTracked(t *testing.T) {
 		t.Fatalf("stale wake should be discarded, got %v", d)
 	}
 }
+
+func TestParseBroadcast(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"255.255.255.255", "255.255.255.255", true},
+		{"192.168.1.255", "192.168.1.255", true},
+		{"", "", false},
+		{"ff02::1", "", false},
+		{"lan", "", false},
+	} {
+		got, err := parseBroadcast(tc.in)
+		if (err == nil) != tc.ok {
+			t.Fatalf("parseBroadcast(%q) err = %v, want ok=%v", tc.in, err, tc.ok)
+		}
+		if tc.ok && got.String() != tc.want {
+			t.Fatalf("parseBroadcast(%q) = %s, want %s", tc.in, got, tc.want)
+		}
+	}
+}

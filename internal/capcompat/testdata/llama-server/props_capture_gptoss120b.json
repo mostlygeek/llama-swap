@@ -1,0 +1,30 @@
+{
+  "chat_template_caps": {
+    "supports_object_arguments": true,
+    "supports_parallel_tool_calls": false,
+    "supports_preserve_reasoning": false,
+    "supports_reasoning_effort": true,
+    "supports_string_content": true,
+    "supports_system_role": true,
+    "supports_tool_calls": true,
+    "supports_tools": true,
+    "supports_typed_content": false,
+    "reasoning_effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "reasoning_effort_rejected": []
+  },
+  "default_generation_settings": {
+    "n_ctx": 65536
+  },
+  "modalities": {
+    "vision": false,
+    "video": false,
+    "audio": false
+  }
+}

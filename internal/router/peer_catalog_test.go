@@ -173,6 +173,37 @@ peers:
 	assert.JSONEq(t, `{"model":"qwen-8b"}`, w.Body.String())
 }
 
+func TestPeer_CatalogFetchesLiteralModelMetadata(t *testing.T) {
+	peer := newCatalogPeer(t, `{"object":"list","data":[
+		{"id":"deepseek/deepseek-v4.1-flash-1214","name":"DeepSeek 4.1 Flash","context_length":262144,"reasoning":{"mandatory":false,"supported_efforts":["max","high","low","none"]},"supported_parameters":["reasoning","reasoning_effort"]},
+		{"id":"other-model","name":"Other"}
+	]}`)
+	cfg := loadPeerConfig(t, `
+peers:
+  or:
+    proxy: `+peer.URL+`
+    models:
+      - deepseek/deepseek-v4.1-flash-1214
+`)
+	changed := make(chan string, 1)
+	pr := startPeer(t, cfg, nil, func(id string) { changed <- id })
+	select {
+	case id := <-changed:
+		assert.Equal(t, "or", id)
+	case <-time.After(5 * time.Second):
+		t.Fatal("literal model metadata was not fetched")
+	}
+
+	assert.True(t, pr.Handles("or/deepseek/deepseek-v4.1-flash-1214"))
+	assert.False(t, pr.Handles("or/other-model"), "literal-only peer must not add catalog models")
+	record, ok := cfg.PeerModelRecord("or", "deepseek/deepseek-v4.1-flash-1214")
+	require.True(t, ok)
+	assert.Equal(t, "DeepSeek 4.1 Flash", record["name"])
+	reasoning, ok := record["reasoning"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, false, reasoning["mandatory"])
+}
+
 func TestPeer_CatalogTransitive(t *testing.T) {
 	peer := newCatalogPeer(t, testCatalog)
 	cfg := loadPeerConfig(t, `
@@ -355,11 +386,11 @@ peers:
 		assert.True(t, pr.Handles("kitchen/qwen-8b"), "last model list kept")
 	})
 
-	t.Run("no-op without model rules", func(t *testing.T) {
+	t.Run("literal peer refreshes metadata", func(t *testing.T) {
 		refreshed, err := pr.RefreshCatalog(context.Background(), "static")
 		require.NoError(t, err)
-		assert.False(t, refreshed)
-		assert.Zero(t, other.fetches.Load())
+		assert.True(t, refreshed)
+		assert.EqualValues(t, 2, other.fetches.Load())
 	})
 
 	t.Run("unknown peer", func(t *testing.T) {

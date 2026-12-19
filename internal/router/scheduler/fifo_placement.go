@@ -1353,6 +1353,11 @@ func restrictSnapshotToGPUs(snapshot Snapshot, allowed []string) {
 		}
 		gpu := &snapshot.GPUs[i]
 		gpu.Capacity = addClamp(gpu.Margin, addClamp(gpu.External, used[i]))
+		if gpu.Capacity == 0 {
+			// Preserve a valid snapshot while leaving no allocatable bytes on
+			// GPUs outside a force target.
+			gpu.Capacity = 1
+		}
 	}
 	for i := range snapshot.Instances {
 		outside := false

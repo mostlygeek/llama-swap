@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/auth"
-	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router/scheduler"
@@ -40,10 +39,11 @@ func placementInferenceRequest(r *http.Request) bool {
 	}
 }
 
-// StripPlacementGPUOverride removes scheduler-only metadata before a request
-// leaves this process through a peer or generic upstream route.
+// StripPlacementGPUOverride removes placement-only metadata before a request
+// leaves this process through a peer.
 func StripPlacementGPUOverride(r *http.Request) {
 	r.Header.Del(placementGPUHeader)
+	r.Header.Del(contextTokensHeader)
 }
 
 func placementGPUOverride(r *http.Request, enabled bool) (mode string, gpus []string, status int, err error) {
@@ -55,8 +55,8 @@ func placementGPUOverride(r *http.Request, enabled bool) (mode string, gpus []st
 	if len(values) != 1 || !enabled {
 		return "", nil, http.StatusBadRequest, fmt.Errorf("%s must appear once on a capacity placement request", placementGPUHeader)
 	}
-	if !placementContextAuthorized(r) {
-		return "", nil, http.StatusForbidden, fmt.Errorf("%s requires a credentialed root grant", placementGPUHeader)
+	if !canOverridePlacementGPU(r) {
+		return "", nil, http.StatusForbidden, fmt.Errorf("%s requires a credential with allowHeaderFlag: %s", placementGPUHeader, auth.FlagGPU)
 	}
 	value := strings.TrimSpace(values[0])
 	switch {
@@ -265,22 +265,14 @@ func placementContextLimit(models map[string]config.ModelConfig, modelID string)
 	return model.Placement.MaxContextTokens
 }
 
-// placementContextAuthorized reports whether the caller may change a model's
-// context: a real credential carrying the root grant. The allow hook grants
-// root without a credential, which is not enough.
-func placementContextAuthorized(r *http.Request) bool {
-	id := auth.FromRequest(r)
-	return id != nil && id.Credential() != auth.CredentialNone && auth.Has(r, grant.Root)
-}
-
 // placementContextRefusal consumes the context override header and reports the
 // requested token count, or the HTTP status and error that must refuse the
 // request. The header is always deleted, including when overrides are disabled,
 // so it can never reach an upstream.
 //
-// A non-empty header is refused with 400 when it is malformed or overrides are
-// disabled, and with 403 when the caller is not a credentialed root. A valid
-// authorized override is returned as requested tokens; the caller decides
+// A non-empty header is refused with 400 when malformed or disabled, and with
+// 403 when the caller lacks a credential or the context-tokens flag grant. A
+// valid authorized override is returned as requested tokens; the caller decides
 // whether it can be honored.
 func placementContextRefusal(r *http.Request, maxTokens int) (tokens, status int, err error) {
 	values := r.Header.Values(contextTokensHeader)
@@ -289,7 +281,7 @@ func placementContextRefusal(r *http.Request, maxTokens int) (tokens, status int
 		return tokens, 0, nil
 	}
 	status = http.StatusBadRequest
-	if len(values) == 1 && values[0] != "" && maxTokens > 0 && !placementContextAuthorized(r) {
+	if len(values) == 1 && values[0] != "" && maxTokens > 0 && !canOverrideContextTokens(r) {
 		status = http.StatusForbidden
 	}
 	return 0, status, err

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
@@ -803,6 +804,15 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		swaputil.SendError(w, req, fmt.Errorf("%s is shutting down", b.name))
 		return
 	}
+	if placementMode(b.config) {
+		for _, flag := range []string{auth.FlagGPU, auth.FlagContextTokens} {
+			if auth.HeaderFlagRefused(req, flag) {
+				swaputil.SendResponse(w, req, http.StatusForbidden,
+					fmt.Sprintf("forbidden: x-llama-swap-%s requires a credential with allowHeaderFlag: %s", flag, flag))
+				return
+			}
+		}
+	}
 	placementModeOverride, gpuUUIDs, overrideStatus, overrideErr := placementGPUOverride(req, placementMode(b.config))
 	if overrideErr != nil {
 		swaputil.SendResponse(w, req, overrideStatus, overrideErr.Error())
@@ -817,7 +827,8 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	// The context override header is a placement control. Consume it on every
 	// placement request, even when the model disables overrides, so it can
-	// never leak to an upstream. Only a credentialed root may set it; the
+	// never leak to an upstream. Only a credential with the context-tokens
+	// flag grant may set it; the
 	// accepted count travels to the scheduler in HandlerReq and becomes part
 	// of the process signature, so a request can only share a process planned
 	// for the same context.
@@ -830,6 +841,8 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		contextTokens = tokens
+	} else {
+		req.Header.Del(contextTokensHeader)
 	}
 
 	// Ignored websocket connections are deliberately kept outside the

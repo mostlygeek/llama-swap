@@ -303,9 +303,11 @@ func TestPeer_ServeHTTP_PeerModelNotFound(t *testing.T) {
 func TestPeer_ServeHTTP_ApiKeyInjection(t *testing.T) {
 	var receivedAuthHeader string
 	var receivedGPUHeader string
+	var receivedContextHeader string
 	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedAuthHeader = r.Header.Get("Authorization")
 		receivedGPUHeader = r.Header.Get("X-Llama-Swap-GPU")
+		receivedContextHeader = r.Header.Get("X-Llama-Swap-Context-Tokens")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer testServer.Close()
@@ -327,6 +329,7 @@ func TestPeer_ServeHTTP_ApiKeyInjection(t *testing.T) {
 
 	req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
 	req.Header.Set("X-Llama-Swap-GPU", "force:GPU-11111111-1111-1111-1111-111111111111")
+	req.Header.Set("X-Llama-Swap-Context-Tokens", "1024")
 	*req = *req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: "test-model", ModelID: "test-model"}))
 	w := httptest.NewRecorder()
 
@@ -335,8 +338,8 @@ func TestPeer_ServeHTTP_ApiKeyInjection(t *testing.T) {
 	if receivedAuthHeader != "Bearer secret-api-key" {
 		t.Errorf("expected 'Bearer secret-api-key', got %q", receivedAuthHeader)
 	}
-	if receivedGPUHeader != "" || req.Header.Get("X-Llama-Swap-GPU") != "" {
-		t.Errorf("scheduler-only GPU header leaked to peer: upstream=%q request=%q", receivedGPUHeader, req.Header.Get("X-Llama-Swap-GPU"))
+	if receivedGPUHeader != "" || req.Header.Get("X-Llama-Swap-GPU") != "" || receivedContextHeader != "" || req.Header.Get("X-Llama-Swap-Context-Tokens") != "" {
+		t.Errorf("placement header leaked to peer: gpu=%q/%q context=%q/%q", receivedGPUHeader, req.Header.Get("X-Llama-Swap-GPU"), receivedContextHeader, req.Header.Get("X-Llama-Swap-Context-Tokens"))
 	}
 }
 
@@ -926,5 +929,57 @@ func TestNewPeer_UpstreamFromProxyHost(t *testing.T) {
 	}
 	if got := peerRoutes(pr)["local"].member.upstream; got != hint.Unknown {
 		t.Errorf("other upstream = %q, want unknown", got)
+	}
+}
+
+func TestPeer_ServeHTTP_PassthroughAuth(t *testing.T) {
+	tests := []struct {
+		name        string
+		passthrough bool
+		apiKey      string
+		wantAuth    string
+		wantXAPIKey string
+	}{
+		{"stripped by default", false, "", "", ""},
+		{"stripped then peer key set", false, "peer-key", "Bearer peer-key", "peer-key"},
+		{"forwarded when enabled", true, "", "Bearer client-key", "client-key"},
+		{"peer key wins when enabled", true, "peer-key", "Bearer peer-key", "peer-key"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got http.Header
+			testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got = r.Header.Clone()
+			}))
+			defer testServer.Close()
+
+			proxyURL, _ := url.Parse(testServer.URL)
+			peers := config.PeerDictionaryConfig{
+				"peer1": config.PeerConfig{
+					Proxy:                 testServer.URL,
+					ProxyURL:              proxyURL,
+					ApiKey:                tt.apiKey,
+					EnablePassthroughAuth: tt.passthrough,
+					Models:                []string{"test-model"},
+				},
+			}
+			pr, err := NewPeer(config.Config{Peers: peers}, testLogger)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			req.Header.Set("Authorization", "Bearer client-key")
+			req.Header.Set("x-api-key", "client-key")
+			*req = *req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: "test-model", ModelID: "test-model"}))
+			pr.ServeHTTP(httptest.NewRecorder(), req)
+
+			if v := got.Get("Authorization"); v != tt.wantAuth {
+				t.Errorf("Authorization=%q want %q", v, tt.wantAuth)
+			}
+			if v := got.Get("x-api-key"); v != tt.wantXAPIKey {
+				t.Errorf("x-api-key=%q want %q", v, tt.wantXAPIKey)
+			}
+		})
 	}
 }

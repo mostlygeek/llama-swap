@@ -1,9 +1,15 @@
 {
   "object": "list",
+  "has_more": false,
+  "first_id": "halogen-qwen3.8-flash-next",
+  "last_id": "halogen-qwen3.8-flash-next",
   "data": [
     {
       "id": "halogen-qwen3.8-flash-next",
       "object": "model",
+      "type": "model",
+      "display_name": "halogen-qwen3.8-flash-next",
+      "created_at": "1970-01-01T00:00:00Z",
       "owned_by": "halogen",
       "created": 0,
       "max_model_len": 262144,
@@ -13,7 +19,16 @@
         "n_ctx": 262144
       },
       "max_tokens_cap": 65536,
-      "max_tokens_default": 8192
+      "max_tokens_default": 8192,
+      "architecture": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "output_modalities": [
+          "text"
+        ]
+      }
     }
   ]
 }

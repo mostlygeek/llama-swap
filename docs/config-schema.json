@@ -8,6 +8,26 @@
         "models"
     ],
     "definitions": {
+        "addedGrants": {
+            "type": "array",
+            "minItems": 1,
+            "description": "Grants a grant hook or rule adds when it matches, in authFile syntax: a flag by name, or a one-entry mapping for a typed grant.",
+            "items": {
+                "oneOf": [
+                    {"type": "string", "enum": ["inference", "operator", "skipCapture", "upstream"]},
+                    {
+                        "type": "object",
+                        "minProperties": 1,
+                        "maxProperties": 1,
+                        "properties": {
+                            "model": {"type": "string", "minLength": 1, "description": "Model ID pattern; * within a segment, ** across."},
+                            "allowHeaderFlag": {"type": "string", "pattern": "^[a-z0-9*-]+$", "description": "Header flag short name or pattern, e.g. no-capture, gpu, or context-tokens."}
+                        },
+                        "additionalProperties": false
+                    }
+                ]
+            }
+        },
         "macros": {
             "type": "object",
             "additionalProperties": {
@@ -220,7 +240,7 @@
                     "minimum": 0,
                     "maximum": 2147483647,
                     "default": 0,
-                    "description": "Maximum context tokens an authorized request may select with X-Llama-Swap-Context-Tokens. 0 (the default) disables overrides. The operator's GPU capacityMiB budgets must cover the KV cache for this maximum; llama-swap cannot verify that assumption. Overrides require a credentialed root identity, so anonymous requests are always rejected."
+                    "description": "Maximum context tokens an authorized request may select with X-Llama-Swap-Context-Tokens. 0 (the default) disables overrides. The operator's GPU capacityMiB budgets must cover the KV cache for this maximum; llama-swap cannot verify that assumption. Overrides require a real credential and allowHeaderFlag: context-tokens."
                 }
             },
             "additionalProperties": false,
@@ -1350,6 +1370,11 @@
                         "default": false,
                         "description": "Open a new upstream connection for every request instead of reusing idle ones. Works around upstreams that close a connection they advertised as keep-alive, such as llama-server after a streamed response (#1205). When true, timeouts.idleConn has no effect."
                     },
+                    "disablePassthroughAuth": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Strip the client's Authorization and x-api-key headers before proxying to this model's upstream. By default they are forwarded."
+                    },
                     "compat": {
                         "type": "object",
                         "properties": {
@@ -1419,6 +1444,44 @@
                                 "minimum": 0,
                                 "default": 0,
                                 "description": "Maximum token context length supported by the model."
+                            },
+                            "reasoning": {
+                                "oneOf": [
+                                    {
+                                        "type": "boolean"
+                                    },
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "supported": {
+                                                "type": "boolean"
+                                            },
+                                            "efforts": {
+                                                "type": "array",
+                                                "uniqueItems": true,
+                                                "items": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "pattern": "^\\S(?:.*\\S)?$"
+                                                }
+                                            }
+                                        },
+                                        "additionalProperties": false
+                                    }
+                                ],
+                                "default": false,
+                                "description": "Whether the model accepts a reasoning effort selector. Auto-discovered from upstreams that report it. Also accepts an object shaped like the metadata block ({supported, efforts})."
+                            },
+                            "reasoning_efforts": {
+                                "type": "array",
+                                "uniqueItems": true,
+                                "default": [],
+                                "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                "description": "Ordered list of reasoning effort levels the model accepts, e.g. [low, medium, high]. Auto-discovered from upstreams that report their levels."
                             },
                             "voices": {
                                 "type": "array",
@@ -1556,6 +1619,128 @@
                 ]
             }
         },
+        "grants": {
+            "type": ["array", "null"],
+            "description": "Grant hooks add grants to a request the auth chain allowed, by what is true of it. Every hook runs and each one that matches adds its grants. They never let in a request auth refused.",
+            "items": {
+                "type": "object",
+                "required": ["use", "settings"],
+                "properties": {
+                    "use": {
+                        "type": "string",
+                        "enum": ["header", "keyName", "rules", "sourceIP"],
+                        "description": "Grant hook: sourceIP (the direct peer's address is in a CIDR; X-Forwarded-For is ignored), keyName (the authFile key's name matches a pattern), header (a request header is present or has a value; clients can send any header), rules (expressions combining those conditions, each with its own grants)."
+                    },
+                    "settings": {
+                        "description": "The condition, for the hook named in `use`."
+                    },
+                    "grants": {
+                        "description": "Grants to add when the hook matches. Required, except for rules, where each rule lists its own."
+                    }
+                },
+                "additionalProperties": false,
+                "allOf": [
+                    {
+                        "if": {"properties": {"use": {"const": "sourceIP"}}},
+                        "then": {
+                            "required": ["grants"],
+                            "properties": {
+                                "grants": {"$ref": "#/definitions/addedGrants"},
+                                "settings": {
+                                    "type": "object",
+                                    "required": ["cidrs"],
+                                    "properties": {
+                                        "cidrs": {
+                                            "type": "array",
+                                            "minItems": 1,
+                                            "items": {"type": "string", "minLength": 1},
+                                            "description": "CIDRs like 192.168.1.0/24 or fd00::/8. Use 127.0.0.1/32 and ::1/128 for local clients."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "if": {"properties": {"use": {"const": "keyName"}}},
+                        "then": {
+                            "required": ["grants"],
+                            "properties": {
+                                "grants": {"$ref": "#/definitions/addedGrants"},
+                                "settings": {
+                                    "type": "object",
+                                    "required": ["names"],
+                                    "properties": {
+                                        "names": {
+                                            "type": "array",
+                                            "minItems": 1,
+                                            "items": {"type": "string", "minLength": 1},
+                                            "description": "authFile key names or patterns; * matches any run of characters. Requests allowed by a hook that names no key never match."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "if": {"properties": {"use": {"const": "header"}}},
+                        "then": {
+                            "required": ["grants"],
+                            "properties": {
+                                "grants": {"$ref": "#/definitions/addedGrants"},
+                                "settings": {
+                                    "type": "object",
+                                    "required": ["name"],
+                                    "properties": {
+                                        "name": {"type": "string", "minLength": 1, "description": "Header name, case-insensitive."},
+                                        "values": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                            "description": "Exact values to match. Omitted means the header only has to be present."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "if": {"properties": {"use": {"const": "rules"}}},
+                        "then": {
+                            "properties": {
+                                "grants": {"type": ["array", "null"], "maxItems": 0, "description": "Leave empty: each rule lists its own grants."},
+                                "settings": {
+                                    "type": "object",
+                                    "required": ["rules"],
+                                    "properties": {
+                                        "rules": {
+                                            "type": "array",
+                                            "minItems": 1,
+                                            "items": {
+                                                "type": "object",
+                                                "required": ["when", "grants"],
+                                                "properties": {
+                                                    "when": {
+                                                        "type": "string",
+                                                        "minLength": 1,
+                                                        "description": "Conditions combined with & (and), | (or) and parentheses, e.g. sourceIP(10.0.0.0/8) & keyName(ci-*). Conditions: sourceIP(cidr, ...), keyName(pattern, ...), header(name[, value, ...]). Quote an argument with \"...\" when it holds , ( ) or \"."
+                                                    },
+                                                    "grants": {"$ref": "#/definitions/addedGrants"}
+                                                },
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        },
         "tailcat": {
             "type": "object",
             "properties": {
@@ -1606,6 +1791,11 @@
                         "default": "",
                         "description": "A string key to be injected into the request. If blank, no key will be added. Key will be injected into headers: Authorization: Bearer <key> and x-api-key: <key>."
                     },
+                    "enablePassthroughAuth": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Forward the client's Authorization and x-api-key headers to the peer. Off by default, so they are stripped and only apiKey (if set) is sent. Dangerous: the keys clients use for this llama-swap are leaked to the peer."
+                    },
                     "tailcatKey": {
                         "type": "string",
                         "minLength": 1,
@@ -1617,7 +1807,7 @@
                             "type": "string",
                             "minLength": 1
                         },
-                        "description": "Models served by the peer. A plain string is a model ID that is always routable. 'add <regex>' adds catalog models whose ID matches anywhere and 'remove <regex>' removes matching models added by earlier add rules; the keyword and regex are separated by whitespace and rules run top to bottom. Any rule enables the catalog and the first rule cannot be a remove. Remove rules never drop plain model IDs. When omitted or empty, defaults to ['add .*'] with the catalog enabled."
+                        "description": "Models served by the peer. A plain string is a model ID that is always routable. 'add <regex>' adds catalog models whose ID matches anywhere and 'remove <regex>' removes matching models added by earlier add rules; the keyword and regex are separated by whitespace and rules run top to bottom. Any rule enables model discovery and the first rule cannot be a remove. Remove rules never drop plain model IDs. When omitted or empty, defaults to ['add .*'] with discovery enabled. The peer's catalog is fetched for every peer so plain model IDs also carry the peer's catalog metadata, but only add rules can add other models."
                     },
                     "catalog": {
                         "type": "object",
@@ -1647,7 +1837,7 @@
                             }
                         },
                         "additionalProperties": false,
-                        "description": "Discover the peer's models from its model list. Enabled when present, when models has add or remove rules, or when models is omitted. The last successful list is cached in the store and kept when a fetch fails."
+                        "description": "Fetch the peer's model list for discovery and metadata. Fetched for every peer, including peers with only plain model IDs; add/remove rules in models control which other models are discovered. The last successful list is cached in the store and kept when a fetch fails."
                     },
                     "filters": {
                         "type": "object",

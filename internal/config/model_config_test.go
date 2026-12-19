@@ -367,6 +367,47 @@ models:
 	})
 }
 
+func TestConfig_ModelCapabilities_Reasoning(t *testing.T) {
+	content := `
+models:
+  model1:
+    cmd: path/to/cmd --port ${PORT}
+    capabilities:
+      reasoning: true
+      reasoning_efforts: [low, medium, high]
+  model2:
+    cmd: path/to/cmd --port ${PORT}
+    capabilities:
+      reasoning:
+        supported: true
+        efforts: [low, high]
+`
+	config, err := LoadConfigFromReader(strings.NewReader(content))
+	assert.NoError(t, err)
+	m1 := config.Models["model1"].Capabilities
+	assert.True(t, m1.Reasoning)
+	assert.Equal(t, []string{"low", "medium", "high"}, m1.ReasoningEfforts)
+	m2 := config.Models["model2"].Capabilities
+	assert.True(t, m2.Reasoning)
+	assert.Equal(t, []string{"low", "high"}, m2.ReasoningEfforts)
+}
+
+func TestConfig_ModelCapabilities_ReasoningRejectsPaddedEffort(t *testing.T) {
+	content := `
+models:
+  model1:
+    cmd: path/to/cmd --port ${PORT}
+    capabilities:
+      reasoning: true
+      reasoning_efforts: [" low "]
+`
+	_, err := LoadConfigFromReader(strings.NewReader(content))
+	if err == nil {
+		t.Fatal("expected error for padded reasoning effort")
+	}
+	assert.Contains(t, err.Error(), "capabilities.reasoning_efforts")
+}
+
 func TestConfig_ModelCapabilities_Validate(t *testing.T) {
 	t.Run("valid_modalities", func(t *testing.T) {
 		caps := ModelCapConfig{

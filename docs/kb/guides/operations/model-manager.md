@@ -240,8 +240,10 @@ one process across its GPUs and is still limited to one active request when its
 `concurrencyLimit` is 1.
 
 `maxContextTokens` enables the `X-Llama-Swap-Context-Tokens` request header up
-to that limit. Only a credentialed identity with the root grant may set it;
-the header is removed before forwarding to the inference server. If the
+to that limit. The request needs a real credential and the separate
+`allowHeaderFlag: context-tokens` grant; `allowHeaderFlag: gpu` does not permit
+context changes. The header is removed before forwarding to the inference
+server. If the
 requested context differs from the resident, llama-swap waits for active
 requests to finish, checks the new plan against the configured GPU budgets,
 then stops the incompatible copy and reloads. If no feasible plan exists, it

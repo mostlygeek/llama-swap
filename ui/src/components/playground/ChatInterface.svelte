@@ -462,7 +462,12 @@
       bind:value={$selectedModelStore}
       placeholder="Select a model..."
       disabled={isStreaming}
-      match={{ inputModalities: ["text", "image"], outputModalities: ["text"] }}
+      match={{
+        inputModalities: ["text", "image"],
+        outputModalities: ["text"],
+        // Pooling fine-tunes that chat incoherently; still listed under Local.
+        excludeCapabilities: ["embeddings", "reranker"],
+      }}
     />
     <PlacementOverride model={$selectedModelStore} disabled={isStreaming || conversation.loading} />
     <div class="flex shrink-0 gap-2">

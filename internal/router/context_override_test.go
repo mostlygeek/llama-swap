@@ -29,8 +29,8 @@ func contextOverrideIdentity(r *http.Request, credential auth.Credential, grants
 
 func TestRouterPlacement_PlacementContextOverride(t *testing.T) {
 	const maxTokens = 65536
-	credentialedRoot := func(values ...string) *http.Request {
-		return contextOverrideIdentity(contextOverrideRequest(values...), auth.CredentialBearer, grant.Root)
+	credentialWithContextGrant := func(values ...string) *http.Request {
+		return contextOverrideIdentity(contextOverrideRequest(values...), auth.CredentialBearer, grant.AllowHeaderFlag(auth.FlagContextTokens))
 	}
 
 	for _, tc := range []struct {
@@ -43,23 +43,23 @@ func TestRouterPlacement_PlacementContextOverride(t *testing.T) {
 		{name: "missing header", request: contextOverrideRequest(), maxTokens: maxTokens},
 		{name: "empty header", request: contextOverrideRequest(""), maxTokens: maxTokens},
 		{name: "no identity", request: contextOverrideRequest("1024"), maxTokens: maxTokens, wantErr: "credential"},
-		{name: "anonymous root", request: contextOverrideIdentity(contextOverrideRequest("1024"), auth.CredentialNone, grant.Root), maxTokens: maxTokens, wantErr: "credential"},
-		{name: "model grant only", request: contextOverrideIdentity(contextOverrideRequest("1024"), auth.CredentialBearer, grant.Model("m")), maxTokens: maxTokens, wantErr: "root"},
-		{name: "credentialed root", request: credentialedRoot("65536"), maxTokens: maxTokens, wantTokens: 65536},
-		{name: "credentialed root smallest", request: contextOverrideIdentity(contextOverrideRequest("1"), auth.CredentialHeader, grant.Root), maxTokens: maxTokens, wantTokens: 1},
-		{name: "disabled", request: credentialedRoot("1024"), maxTokens: 0, wantErr: "not enabled"},
-		{name: "negative maximum", request: credentialedRoot("1024"), maxTokens: -1, wantErr: "not enabled"},
-		{name: "zero", request: credentialedRoot("0"), maxTokens: maxTokens, wantErr: "positive"},
-		{name: "letters", request: credentialedRoot("12k"), maxTokens: maxTokens, wantErr: "decimal"},
-		{name: "fraction", request: credentialedRoot("1.5"), maxTokens: maxTokens, wantErr: "decimal"},
-		{name: "sign", request: credentialedRoot("+1"), maxTokens: maxTokens, wantErr: "decimal"},
-		{name: "negative", request: credentialedRoot("-1"), maxTokens: maxTokens, wantErr: "decimal"},
-		{name: "leading space", request: credentialedRoot(" 1"), maxTokens: maxTokens, wantErr: "decimal"},
-		{name: "trailing space", request: credentialedRoot("1 "), maxTokens: maxTokens, wantErr: "decimal"},
-		{name: "comma list", request: credentialedRoot("1,2"), maxTokens: maxTokens, wantErr: "decimal"},
-		{name: "overflow", request: credentialedRoot("999999999999999999999999999"), maxTokens: maxTokens, wantErr: "range"},
-		{name: "oversize", request: credentialedRoot("65537"), maxTokens: maxTokens, wantErr: "maximum"},
-		{name: "duplicate", request: credentialedRoot("1024", "2048"), maxTokens: maxTokens, wantErr: "once"},
+		{name: "anonymous flag grant", request: contextOverrideIdentity(contextOverrideRequest("1024"), auth.CredentialNone, grant.AllowHeaderFlag(auth.FlagContextTokens)), maxTokens: maxTokens, wantErr: "credential"},
+		{name: "model grant only", request: contextOverrideIdentity(contextOverrideRequest("1024"), auth.CredentialBearer, grant.Model("m")), maxTokens: maxTokens, wantErr: "allowHeaderFlag"},
+		{name: "credential with flag grant", request: credentialWithContextGrant("65536"), maxTokens: maxTokens, wantTokens: 65536},
+		{name: "credential with flag grant smallest", request: contextOverrideIdentity(contextOverrideRequest("1"), auth.CredentialHeader, grant.AllowHeaderFlag(auth.FlagContextTokens)), maxTokens: maxTokens, wantTokens: 1},
+		{name: "disabled", request: credentialWithContextGrant("1024"), maxTokens: 0, wantErr: "not enabled"},
+		{name: "negative maximum", request: credentialWithContextGrant("1024"), maxTokens: -1, wantErr: "not enabled"},
+		{name: "zero", request: credentialWithContextGrant("0"), maxTokens: maxTokens, wantErr: "positive"},
+		{name: "letters", request: credentialWithContextGrant("12k"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "fraction", request: credentialWithContextGrant("1.5"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "sign", request: credentialWithContextGrant("+1"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "negative", request: credentialWithContextGrant("-1"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "leading space", request: credentialWithContextGrant(" 1"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "trailing space", request: credentialWithContextGrant("1 "), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "comma list", request: credentialWithContextGrant("1,2"), maxTokens: maxTokens, wantErr: "decimal"},
+		{name: "overflow", request: credentialWithContextGrant("999999999999999999999999999"), maxTokens: maxTokens, wantErr: "range"},
+		{name: "oversize", request: credentialWithContextGrant("65537"), maxTokens: maxTokens, wantErr: "maximum"},
+		{name: "duplicate", request: credentialWithContextGrant("1024", "2048"), maxTokens: maxTokens, wantErr: "once"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tokens, err := placementContextRequest(tc.request, tc.maxTokens)

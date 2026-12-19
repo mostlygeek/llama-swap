@@ -6,15 +6,14 @@ import (
 	"strconv"
 
 	"github.com/mostlygeek/llama-swap/internal/auth"
-	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 )
 
 const contextTokensHeader = "X-Llama-Swap-Context-Tokens"
 
 // placementContextRequest consumes the per-request context override and
 // returns the requested token count, or 0 when the request asks for none.
-// Only a credentialed identity with the root grant may change a model's
-// context: the allow hook grants root without a credential, so it is rejected.
+// Only a credentialed identity granted the context-tokens flag may change a
+// model's context.
 func placementContextRequest(r *http.Request, maxTokens int) (int, error) {
 	values := r.Header.Values(contextTokensHeader)
 	r.Header.Del(contextTokensHeader)
@@ -32,12 +31,8 @@ func placementContextRequest(r *http.Request, maxTokens int) (int, error) {
 	if maxTokens <= 0 {
 		return 0, fmt.Errorf("context token override is not enabled")
 	}
-	id := auth.FromRequest(r)
-	if id == nil || id.Credential() == auth.CredentialNone {
-		return 0, fmt.Errorf("context token override requires an authenticated credential")
-	}
-	if !auth.Has(r, grant.Root) {
-		return 0, fmt.Errorf("context token override requires the root grant")
+	if !canOverrideContextTokens(r) {
+		return 0, fmt.Errorf("context token override requires a credential with allowHeaderFlag: %s", auth.FlagContextTokens)
 	}
 
 	for i := 0; i < len(value); i++ {

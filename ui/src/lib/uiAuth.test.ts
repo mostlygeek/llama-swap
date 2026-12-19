@@ -1,6 +1,7 @@
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptSession, apiFetch, loginRequired } from "./uiAuth";
+import { incognito } from "../stores/incognito";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -81,5 +82,27 @@ describe("UI session checks", () => {
     finishProbe(new Response(null, { status: 401 }));
     await request;
     expect(get(loginRequired)).toBe(false);
+  });
+});
+
+describe("incognito", () => {
+  afterEach(() => incognito.set(false));
+
+  it("asks not to capture inference requests only while on", async () => {
+    fetchMock.mockImplementation(async () => new Response(null, { status: 200 }));
+    const sent = (i: number) => new Headers(fetchMock.mock.calls[i]?.[1]?.headers).get("X-Llama-Swap-No-Capture");
+
+    await apiFetch("/v1/chat/completions", { method: "POST" });
+    incognito.set(true);
+    await apiFetch("/v1/chat/completions", { method: "POST" });
+    await apiFetch("/sdapi/v1/txt2img", { method: "POST" });
+    await apiFetch("/upstream/m/completion", { method: "POST" });
+    await apiFetch("/api/metrics/activity");
+
+    expect(sent(0)).toBeNull();
+    expect(sent(1)).toBe("true");
+    expect(sent(2)).toBe("true");
+    expect(sent(3)).toBe("true");
+    expect(sent(4)).toBeNull();
   });
 });
