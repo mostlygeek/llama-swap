@@ -294,7 +294,7 @@ Binaries are available on the [release](https://github.com/mostlygeek/llama-swap
    - `make mac`, `make linux`, `make windows` or `make freebsd` builds one OS, `make darwin-arm64`, `make linux-amd64`, `make windows-amd64`, ... builds one architecture
    - cross compile a single binary with `make GOOS=linux GOARCH=arm64 native`
    - Intel Mac binaries are not built here, get them from the release page
-1. look in the `build/` subdirectory for the llama-swap binary
+1. Find the native binary in `build/llama-swap-<GOOS>-<GOARCH>` (for example, `build/llama-swap-linux-amd64`).
 
 ## Configuration
 
