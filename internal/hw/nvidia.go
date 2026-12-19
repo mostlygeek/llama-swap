@@ -162,6 +162,30 @@ func detectNvidia(ctx context.Context, snapshot *HardwareSnapshot) ([]detectedAc
 	return result, nil
 }
 
+// DetectNvidiaGPUUUIDs queries only the current NVIDIA device inventory. A
+// missing or failing nvidia-smi is an unavailable inventory, not an empty one.
+func DetectNvidiaGPUUUIDs(ctx context.Context) ([]string, error) {
+	if _, err := exec.LookPath("nvidia-smi"); err != nil {
+		return nil, errNvidiaSMINotAvailable
+	}
+	output, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=uuid", "--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return nil, fmt.Errorf("querying current NVIDIA GPU inventory: %w", err)
+	}
+	var uuids []string
+	for _, line := range strings.Split(string(output), "\n") {
+		uuid := strings.TrimSpace(line)
+		if uuid == "" {
+			continue
+		}
+		if !strings.HasPrefix(uuid, "GPU-") {
+			return nil, fmt.Errorf("nvidia-smi returned invalid GPU UUID %q", uuid)
+		}
+		uuids = append(uuids, uuid)
+	}
+	return uuids, nil
+}
+
 // applyGB10CPUModel replaces the CPU model name on a GB10 system with a
 // description of its hybrid Grace CPU. The first core reported by the CPU
 // info is an efficiency core, so the name alone is misleading.

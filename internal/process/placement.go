@@ -168,6 +168,36 @@ func validatePlacedArgs(args []string) error {
 			}
 			continue
 		}
+		if normalized == "gpu-layers" || normalized == "n-gpu-layers" || normalized == "ngl" {
+			value := ""
+			if _, inline, ok := strings.Cut(arg, "="); ok {
+				value = inline
+			} else if i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			if value == "all" || value == "auto" {
+				continue
+			}
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 99 {
+				return fmt.Errorf("GPU layer flag %q must be all, auto, or an integer >= 99", arg)
+			}
+			continue
+		}
+		if normalized == "ot" || normalized == "override-tensor" {
+			value := ""
+			if _, inline, ok := strings.Cut(arg, "="); ok {
+				value = inline
+			} else if i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			if err := validateTensorOverrides(value, 0); err != nil {
+				return err
+			}
+			continue
+		}
 		if isManualPlacementFlag(arg) {
 			return fmt.Errorf("manual placement flag %q conflicts with GPU placement", arg)
 		}
@@ -175,16 +205,69 @@ func validatePlacedArgs(args []string) error {
 	return nil
 }
 
+func validateTensorOverrides(value string, gpuCount int) error {
+	if value == "" {
+		return fmt.Errorf("override-tensor requires pattern=CUDA<n> entries")
+	}
+	for _, entry := range strings.Split(value, ",") {
+		_, destination, ok := strings.Cut(entry, "=")
+		if !ok || !strings.HasPrefix(destination, "CUDA") {
+			return fmt.Errorf("override-tensor destination %q must be CUDA<n>", destination)
+		}
+		index, err := strconv.Atoi(strings.TrimPrefix(destination, "CUDA"))
+		if err != nil || index < 0 || (gpuCount > 0 && index >= gpuCount) {
+			return fmt.Errorf("override-tensor destination %q is outside the selected GPU placement", destination)
+		}
+	}
+	return nil
+}
+
+func placedCommandKind(args []string) (string, int) {
+	if len(args) == 0 {
+		return "", 0
+	}
+	if isDirectLlamaServerBinary(args[0]) {
+		return "llama", 0
+	}
+	if filepath.Base(args[0]) == "env" {
+		i := 1
+		for i < len(args) && strings.Contains(args[i], "=") && !strings.HasPrefix(args[i], "-") {
+			i++
+		}
+		if i < len(args) && filepath.Base(args[i]) == "ace-server" {
+			return "single", i
+		}
+	}
+	if filepath.Base(args[0]) == "sd-server" || filepath.Base(args[0]) == "ace-server" {
+		return "single", 0
+	}
+	return "", 0
+}
+
+func IsLlamaServerCommand(args []string) bool {
+	kind, _ := placedCommandKind(args)
+	return kind == "llama"
+}
+
 func validatePlacedCommand(model config.ModelConfig) error {
 	args, err := model.SanitizedCommand()
 	if err != nil {
 		return fmt.Errorf("invalid GPU placement command: %w", err)
 	}
-	if len(args) == 0 || !isDirectLlamaServerBinary(args[0]) {
-		return fmt.Errorf("GPU placement requires a direct llama-server binary")
+	kind, executableAt := placedCommandKind(args)
+	if kind == "" {
+		return fmt.Errorf("GPU placement supports llama-server, sd-server, or env VAR=… ace-server commands")
 	}
-	if err := validatePlacedArgs(args); err != nil {
-		return err
+	if kind == "llama" {
+		if err := validatePlacedArgs(args); err != nil {
+			return err
+		}
+	} else {
+		for _, assignment := range args[1:max(1, executableAt)] {
+			if key := envKey(assignment); isUnsafePlacedEnvKey(key) {
+				return fmt.Errorf("environment override %q conflicts with GPU placement", key)
+			}
+		}
 	}
 	for _, entry := range model.Env {
 		if key := envKey(entry); isUnsafePlacedEnvKey(key) {
@@ -196,6 +279,33 @@ func validatePlacedCommand(model config.ModelConfig) error {
 
 func ValidateGPUCommand(model config.ModelConfig) error {
 	return validatePlacedCommand(model)
+}
+
+func ValidateGPUCommandForGPUs(model config.ModelConfig, gpuCount int) error {
+	if err := validatePlacedCommand(model); err != nil {
+		return err
+	}
+	args, err := model.SanitizedCommand()
+	if err != nil {
+		return err
+	}
+	if kind, _ := placedCommandKind(args); kind == "llama" {
+		for i := 1; i < len(args); i++ {
+			if normalizePlacedFlag(args[i]) == "ot" || normalizePlacedFlag(args[i]) == "override-tensor" {
+				value := ""
+				if _, v, ok := strings.Cut(args[i], "="); ok {
+					value = v
+				} else if i+1 < len(args) {
+					i++
+					value = args[i]
+				}
+				if err := validateTensorOverrides(value, gpuCount); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func tensorSplitRatios(bytes []int64) string {
@@ -226,7 +336,14 @@ func stripContextFlags(args []string) []string {
 }
 
 func buildPlacedArgs(args []string, plan *GPUPlacement) []string {
-	out := append([]string(nil), args...)
+	kind, _ := placedCommandKind(args)
+	if kind != "llama" {
+		return append([]string(nil), args...)
+	}
+	out, err := normalizeManagedLlamaArgs(args, plan)
+	if err != nil {
+		return append([]string(nil), args...)
+	}
 	if plan.Context > 0 {
 		out = stripContextFlags(out)
 	}
@@ -240,6 +357,36 @@ func buildPlacedArgs(args []string, plan *GPUPlacement) []string {
 		out = append(out, "--ctx-size", strconv.Itoa(plan.Context))
 	}
 	return out
+}
+
+func normalizeManagedLlamaArgs(args []string, plan *GPUPlacement) ([]string, error) {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		normalized := normalizePlacedFlag(arg)
+		if normalized == "gpu-layers" || normalized == "n-gpu-layers" || normalized == "ngl" {
+			if !strings.Contains(arg, "=") && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		if normalized == "ot" || normalized == "override-tensor" {
+			value := ""
+			if _, inline, ok := strings.Cut(arg, "="); ok {
+				value = inline
+			} else if i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			if err := validateTensorOverrides(value, len(plan.UUIDs)); err != nil {
+				return nil, err
+			}
+			out = append(out, "-ot", value)
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out, nil
 }
 
 func buildPlacedEnv(inherited, configured []string, plan *GPUPlacement) []string {
@@ -267,6 +414,33 @@ func (p *ProcessCommand) EnsureReadyPlaced(ctx context.Context, timeout time.Dur
 	}
 	if err := validatePlacedCommand(p.config); err != nil {
 		return err
+	}
+	args, err := p.config.SanitizedCommand()
+	if err != nil {
+		return err
+	}
+	if kind, _ := placedCommandKind(args); kind == "llama" {
+		for i := 1; i < len(args); i++ {
+			if normalized := normalizePlacedFlag(args[i]); normalized == "ot" || normalized == "override-tensor" {
+				value := ""
+				if _, v, ok := strings.Cut(args[i], "="); ok {
+					value = v
+				} else if i+1 < len(args) {
+					i++
+					value = args[i]
+				}
+				if err := validateTensorOverrides(value, len(placed.UUIDs)); err != nil {
+					return err
+				}
+			}
+		}
+	} else {
+		if len(placed.UUIDs) != 1 {
+			return fmt.Errorf("GPU placement for %s supports one GPU only", strings.TrimSpace(args[0]))
+		}
+		if placed.Context != 0 {
+			return fmt.Errorf("GPU placement context overrides are not supported for %s", strings.TrimSpace(args[0]))
+		}
 	}
 	req := startReq{
 		timeout:   timeout,

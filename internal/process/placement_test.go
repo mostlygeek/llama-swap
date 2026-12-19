@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -103,7 +104,16 @@ func TestProcessPlacement_ValidateGPUCommand(t *testing.T) {
 		{name: "llama arg ctx size env", cmd: "llama-server", env: []string{"LLAMA_ARG_CTX_SIZE=4096"}, wantErr: true},
 		{name: "shell wrapper", cmd: "/bin/sh -c llama-server", wantErr: true},
 		{name: "env prefix", cmd: "env FOO=1 llama-server", wantErr: true},
-		{name: "long gpu layers", cmd: "llama-server --gpu-layers 20", wantErr: true},
+		{name: "long gpu layers partial", cmd: "llama-server --gpu-layers 20", wantErr: true},
+		{name: "accepted ngl", cmd: "llama-server -ngl 99"},
+		{name: "accepted gpu layers all", cmd: "llama-server --gpu-layers=all"},
+		{name: "accepted gpu layers auto", cmd: "llama-server --n-gpu-layers auto"},
+		{name: "reject ngl partial", cmd: "llama-server -ngl 98", wantErr: true},
+		{name: "accepted ot cuda", cmd: `llama-server -ot '^token_embd[.]weight$=CUDA0'`},
+		{name: "reject ot cpu", cmd: `llama-server -ot '^token_embd[.]weight$=CPU'`, wantErr: true},
+		{name: "non llama sd", cmd: "sd-server"},
+		{name: "non llama env ace", cmd: "env FOO=bar ace-server"},
+		{name: "non llama cannot override visible devices", cmd: "env CUDA_VISIBLE_DEVICES=0 ace-server", wantErr: true},
 		{name: "short gpu layers equals", cmd: "llama-server -ngl=20", wantErr: true},
 		{name: "underscore gpu layers", cmd: "llama-server --gpu_layers 20", wantErr: true},
 		{name: "underscore n gpu layers equals", cmd: "llama-server --n_gpu_layers=20", wantErr: true},
@@ -179,6 +189,7 @@ func TestProcessPlacement_ValidateGPUCommand(t *testing.T) {
 func TestProcessPlacement_InvalidPlans(t *testing.T) {
 	conf, argsFile, envFile := placedFakeModel(t, "-m model.gguf")
 	p := newProcessCommand(t, conf)
+	t.Cleanup(func() { _ = p.Stop(testStopTimeout) })
 	t.Cleanup(func() { p.Stop(testStopTimeout) })
 
 	cases := []struct {
@@ -235,7 +246,7 @@ func TestProcessPlacement_InvalidPlans(t *testing.T) {
 }
 
 func TestProcessPlacement_EnsureReadyPlacedSingleGPU(t *testing.T) {
-	conf, argsFile, envFile := placedFakeModel(t, "-m model.gguf -c 1024")
+	conf, argsFile, envFile := placedFakeModel(t, "-m model.gguf -ngl 99 -ot '^token_embd[.]weight$=CUDA0' -c 1024")
 	conf.Env = []string{"FOO=bar"}
 	t.Setenv("LLAMA_ARG_N_GPU_LAYERS", "7")
 	p := newProcessCommand(t, conf)
@@ -259,6 +270,9 @@ func TestProcessPlacement_EnsureReadyPlacedSingleGPU(t *testing.T) {
 	assertArgvContains(t, argv, "-m")
 	assertArgvContains(t, argv, "model.gguf")
 	assertArgvValue(t, argv, "--gpu-layers", "all")
+	assertArgvValue(t, argv, "-ot", "^token_embd[.]weight$=CUDA0")
+	assertArgvMissing(t, argv, "-ngl")
+	assertArgvMissing(t, argv, "99")
 	assertArgvValue(t, argv, "--fit", "off")
 	assertArgvValue(t, argv, "--split-mode", "none")
 	assertArgvValue(t, argv, "--ctx-size", "4096")
@@ -275,6 +289,43 @@ func TestProcessPlacement_EnsureReadyPlacedSingleGPU(t *testing.T) {
 	}
 	if strings.Contains(env, "LLAMA_ARG_N_GPU_LAYERS=7") {
 		t.Fatalf("child env kept an inherited placement option: %s", env)
+	}
+}
+
+func TestProcessPlacement_NonLlamaArgumentsRemainUnchanged(t *testing.T) {
+	args := []string{"sd-server", "--model", "/models/image.safetensors", "--steps", "30"}
+	plan := &GPUPlacement{UUIDs: []string{"GPU-a"}, Bytes: []int64{1}}
+	got := buildPlacedArgs(args, plan)
+	if !slices.Equal(got, args) {
+		t.Fatalf("buildPlacedArgs() = %q, want unchanged %q", got, args)
+	}
+	if err := ValidateGPUCommand(config.ModelConfig{Cmd: "env FOO=bar ace-server --model /models/a.gguf"}); err != nil {
+		t.Fatalf("ValidateGPUCommand ace-server: %v", err)
+	}
+	conf := config.ModelConfig{Cmd: "sd-server --model /models/a.safetensors"}
+	p := newProcessCommand(t, conf)
+	ctx, cancel := context.WithTimeout(context.Background(), testStartTimeout)
+	defer cancel()
+	if err := p.EnsureReadyPlaced(ctx, testStartTimeout, GPUPlacement{UUIDs: []string{"GPU-a", "GPU-b"}, Bytes: []int64{1, 1}}); err == nil || !strings.Contains(err.Error(), "one GPU") {
+		t.Fatalf("multi-GPU non-llama placement error = %v", err)
+	}
+	if err := p.EnsureReadyPlaced(ctx, testStartTimeout, GPUPlacement{UUIDs: []string{"GPU-a"}, Bytes: []int64{1}, Context: 4096}); err == nil || !strings.Contains(err.Error(), "context overrides are not supported") {
+		t.Fatalf("context override non-llama placement error = %v", err)
+	}
+}
+
+func TestProcessPlacement_RejectsTensorTargetOutsidePlacement(t *testing.T) {
+	conf, _, _ := placedFakeModel(t, "-ot '^token_embd[.]weight$=CUDA1'")
+	p := newProcessCommand(t, conf)
+	t.Cleanup(func() { _ = p.Stop(testStopTimeout) })
+	ctx, cancel := context.WithTimeout(context.Background(), testStartTimeout)
+	defer cancel()
+	err := p.EnsureReadyPlaced(ctx, testStartTimeout, GPUPlacement{UUIDs: []string{"GPU-a"}, Bytes: []int64{1}})
+	if err == nil || !strings.Contains(err.Error(), "outside the selected GPU placement") {
+		t.Fatalf("EnsureReadyPlaced() error = %v, want target outside placement", err)
+	}
+	if p.State() != StateStopped {
+		t.Fatalf("process state = %s, want stopped", p.State())
 	}
 }
 

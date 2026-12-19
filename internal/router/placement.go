@@ -362,12 +362,31 @@ func (b *baseRouter) StartPlacement(modelID string, generation uint64, plan sche
 				return
 			}
 		}
+		if inventory := b.gpuInventory.Load(); inventory != nil {
+			present, err := (*inventory)()
+			if err == nil {
+				for _, uuid := range plan.GPUs {
+					if !present[uuid] {
+						b.reportSwapDone(ctx, modelID, generation, fmt.Errorf("assigned GPU %s is missing from the current hardware inventory; refusing to start placed model", uuid))
+						return
+					}
+				}
+			}
+		}
 		b.doPlacement(ctx, modelID, generation, plan)
 	}()
 	return func() {
 		cancel()
 		<-done
 	}
+}
+
+func (b *baseRouter) SetGPUInventoryProvider(provider func() (map[string]bool, error)) {
+	if provider == nil {
+		b.gpuInventory.Store(nil)
+		return
+	}
+	b.gpuInventory.Store(&provider)
 }
 
 // doPlacement launches exactly the planned process and reports the generation

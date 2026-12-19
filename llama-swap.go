@@ -164,8 +164,14 @@ func runValidate(configPath, configDir string, out io.Writer) int {
 	capacity := cfg.Routing.Router.Settings.Capacity
 	if cfg.Routing.Router.Use == "capacity" && capacity != nil && capacity.Placement != nil {
 		for _, id := range slices.Sorted(maps.Keys(cfg.Models)) {
-			if err := process.ValidateGPUCommand(cfg.Models[id]); err != nil {
+			if err := process.ValidateGPUCommandForGPUs(cfg.Models[id], len(capacity.Placement.GPUs)); err != nil {
 				fmt.Fprintf(out, "config validation failed: model %q: %v\n", id, err)
+				return 1
+			}
+			model := cfg.Models[id]
+			args, _ := model.SanitizedCommand()
+			if len(args) > 0 && !process.IsLlamaServerCommand(args) && model.Placement != nil && (len(model.Placement.SplitMiB) > 0 || model.Placement.MaxReplicas > 1 || model.Placement.MaxContextTokens > 0) {
+				fmt.Fprintf(out, "config validation failed: model %q: non-llama placement supports one GPU only; splitMiB, replicas, and context overrides are unsupported\n", id)
 				return 1
 			}
 		}

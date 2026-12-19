@@ -78,6 +78,7 @@ type baseRouter struct {
 	// that StartPlacement uses to turn a decision vector into per-GPU byte
 	// budgets. NewCapacity sets it once before the run loop starts.
 	placementGPUs []scheduler.GPU
+	gpuInventory  atomic.Pointer[func() (map[string]bool, error)]
 
 	// logicalByProcess maps private replica process keys back to their
 	// canonical model ID. It is written once before the run loop starts and

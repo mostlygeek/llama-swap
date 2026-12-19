@@ -65,7 +65,7 @@
       {:else}
         {#if form.divergent?.length}
           <div class="rounded-md border border-amber-500 p-3 text-sm" role="alert">
-            <p>These GPU copies have different saved values: {form.divergent.map((key) => labels[key] ?? key).join(", ")}.</p>
+            <p>These GPU copies have different saved values: {form.divergent.map(fieldLabel).join(", ")}.</p>
             <label class="mt-2 flex items-start gap-2"><input type="checkbox" bind:checked={confirmDivergent} />Apply the reviewed shared changes to every copy, including those different values.</label>
           </div>
         {/if}

@@ -14,6 +14,10 @@ import (
 // Capacity shares process and scheduling machinery with Group and Matrix.
 type Capacity struct{ *baseRouter }
 
+func (c *Capacity) SetGPUInventoryProvider(provider func() (map[string]bool, error)) {
+	c.baseRouter.SetGPUInventoryProvider(provider)
+}
+
 // NewCapacity validates resource limits and starts a router using the shared
 // process lifecycle and scheduler with capacity-based eviction planning. When
 // capacity.placement is configured it opts FIFO into placement mode before the
@@ -39,8 +43,14 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 	if placementEnabled {
 		for _, id := range slices.Sorted(maps.Keys(conf.Models)) {
 			model := conf.Models[id]
-			if err := process.ValidateGPUCommand(model); err != nil {
+			if err := process.ValidateGPUCommandForGPUs(model, len(capacity.Placement.GPUs)); err != nil {
 				return nil, fmt.Errorf("model %q: %w", id, err)
+			}
+			args, _ := model.SanitizedCommand()
+			if len(args) > 0 && !process.IsLlamaServerCommand(args) {
+				if model.Placement != nil && (len(model.Placement.SplitMiB) > 0 || model.Placement.MaxReplicas > 1 || model.Placement.MaxContextTokens > 0) {
+					return nil, fmt.Errorf("model %q: non-llama placement supports one GPU only; splitMiB, replicas, and context overrides are unsupported", id)
+				}
 			}
 			if model.Placement == nil {
 				return nil, fmt.Errorf("model %q: placement is required when capacity placement is active", id)
@@ -103,6 +113,22 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 			placementConfig.GPUs = placementGPUsWithMetrics(placementConfig.GPUs, metrics)
 		}
 		base.placementGPUs = placementGPUs
+		gpuSnapshot := placementConfig.GPUs
+		placementConfig.GPUs = func() []scheduler.GPU {
+			gpus := gpuSnapshot()
+			if inventory := base.gpuInventory.Load(); inventory != nil {
+				present, err := (*inventory)()
+				if err == nil {
+					for i := range gpus {
+						if !present[gpus[i].UUID] {
+							gpus[i].Margin = gpus[i].Capacity
+							gpus[i].External = 0
+						}
+					}
+				}
+			}
+			return gpus
+		}
 		if err := fifo.EnablePlacement(placementConfig); err != nil {
 			cleanup()
 			return nil, fmt.Errorf("enabling capacity placement: %w", err)

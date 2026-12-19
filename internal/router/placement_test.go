@@ -497,7 +497,7 @@ func TestRouterPlacement_ConstructorValidation(t *testing.T) {
 		m.Cmd += " --gpu-layers 20"
 		conf.Models["m"] = m
 		_, err := NewCapacity(conf, logs)
-		require.ErrorContains(t, err, "manual placement flag")
+		require.ErrorContains(t, err, "integer >= 99")
 	})
 }
 

@@ -32,6 +32,8 @@ type editForm struct {
 	Divergent []string            `json:"divergent,omitempty"`
 }
 
+var errStaleEdit = errors.New("configuration changed since the edit was opened")
+var errUnsafeEdit = errors.New("edit contains an unsupported or unsafe change")
 var staleEdit = errStaleEdit
 var unsafeEdit = errUnsafeEdit
 

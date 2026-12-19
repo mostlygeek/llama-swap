@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -78,7 +79,7 @@ models:
 	assert.Contains(t, buf.String(), "failed")
 }
 
-func TestRunValidate_RejectsInvalidPlacementCommand(t *testing.T) {
+func TestRunValidate_AcceptsFullGPUPlacementCommand(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.yml")
 	require.NoError(t, os.WriteFile(configPath, []byte(`
@@ -102,8 +103,37 @@ models:
 
 	var buf strings.Builder
 	code := runValidate(configPath, "", &buf)
-	assert.Equal(t, 1, code)
-	assert.Contains(t, buf.String(), `model "model1": manual placement flag "--ngl" conflicts with GPU placement`)
+	assert.Equal(t, 0, code, buf.String())
+}
+
+func TestRunValidate_PlacementCommandFixture17Styles(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yml")
+	commands := []string{
+		"llama-server -ngl 99", "llama-server --gpu-layers 99", "llama-server --n-gpu-layers 99",
+		"llama-server -ngl=all", "llama-server --gpu-layers=auto", "llama-server --n-gpu-layers=all",
+		"llama-server -ot '^token_embd[.]weight$=CUDA0'",
+		"llama-server -ot '^token_embd[.]weight$=CUDA0,^token_types[.]weight$=CUDA0'",
+		"llama-server -ngl 99 --spec-type draft-mtp",
+		"llama-server -ngl 99 -c 393216", "llama-server --gpu-layers 120 -c 65536",
+		"llama-server --n-gpu-layers auto --spec-type=draft-mtp",
+		"llama-server -ngl 99 -ot '^token_embd[.]weight$=CUDA1'",
+		"llama-server --gpu-layers all --ctx-size 32768",
+		"sd-server --model /models/a.safetensors", "sd-server --model /models/b.safetensors",
+		"env FOO=bar ace-server --model /models/a.gguf",
+	}
+	var b strings.Builder
+	b.WriteString("routing:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        placement:\n          gpus:\n")
+	for _, uuid := range []string{"GPU-11111111-1111-1111-1111-111111111111", "GPU-22222222-2222-2222-2222-222222222222"} {
+		b.WriteString("            - uuid: " + uuid + "\n              capacityMiB: 24000\n              marginMiB: 1000\n")
+	}
+	b.WriteString("models:\n")
+	for i, cmd := range commands {
+		fmt.Fprintf(&b, "  model%d:\n    cmd: %q\n    proxy: http://localhost:%d\n    placement:\n      singleMiB: 1000\n", i, cmd, 8000+i)
+	}
+	require.NoError(t, os.WriteFile(configPath, []byte(b.String()), 0644))
+	var out strings.Builder
+	assert.Equal(t, 0, runValidate(configPath, "", &out), out.String())
 }
 
 func TestRunValidate_RejectsInvalidPlacementReplicaCommand(t *testing.T) {
