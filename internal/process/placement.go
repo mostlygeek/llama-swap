@@ -96,6 +96,10 @@ func isManualPlacementFlag(arg string) bool {
 		"speculative-draft", "draft-vars":
 		return true
 	}
+	// MTP uses the main model weights and is safe with managed placement.
+	if normalized == "spec-type" || normalized == "spec-draft-n-max" {
+		return false
+	}
 	// Reject wildcard flag categories via prefix matching
 	if strings.HasPrefix(normalized, "spec") || strings.HasPrefix(normalized, "moe-cache-") ||
 		normalized == "md" || normalized == "draft-model" ||
@@ -141,6 +145,36 @@ func isUnsafePlacedEnvKey(key string) bool {
 	return isPlacementLLAMAArg(key)
 }
 
+func validatePlacedArgs(args []string) error {
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		normalized := normalizePlacedFlag(arg)
+		if normalized == "spec-type" || normalized == "spec-draft-n-max" {
+			value := ""
+			if _, inline, ok := strings.Cut(arg, "="); ok {
+				value = inline
+			} else if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+				value = args[i]
+			}
+			if normalized == "spec-type" && value != "draft-mtp" {
+				return fmt.Errorf("manual placement flag %q conflicts with GPU placement; only --spec-type=draft-mtp is supported", arg)
+			}
+			if normalized == "spec-draft-n-max" {
+				n, err := strconv.Atoi(value)
+				if err != nil || n <= 0 {
+					return fmt.Errorf("manual placement flag %q requires a positive integer", arg)
+				}
+			}
+			continue
+		}
+		if isManualPlacementFlag(arg) {
+			return fmt.Errorf("manual placement flag %q conflicts with GPU placement", arg)
+		}
+	}
+	return nil
+}
+
 func validatePlacedCommand(model config.ModelConfig) error {
 	args, err := model.SanitizedCommand()
 	if err != nil {
@@ -149,10 +183,8 @@ func validatePlacedCommand(model config.ModelConfig) error {
 	if len(args) == 0 || !isDirectLlamaServerBinary(args[0]) {
 		return fmt.Errorf("GPU placement requires a direct llama-server binary")
 	}
-	for _, arg := range args[1:] {
-		if isManualPlacementFlag(arg) {
-			return fmt.Errorf("manual placement flag %q conflicts with GPU placement", arg)
-		}
+	if err := validatePlacedArgs(args); err != nil {
+		return err
 	}
 	for _, entry := range model.Env {
 		if key := envKey(entry); isUnsafePlacedEnvKey(key) {
