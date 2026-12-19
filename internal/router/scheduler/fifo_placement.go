@@ -1494,6 +1494,22 @@ func restrictSnapshotForRequest(snapshot Snapshot, allowed []string, logical str
 	restrictSnapshotToGPUs(snapshot, allowed)
 }
 
+func placementVectorMatchesGPUSet(snapshot Snapshot, vector []int64, allowed []string) bool {
+	if !placementVectorWithin(snapshot, vector, allowed) {
+		return false
+	}
+	selected := make(map[string]bool, len(allowed))
+	for _, gpu := range allowed {
+		selected[gpu] = true
+	}
+	for i, bytes := range vector {
+		if (bytes > 0) != selected[snapshot.GPUs[i].UUID] {
+			return false
+		}
+	}
+	return true
+}
+
 func placementVectorWithin(snapshot Snapshot, vector []int64, allowed []string) bool {
 	if len(vector) != len(snapshot.GPUs) {
 		return false

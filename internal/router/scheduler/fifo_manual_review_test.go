@@ -506,3 +506,17 @@ func TestPlacement_Manual_Review_DeterministicEventFuzz(t *testing.T) {
 		}
 	}
 }
+
+func TestPlacement_Manual_MoveRequiresExactSplitGPUSet(t *testing.T) {
+	f := newFakePlacementEffects(placementFreshGPUs(placementNow))
+	now := placementNow
+	model := placementSplitModel([]int64{8 * placementGiB, 8 * placementGiB, 0})
+	f.gpus = append(f.gpus, GPU{UUID: "gpu-2", Capacity: 24 * placementGiB, Margin: placementGiB})
+	s := newPlacementFIFO(t, placementConfig(f, &now, map[string]PlacementModel{"big": model}), f)
+	if _, err := s.PreviewPlacementMove("big", []string{"gpu-0", "gpu-1", "gpu-2"}); err == nil {
+		t.Fatal("preview accepted extra GPU outside split vector")
+	}
+	if err := s.ApplyPlacementMove("big", []string{"gpu-0", "gpu-1", "gpu-2"}); err == nil {
+		t.Fatal("apply accepted extra GPU outside split vector")
+	}
+}

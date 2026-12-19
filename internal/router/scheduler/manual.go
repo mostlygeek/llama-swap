@@ -432,7 +432,7 @@ func (s *FIFO) PreviewPlacementMove(model string, target []string) (map[string]a
 	req := modelConfig.Request
 	req.LogicalID = model
 	if mode == "split" {
-		if !placementVectorWithin(Snapshot{GPUs: s.placement.cfg.GPUs()}, req.Split, target) {
+		if !placementVectorMatchesGPUSet(Snapshot{GPUs: s.placement.cfg.GPUs()}, req.Split, target) {
 			return nil, fmt.Errorf("%w: model has no compatible split vector for target GPUs", ErrPlacementInvalidInput)
 		}
 		req.Single = 0
@@ -514,7 +514,7 @@ func (s *FIFO) ApplyPlacementMove(model string, target []string) error {
 	if err := validateRuntimePolicy(policy, s.placement.cfg.GPUs()); err != nil {
 		return err
 	}
-	if mode == "split" && !placementVectorWithin(Snapshot{GPUs: s.placement.cfg.GPUs()}, current.Request.Split, target) {
+	if mode == "split" && !placementVectorMatchesGPUSet(Snapshot{GPUs: s.placement.cfg.GPUs()}, current.Request.Split, target) {
 		return fmt.Errorf("%w: model has no compatible split vector for target GPUs", ErrPlacementInvalidInput)
 	}
 	if mode == "force" && current.Request.Single <= 0 {
