@@ -241,6 +241,20 @@ profiles:
 	})
 }
 
+func TestConfig_DiscoveryPeerForPrefersLongestPeerID(t *testing.T) {
+	cfg := Config{
+		Peers: PeerDictionaryConfig{
+			"remote":      {Catalog: &PeerCatalogConfig{}},
+			"remote/team": {Catalog: &PeerCatalogConfig{}},
+		},
+	}
+
+	peerID, modelID, ok := cfg.DiscoveryPeerFor("remote/team/model")
+	require.True(t, ok)
+	assert.Equal(t, "remote/team", peerID)
+	assert.Equal(t, "model", modelID)
+}
+
 func TestConfig_SetDiscoveredPeerModelsKeepsOtherPeers(t *testing.T) {
 	cfg, err := LoadConfigFromReader(strings.NewReader(`
 peers:

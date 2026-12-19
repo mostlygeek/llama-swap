@@ -171,12 +171,20 @@ func TestRouterPlacement_ReplicaEndToEnd(t *testing.T) {
 
 	lines := waitForRecordedLines(t, launches, 2)
 	require.Len(t, lines, 2)
-	uuid, argv := parseLaunch(t, lines[0])
-	require.Equal(t, testGPU0, uuid)
-	require.Contains(t, argv, fmt.Sprintf("--port %d", primaryPort))
-	uuid, argv = parseLaunch(t, lines[1])
-	require.Equal(t, testGPU1, uuid)
-	require.Contains(t, argv, fmt.Sprintf("--port %d", replicaPort))
+	placementByPort := make(map[int]string, len(lines))
+	for _, line := range lines {
+		uuid, argv := parseLaunch(t, line)
+		switch {
+		case strings.Contains(argv, fmt.Sprintf("--port %d", primaryPort)):
+			placementByPort[primaryPort] = uuid
+		case strings.Contains(argv, fmt.Sprintf("--port %d", replicaPort)):
+			placementByPort[replicaPort] = uuid
+		default:
+			t.Fatalf("launch %q does not target either configured upstream port", line)
+		}
+	}
+	require.Equal(t, testGPU0, placementByPort[primaryPort])
+	require.Equal(t, testGPU1, placementByPort[replicaPort])
 
 	// Both copies are loaded and the second one is idle: the next request must
 	// balance onto it instead of starting a third process.

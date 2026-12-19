@@ -1,0 +1,452 @@
+package router
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/mostlygeek/llama-swap/internal/auth"
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
+	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/process"
+	"github.com/mostlygeek/llama-swap/internal/router/scheduler"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	testPlacementCapacityMiB = 24 * 1024
+	testPlacementDemandMiB   = 8 * 1024
+	testPlacementQueueLimit  = 5 * time.Second
+)
+
+type controlledPlacementProcess struct {
+	*fakeProcess
+	placements chan process.GPUPlacement
+	headers    chan []string
+	beforeLoad func(context.Context, process.GPUPlacement) error
+}
+
+func newControlledPlacementProcess(id string) *controlledPlacementProcess {
+	return &controlledPlacementProcess{
+		fakeProcess: newFakeProcess(id),
+		placements:  make(chan process.GPUPlacement, 8),
+		headers:     make(chan []string, 8),
+	}
+}
+
+func (p *controlledPlacementProcess) EnsureReadyPlaced(ctx context.Context, timeout time.Duration, placement process.GPUPlacement) error {
+	p.placements <- placement
+	if p.beforeLoad != nil {
+		if err := p.beforeLoad(ctx, placement); err != nil {
+			return err
+		}
+	}
+	return p.fakeProcess.EnsureReady(ctx, timeout)
+}
+
+func (p *controlledPlacementProcess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.headers <- r.Header.Values(contextTokensHeader)
+	p.fakeProcess.ServeHTTP(w, r)
+}
+
+type placementHTTPResult struct {
+	code int
+}
+
+func servePlacementAsync(r *Capacity, req *http.Request) <-chan placementHTTPResult {
+	done := make(chan placementHTTPResult, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		done <- placementHTTPResult{code: w.Code}
+	}()
+	return done
+}
+
+func newControlledPlacementCapacity(t *testing.T, models map[string]config.ModelConfig, gpuCount int, capacityMiB int64) (*Capacity, map[string]*controlledPlacementProcess) {
+	t.Helper()
+	require.GreaterOrEqual(t, gpuCount, 1)
+	require.LessOrEqual(t, gpuCount, 2)
+
+	gpuIDs := []string{testGPU0, testGPU1}
+	gpus := make([]config.PlacementGPU, gpuCount)
+	for i := range gpus {
+		gpus[i] = config.PlacementGPU{UUID: gpuIDs[i], CapacityMiB: capacityMiB}
+	}
+
+	for id, model := range models {
+		if model.Cmd == "" {
+			model.Cmd = fmt.Sprintf("echo %s", id)
+		}
+		if model.Placement == nil {
+			model.Placement = &config.ModelPlacement{SingleMiB: testPlacementDemandMiB}
+		}
+		models[id] = model
+	}
+	capacity := &config.CapacityConfig{
+		Placement: &config.PlacementConfig{
+			GPUs:                gpus,
+			QueueTimeoutSeconds: int(testPlacementQueueLimit / time.Second),
+			LoadMaxAgeSeconds:   5,
+		},
+	}
+	conf := config.Config{
+		HealthCheckTimeout: int(testPlacementQueueLimit / time.Second),
+		Models:             models,
+		Routing: config.RoutingConfig{Router: config.RouterConfig{
+			Use:      "capacity",
+			Settings: config.RouterSettings{Capacity: capacity},
+		}},
+	}
+
+	logs := newPlacementLogs(t)
+	processes := make(map[string]process.Process, len(models))
+	fakes := make(map[string]*controlledPlacementProcess, len(models))
+	for id := range models {
+		fake := newControlledPlacementProcess(id)
+		processes[id] = fake
+		fakes[id] = fake
+	}
+	planner := &capacitySwapper{capacity: capacity, models: models, logger: logs.ProxyLogs}
+	b, err := newBaseRouter("test-capacity", conf, processes, logs.ProxyLogs, planner)
+	require.NoError(t, err)
+
+	placementGPUs := placementGPUList(capacity.Placement)
+	placementConfig, err := newPlacementConfig(conf, placementGPUs)
+	require.NoError(t, err)
+	fifo, ok := b.schedule.(*scheduler.FIFO)
+	require.True(t, ok)
+	require.NoError(t, fifo.EnablePlacement(placementConfig))
+	b.placementGPUs = placementGPUs
+	b.testProcessed = make(chan struct{}, 64)
+	go b.run()
+
+	r := &Capacity{baseRouter: b}
+	t.Cleanup(func() {
+		for _, fake := range fakes {
+			releaseFakeBlock(fake.serveBlock)
+			releaseFakeBlock(fake.stopBlock)
+		}
+		if !b.shuttingDown.Load() {
+			if err := b.Shutdown(time.Second); err != nil {
+				t.Errorf("shutting down test router: %v", err)
+			}
+		}
+	})
+	return r, fakes
+}
+
+func releaseFakeBlock(block chan struct{}) {
+	if block == nil {
+		return
+	}
+	select {
+	case <-block:
+	default:
+		close(block)
+	}
+}
+
+func waitPlacementPlan(t *testing.T, p *controlledPlacementProcess) process.GPUPlacement {
+	t.Helper()
+	select {
+	case plan := <-p.placements:
+		return plan
+	case <-time.After(5 * time.Second):
+		t.Fatal("process did not receive a placement plan")
+		return process.GPUPlacement{}
+	}
+}
+
+func waitPlacementHTTP(t *testing.T, done <-chan placementHTTPResult) placementHTTPResult {
+	t.Helper()
+	select {
+	case result := <-done:
+		return result
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTP request did not complete")
+		return placementHTTPResult{}
+	}
+}
+
+func placementStatus(t *testing.T, r *Capacity) scheduler.ManualPlacementStatus {
+	t.Helper()
+	status, err := r.PlacementStatus(t.Context())
+	require.NoError(t, err)
+	return status
+}
+
+func placementGPURequest(model, value string) *http.Request {
+	req := newRequest(model)
+	req.Header.Set(placementGPUHeader, value)
+	return contextOverrideIdentity(req, auth.CredentialBearer, grant.AllowHeaderFlag(auth.FlagGPU))
+}
+
+func requireWithinGPUBudget(t *testing.T, status scheduler.ManualPlacementStatus) {
+	t.Helper()
+	for _, gpu := range status.GPUs {
+		require.NotNil(t, gpu.Used)
+		require.NotNil(t, gpu.Reserved)
+		require.LessOrEqual(t, *gpu.Used, gpu.Capacity, "GPU %s used more than its capacity", gpu.UUID)
+		require.LessOrEqual(t, *gpu.Reserved, gpu.Capacity, "GPU %s reserved more than its capacity", gpu.UUID)
+	}
+}
+
+func TestRouterPlacement_AvailableCapacityWithNoResidentsStartsRequest(t *testing.T) {
+	models := map[string]config.ModelConfig{"m": {}}
+	r, processes := newControlledPlacementCapacity(t, models, 2, testPlacementDemandMiB)
+	p := processes["m"]
+
+	done := servePlacementAsync(r, newRequest("m"))
+	plan := waitPlacementPlan(t, p)
+	require.Equal(t, []string{testGPU0}, plan.UUIDs)
+	require.Equal(t, int64(testPlacementDemandMiB)<<20, plan.Bytes[0])
+
+	p.markReady()
+	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)
+	require.EqualValues(t, 1, p.serveCalls.Load())
+	status := placementStatus(t, r)
+	require.Len(t, status.Instances, 1)
+	require.Equal(t, "ready", string(status.Instances[0].State))
+}
+
+func TestRouterPlacement_GPUForceAndSplitWithIdleOtherGPUCopy(t *testing.T) {
+	t.Run("force leaves unrelated idle GPU copy resident", func(t *testing.T) {
+		models := map[string]config.ModelConfig{
+			"other":  {},
+			"target": {Placement: &config.ModelPlacement{SingleMiB: testPlacementDemandMiB}},
+		}
+		r, processes := newControlledPlacementCapacity(t, models, 2, testPlacementCapacityMiB)
+		other, target := processes["other"], processes["target"]
+
+		firstReq := placementGPURequest("other", "force:"+testGPU1)
+		firstDone := servePlacementAsync(r, firstReq)
+		require.Equal(t, []string{testGPU1}, waitPlacementPlan(t, other).UUIDs)
+		other.markReady()
+		require.Equal(t, http.StatusOK, waitPlacementHTTP(t, firstDone).code)
+
+		req := placementGPURequest("target", "force:"+testGPU0)
+		done := servePlacementAsync(r, req)
+		require.Equal(t, []string{testGPU0}, waitPlacementPlan(t, target).UUIDs)
+		require.Equal(t, process.StateReady, other.State(), "an idle copy outside the forced GPU must remain resident")
+		target.markReady()
+		require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)
+		require.Empty(t, req.Header.Values(placementGPUHeader), "the control header must be consumed")
+		requireWithinGPUBudget(t, placementStatus(t, r))
+	})
+
+	t.Run("split evicts an idle copy on a required GPU", func(t *testing.T) {
+		models := map[string]config.ModelConfig{
+			"other": {},
+			"target": {Placement: &config.ModelPlacement{SplitMiB: map[string]int64{
+				testGPU0: testPlacementDemandMiB / 2,
+				testGPU1: testPlacementDemandMiB / 2,
+			}}},
+		}
+		r, processes := newControlledPlacementCapacity(t, models, 2, testPlacementDemandMiB)
+		other, target := processes["other"], processes["target"]
+
+		firstDone := servePlacementAsync(r, placementGPURequest("other", "force:"+testGPU1))
+		require.Equal(t, []string{testGPU1}, waitPlacementPlan(t, other).UUIDs)
+		other.markReady()
+		require.Equal(t, http.StatusOK, waitPlacementHTTP(t, firstDone).code)
+
+		done := servePlacementAsync(r, placementGPURequest("target", "split:"+testGPU0+","+testGPU1))
+		plan := waitPlacementPlan(t, target)
+		require.Equal(t, []string{testGPU0, testGPU1}, plan.UUIDs)
+		require.Equal(t, []int64{
+			int64(testPlacementDemandMiB/2) << 20,
+			int64(testPlacementDemandMiB/2) << 20,
+		}, plan.Bytes)
+		require.Equal(t, process.StateStopped, other.State(), "the idle copy on a required split GPU must be evicted")
+		target.markReady()
+		require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)
+		requireWithinGPUBudget(t, placementStatus(t, r))
+	})
+}
+
+func TestRouterPlacement_ContextOverrideThenNormalRequest(t *testing.T) {
+	models := map[string]config.ModelConfig{
+		"m": {Placement: &config.ModelPlacement{SingleMiB: testPlacementDemandMiB, MaxContextTokens: 65536}},
+	}
+	r, processes := newControlledPlacementCapacity(t, models, 1, testPlacementCapacityMiB)
+	p := processes["m"]
+
+	override := placementContextGrantedRequest("m", "16384")
+	first := servePlacementAsync(r, override)
+	require.Equal(t, 16384, waitPlacementPlan(t, p).Context)
+	p.markReady()
+	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, first).code)
+	require.Empty(t, override.Header.Values(contextTokensHeader))
+	require.Empty(t, <-p.headers, "the context control header must not reach the process")
+
+	normal := newRequest("m")
+	second := servePlacementAsync(r, normal)
+	require.Zero(t, waitPlacementPlan(t, p).Context, "normal requests must use the configured context")
+	p.markReady()
+	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, second).code)
+	require.Empty(t, normal.Header.Values(contextTokensHeader))
+	require.Empty(t, <-p.headers)
+	require.EqualValues(t, 2, p.serveCalls.Load())
+}
+
+func TestRouterPlacement_ClientCancellationWhileQueued(t *testing.T) {
+	models := map[string]config.ModelConfig{"blocker": {}, "target": {}}
+	r, processes := newControlledPlacementCapacity(t, models, 1, testPlacementDemandMiB)
+	blocker, target := processes["blocker"], processes["target"]
+	blocker.serveBlock = make(chan struct{})
+	releaseServe := func() { releaseFakeBlock(blocker.serveBlock) }
+	t.Cleanup(releaseServe)
+
+	first := servePlacementAsync(r, newRequest("blocker"))
+	waitPlacementPlan(t, blocker)
+	blocker.markReady()
+	waitSignal(t, blocker.serveStarted, "blocker inference")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	queued := servePlacementAsync(r, newRequestCtx(ctx, "target"))
+	_ = placementStatus(t, r)
+	cancel()
+	waitPlacementHTTP(t, queued)
+	_ = placementStatus(t, r)
+
+	releaseServe()
+	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, first).code)
+	_ = placementStatus(t, r)
+	select {
+	case <-target.runStarted:
+		t.Fatal("cancelled queued request started its process")
+	default:
+	}
+}
+
+func TestRouterPlacement_ClientCancellationDuringLoad(t *testing.T) {
+	r, processes := newControlledPlacementCapacity(t, map[string]config.ModelConfig{"m": {}}, 1, testPlacementCapacityMiB)
+	p := processes["m"]
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := servePlacementAsync(r, newRequestCtx(ctx, "m"))
+	waitPlacementPlan(t, p)
+	waitProcessed(t, r.testProcessed, 1)
+	cancel()
+	waitPlacementHTTP(t, done)
+	waitProcessed(t, r.testProcessed, 1)
+	require.Equal(t, process.StateStarting, p.State())
+	p.markReady()
+	waitProcessed(t, r.testProcessed, 1)
+	require.Zero(t, p.serveCalls.Load(), "the cancelled request must not reach the process")
+	requireWithinGPUBudget(t, placementStatus(t, r))
+}
+
+func TestRouterPlacement_ClientCancellationDuringEviction(t *testing.T) {
+	models := map[string]config.ModelConfig{"blocker": {}, "target": {}}
+	r, processes := newControlledPlacementCapacity(t, models, 1, testPlacementDemandMiB)
+	blocker, target := processes["blocker"], processes["target"]
+	blocker.serveBlock = make(chan struct{})
+	blocker.stopBlock = make(chan struct{})
+	releaseServe := func() {
+		releaseFakeBlock(blocker.serveBlock)
+		releaseFakeBlock(blocker.stopBlock)
+	}
+	t.Cleanup(releaseServe)
+
+	first := servePlacementAsync(r, newRequest("blocker"))
+	waitPlacementPlan(t, blocker)
+	waitProcessed(t, r.testProcessed, 1)
+	blocker.markReady()
+	waitProcessed(t, r.testProcessed, 1)
+	waitSignal(t, blocker.serveStarted, "blocker inference")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	queued := servePlacementAsync(r, newRequestCtx(ctx, "target"))
+	waitProcessed(t, r.testProcessed, 1)
+	_ = placementStatus(t, r)
+
+	releaseFakeBlock(blocker.serveBlock)
+	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, first).code)
+	waitSignal(t, blocker.stopStarted, "blocker eviction")
+	cancel()
+	releaseFakeBlock(blocker.stopBlock)
+
+	waitPlacementHTTP(t, queued)
+	waitProcessed(t, r.testProcessed, 1)
+	require.EqualValues(t, 0, target.serveCalls.Load(), "the cancelled request must not be dispatched")
+	status := placementStatus(t, r)
+	require.Equal(t, process.StateStopped, blocker.State())
+	require.Equal(t, process.StateStopped, target.State())
+	requireWithinGPUBudget(t, status)
+	require.Zero(t, *status.GPUs[0].Used)
+}
+
+func TestRouterPlacement_LoadFailureReleasesCapacityForWaitingRequest(t *testing.T) {
+	models := map[string]config.ModelConfig{"failing": {}, "waiting": {}}
+	r, processes := newControlledPlacementCapacity(t, models, 1, testPlacementDemandMiB)
+	failing, waiting := processes["failing"], processes["waiting"]
+	failLoad := make(chan error, 1)
+	failing.beforeLoad = func(ctx context.Context, _ process.GPUPlacement) error {
+		select {
+		case err := <-failLoad:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	first := servePlacementAsync(r, newRequest("failing"))
+	waitPlacementPlan(t, failing)
+	waitingDone := servePlacementAsync(r, newRequest("waiting"))
+	_ = placementStatus(t, r)
+	failLoad <- errors.New("controlled load failure")
+
+	require.NotEqual(t, http.StatusOK, waitPlacementHTTP(t, first).code)
+	require.Equal(t, []string{testGPU0}, waitPlacementPlan(t, waiting).UUIDs)
+	waiting.markReady()
+	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, waitingDone).code)
+	require.EqualValues(t, 1, waiting.serveCalls.Load())
+}
+
+func TestRouterPlacement_VRAMAccountingStaysWithinBudgetAndClearsAfterUnload(t *testing.T) {
+	models := map[string]config.ModelConfig{"first": {}, "second": {}}
+	r, processes := newControlledPlacementCapacity(t, models, 1, 12*1024)
+	first, second := processes["first"], processes["second"]
+	first.serveBlock = make(chan struct{})
+	releaseServe := func() { releaseFakeBlock(first.serveBlock) }
+	t.Cleanup(releaseServe)
+
+	firstDone := servePlacementAsync(r, newRequest("first"))
+	waitPlacementPlan(t, first)
+	first.markReady()
+	waitSignal(t, first.serveStarted, "first inference")
+	requireWithinGPUBudget(t, placementStatus(t, r))
+
+	secondDone := servePlacementAsync(r, newRequest("second"))
+	requireWithinGPUBudget(t, placementStatus(t, r))
+	select {
+	case <-second.runStarted:
+		t.Fatal("second process started before the first active process drained")
+	default:
+	}
+
+	releaseServe()
+	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, firstDone).code)
+	secondPlan := waitPlacementPlan(t, second)
+	require.Equal(t, []string{testGPU0}, secondPlan.UUIDs)
+	requireWithinGPUBudget(t, placementStatus(t, r))
+	second.markReady()
+	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, secondDone).code)
+	requireWithinGPUBudget(t, placementStatus(t, r))
+
+	r.Unload(time.Second, "second")
+	status := placementStatus(t, r)
+	requireWithinGPUBudget(t, status)
+	require.Len(t, status.GPUs, 1)
+	require.Zero(t, *status.GPUs[0].Used)
+	require.Zero(t, *status.GPUs[0].Reserved)
+}
