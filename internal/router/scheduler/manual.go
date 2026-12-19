@@ -3,9 +3,12 @@ package scheduler
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
 var (
@@ -28,6 +31,19 @@ type PlacementDecisionError struct {
 
 func (e PlacementDecisionError) Error() string {
 	return fmt.Sprintf("placement rejected for %s: %s: %s", e.Model, e.Reason, e.Detail)
+}
+
+func (e PlacementDecisionError) StatusCode() int {
+	if e.Reason == ReasonInvalidInput {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
+}
+
+func (e PlacementDecisionError) Header() http.Header { return nil }
+
+func (e PlacementDecisionError) Body() []byte {
+	return swaputil.NewErrorEnvelope(e.StatusCode(), e.Error(), "").JSON()
 }
 
 // ManualGPUStatus exposes scheduler-accounted capacity without leaking prompts.

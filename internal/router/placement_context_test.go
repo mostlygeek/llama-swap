@@ -339,6 +339,17 @@ func TestRouterPlacement_AuthorizedContextOverrideWaitsForActiveInference(t *tes
 	require.EqualValues(t, 2, served.Load())
 }
 
+func TestRouterPlacement_ForceUnknownGPUIsBadRequest(t *testing.T) {
+	r, upstream := placementContextRouter(t, 1024)
+	req := contextOverrideIdentity(placementContextModelRequest("m"), auth.CredentialBearer, grant.AllowHeaderFlag(auth.FlagGPU))
+	req.Header.Set(placementGPUHeader, "force:GPU-33333333-3333-3333-3333-333333333333")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "forced GPU UUID is not configured")
+	require.Empty(t, upstream.requests())
+}
+
 func TestRouterPlacement_ContextModeRequiresActivePlacement(t *testing.T) {
 	model := config.ModelConfig{Placement: &config.ModelPlacement{SingleMiB: 1, MaxContextTokens: 1024}}
 	capacity := &config.CapacityConfig{Placement: &config.PlacementConfig{
