@@ -3,6 +3,8 @@ package scheduler
 import (
 	"fmt"
 	"math/rand"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,29 +14,16 @@ import (
 // Every viable request with force/context overrides and runtime policy changes is
 // served, on the requested GPU and context, without stopping active work.
 func TestZOverrideLive(t *testing.T) {
-	cases := []struct {
-		seed int64
-		ops  int
-	}{
-		{seed: 775, ops: 3},
-		{seed: 384, ops: 4},
-		{seed: 93, ops: 5},
-		{seed: 121, ops: 5},
-		{seed: 236, ops: 5},
-		{seed: 56, ops: 8},
-		{seed: 1590, ops: 3},
-		{seed: 2177, ops: 3},
-		{seed: 2248, ops: 3},
-		{seed: 3052, ops: 3},
-		{seed: 763, ops: 4},
-		{seed: 770, ops: 4},
-		{seed: 850, ops: 4},
-		{seed: 111, ops: 5},
-		{seed: 0, ops: 40},
+	ops := 40
+	if value := os.Getenv("OPS"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 0 {
+			t.Fatalf("invalid OPS value %q", value)
+		}
+		ops = parsed
 	}
 	bad := 0
-	for _, testCase := range cases {
-		seed, ops := testCase.seed, testCase.ops
+	for seed := int64(0); seed < 6000 && bad < 5; seed++ {
 		rng := rand.New(rand.NewSource(seed))
 		ng := 2 + rng.Intn(2)
 		s, f, clk := elasticFixture(t, ng, 1+rng.Intn(2), rng.Intn(2))

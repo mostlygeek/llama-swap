@@ -1282,9 +1282,9 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 			decision = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: canonical, Context: request.Signature.Context, Detail: "another instance may load only as an eligible replica on a distinct empty GPU"}
 		}
 	}
-	if applyGuards && (policy.Mode == "force" || policy.Mode == "split") && decision.Action == ActionReject && decision.Reason == ReasonImpossible {
+	if applyGuards && decision.Action == ActionReject && decision.Reason == ReasonImpossible {
 		if temporaryCapacityWouldFreePlacement(s.placement.planner, now, snapshot, request) {
-			decision = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Detail: "target capacity is occupied by active inference"}
+			decision = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Detail: "placement capacity is temporarily occupied"}
 		}
 	}
 	if applyGuards && decision.Action == ActionReject && s.maybeDrainReplicaFor(canonical, request.Signature.Context, now) {

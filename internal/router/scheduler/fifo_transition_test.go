@@ -128,6 +128,23 @@ func TestFIFO_PlacementImpossibleDestinationKeepsSource(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementAutoImpossibleStillRejectsWithoutUnloading(t *testing.T) {
+	now := placementNow
+	models := map[string]PlacementModel{
+		"m":     placementModel(30 * placementGiB),
+		"other": placementModel(10 * placementGiB),
+	}
+	s, f := transitionFIFO(t, models, &now)
+	seedEvictionResident(s, f, "other", "other", 10*placementGiB, 0, now)
+	s.OnRequest(reqCh("m"))
+	if f.errored("m") != 1 || len(f.stops) != 0 || len(f.starts) != 0 {
+		t.Fatalf("impossible auto request should reject without stopping/loading: grants=%+v stops=%+v starts=%+v", f.grants, f.stops, f.starts)
+	}
+	if s.placement.residents["other"] == nil {
+		t.Fatal("impossible auto request removed the unrelated resident")
+	}
+}
+
 func TestTemporaryCapacityWouldFreeNonProtectedResidents(t *testing.T) {
 	makeSnapshot := func() Snapshot {
 		return Snapshot{
