@@ -282,8 +282,11 @@ func (s *FIFO) startAfterPlacementEviction(req HandlerReq, canonical string, dec
 		s.grantPhysical(req, physical, canonical)
 		return false
 	case ActionReject:
+		err := fmt.Errorf("%s: placement rejected for %s after eviction: %s: %s", s.name, canonical, decision.Reason, decision.Detail)
+		s.forgetPlacementDeadline(req)
 		s.release(canonical)
-		s.effects.GrantError(req, fmt.Errorf("%s: placement rejected for %s after eviction: %s: %s", s.name, canonical, decision.Reason, decision.Detail))
+		s.updateManualRequest(req, "error", "", err.Error())
+		s.effects.GrantError(req, err)
 		return false
 	default:
 		return true

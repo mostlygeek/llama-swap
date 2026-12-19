@@ -275,6 +275,24 @@ func TestFIFO_PlacementEvictionRevalidatesVictims(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementEvictionTerminalRejectionSettlesRequest(t *testing.T) {
+	now := placementNow
+	f := newEvictionEffects(placementFreshGPUs(now))
+	s := newEvictionFIFO(t, f, map[string]PlacementModel{"m": placementModel(20 * placementGiB)}, &now, 0)
+	req := reqCh("m")
+	req.RequestID, req.Revision = "eviction-rejected", 1
+	s.reserved["m"] = 1
+	s.recordPlacementDeadline(req, now)
+	s.placement.manualRequests[req.RequestID] = ManualRequestStatus{ID: req.RequestID, Revision: 1, State: "pending"}
+	s.startAfterPlacementEviction(req, "m", Decision{Action: ActionReject, Detail: "no destination"}, now)
+	if len(s.placement.deadlines) != 0 {
+		t.Fatalf("terminal rejection retained deadline: %d entries", len(s.placement.deadlines))
+	}
+	if got := s.placement.manualRequests[req.RequestID].State; got != "error" {
+		t.Fatalf("manual state = %q, want error", got)
+	}
+}
+
 // No partial eviction: when one victim of a multi-victim plan is no longer
 // eligible, none of the others are stopped either.
 func TestFIFO_PlacementEvictionNoPartial(t *testing.T) {
