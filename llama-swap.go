@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -158,6 +160,15 @@ func runValidate(configPath, configDir string, out io.Writer) int {
 	if _, err := auth.NewHooks(cfg.EffectiveAuth(), nil); err != nil {
 		fmt.Fprintf(out, "config validation failed: building auth hooks: %v\n", err)
 		return 1
+	}
+	capacity := cfg.Routing.Router.Settings.Capacity
+	if cfg.Routing.Router.Use == "capacity" && capacity != nil && capacity.Placement != nil {
+		for _, id := range slices.Sorted(maps.Keys(cfg.Models)) {
+			if err := process.ValidateGPUCommand(cfg.Models[id]); err != nil {
+				fmt.Fprintf(out, "config validation failed: model %q: %v\n", id, err)
+				return 1
+			}
+		}
 	}
 	fmt.Fprintf(out, "config is valid: %d model(s), %d peer(s)\n", len(cfg.Models), len(cfg.Peers))
 	return 0
