@@ -74,6 +74,9 @@ func (s *FIFO) nextPlacementDelay(now time.Time) (time.Duration, bool) {
 		consider(deadline.at)
 	}
 	for _, resident := range s.placement.residents {
+		if resident.draining && !resident.drainRetry.IsZero() {
+			consider(resident.drainRetry)
+		}
 		if deadline, ok := s.ttlDeadline(resident); ok {
 			consider(deadline)
 		}
@@ -196,7 +199,14 @@ func (s *FIFO) ttlDeadline(resident *placementResident) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	model, ok := s.placement.cfg.Models[resident.logicalID]
-	if !ok || model.TTL <= 0 {
+	if !ok {
+		return time.Time{}, false
+	}
+	ttl := model.TTL
+	if resident.key == ReplicaKey(resident.logicalID) {
+		ttl = model.ReplicaTTL
+	}
+	if ttl <= 0 {
 		return time.Time{}, false
 	}
 	if s.inFlight[resident.key] > 0 {
@@ -208,7 +218,7 @@ func (s *FIFO) ttlDeadline(resident *placementResident) (time.Time, bool) {
 	if s.placementReusePending(resident.logicalID) {
 		return time.Time{}, false
 	}
-	deadline := resident.lastActive.Add(model.TTL)
+	deadline := resident.lastActive.Add(ttl)
 	if resident.ttlRetry.After(deadline) {
 		deadline = resident.ttlRetry
 	}
@@ -263,7 +273,11 @@ func (s *FIFO) expirePlacementTTL(now time.Time) {
 		state, known := s.effects.ModelState(key)
 		if !known || (state != process.StateStopped && state != process.StateShutdown) {
 			s.logger.Warnf("%s: TTL unload of %s did not settle (state %v), keeping its memory accounted", s.name, key, state)
-			resident.ttlRetry = now.Add(model.TTL)
+			ttl := model.TTL
+			if resident.key == ReplicaKey(resident.logicalID) {
+				ttl = model.ReplicaTTL
+			}
+			resident.ttlRetry = now.Add(ttl)
 			continue
 		}
 		delete(p.residents, key)

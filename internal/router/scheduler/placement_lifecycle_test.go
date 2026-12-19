@@ -334,7 +334,7 @@ func TestFIFO_PlacementQueueDeadline_Replica(t *testing.T) {
 	now := placementNow
 	f := newFakePlacementEffects(fifoReplicaGPUs(now, 2))
 	s, clock := newReplicaFIFO(t, f,
-		map[string]PlacementModel{"m": replicaModel(10*placementGiB, 2)}, nil, 10)
+		map[string]PlacementModel{"m": replicaModel(10*placementGiB, 2)}, nil, 1)
 	s.placement.cfg.QueueTimeout = 10 * time.Second
 
 	a := reqCh("m")
@@ -428,7 +428,8 @@ func TestFIFO_PlacementTTL_PerReplica(t *testing.T) {
 	f := newFakePlacementEffects(fifoReplicaGPUs(now, 2))
 	model := ttlModel(10*placementGiB, 10*time.Minute)
 	model.MaxReplicas = 2
-	s, clock := newReplicaFIFO(t, f, map[string]PlacementModel{"m": model}, nil, 10)
+	model.ReplicaTTL = 10 * time.Minute
+	s, clock := newReplicaFIFO(t, f, map[string]PlacementModel{"m": model}, nil, 1)
 	replica := ReplicaKey("m")
 
 	s.OnRequest(reqCh("m"))

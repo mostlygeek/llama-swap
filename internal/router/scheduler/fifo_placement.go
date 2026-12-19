@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/process"
@@ -22,6 +23,12 @@ type PlacementModel struct {
 	// one) is the legacy single-copy behavior; values above two are rejected
 	// at EnablePlacement.
 	MaxReplicas int
+	// ReplicaMinSavings is the minimum measured ETA reduction required before
+	// starting an opportunistic copy. ReplicaQueueThreshold enables an
+	// explicitly experimental fallback when timing samples are unavailable.
+	ReplicaMinSavings     time.Duration
+	ReplicaQueueThreshold int
+	ReplicaTTL            time.Duration
 	// TTL is the idle time after the last completed request before this
 	// model's instance may be unloaded automatically. Zero disables it and a
 	// protected model is never unloaded by TTL.
@@ -68,6 +75,9 @@ type PlacementConfig struct {
 	// wait in the queue for a logical model, in addition to the active
 	// concurrencyLimit * maxReplicas slots. Default 10; must be nonnegative.
 	MaxQueuedRequestsPerModel int
+	// EstimateReplicaETA overrides the pure default with an injected estimator.
+	// It receives only scheduler-observed queue and service durations.
+	EstimateReplicaETA func(active, queued, limit int, loadTime, serviceTime time.Duration) (primaryETA, replicaETA time.Duration, ok bool)
 }
 
 // placementResident is the scheduler's own accounting for one canonical ID. A
@@ -86,7 +96,18 @@ type placementResident struct {
 	lastActive time.Time
 	// ttlRetry postpones the next automatic unload after a stop that did not
 	// settle, so an unreachable process cannot spin the placement timer.
-	ttlRetry time.Time
+	ttlRetry     time.Time
+	loadStarted  time.Time
+	draining     bool
+	drainFor     string
+	drainRetry   time.Time
+	serviceTime  time.Duration
+	serviceCount int
+}
+
+type replicaTiming struct {
+	load, service   time.Duration
+	loads, services int
 }
 
 // placementClaim is the single FIFO request allowed to hold future capacity
@@ -132,6 +153,8 @@ type placementState struct {
 	// granted, errored or cancelled, so no waiter outlives its queue entry.
 	deadlines          map[chan HandlerResp]placementDeadline
 	contextTransitions map[string]contextTransition
+	timings            map[string]replicaTiming
+	serviceStarts      map[string][]time.Time
 }
 
 // EnablePlacement opts an otherwise ordinary FIFO into placement mode. It is
@@ -213,6 +236,9 @@ func (s *FIFO) EnablePlacement(cfg PlacementConfig) error {
 		if model.UnloadTimeout < 0 {
 			return fmt.Errorf("%s: model %q unload timeout must not be negative", s.name, id)
 		}
+		if model.ReplicaMinSavings < 0 || model.ReplicaQueueThreshold < 0 || model.ReplicaTTL < 0 {
+			return fmt.Errorf("%s: model %q replica savings, queue threshold, and TTL must not be negative", s.name, id)
+		}
 	}
 	for alias, canonical := range cfg.Aliases {
 		if alias == "" || canonical == "" {
@@ -247,6 +273,8 @@ func (s *FIFO) EnablePlacement(cfg PlacementConfig) error {
 		gpuOrder:           gpuOrder,
 		deadlines:          make(map[chan HandlerResp]placementDeadline),
 		contextTransitions: make(map[string]contextTransition),
+		timings:            make(map[string]replicaTiming),
+		serviceStarts:      make(map[string][]time.Time),
 	}
 	s.placement = p
 
@@ -562,6 +590,11 @@ func (s *FIFO) tryPlacement(req HandlerReq, alreadyAdmitted bool) {
 		s.release(canonical)
 		return
 	}
+	if len(s.queued) > 0 {
+		s.enqueue(req)
+		s.drainQueuePlacement()
+		return
+	}
 
 	now := p.cfg.Clock()
 	s.reconcileResidents(now)
@@ -586,8 +619,12 @@ func (s *FIFO) tryPlacement(req HandlerReq, alreadyAdmitted bool) {
 	if s.resolvePlacement(req, canonical, decision, now, len(s.queued) == 0) {
 		empty := len(s.queued) == 0
 		s.enqueue(req)
+		drained := s.reconcileReplicaDrains(now)
 		if empty {
 			s.ensurePlacementClaim(now)
+		}
+		if drained {
+			s.drainQueuePlacement()
 		}
 	} else {
 		s.releaseContextTransition(req)
@@ -682,6 +719,7 @@ func (s *FIFO) applyPlacementDecision(req HandlerReq, canonical string, decision
 		s.logger.Debugf("%s: queuing %s (%s)", s.name, canonical, decision.Reason)
 		return true
 	case ActionWait:
+		s.maybeDrainReplicaFor(canonical, req.ContextTokens, now)
 		s.logger.Debugf("%s: queuing %s (%s)", s.name, canonical, decision.Reason)
 		return true
 	case ActionReject:
@@ -774,15 +812,16 @@ func (s *FIFO) startPlacementLoadWaiters(waiters []HandlerReq, canonical, physic
 	signature := model.Request.Signature
 	signature.Context = decision.Context
 	p.residents[physical] = &placementResident{
-		key:        physical,
-		logicalID:  canonical,
-		signature:  signature,
-		vector:     append([]int64(nil), decision.Vector...),
-		state:      InstanceLoading,
-		protected:  model.Protected,
-		committed:  true,
-		generation: sw.generation,
-		lastActive: now,
+		key:         physical,
+		logicalID:   canonical,
+		signature:   signature,
+		vector:      append([]int64(nil), decision.Vector...),
+		state:       InstanceLoading,
+		protected:   model.Protected,
+		committed:   true,
+		generation:  sw.generation,
+		lastActive:  now,
+		loadStarted: now,
 	}
 	p.logicalByPhysical[physical] = canonical
 	s.logger.Debugf("%s: starting placement load for %s as %s on %v (generation %d)", s.name, canonical, physical, decision.GPUs, sw.generation)
@@ -816,6 +855,13 @@ func (s *FIFO) fanoutReplicaPlan(primary, canonical string, waiters int, now tim
 	if model.MaxReplicas < 2 || waiters < 2 {
 		return Decision{}, false
 	}
+	primarySlots := s.limit(canonical) - s.inFlight[primary]
+	if primarySlots <= 0 || waiters <= primarySlots {
+		return Decision{}, false
+	}
+	if !s.replicaAdmissionAllowed(canonical, waiters-primarySlots) {
+		return Decision{}, false
+	}
 	if model.Request.Single <= 0 {
 		return Decision{}, false
 	}
@@ -830,9 +876,6 @@ func (s *FIFO) fanoutReplicaPlan(primary, canonical string, waiters int, now tim
 		return Decision{}, false
 	}
 	if len(s.queued) > 0 {
-		return Decision{}, false
-	}
-	if s.inFlight[primary] >= s.limit(canonical) {
 		return Decision{}, false
 	}
 	s.reconcileResidents(now)
@@ -894,16 +937,21 @@ func fanoutSpareGPU(snapshot Snapshot, avail []int64, req Request, now time.Time
 	return 0, false
 }
 
-// startPlacementFanout hands exactly one live waiter to the ready primary and
-// atomically starts the second copy for the next waiters, up to that process's
-// concurrency limit. Any excess keeps its logical reservation and waits in the
-// queue for a later slot. Callers were already pruned of cancelled and expired
-// requests, and every waiter keeps its original context and deadline.
+// startPlacementFanout fills every currently free primary slot first, then
+// atomically starts the second copy for the remaining waiters, up to that
+// process's concurrency limit. Any excess keeps its logical reservation and
+// waits in the queue. Every waiter keeps its own context and deadline.
 func (s *FIFO) startPlacementFanout(primary, canonical string, live []HandlerReq, decision Decision, now time.Time) {
 	replica := ReplicaKey(canonical)
-	s.grantPhysical(live[0], primary, canonical)
+	primarySlots := s.limit(canonical) - s.inFlight[primary]
+	if primarySlots > len(live) {
+		primarySlots = len(live)
+	}
+	for _, waiter := range live[:primarySlots] {
+		s.grantPhysical(waiter, primary, canonical)
+	}
 
-	rest := live[1:]
+	rest := live[primarySlots:]
 	capacity := s.limit(canonical) - s.inFlight[replica]
 	if capacity > len(rest) {
 		capacity = len(rest)
@@ -912,7 +960,7 @@ func (s *FIFO) startPlacementFanout(primary, canonical string, live []HandlerReq
 	for _, waiter := range rest[capacity:] {
 		s.enqueue(waiter)
 	}
-	s.logger.Debugf("%s: fanning out %s burst: primary serves 1, second copy takes %d, queued %d", s.name, canonical, capacity, len(rest)-capacity)
+	s.logger.Debugf("%s: fanning out %s burst: primary serves %d, second copy takes %d, queued %d", s.name, canonical, primarySlots, capacity, len(rest)-capacity)
 }
 
 // reconcileResidents drops residents whose processes stopped and accounts for
@@ -988,15 +1036,18 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 			state = InstanceSaturated
 		}
 		snapshot.Instances = append(snapshot.Instances, Instance{
-			Key:        resident.key,
-			LogicalID:  resident.logicalID,
-			Signature:  resident.signature,
-			State:      state,
-			Vector:     append([]int64(nil), resident.vector...),
-			Active:     active,
-			Protected:  resident.protected,
-			Committed:  resident.committed,
-			LastActive: resident.lastActive,
+			Key:           resident.key,
+			LogicalID:     resident.logicalID,
+			Signature:     resident.signature,
+			State:         state,
+			Vector:        append([]int64(nil), resident.vector...),
+			Active:        active,
+			ServiceTime:   resident.serviceTime,
+			Protected:     resident.protected || (resident.key == ReplicaKey(resident.logicalID) && s.residentCount(resident.logicalID) == 1),
+			Committed:     resident.committed,
+			Draining:      resident.draining,
+			Opportunistic: resident.key == ReplicaKey(resident.logicalID) && s.residentCount(resident.logicalID) > 1,
+			LastActive:    resident.lastActive,
 		})
 	}
 	return snapshot, true
@@ -1026,6 +1077,13 @@ func (s *FIFO) placementPlanForContext(canonical string, contextTokens int, now 
 	}
 	decision := s.placement.planner.PlanReplicas(now, snapshot, request, model.MaxReplicas)
 	decision.Context = request.Signature.Context
+	if decision.Action == ActionReject && s.maybeDrainReplicaFor(canonical, contextTokens, now) {
+		return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Instance: canonical, Context: request.Signature.Context}, true
+	}
+	if decision.Action == ActionLoad && decision.Reason == ReasonDirectSingle && s.residentCount(canonical) > 0 &&
+		!s.replicaAdmissionAllowed(canonical, s.placementQueueDemand(canonical, nil)) {
+		return Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: canonical, Context: request.Signature.Context}, true
+	}
 	return decision, true
 }
 
@@ -1080,7 +1138,173 @@ func (s *FIFO) placementPlanForRequest(req HandlerReq, canonical string, now tim
 	}
 	decision := s.placement.planner.PlanReplicas(now, snapshot, request, maxReplicas)
 	decision.Context = request.Signature.Context
+	if decision.Action == ActionReject && s.maybeDrainReplicaFor(canonical, req.ContextTokens, now) {
+		return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Instance: canonical, Context: request.Signature.Context}, true
+	}
+	if decision.Action == ActionLoad && decision.Reason == ReasonDirectSingle && s.residentCount(canonical) > 0 &&
+		!s.replicaAdmissionAllowed(canonical, s.placementQueueDemand(canonical, &req)) {
+		return Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: canonical, Context: request.Signature.Context}, true
+	}
 	return decision, true
+}
+
+func (s *FIFO) placementQueueDemand(canonical string, current *HandlerReq) int {
+	queued := 0
+	currentQueued := false
+	for _, req := range s.queued {
+		if s.placement.canonical(req.Model) != canonical {
+			continue
+		}
+		queued++
+		if current != nil && req.Respond == current.Respond {
+			currentQueued = true
+		}
+	}
+	if !currentQueued {
+		queued++
+	}
+	return queued
+}
+
+func (s *FIFO) maybeDrainReplicaFor(target string, contextTokens int, now time.Time) bool {
+	p := s.placement
+	if p == nil || target == "" {
+		return false
+	}
+	snapshot, ok := s.placementSnapshot()
+	if !ok {
+		return false
+	}
+	request := p.cfg.Models[target].Request
+	request.LogicalID = target
+	if contextTokens > 0 {
+		request.Signature.Context = contextTokens
+	}
+	// Capacity that is only occupied by running, unprotected instances may
+	// become available after graceful drains. Test that future plan without
+	// changing live accounting or treating protected residents as disposable.
+	simulated := snapshot
+	simulated.Instances = append([]Instance(nil), snapshot.Instances...)
+	for i := range simulated.Instances {
+		if !simulated.Instances[i].Protected {
+			simulated.Instances[i].Active = 0
+			simulated.Instances[i].Committed = false
+			simulated.Instances[i].State = InstanceReady
+		}
+	}
+	marked := false
+	for _, inst := range snapshot.Instances {
+		if !strings.HasSuffix(inst.Key, replicaKeySuffix) || inst.LogicalID == target || inst.Draining || inst.Protected {
+			continue
+		}
+		if _, primary := p.residents[inst.LogicalID]; !primary {
+			continue
+		}
+		decision := p.planner.Plan(now, simulated, request)
+		victim := false
+		for _, planned := range decision.Victims {
+			if planned.Instance == inst.Key {
+				victim = true
+				break
+			}
+		}
+		if decision.Action != ActionLoad || !victim {
+			continue
+		}
+		if p.claim != nil && p.claim.canonical != target {
+			for i, bytes := range inst.Vector {
+				if bytes > 0 && p.claim.need[snapshot.GPUs[i].UUID] > 0 {
+					victim = false
+					break
+				}
+			}
+			if !victim {
+				continue
+			}
+		}
+		resident := p.residents[inst.Key]
+		if resident != nil {
+			resident.draining = true
+			resident.drainFor = target
+			marked = true
+		}
+	}
+	return marked
+}
+
+func (s *FIFO) reconcileReplicaDrains(now time.Time) bool {
+	p := s.placement
+	if p == nil {
+		return false
+	}
+	changed := false
+	queuedTarget := func(target string) bool {
+		for _, req := range s.queued {
+			if p.canonical(req.Model) == target && !reqCancelled(req) {
+				return true
+			}
+		}
+		return false
+	}
+	for key, resident := range p.residents {
+		if !resident.draining {
+			continue
+		}
+		if !queuedTarget(resident.drainFor) {
+			resident.draining = false
+			resident.drainFor = ""
+			resident.drainRetry = time.Time{}
+			continue
+		}
+		if s.inFlight[key] != 0 {
+			continue
+		}
+		if resident.drainRetry.After(now) {
+			continue
+		}
+		resident.drainRetry = time.Time{}
+		p.effects.StopProcesses(p.stopTimeout(), []string{key})
+		state, known := p.effects.ModelState(key)
+		if !known || !stoppedProcess(state) {
+			resident.drainRetry = now.Add(time.Second)
+			continue
+		}
+		delete(p.residents, key)
+		delete(p.logicalByPhysical, key)
+		delete(p.serviceStarts, key)
+		changed = true
+	}
+	return changed
+}
+
+// replicaAdmissionAllowed compares measured queue/service ETA against a cold
+// replica's load plus service ETA. With no trustworthy samples it stays
+// conservative unless the operator explicitly enables the queue threshold.
+func (s *FIFO) replicaAdmissionAllowed(canonical string, queued int) bool {
+	model := s.placement.cfg.Models[canonical]
+	if model.MaxReplicas < 2 {
+		return false
+	}
+	timing := s.placement.timings[canonical]
+	if timing.loads > 0 && timing.services > 0 && timing.load > 0 && timing.service > 0 {
+		active := 0
+		for key, resident := range s.placement.residents {
+			if resident.logicalID == canonical {
+				active += s.inFlight[key]
+			}
+		}
+		estimator := s.placement.cfg.EstimateReplicaETA
+		if estimator == nil {
+			estimator = ReplicaETA
+		}
+		primaryETA, replicaETA, ok := estimator(active, queued, s.limit(canonical), timing.load, timing.service)
+		if !ok {
+			return false
+		}
+		savings := primaryETA - replicaETA
+		return savings > model.ReplicaMinSavings
+	}
+	return model.ReplicaQueueThreshold > 0 && queued >= model.ReplicaQueueThreshold
 }
 
 // placementVictimizes reports whether an already committed plan would stop the
@@ -1229,6 +1453,7 @@ func (s *FIFO) grantPhysical(req HandlerReq, physical, canonical string) {
 	}
 	if s.effects.GrantServe(req, physical) {
 		s.inFlight[physical]++
+		s.placement.serviceStarts[physical] = append(s.placement.serviceStarts[physical], s.placement.cfg.Clock())
 		s.placement.logicalByPhysical[physical] = canonical
 	} else {
 		s.release(canonical)
@@ -1242,6 +1467,7 @@ func (s *FIFO) grantPhysical(req HandlerReq, physical, canonical string) {
 func (s *FIFO) drainQueuePlacement() {
 	s.syncPlacementClaim()
 	if len(s.queued) == 0 {
+		s.reconcileReplicaDrains(s.placement.cfg.Clock())
 		return
 	}
 	now := s.placement.cfg.Clock()
@@ -1303,6 +1529,9 @@ func (s *FIFO) drainQueuePlacement() {
 	s.queued = remaining
 	broadcastQueuePositions(s.queued)
 	s.ensurePlacementClaim(now)
+	if s.reconcileReplicaDrains(now) {
+		s.drainQueuePlacement()
+	}
 }
 
 // onSwapDonePlacement fans a matching generation out to its waiters, then
@@ -1344,6 +1573,9 @@ func (s *FIFO) onSwapDonePlacement(ev SwapDone) {
 			resident.generation = 0
 			resident.lastActive = now
 			resident.ttlRetry = time.Time{}
+			if elapsed := now.Sub(resident.loadStarted); elapsed > 0 {
+				s.observeReplicaLoad(logical, elapsed)
+			}
 		default:
 			resident.state = InstanceSaturated
 			resident.committed = false
@@ -1401,6 +1633,7 @@ func (s *FIFO) onSwapDonePlacement(ev SwapDone) {
 		}
 	}
 	s.reconcileResidents(now)
+	s.reconcileReplicaDrains(now)
 	s.drainQueuePlacement()
 }
 
@@ -1458,6 +1691,13 @@ func (s *FIFO) onServeDonePlacement(ev ServeDoneEvent) {
 	s.release(logical)
 
 	now := s.placement.cfg.Clock()
+	if starts := s.placement.serviceStarts[ev.ModelID]; len(starts) > 0 {
+		elapsed := now.Sub(starts[0])
+		s.placement.serviceStarts[ev.ModelID] = starts[1:]
+		if elapsed > 0 {
+			s.observeReplicaService(logical, ev.ModelID, elapsed)
+		}
+	}
 	if resident := s.placement.residents[ev.ModelID]; resident != nil {
 		resident.lastActive = now
 		resident.ttlRetry = time.Time{}
@@ -1472,6 +1712,40 @@ func (s *FIFO) onServeDonePlacement(ev ServeDoneEvent) {
 	// requests in flight, so the queue is retried on every completion.
 	s.reconcileResidents(now)
 	s.drainQueuePlacement()
+}
+
+func (s *FIFO) observeReplicaLoad(logical string, sample time.Duration) {
+	t := s.placement.timings[logical]
+	t.load, t.loads = meanDuration(t.load, t.loads, sample)
+	s.placement.timings[logical] = t
+}
+
+func (s *FIFO) observeReplicaService(logical, physical string, sample time.Duration) {
+	t := s.placement.timings[logical]
+	t.service, t.services = meanDuration(t.service, t.services, sample)
+	s.placement.timings[logical] = t
+	if resident := s.placement.residents[physical]; resident != nil {
+		resident.serviceTime, resident.serviceCount = meanDuration(resident.serviceTime, resident.serviceCount, sample)
+	}
+}
+
+func meanDuration(mean time.Duration, count int, sample time.Duration) (time.Duration, int) {
+	if count <= 0 {
+		return sample, 1
+	}
+	divisor := count
+	if count < math.MaxInt {
+		divisor++
+	}
+	if sample >= mean {
+		mean += (sample - mean) / time.Duration(divisor)
+	} else {
+		mean -= (mean - sample) / time.Duration(divisor)
+	}
+	if count < math.MaxInt {
+		count++
+	}
+	return mean, count
 }
 
 // onCancelPlacement prunes a disconnected caller from the queue and from every
@@ -1510,6 +1784,7 @@ func (s *FIFO) onCancelPlacement(req HandlerReq) {
 	if removed {
 		s.logger.Debugf("%s: cancelled request for model %s pruned from placement scheduler", s.name, req.Model)
 		broadcastQueuePositions(s.queued)
+		s.reconcileReplicaDrains(s.placement.cfg.Clock())
 		transitionReleased := s.releaseContextTransition(req)
 		claimReleased := s.releasePlacementClaim(req)
 		if transitionReleased || claimReleased {

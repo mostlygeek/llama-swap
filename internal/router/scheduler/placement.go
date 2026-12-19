@@ -81,15 +81,18 @@ const (
 // Instance is one resident (or loading) process. Vector is indexed by the
 // Snapshot.GPUs slice order. Active counts requests currently being served.
 type Instance struct {
-	Key        string
-	LogicalID  string
-	Signature  ProcessSignature
-	State      InstanceState
-	Vector     []int64
-	Active     int
-	Protected  bool
-	Committed  bool
-	LastActive time.Time
+	Key           string
+	LogicalID     string
+	Signature     ProcessSignature
+	State         InstanceState
+	Vector        []int64
+	Active        int
+	ServiceTime   time.Duration
+	Protected     bool
+	Committed     bool
+	Draining      bool
+	Opportunistic bool
+	LastActive    time.Time
 }
 
 // Reservation is capacity claimed by a pending load that is not yet an
@@ -664,6 +667,9 @@ func singleVictims(snapshot Snapshot, gpu int, deficit int64) (victimPlan, bool)
 }
 
 func betterSinglePlan(snapshot Snapshot, a, b victimPlan) bool {
+	if ap, bp := planHasOpportunistic(snapshot, a.victims), planHasOpportunistic(snapshot, b.victims); ap != bp {
+		return ap
+	}
 	if !a.newest.Equal(b.newest) {
 		return a.newest.Before(b.newest)
 	}
@@ -672,6 +678,15 @@ func betterSinglePlan(snapshot Snapshot, a, b victimPlan) bool {
 		return ga.Rank < gb.Rank
 	}
 	return ga.UUID < gb.UUID
+}
+
+func planHasOpportunistic(snapshot Snapshot, idxs []int) bool {
+	for _, idx := range idxs {
+		if snapshot.Instances[idx].Opportunistic {
+			return true
+		}
+	}
+	return false
 }
 
 func splitEviction(snapshot Snapshot, avail []int64, req Request) (victimPlan, bool) {
@@ -764,6 +779,9 @@ func evictable(inst Instance) bool {
 func sortVictimsByLRU(snapshot Snapshot, idxs []int) {
 	sort.SliceStable(idxs, func(i, j int) bool {
 		a, b := snapshot.Instances[idxs[i]], snapshot.Instances[idxs[j]]
+		if a.Opportunistic != b.Opportunistic {
+			return a.Opportunistic
+		}
 		if !a.LastActive.Equal(b.LastActive) {
 			return a.LastActive.Before(b.LastActive)
 		}

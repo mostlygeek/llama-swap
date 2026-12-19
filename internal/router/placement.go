@@ -231,8 +231,11 @@ func newPlacementConfig(conf config.Config, gpus []scheduler.GPU) (scheduler.Pla
 				Single:    model.Placement.SingleMiB * placementBytesPerMiB,
 				Split:     split,
 			},
-			Protected:   model.Placement.Protected,
-			MaxReplicas: model.Placement.MaxReplicas,
+			Protected:             model.Placement.Protected,
+			MaxReplicas:           model.Placement.MaxReplicas,
+			ReplicaMinSavings:     time.Duration(model.Placement.ReplicaMinSavingsSeconds) * time.Second,
+			ReplicaQueueThreshold: model.Placement.ReplicaQueueThreshold,
+			ReplicaTTL:            time.Duration(model.Placement.ReplicaTTLSeconds) * time.Second,
 		}
 	}
 

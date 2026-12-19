@@ -192,7 +192,7 @@ func TestReplica_LoadingAndCommittedCoalesce(t *testing.T) {
 }
 
 // TestReplica_ServingInstanceStartsSecondReplica covers both a ready instance
-// that is serving but not saturated and a saturated one with active requests.
+// that is saturated and has active requests.
 func TestReplica_ServingInstanceStartsSecondReplica(t *testing.T) {
 	gpus := replicaGPUs()
 	vector := replicaVector(gpus, map[string]int64{"gpu-0": 10 * replicaGiB})
@@ -202,7 +202,6 @@ func TestReplica_ServingInstanceStartsSecondReplica(t *testing.T) {
 		state  InstanceState
 		active int
 	}{
-		{name: "ready not saturated", state: InstanceReady, active: 1},
 		{name: "saturated", state: InstanceSaturated, active: 2},
 	}
 
@@ -220,6 +219,16 @@ func TestReplica_ServingInstanceStartsSecondReplica(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestReplica_ChoosesLowerMeasuredServiceETA(t *testing.T) {
+	gpus := replicaGPUs()
+	primary := replicaInstance("m", "logical-a", replicaVector(gpus, map[string]int64{"gpu-0": 10 * replicaGiB}), InstanceReady, 1, false, false, replicaAgo(10))
+	primary.ServiceTime = 10 * time.Second
+	replica := replicaInstance(ReplicaKey("m"), "logical-a", replicaVector(gpus, map[string]int64{"gpu-1": 10 * replicaGiB}), InstanceReady, 1, false, false, replicaAgo(5))
+	replica.ServiceTime = time.Second
+	got := (PhysicalPlanner{}).PlanReplicas(replicaNow, Snapshot{GPUs: gpus, Instances: []Instance{primary, replica}}, replicaRequest(), 2)
+	checkReplicaDecision(t, got, replicaExpectation{action: ActionReuse, reason: ReasonCompatibleReady, inst: ReplicaKey("m")})
 }
 
 // TestReplica_NoSpareReusesOrWaits covers the fallback: without an empty GPU a
@@ -362,7 +371,7 @@ func TestReplica_ReversedGPUOrder(t *testing.T) {
 	}
 
 	t.Run("second replica goes to the lower-ranked empty GPU", func(t *testing.T) {
-		serving := replicaInstance("m", "logical-a", replicaVector(gpus, map[string]int64{"gpu-0": 10 * replicaGiB}), InstanceReady, 1, false, false, replicaAgo(5))
+		serving := replicaInstance("m", "logical-a", replicaVector(gpus, map[string]int64{"gpu-0": 10 * replicaGiB}), InstanceSaturated, 1, false, false, replicaAgo(5))
 		snapshot := Snapshot{GPUs: gpus, Instances: []Instance{serving}}
 
 		got := (PhysicalPlanner{}).PlanReplicas(replicaNow, snapshot, replicaRequest(), 2)
@@ -410,13 +419,13 @@ func TestReplica_NeverDuplicatesSplit(t *testing.T) {
 		},
 		{
 			name: "split-only request does not start a second process",
-			inst: replicaInstance("m", "logical-a", singleVector, InstanceReady, 1, false, false, replicaAgo(5)),
+			inst: replicaInstance("m", "logical-a", singleVector, InstanceSaturated, 1, false, false, replicaAgo(5)),
 			req:  Request{LogicalID: "logical-a", Signature: replicaSignature(), Split: []int64{6 * replicaGiB, 6 * replicaGiB}},
-			want: replicaExpectation{action: ActionReuse, reason: ReasonCompatibleReady, inst: "m"},
+			want: replicaExpectation{action: ActionWait, reason: ReasonCompatibleSaturated, inst: "m"},
 		},
 		{
 			name: "single resident with split fallback still starts second",
-			inst: replicaInstance("m", "logical-a", singleVector, InstanceReady, 1, false, false, replicaAgo(5)),
+			inst: replicaInstance("m", "logical-a", singleVector, InstanceSaturated, 1, false, false, replicaAgo(5)),
 			req:  Request{LogicalID: "logical-a", Signature: replicaSignature(), Single: 10 * replicaGiB, Split: []int64{6 * replicaGiB, 6 * replicaGiB}},
 			want: replicaExpectation{
 				action: ActionLoad,
@@ -460,14 +469,14 @@ func TestReplica_ReservationBlocksSecondReplica(t *testing.T) {
 	vector := replicaVector(gpus, map[string]int64{"gpu-0": 10 * replicaGiB})
 	snapshot := Snapshot{
 		GPUs:      gpus,
-		Instances: []Instance{replicaInstance("m", "logical-a", vector, InstanceReady, 1, false, false, replicaAgo(5))},
+		Instances: []Instance{replicaInstance("m", "logical-a", vector, InstanceSaturated, 1, false, false, replicaAgo(5))},
 		Reservations: []Reservation{
 			{Key: "pending", Vector: replicaVector(gpus, map[string]int64{"gpu-1": 10 * replicaGiB})},
 		},
 	}
 
 	got := (PhysicalPlanner{}).PlanReplicas(replicaNow, snapshot, replicaRequest(), 2)
-	checkReplicaDecision(t, got, replicaExpectation{action: ActionReuse, reason: ReasonCompatibleReady, inst: "m"})
+	checkReplicaDecision(t, got, replicaExpectation{action: ActionWait, reason: ReasonCompatibleSaturated, inst: "m"})
 }
 
 // TestReplica_ReservationSharingInstanceKeyIsNotDoubleCounted ensures a
@@ -478,7 +487,7 @@ func TestReplica_ReservationSharingInstanceKeyIsNotDoubleCounted(t *testing.T) {
 	vector := replicaVector(gpus, map[string]int64{"gpu-0": 10 * replicaGiB})
 	snapshot := Snapshot{
 		GPUs:      gpus,
-		Instances: []Instance{replicaInstance("m", "logical-a", vector, InstanceReady, 1, false, false, replicaAgo(5))},
+		Instances: []Instance{replicaInstance("m", "logical-a", vector, InstanceSaturated, 1, false, false, replicaAgo(5))},
 		Reservations: []Reservation{
 			{Key: "m", Vector: replicaVector(gpus, map[string]int64{"gpu-0": 10 * replicaGiB})},
 		},
@@ -606,7 +615,7 @@ func TestReplica_NeverMoreThanTwo(t *testing.T) {
 				replicaInstance("a", "logical-a", vec0, InstanceReady, 1, false, false, replicaAgo(5)),
 				replicaInstance("b", "logical-a", vec1, InstanceReady, 0, false, true, replicaAgo(5)),
 			},
-			want: replicaExpectation{action: ActionWait, reason: ReasonCompatibleCommitted, inst: "b"},
+			want: replicaExpectation{action: ActionReuse, reason: ReasonCompatibleReady, inst: "a"},
 		},
 	}
 

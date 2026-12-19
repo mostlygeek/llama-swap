@@ -155,8 +155,9 @@ func TestRouterPlacement_ReplicaEndToEnd(t *testing.T) {
 	f := newFakeLlamaServer(t)
 	launches := filepath.Join(t.TempDir(), "launches.txt")
 	model := config.ModelConfig{
-		Placement: &config.ModelPlacement{SingleMiB: 8000, MaxReplicas: 2},
-		Aliases:   []string{"m-alias"},
+		Placement:        &config.ModelPlacement{SingleMiB: 8000, MaxReplicas: 2, ReplicaQueueThreshold: 1},
+		ConcurrencyLimit: 1,
+		Aliases:          []string{"m-alias"},
 	}
 	r := replicaRouter(t, f, launches, primary, replica, model)
 
@@ -230,9 +231,10 @@ func TestRouterPlacement_ReplicaFailureKeepsPrimary(t *testing.T) {
 		launches, replicaPort))
 
 	model := config.ModelConfig{
-		Placement:     &config.ModelPlacement{SingleMiB: 8000, MaxReplicas: 2},
-		Aliases:       []string{"m-alias"},
-		CheckEndpoint: "/health",
+		Placement:        &config.ModelPlacement{SingleMiB: 8000, MaxReplicas: 2, ReplicaQueueThreshold: 1},
+		ConcurrencyLimit: 1,
+		Aliases:          []string{"m-alias"},
+		CheckEndpoint:    "/health",
 	}
 	conf := placementConf(f, primary.server.URL, model)
 	primaryPort := loopbackPort(t, primary.server.URL)
@@ -246,6 +248,8 @@ func TestRouterPlacement_ReplicaFailureKeepsPrimary(t *testing.T) {
 	waitString(t, primary.started, "A on primary")
 
 	bDone := serveAsync(r, "m-alias")
+	primary.unblock()
+	require.Equal(t, http.StatusOK, waitCode(t, aDone, "A"))
 	require.Equal(t, `{"model":"m-alias"}`, waitString(t, primary.started, "B retried on primary"))
 	require.Equal(t, process.StateReady, r.processes["m"].State(), "primary must survive a replica failure")
 	require.NotContains(t, r.PlacementRunningModels(), scheduler.ReplicaKey("m"))
@@ -256,8 +260,6 @@ func TestRouterPlacement_ReplicaFailureKeepsPrimary(t *testing.T) {
 	require.Equal(t, testGPU1, uuid)
 	require.Contains(t, argv, fmt.Sprintf("--port %d", replicaPort))
 
-	primary.unblock()
-	require.Equal(t, http.StatusOK, waitCode(t, aDone, "A"))
 	require.Equal(t, http.StatusOK, waitCode(t, bDone, "B retried on primary"))
 
 	cDone := serveAsync(r, "m")

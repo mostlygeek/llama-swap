@@ -1,0 +1,53 @@
+---
+title: GPU capacity placement and elastic replicas
+summary: Place models within per-GPU memory budgets and configure measured, opportunistic replicas with graceful recovery.
+category: guides
+tags: [gpu, capacity, placement, replicas, vram, scheduling]
+config_keys: [routing.router.settings.capacity.placement, models.*.placement.maxReplicas, models.*.placement.replicaMinSavingsSeconds, models.*.placement.replicaQueueThreshold, models.*.placement.replicaTTLSeconds]
+updated: 2026-12-19
+---
+
+# GPU capacity placement and elastic replicas
+
+Capacity placement accounts for each model's full per-GPU memory vector before
+starting a process. `maxReplicas: 0` or `1` preserves single-instance behavior;
+`2` opts a model into one opportunistic single-GPU copy on another empty GPU.
+Replicas do not use tensor splitting and do not evict other models to start.
+
+The scheduler reuses any READY primary slot first. When every primary slot is
+busy, it compares observed load and service durations: estimated primary queue
+ETA versus replica load plus service ETA. It starts the copy only when the
+estimated saving is greater than `replicaMinSavingsSeconds`. It gathers these
+durations from completed scheduler loads and requests. Until both samples are
+available, it waits by default. `replicaQueueThreshold` enables an explicitly
+experimental queue length fallback; zero disables that fallback.
+
+The second GPU must have enough effective capacity and contain no other model,
+reservation, claim, or queued demand for another model. A replica already
+serving requests can enter DRAINING when a feasible request for another model
+needs its memory. New requests use the primary or queue; active requests finish
+before the process is stopped and its exit is confirmed. An impossible request
+does not drain a replica, and protected models remain protected.
+
+`replicaTTLSeconds` is an optional idle timeout for the secondary copy. It is
+independent of the primary model's TTL and never stops an active inference. A
+failed replica load is settled once and its callers return to the primary queue.
+If the primary disappears, a compatible ready copy can serve as the surviving
+instance; the scheduler never evicts the sole copy as an opportunistic replica.
+
+Example:
+
+```yaml
+models:
+  large:
+    placement:
+      singleMiB: 18000
+      maxReplicas: 2
+      replicaMinSavingsSeconds: 2
+      replicaQueueThreshold: 0
+      replicaTTLSeconds: 300
+```
+
+The ETA settings are admission policy, not measured performance guarantees.
+Use production timing telemetry to choose the savings margin; no fixed GPU
+throughput assumptions are built into the scheduler.

@@ -614,6 +614,26 @@ func TestConfig_PlacementMaxReplicas(t *testing.T) {
 	}
 }
 
+func TestConfig_PlacementElasticReplicaOptions(t *testing.T) {
+	settings := "      maxReplicas: 2\n      replicaMinSavingsSeconds: 4\n      replicaQueueThreshold: 3\n      replicaTTLSeconds: 60\n"
+	input := strings.Replace(placementModels, "      singleMiB: 8000\n", settings+"      singleMiB: 8000\n", 1) + placementRouting
+	cfg, err := LoadConfigFromReader(strings.NewReader(input))
+	require.NoError(t, err)
+	p := cfg.Models["alpha"].Placement
+	require.Equal(t, 4, p.ReplicaMinSavingsSeconds)
+	require.Equal(t, 3, p.ReplicaQueueThreshold)
+	require.Equal(t, 60, p.ReplicaTTLSeconds)
+
+	for _, setting := range []string{"replicaMinSavingsSeconds: -1", "replicaQueueThreshold: -1", "replicaTTLSeconds: -1"} {
+		bad := strings.Replace(placementModels, "      singleMiB: 8000\n", "      "+setting+"\n      singleMiB: 8000\n", 1) + placementRouting
+		_, err := LoadConfigFromReader(strings.NewReader(bad))
+		require.Error(t, err, setting)
+	}
+	withoutOptIn := strings.Replace(placementModels, "      singleMiB: 8000\n", "      replicaQueueThreshold: 2\n      singleMiB: 8000\n", 1) + placementRouting
+	_, err = LoadConfigFromReader(strings.NewReader(withoutOptIn))
+	require.Error(t, err, "replica controls require maxReplicas: 2")
+}
+
 func TestConfig_PlacementMaxReplicasLegacy(t *testing.T) {
 	cfg, err := LoadConfigFromReader(strings.NewReader(placementModels + placementRouting))
 	require.NoError(t, err)

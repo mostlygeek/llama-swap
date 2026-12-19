@@ -193,6 +193,18 @@
                     "default": 0,
                     "description": "Maximum simultaneous single-GPU replicas. 0 or 1 means no voluntary replica; 2 requires singleMiB to fit on at least two configured GPUs."
                 },
+                "replicaMinSavingsSeconds": {
+                    "type": "integer", "minimum": 0, "maximum": 9223372036, "default": 0,
+                    "description": "Minimum observed ETA saving required to start a replica. Replicas wait for timing samples by default."
+                },
+                "replicaQueueThreshold": {
+                    "type": "integer", "minimum": 0, "maximum": 9223372036854775807, "default": 0,
+                    "description": "Experimental queue length at which a replica may start when timing samples are unavailable. 0 disables this fallback."
+                },
+                "replicaTTLSeconds": {
+                    "type": "integer", "minimum": 0, "maximum": 9223372036, "default": 0,
+                    "description": "Optional idle TTL for a replica, independent of the primary model TTL. Active requests are never interrupted."
+                },
                 "maxContextTokens": {
                     "type": "integer",
                     "minimum": 0,

@@ -39,10 +39,11 @@ type fakePlacementEffects struct {
 	serveOK map[string]bool
 	gpus    []GPU
 
-	starts   []placementStart
-	grants   []placementGrant
-	stops    []stopRec
-	canceled map[uint64]bool
+	starts       []placementStart
+	grants       []placementGrant
+	stops        []stopRec
+	canceled     map[uint64]bool
+	stopConfirms bool
 }
 
 func newFakePlacementEffects(gpus []GPU) *fakePlacementEffects {
@@ -98,6 +99,11 @@ func (f *fakePlacementEffects) GrantServe(req HandlerReq, modelID string) bool {
 
 func (f *fakePlacementEffects) StopProcesses(timeout time.Duration, ids []string) {
 	f.stops = append(f.stops, stopRec{timeout: timeout, ids: ids})
+	if f.stopConfirms {
+		for _, id := range ids {
+			f.states[id] = process.StateStopped
+		}
+	}
 }
 
 func (f *fakePlacementEffects) done(model string, err error) SwapDone {

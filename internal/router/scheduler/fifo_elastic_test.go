@@ -1,0 +1,364 @@
+package scheduler
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/mostlygeek/llama-swap/internal/process"
+)
+
+var errElasticStart = errors.New("replica startup failed")
+
+func elasticFixture(t *testing.T, gpuCount, limit, threshold int) (*FIFO, *fakePlacementEffects, *time.Time) {
+	t.Helper()
+	now := placementNow
+	f := newFakePlacementEffects(fifoReplicaGPUs(now, gpuCount))
+	m := replicaModel(10*placementGiB, 2)
+	m.ReplicaQueueThreshold = threshold
+	s, clock := newReplicaFIFO(t, f, map[string]PlacementModel{
+		"m": m, "other": placementModel(15 * placementGiB), "small": placementModel(5 * placementGiB),
+	}, nil, limit)
+	s.placement.cfg.MaxQueuedRequestsPerModel = 3
+	// newReplicaFIFO enables the experimental threshold for historical tests;
+	// each R case sets the policy explicitly here.
+	m = s.placement.cfg.Models["m"]
+	m.ReplicaQueueThreshold = threshold
+	s.placement.cfg.Models["m"] = m
+	return s, f, clock
+}
+
+func elasticLoadPair(t *testing.T, s *FIFO, f *fakePlacementEffects) {
+	t.Helper()
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	s.OnRequest(reqCh("m"))
+	if _, ok := s.active[ReplicaKey("m")]; !ok {
+		t.Fatal("replica did not start")
+	}
+	completeReplicaLoad(t, s, f, ReplicaKey("m"))
+}
+
+func TestFIFO_Elastic_R01(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	s.placement.cfg.MaxQueuedRequestsPerModel = 3
+	m := s.placement.cfg.Models["m"]
+	m.MaxReplicas = 1
+	s.placement.cfg.Models["m"] = m
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	s.OnRequest(reqCh("m"))
+	if len(f.starts) != 1 || len(s.queued) != 1 {
+		t.Fatalf("base mode replicated: starts=%d queued=%d", len(f.starts), len(s.queued))
+	}
+}
+
+func TestFIFO_Elastic_R02(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 2, 1)
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	s.OnRequest(reqCh("m"))
+	if len(f.starts) != 1 || f.served("m") != 2 {
+		t.Fatalf("did not reuse primary slot: starts=%d served=%d", len(f.starts), f.served("m"))
+	}
+}
+
+func TestFIFO_Elastic_R03(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	s.OnRequest(reqCh("m"))
+	if len(f.starts) != 2 || f.starts[1].model != ReplicaKey("m") {
+		t.Fatalf("eligible elastic request did not reserve replica: %+v", f.starts)
+	}
+}
+
+func TestFIFO_Elastic_R04(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	s.OnRequest(reqCh("m"))
+	if len(f.starts) != 1 || len(s.queued) != 1 {
+		t.Fatalf("replica started without timing samples or experimental threshold: %+v", f.starts)
+	}
+}
+
+func TestFIFO_Elastic_R05(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	f.gpus[0].Active = true
+	s.OnRequest(reqCh("other"))
+	f.gpus[0].Active = false
+	completeReplicaLoad(t, s, f, "other")
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	s.OnRequest(reqCh("m"))
+	if len(f.starts) != 2 || f.starts[1].model != "m" {
+		t.Fatalf("occupied GPU used for replica: %+v", f.starts)
+	}
+}
+
+func TestFIFO_Elastic_R06(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	f.gpus[0].Active = true
+	s.OnRequest(reqCh("other"))
+	f.gpus[0].Active = false
+	completeReplicaLoad(t, s, f, "other")
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	s.OnRequest(reqCh("m"))
+	if _, exists := s.active[ReplicaKey("m")]; exists {
+		t.Fatal("loading resident on GPU1 was ignored as a committed reservation")
+	}
+}
+
+func TestFIFO_Elastic_R07(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	a, b := reqCh("m"), reqCh("m")
+	s.OnRequest(a)
+	s.OnRequest(b)
+	if len(f.starts) != 2 || s.active[ReplicaKey("m")] == nil || len(s.active[ReplicaKey("m")].waiters) != 1 {
+		t.Fatalf("concurrent callers started duplicate replicas: %+v", f.starts)
+	}
+}
+
+func TestFIFO_Elastic_R08(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	s.OnRequest(reqCh("m"))
+	s.OnRequest(reqCh("m"))
+	if len(f.starts) != 1 || len(s.active["m"].waiters) != 1 || len(s.queued) != 1 {
+		t.Fatalf("cold calls did not share initial load: %+v", f.starts)
+	}
+}
+
+func TestFIFO_Elastic_R09(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	elasticLoadPair(t, s, f)
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	r := reqCh("m")
+	s.OnRequest(r)
+	if lastGrant(t, f).model != ReplicaKey("m") {
+		t.Fatalf("idle replica not selected while primary is busy: %+v", lastGrant(t, f))
+	}
+	if len(f.starts) != 2 {
+		t.Fatalf("third copy started: %+v", f.starts)
+	}
+}
+
+func TestFIFO_Elastic_R10(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	f.stopConfirms = true
+	elasticLoadPair(t, s, f)
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	s.OnRequest(reqCh("other"))
+	if len(f.stops) == 0 || f.stops[len(f.stops)-1].ids[0] != ReplicaKey("m") {
+		t.Fatalf("idle replica was not recovered first: %+v", f.stops)
+	}
+	if f.states[ReplicaKey("m")] != process.StateStopped {
+		t.Fatal("replica stop was not confirmed")
+	}
+}
+
+func TestFIFO_Elastic_R11(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	f.stopConfirms = true
+	elasticLoadPair(t, s, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	pending := reqChWithCtx("other", ctx)
+	s.OnRequest(pending)
+	if r := s.placement.residents[ReplicaKey("m")]; r == nil || !r.draining {
+		t.Fatal("active replica was not marked DRAINING")
+	}
+	cancel()
+	s.OnCancel(pending)
+	if r := s.placement.residents[ReplicaKey("m")]; r == nil || r.draining {
+		t.Fatal("cancelled demand left the replica draining")
+	}
+	s.OnRequest(reqCh("other"))
+	if r := s.placement.residents[ReplicaKey("m")]; r == nil || !r.draining {
+		t.Fatal("live demand did not re-establish DRAINING")
+	}
+	if f.states[ReplicaKey("m")] == process.StateStopped {
+		t.Fatal("active inference was interrupted")
+	}
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	if f.states[ReplicaKey("m")] != process.StateStopped {
+		t.Fatal("idle drained replica was not stopped")
+	}
+}
+
+func TestFIFO_Elastic_R12(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	elasticLoadPair(t, s, f)
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	r := s.placement.residents[ReplicaKey("m")]
+	r.draining = true
+	r.drainFor = "other"
+	request := reqCh("m")
+	s.OnRequest(request)
+	if g := lastGrant(t, f); g.req.Respond != request.Respond || g.model != "m" {
+		t.Fatalf("request entered draining replica or failed to use primary: %+v", g)
+	}
+}
+
+func TestFIFO_Elastic_R13(t *testing.T) {
+	s, f, _ := elasticFixture(t, 3, 1, 1)
+	elasticLoadPair(t, s, f)
+	s.OnRequest(reqCh("small"))
+	if len(f.stops) != 0 || len(f.starts) != 3 || f.starts[2].model != "small" {
+		t.Fatalf("freestanding direct placement caused replica drain: starts=%+v stops=%+v", f.starts, f.stops)
+	}
+}
+
+func TestFIFO_Elastic_R14(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	elasticLoadPair(t, s, f)
+	// A large split-style demand remains a claim while a replica serves; it may
+	// never force an active inference to stop.
+	s.placement.cfg.Models["other"] = PlacementModel{Request: Request{LogicalID: "other", Signature: placementSignature(), Split: []int64{15 * placementGiB, 15 * placementGiB}}}
+	s.OnRequest(reqCh("other"))
+	if s.placement.claim == nil {
+		t.Fatal("large blocked demand did not retain its progressive claim")
+	}
+	if f.states[ReplicaKey("m")] != process.StateReady {
+		t.Fatal("large demand interrupted an active replica")
+	}
+	if r := s.placement.residents[ReplicaKey("m")]; r == nil || !r.draining {
+		t.Fatal("large claim did not reserve replica recovery as the first drain step")
+	}
+}
+
+func TestFIFO_Elastic_R15(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	w := reqCh("m")
+	s.OnRequest(w)
+	replica := ReplicaKey("m")
+	done := f.done(replica, nil)
+	f.setState(replica, process.StateStopped)
+	s.OnSwapDone(SwapDone{ModelID: replica, Generation: done.Generation, Err: errElasticStart})
+	if f.errored("") != 0 || s.placement.residents["m"] == nil {
+		t.Fatal("replica failure damaged primary or failed caller")
+	}
+}
+
+func TestFIFO_Elastic_R16(t *testing.T) {
+	s, f, clock := elasticFixture(t, 2, 1, 1)
+	elasticLoadPair(t, s, f)
+	f.stopConfirms = true
+	m := s.placement.cfg.Models["m"]
+	m.ReplicaTTL = time.Second
+	s.placement.cfg.Models["m"] = m
+	*clock = clock.Add(2 * time.Second)
+	s.OnPlacementTimer()
+	if f.states[ReplicaKey("m")] != process.StateReady {
+		t.Fatal("TTL interrupted active inference")
+	}
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	*clock = clock.Add(2 * time.Second)
+	s.OnPlacementTimer()
+	if f.states[ReplicaKey("m")] != process.StateStopped {
+		t.Fatal("idle replica did not expire after TTL")
+	}
+}
+
+func TestFIFO_Elastic_R17(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	elasticLoadPair(t, s, f)
+	s.placement.cfg.Models["other"] = placementModel(100 * placementGiB)
+	s.OnRequest(reqCh("other"))
+	if r := s.placement.residents[ReplicaKey("m")]; r == nil || r.draining {
+		t.Fatal("impossible request drained a replica")
+	}
+}
+
+func TestFIFO_Elastic_R18(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 1)
+	elasticLoadPair(t, s, f)
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	f.setState("m", process.StateStopped)
+	r := reqCh("m")
+	s.OnRequest(r)
+	if g := lastGrant(t, f); g.req.Respond != r.Respond || g.model != ReplicaKey("m") {
+		t.Fatalf("sole surviving replica was not promoted for routing: %+v", g)
+	}
+}
+
+func TestReplicaETAPureEstimator(t *testing.T) {
+	primary, replica, ok := ReplicaETA(3, 1, 1, 2*time.Second, 5*time.Second)
+	if !ok || primary != 20*time.Second || replica != 7*time.Second {
+		t.Fatalf("ETA = %v/%v/%v", primary, replica, ok)
+	}
+	if _, _, ok := ReplicaETA(0, 1, 1, 0, time.Second); ok {
+		t.Fatal("estimated without load samples")
+	}
+	if _, _, ok := ReplicaETA(-1, 1, 1, time.Second, time.Second); ok {
+		t.Fatal("accepted invalid active count")
+	}
+}
+
+func TestFIFO_Elastic_UsesMeasuredETAAndMargin(t *testing.T) {
+	s, f, clock := elasticFixture(t, 2, 1, 0)
+	m := s.placement.cfg.Models["m"]
+	m.ReplicaQueueThreshold = 0
+	m.ReplicaMinSavings = 2 * time.Second
+	s.placement.cfg.Models["m"] = m
+	first := reqCh("m")
+	s.OnRequest(first)
+	*clock = clock.Add(time.Second)
+	completeReplicaLoad(t, s, f, "m")
+	*clock = clock.Add(10 * time.Second)
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	if got := s.placement.timings["m"]; got.loads != 1 || got.services != 1 {
+		t.Fatalf("scheduler did not collect both samples: %+v", got)
+	}
+	primaryUse := reqCh("m")
+	s.OnRequest(primaryUse)
+	f.gpus[1].Utilization.SampledAt = clock.Add(-time.Second)
+	waiter := reqCh("m")
+	s.OnRequest(waiter)
+	if s.active[ReplicaKey("m")] == nil {
+		t.Fatalf("9 second ETA saving did not clear the 2 second minimum: starts=%+v", f.starts)
+	}
+}
+
+func TestFIFO_Elastic_InjectableETAEstimator(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	m := s.placement.cfg.Models["m"]
+	m.ReplicaMinSavings = 2 * time.Second
+	s.placement.cfg.Models["m"] = m
+	s.placement.timings["m"] = replicaTiming{load: time.Second, service: time.Second, loads: 1, services: 1}
+	called := false
+	var got [5]int64
+	s.placement.cfg.EstimateReplicaETA = func(active, queued, limit int, load, service time.Duration) (time.Duration, time.Duration, bool) {
+		called = true
+		got = [5]int64{int64(active), int64(queued), int64(limit), int64(load), int64(service)}
+		return 3 * time.Second, 2 * time.Second, true
+	}
+	s.OnRequest(reqCh("m"))
+	completeReplicaLoad(t, s, f, "m")
+	s.OnRequest(reqCh("m"))
+	s.OnRequest(reqCh("m"))
+	if !called || s.active[ReplicaKey("m")] != nil {
+		t.Fatalf("injected ETA did not suppress a below-margin replica: called=%v args=%v starts=%+v", called, got, f.starts)
+	}
+}
+
+func TestFIFO_Elastic_ReplicaEvictedBeforePrimary(t *testing.T) {
+	now := placementNow
+	gpus := fifoReplicaGPUs(now, 2)
+	primaryVector := []int64{10 * placementGiB, 0}
+	replicaVector := []int64{0, 10 * placementGiB}
+	snapshot := Snapshot{GPUs: gpus, Instances: []Instance{
+		{Key: "m", LogicalID: "m", Signature: placementSignature(), State: InstanceReady, Vector: primaryVector, LastActive: now.Add(-time.Hour)},
+		{Key: ReplicaKey("m"), LogicalID: "m", Signature: placementSignature(), State: InstanceReady, Vector: replicaVector, LastActive: now, Opportunistic: true},
+	}}
+	decision := (PhysicalPlanner{}).Plan(now, snapshot, Request{LogicalID: "other", Signature: placementSignature(), Single: 15 * placementGiB})
+	if decision.Action != ActionLoad || len(decision.Victims) != 1 || decision.Victims[0].Instance != ReplicaKey("m") {
+		t.Fatalf("planner did not prefer the eligible replica: %+v", decision)
+	}
+}

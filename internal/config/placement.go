@@ -45,10 +45,13 @@ type PlacementGPU struct {
 
 // ModelPlacement declares how a model may be placed on configured GPUs.
 type ModelPlacement struct {
-	SingleMiB   int64            `yaml:"singleMiB"`
-	SplitMiB    map[string]int64 `yaml:"splitMiB,omitempty"`
-	Protected   bool             `yaml:"protected"`
-	MaxReplicas int              `yaml:"maxReplicas,omitempty"`
+	SingleMiB                int64            `yaml:"singleMiB"`
+	SplitMiB                 map[string]int64 `yaml:"splitMiB,omitempty"`
+	Protected                bool             `yaml:"protected"`
+	MaxReplicas              int              `yaml:"maxReplicas,omitempty"`
+	ReplicaMinSavingsSeconds int              `yaml:"replicaMinSavingsSeconds,omitempty"`
+	ReplicaQueueThreshold    int              `yaml:"replicaQueueThreshold,omitempty"`
+	ReplicaTTLSeconds        int              `yaml:"replicaTTLSeconds,omitempty"`
 	// MaxContextTokens caps authorized per-request context overrides; 0
 	// disables them. The operator's GPU budgets must cover this context.
 	MaxContextTokens int `yaml:"maxContextTokens,omitempty"`
@@ -167,6 +170,10 @@ func (m *ModelPlacement) UnmarshalYAML(node *yaml.Node) error {
 			}
 		case "maxReplicas":
 			if err := requirePlacementInteger(value, "model placement maxReplicas"); err != nil {
+				return err
+			}
+		case "replicaMinSavingsSeconds", "replicaQueueThreshold", "replicaTTLSeconds":
+			if err := requirePlacementInteger(value, "model placement "+key.Value); err != nil {
 				return err
 			}
 		case "maxContextTokens":
@@ -310,6 +317,18 @@ func validateModelPlacement(id string, p *ModelPlacement, budgets map[string]int
 	}
 	if p.MaxReplicas < 0 || p.MaxReplicas > 2 {
 		return fmt.Errorf("model %q: placement.maxReplicas must be 0, 1 or 2", id)
+	}
+	if p.ReplicaMinSavingsSeconds < 0 || int64(p.ReplicaMinSavingsSeconds) > maxPlacementDurationSeconds {
+		return fmt.Errorf("model %q: placement.replicaMinSavingsSeconds must be nonnegative and fit in time.Duration", id)
+	}
+	if p.ReplicaQueueThreshold < 0 {
+		return fmt.Errorf("model %q: placement.replicaQueueThreshold must be nonnegative", id)
+	}
+	if p.ReplicaTTLSeconds < 0 || int64(p.ReplicaTTLSeconds) > maxPlacementDurationSeconds {
+		return fmt.Errorf("model %q: placement.replicaTTLSeconds must be nonnegative and fit in time.Duration", id)
+	}
+	if p.MaxReplicas < 2 && (p.ReplicaMinSavingsSeconds > 0 || p.ReplicaQueueThreshold > 0 || p.ReplicaTTLSeconds > 0) {
+		return fmt.Errorf("model %q: replica policy settings require placement.maxReplicas: 2", id)
 	}
 	if p.MaxContextTokens < 0 || p.MaxContextTokens > maxPlacementContextTokens {
 		return fmt.Errorf("model %q: placement.maxContextTokens must be between 0 and %d", id, maxPlacementContextTokens)
