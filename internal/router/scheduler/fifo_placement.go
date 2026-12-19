@@ -691,6 +691,7 @@ func (s *FIFO) resolvePlacement(req HandlerReq, canonical string, decision Decis
 func (s *FIFO) applyPlacementDecision(req HandlerReq, canonical string, decision Decision, now time.Time, allowReplica bool) bool {
 	if reqCancelled(req) {
 		s.logger.Debugf("%s: dropping cancelled request for %s before placement action", s.name, canonical)
+		s.forgetPlacementDeadline(req)
 		s.release(canonical)
 		s.updateManualRequest(req, "cancelled", "", "client cancelled before placement action")
 		return false

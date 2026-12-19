@@ -2555,3 +2555,21 @@ func TestFIFO_PlacementForceDoesNotFallBackToSplit(t *testing.T) {
 		t.Fatalf("forced load escaped target or used split fallback: %+v", decision)
 	}
 }
+
+func TestFIFO_PlacementCancelledBeforePlacementActionForgetsDeadline(t *testing.T) {
+	now := placementNow
+	f := newFakePlacementEffects(oneGPU(24))
+	s := newPlacementFIFO(t, lifecycleConfig(f, &now, map[string]PlacementModel{"m": placementModel(10*placementGiB)}, time.Minute), f)
+	req := reqCh("m")
+	s.reserved["m"] = 1
+	s.recordPlacementDeadline(req, now)
+	ctx, cancel := context.WithCancel(req.Ctx)
+	cancel()
+	req.Ctx = ctx
+	if s.applyPlacementDecision(req, "m", Decision{Action: ActionReject}, now, false) {
+		t.Fatal("cancelled request remained queued")
+	}
+	if len(s.placement.deadlines) != 0 {
+		t.Fatalf("cancelled request deadline leaked: %d entries", len(s.placement.deadlines))
+	}
+}
