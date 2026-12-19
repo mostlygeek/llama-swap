@@ -269,6 +269,8 @@ apiKeys:
 #     a config reload. Keys can be stored as SHA-256 hashes. See the API
 #     keys and auth guide for the file format.
 #   - allow: allows every request; must be the last hook
+#   - anonymous: allows requests with no Authorization or x-api-key header,
+#     with only settings.grants (none if left out)
 # - kept commented because this example sets apiKeys above
 #
 # auth:
@@ -292,8 +294,11 @@ apiKeys:
 #   - header: header settings.name is present, or equals one of
 #     settings.values. Clients can send any header: use it only behind a
 #     proxy that sets or strips it
-#   - rules: settings.rules[].when combines sourceIP(...), keyName(...) and
-#     header(name, values...) with &, | and (); each rule has its own grants
+#   - tailcatNode: the request came over the Tailcat listener from one of
+#     settings.nodes (nodekey:... from tailcat printpub, or "*")
+#   - rules: settings.rules[].when combines sourceIP(...), keyName(...),
+#     header(name, values...) and tailcatNode(...) with &, | and ();
+#     each rule has its own grants
 #     and the hook's grants stay empty
 # - grants use the authFile syntax; allowHeaderFlag: <flag> lets a request
 #   send x-llama-swap-<flag>, e.g. x-llama-swap-no-capture: true;

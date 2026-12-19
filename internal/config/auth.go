@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"gopkg.in/yaml.v3"
 )
 
@@ -13,9 +14,10 @@ import (
 type AuthHookName string
 
 const (
-	AuthHookAllow    AuthHookName = "allow"
-	AuthHookAPIKeys  AuthHookName = "apiKeys"
-	AuthHookAuthFile AuthHookName = "authFile"
+	AuthHookAllow     AuthHookName = "allow"
+	AuthHookAnonymous AuthHookName = "anonymous"
+	AuthHookAPIKeys   AuthHookName = "apiKeys"
+	AuthHookAuthFile  AuthHookName = "authFile"
 )
 
 // AuthHookSettings is one auth hook's settings. The concrete type depends on
@@ -35,9 +37,10 @@ type AuthHook struct {
 // A nil constructor means the hook takes no settings. Adding a hook type
 // means adding a line here and a matching constructor in internal/auth.
 var authHookSettings = map[AuthHookName]func() AuthHookSettings{
-	AuthHookAllow:    nil,
-	AuthHookAPIKeys:  func() AuthHookSettings { return &AuthAPIKeysSettings{} },
-	AuthHookAuthFile: func() AuthHookSettings { return &AuthAuthFileSettings{} },
+	AuthHookAllow:     nil,
+	AuthHookAnonymous: func() AuthHookSettings { return &AuthAnonymousSettings{} },
+	AuthHookAPIKeys:   func() AuthHookSettings { return &AuthAPIKeysSettings{} },
+	AuthHookAuthFile:  func() AuthHookSettings { return &AuthAuthFileSettings{} },
 }
 
 // AuthHookNames lists the known auth hooks, sorted.
@@ -49,6 +52,15 @@ func AuthHookNames() []AuthHookName {
 	slices.Sort(names)
 	return names
 }
+
+// AuthAnonymousSettings are the settings of the anonymous hook, which lets
+// in requests that send no credential. Grants is what they may do; with none,
+// only grant hooks can give them anything.
+type AuthAnonymousSettings struct {
+	Grants grant.List `yaml:"grants,omitempty"`
+}
+
+func (s *AuthAnonymousSettings) Validate() error { return nil }
 
 // AuthAPIKeysSettings are the settings of the apiKeys hook.
 type AuthAPIKeysSettings struct {

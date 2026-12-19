@@ -263,6 +263,8 @@ func (n *GrantNode) render(redact bool) string {
 		name, args = GrantHookSourceIP, c.CIDRs
 	case *GrantKeyNameSettings:
 		name, args = GrantHookKeyName, c.Names
+	case *GrantTailcatNodeSettings:
+		name, args = GrantHookTailcat, c.Nodes
 	case *GrantHeaderSettings:
 		name, args = GrantHookHeader, append([]string{c.Name}, c.Values...)
 		if redact {

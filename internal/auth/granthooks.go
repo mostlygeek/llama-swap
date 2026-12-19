@@ -111,6 +111,8 @@ func newMatcher(s config.GrantSettings) (matcher, error) {
 		return keyNameMatcher(s.Names), nil
 	case *config.GrantHeaderSettings:
 		return newHeaderMatcher(s), nil
+	case *config.GrantTailcatNodeSettings:
+		return tailcatNodeMatcher(s.Nodes), nil
 	default:
 		return nil, fmt.Errorf("no matcher for settings %T", s)
 	}
