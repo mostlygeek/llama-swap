@@ -1,10 +1,34 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
+
+var (
+	ErrManualPlacementDisabled    = errors.New("manual placement is not enabled")
+	ErrPlacementRequestNotFound   = errors.New("placement request not found")
+	ErrPlacementRequestDispatched = errors.New("placement request already dispatched")
+	ErrPlacementRevisionConflict  = errors.New("stale placement request revision")
+	ErrPlacementMoveConflict      = errors.New("a different move is already pending")
+	ErrPlacementMoveNotFound      = errors.New("placement move not found")
+	ErrPlacementMoveBlocked       = errors.New("placement move is blocked")
+	ErrPlacementReassignModel     = errors.New("placement reassignment cannot change the model")
+	ErrPlacementInvalidInput      = errors.New("invalid manual placement request")
+)
+
+type PlacementDecisionError struct {
+	Model  string
+	Reason Reason
+	Detail string
+}
+
+func (e PlacementDecisionError) Error() string {
+	return fmt.Sprintf("placement rejected for %s: %s: %s", e.Model, e.Reason, e.Detail)
+}
 
 // ManualGPUStatus exposes scheduler-accounted capacity without leaking prompts.
 type ManualGPUStatus struct {
@@ -120,11 +144,13 @@ func (s *FIFO) PlacementStatus() (ManualPlacementStatus, error) {
 		out.Requests = append(out.Requests, req)
 	}
 	for model, policy := range s.placement.moves {
-		state := "draining"
+		state := "pending"
 		for _, resident := range s.placement.residents {
-			if resident.logicalID == model && resident.state == InstanceLoading {
+			if resident.logicalID == model && resident.draining {
+				state = "draining"
+			}
+			if resident.logicalID == model && resident.state == InstanceLoading && placementDecisionMatchesMove(s.placement, policy, &Decision{Vector: resident.vector}) {
 				state = "loading"
-				break
 			}
 		}
 		out.Moves = append(out.Moves, ManualMoveStatus{Model: model, GPUs: append([]string(nil), policy.GPUs...), State: state})
@@ -139,22 +165,35 @@ func (s *FIFO) updateManualRequest(req HandlerReq, state, destination, reason st
 		return
 	}
 	status := s.placement.manualRequests[req.RequestID]
-	status.ID, status.Revision, status.Model, status.Client = req.RequestID, req.Revision, req.Model, req.Client
+	revision := req.Revision
+	if status.Revision > revision {
+		revision = status.Revision
+	}
+	status.ID, status.Revision, status.Model, status.Client = req.RequestID, revision, req.Model, req.Client
 	status.State, status.Destination, status.Reason = state, destination, reason
 	s.placement.manualRequests[req.RequestID] = status
+	if isTerminalManualRequest(state) {
+		s.pruneManualRequestHistory()
+	}
 }
 
 func (s *FIFO) pruneManualRequestHistory() {
-	const maxHistory = 2048
-	if len(s.placement.manualRequests) <= maxHistory {
+	const maxHistory = 50
+	terminalCount := 0
+	for _, id := range s.placement.manualRequestOrder {
+		if isTerminalManualRequest(s.placement.manualRequests[id].State) {
+			terminalCount++
+		}
+	}
+	remove := terminalCount - maxHistory
+	if remove <= 0 {
 		return
 	}
 	kept := s.placement.manualRequestOrder[:0]
 	for _, id := range s.placement.manualRequestOrder {
-		status := s.placement.manualRequests[id]
-		terminal := status.State == "completed" || status.State == "cancelled" || status.State == "error"
-		if len(s.placement.manualRequests) > maxHistory && terminal {
+		if remove > 0 && isTerminalManualRequest(s.placement.manualRequests[id].State) {
 			delete(s.placement.manualRequests, id)
+			remove--
 			continue
 		}
 		kept = append(kept, id)
@@ -162,24 +201,28 @@ func (s *FIFO) pruneManualRequestHistory() {
 	s.placement.manualRequestOrder = kept
 }
 
+func isTerminalManualRequest(state string) bool {
+	return state == "completed" || state == "cancelled" || state == "error"
+}
+
 // UpdatePlacementPolicy changes only future scheduler decisions. It does not
 // move or stop an existing process.
 func (s *FIFO) UpdatePlacementPolicy(model string, policy PlacementPolicy) error {
 	if s.placement == nil {
-		return fmt.Errorf("manual placement is not enabled")
+		return ErrManualPlacementDisabled
 	}
 	current, ok := s.placement.cfg.Models[model]
 	if !ok {
 		return ErrModelNotFound
 	}
 	if policy.Mode == "instance" {
-		return fmt.Errorf("instance is a per-request override, not a persistent policy")
+		return fmt.Errorf("%w: instance is a per-request override", ErrPlacementInvalidInput)
 	}
 	if err := validateRuntimePolicy(policy, s.placement.cfg.GPUs()); err != nil {
 		return err
 	}
 	if policy.Mode == "split" && !placementVectorWithin(Snapshot{GPUs: s.placement.cfg.GPUs()}, current.Request.Split, policy.GPUs) {
-		return fmt.Errorf("model has no compatible split vector for selected GPU UUIDs")
+		return fmt.Errorf("%w: model has no compatible split vector for selected GPU UUIDs", ErrPlacementInvalidInput)
 	}
 	current.Policy = PlacementPolicy{Mode: policy.Mode, GPUs: append([]string(nil), policy.GPUs...)}
 	s.placement.cfg.Models[model] = current
@@ -189,7 +232,7 @@ func (s *FIFO) UpdatePlacementPolicy(model string, policy PlacementPolicy) error
 func validateRuntimePolicy(policy PlacementPolicy, gpus []GPU) error {
 	if policy.Mode == "instance" {
 		if len(policy.GPUs) != 1 || policy.GPUs[0] == "" {
-			return fmt.Errorf("instance override requires one physical instance ID")
+			return fmt.Errorf("%w: instance override requires one physical instance ID", ErrPlacementInvalidInput)
 		}
 		return nil
 	}
@@ -200,25 +243,25 @@ func validateRuntimePolicy(policy PlacementPolicy, gpus []GPU) error {
 	seen := map[string]bool{}
 	for _, uuid := range policy.GPUs {
 		if !known[uuid] || seen[uuid] {
-			return fmt.Errorf("unknown or duplicate GPU UUID %q", uuid)
+			return fmt.Errorf("%w: unknown or duplicate GPU UUID %q", ErrPlacementInvalidInput, uuid)
 		}
 		seen[uuid] = true
 	}
 	switch policy.Mode {
 	case "auto":
 		if len(policy.GPUs) != 0 {
-			return fmt.Errorf("auto policy does not take GPU UUIDs")
+			return fmt.Errorf("%w: auto policy does not take GPU UUIDs", ErrPlacementInvalidInput)
 		}
 	case "prefer", "force":
 		if len(policy.GPUs) != 1 {
-			return fmt.Errorf("%s policy requires one GPU UUID", policy.Mode)
+			return fmt.Errorf("%w: %s policy requires one GPU UUID", ErrPlacementInvalidInput, policy.Mode)
 		}
 	case "split":
 		if len(policy.GPUs) < 2 {
-			return fmt.Errorf("split policy requires at least two GPU UUIDs")
+			return fmt.Errorf("%w: split policy requires at least two GPU UUIDs", ErrPlacementInvalidInput)
 		}
 	default:
-		return fmt.Errorf("invalid placement policy mode %q", policy.Mode)
+		return fmt.Errorf("%w: invalid placement policy mode %q", ErrPlacementInvalidInput, policy.Mode)
 	}
 	return nil
 }
@@ -227,7 +270,7 @@ func validateRuntimePolicy(policy PlacementPolicy, gpus []GPU) error {
 // scheduler turn. Its deadline and response channel remain unchanged.
 func (s *FIFO) ReassignPlacementRequest(id string, revision uint64, model, mode string, gpus []string) (ManualRequestStatus, error) {
 	if s.placement == nil {
-		return ManualRequestStatus{}, fmt.Errorf("manual placement is not enabled")
+		return ManualRequestStatus{}, ErrManualPlacementDisabled
 	}
 	var req HandlerReq
 	queueIndex := -1
@@ -255,36 +298,25 @@ func (s *FIFO) ReassignPlacementRequest(id string, revision uint64, model, mode 
 	}
 	if queueIndex == -1 {
 		if _, ok := s.placement.manualRequests[id]; ok {
-			return ManualRequestStatus{}, fmt.Errorf("request already dispatched")
+			return ManualRequestStatus{}, ErrPlacementRequestDispatched
 		}
-		return ManualRequestStatus{}, fmt.Errorf("request not found")
+		return ManualRequestStatus{}, ErrPlacementRequestNotFound
 	}
 	if req.Revision != revision {
-		return ManualRequestStatus{}, fmt.Errorf("stale request revision")
+		return ManualRequestStatus{}, ErrPlacementRevisionConflict
 	}
-	newCanonical := s.placement.canonical(model)
-	if newCanonical == "" {
-		return ManualRequestStatus{}, ErrModelNotFound
+	if model != req.Model {
+		return ManualRequestStatus{}, ErrPlacementReassignModel
 	}
 	if mode != "" {
 		if err := validateRuntimePolicy(PlacementPolicy{Mode: mode, GPUs: gpus}, s.placement.cfg.GPUs()); err != nil {
 			return ManualRequestStatus{}, err
 		}
 	}
-	oldCanonical := s.placement.canonical(req.Model)
-	if oldCanonical != newCanonical {
-		if s.reserved[newCanonical] >= s.logicalLimit(newCanonical) {
-			return ManualRequestStatus{}, fmt.Errorf("new model admission limit reached")
-		}
-	}
 	if sourceSwap != nil {
 		sourceSwap.waiters = append(sourceSwap.waiters[:sourceWaiter], sourceSwap.waiters[sourceWaiter+1:]...)
 	}
-	if oldCanonical != newCanonical {
-		s.release(oldCanonical)
-		s.reserved[newCanonical]++
-	}
-	req.Model, req.Revision = model, req.Revision+1
+	req.Revision++
 	req.PlacementMode, req.GPUUUIDs = mode, append([]string(nil), gpus...)
 	s.updateManualRequest(req, "pending", strings.Join(gpus, ","), "operator reassigned before dispatch")
 	if queueIndex >= 0 {
@@ -299,7 +331,7 @@ func (s *FIFO) ReassignPlacementRequest(id string, revision uint64, model, mode 
 			return a < b
 		})
 	}
-	status := ManualRequestStatus{ID: id, Revision: req.Revision, Model: model, Client: req.Client, State: "pending", Reason: "operator reassigned before dispatch"}
+	status := ManualRequestStatus{ID: id, Revision: req.Revision, Model: req.Model, Client: req.Client, State: "pending", Reason: "operator reassigned before dispatch"}
 	// Replanning occurs after the mutation, before another request event can run.
 	s.drainQueuePlacement()
 	return status, nil
@@ -309,14 +341,14 @@ func (s *FIFO) ReassignPlacementRequest(id string, revision uint64, model, mode 
 // GPU sets. Applying movement is intentionally an explicit separate operation.
 func (s *FIFO) PreviewPlacementMove(model string, target []string) (map[string]any, error) {
 	if s.placement == nil {
-		return nil, fmt.Errorf("manual placement is not enabled")
+		return nil, ErrManualPlacementDisabled
 	}
 	modelConfig, ok := s.placement.cfg.Models[model]
 	if !ok {
 		return nil, ErrModelNotFound
 	}
 	if len(target) == 0 {
-		return nil, fmt.Errorf("target GPU set is empty")
+		return nil, fmt.Errorf("%w: target GPU set is empty", ErrPlacementInvalidInput)
 	}
 	known := map[string]bool{}
 	for _, gpu := range s.placement.cfg.GPUs() {
@@ -324,7 +356,7 @@ func (s *FIFO) PreviewPlacementMove(model string, target []string) (map[string]a
 	}
 	for _, uuid := range target {
 		if !known[uuid] {
-			return nil, fmt.Errorf("unknown GPU UUID %q", uuid)
+			return nil, fmt.Errorf("%w: unknown GPU UUID %q", ErrPlacementInvalidInput, uuid)
 		}
 	}
 	mode := "force"
@@ -341,7 +373,7 @@ func (s *FIFO) PreviewPlacementMove(model string, target []string) (map[string]a
 		if active.Mode == policy.Mode && equalStrings(activeGPUs, targetGPUs) {
 			movePending = true
 		} else {
-			return nil, fmt.Errorf("a different move is already pending for model %q", model)
+			return nil, fmt.Errorf("%w for model %q", ErrPlacementMoveConflict, model)
 		}
 	}
 	if err := validateRuntimePolicy(policy, s.placement.cfg.GPUs()); err != nil {
@@ -351,17 +383,17 @@ func (s *FIFO) PreviewPlacementMove(model string, target []string) (map[string]a
 	req.LogicalID = model
 	if mode == "split" {
 		if !placementVectorWithin(Snapshot{GPUs: s.placement.cfg.GPUs()}, req.Split, target) {
-			return nil, fmt.Errorf("model has no compatible split vector for target GPUs")
+			return nil, fmt.Errorf("%w: model has no compatible split vector for target GPUs", ErrPlacementInvalidInput)
 		}
 		req.Single = 0
 	} else if req.Single <= 0 {
-		return nil, fmt.Errorf("split model requires its complete GPU set")
+		return nil, fmt.Errorf("%w: split model requires its complete GPU set", ErrPlacementInvalidInput)
 	} else {
 		req.Split = nil
 	}
 	snapshot, ok := s.placementSnapshot()
 	if !ok {
-		return nil, fmt.Errorf("GPU inventory is unavailable")
+		return nil, fmt.Errorf("%w: GPU inventory is unavailable", ErrPlacementInvalidInput)
 	}
 	kept := snapshot.Instances[:0]
 	for _, instance := range snapshot.Instances {
@@ -372,6 +404,9 @@ func (s *FIFO) PreviewPlacementMove(model string, target []string) (map[string]a
 	snapshot.Instances = kept
 	restrictSnapshotToGPUs(snapshot, target)
 	plan := s.placement.planner.Plan(s.placement.cfg.Clock(), snapshot, req)
+	if plan.Action == ActionReject && activeVictimWouldFreePlacement(s.placement.planner, s.placement.cfg.Clock(), snapshot, req) {
+		plan = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Detail: "target capacity is occupied by active inference"}
+	}
 	victims := make([]string, 0, len(plan.Victims))
 	for _, victim := range plan.Victims {
 		victims = append(victims, victim.LogicalID)
@@ -398,18 +433,14 @@ func (s *FIFO) PreviewPlacementMove(model string, target []string) (map[string]a
 	sort.Strings(current)
 	targetCopy := append([]string(nil), target...)
 	sort.Strings(targetCopy)
-	planAction, planReason, planDetail := plan.Action, plan.Reason, plan.Detail
-	if movePending {
-		planAction, planReason, planDetail = "move_pending", "move already pending", "the confirmed move is still draining or loading"
-	}
-	return map[string]any{"model": model, "currentGPUs": current, "targetGPUs": targetCopy, "requiresReload": !equalStrings(current, targetCopy), "activeRequests": s.inFlight[model] + s.inFlight[ReplicaKey(model)], "planAction": planAction, "planReason": planReason, "planDetail": planDetail, "victims": victims, "claimBlocked": claimBlocked}, nil
+	return map[string]any{"model": model, "currentGPUs": current, "targetGPUs": targetCopy, "requiresReload": !equalStrings(current, targetCopy), "activeRequests": s.inFlight[model] + s.inFlight[ReplicaKey(model)], "planAction": plan.Action, "planReason": plan.Reason, "planDetail": plan.Detail, "victims": victims, "claimBlocked": claimBlocked, "movePending": movePending}, nil
 }
 
 // ApplyPlacementMove is the explicit reload action. It marks every current
 // copy DRAINING, waits for its assigned inferences, then reloads on target GPUs.
 func (s *FIFO) ApplyPlacementMove(model string, target []string) error {
 	if s.placement == nil {
-		return fmt.Errorf("manual placement is not enabled")
+		return ErrManualPlacementDisabled
 	}
 	current, ok := s.placement.cfg.Models[model]
 	if !ok {
@@ -428,16 +459,16 @@ func (s *FIFO) ApplyPlacementMove(model string, target []string) error {
 		if active.Mode == policy.Mode && equalStrings(activeGPUs, targetGPUs) {
 			return nil
 		}
-		return fmt.Errorf("a different move is already pending for model %q", model)
+		return fmt.Errorf("%w for model %q", ErrPlacementMoveConflict, model)
 	}
 	if err := validateRuntimePolicy(policy, s.placement.cfg.GPUs()); err != nil {
 		return err
 	}
 	if mode == "split" && !placementVectorWithin(Snapshot{GPUs: s.placement.cfg.GPUs()}, current.Request.Split, target) {
-		return fmt.Errorf("model has no compatible split vector for target GPUs")
+		return fmt.Errorf("%w: model has no compatible split vector for target GPUs", ErrPlacementInvalidInput)
 	}
 	if mode == "force" && current.Request.Single <= 0 {
-		return fmt.Errorf("split model requires its complete GPU set")
+		return fmt.Errorf("%w: split model requires its complete GPU set", ErrPlacementInvalidInput)
 	}
 	currentGPUs := make([]string, 0, len(target))
 	for _, resident := range s.placement.residents {
@@ -454,29 +485,56 @@ func (s *FIFO) ApplyPlacementMove(model string, target []string) error {
 	targetGPUs := append([]string(nil), target...)
 	sort.Strings(targetGPUs)
 	if equalStrings(currentGPUs, targetGPUs) {
-		current.Policy = policy
-		s.placement.cfg.Models[model] = current
 		return nil
+	}
+	preview, err := s.PreviewPlacementMove(model, target)
+	if err != nil {
+		return err
+	}
+	if preview["claimBlocked"] == true || preview["planAction"] == ActionReject {
+		return fmt.Errorf("%w: %v", ErrPlacementMoveBlocked, preview["planDetail"])
 	}
 	if s.placement.claim != nil && s.placement.claim.canonical != model {
 		for _, uuid := range target {
 			if s.placement.claim.need[uuid] > 0 {
-				return fmt.Errorf("target GPU %s is reserved by another queued model", uuid)
+				return fmt.Errorf("%w: target GPU %s is reserved by another queued model", ErrPlacementMoveBlocked, uuid)
 			}
 		}
 	}
-	current.Policy = policy
-	s.placement.cfg.Models[model] = current
 	s.placement.moves[model] = policy
-	for _, resident := range s.placement.residents {
-		if resident.logicalID == model {
-			resident.draining = true
-			resident.drainFor = model
+	now := s.placement.cfg.Clock()
+	s.startPendingMoves(now)
+	return nil
+}
+
+func (s *FIFO) CancelPlacementMove(model string) error {
+	if s.placement == nil {
+		return ErrManualPlacementDisabled
+	}
+	if _, ok := s.placement.cfg.Models[model]; !ok {
+		return ErrModelNotFound
+	}
+	if _, ok := s.placement.moves[model]; !ok {
+		return ErrPlacementMoveNotFound
+	}
+	policy := s.placement.moves[model]
+	delete(s.placement.moves, model)
+	if sw := s.active[model]; sw != nil && len(sw.waiters) == 0 && placementDecisionMatchesMove(s.placement, policy, sw.placement) {
+		sw.cancel()
+		s.placement.effects.StopProcesses(s.placement.stopTimeout(), []string{model})
+		state, known := s.effects.ModelState(model)
+		if known && stoppedProcess(state) {
+			delete(s.active, model)
+			delete(s.placement.residents, model)
+			delete(s.placement.logicalByPhysical, model)
 		}
 	}
-	now := s.placement.cfg.Clock()
-	s.reconcileReplicaDrains(now)
-	s.startPendingMoves(now)
+	for _, resident := range s.placement.residents {
+		if resident.draining && resident.drainFor == model {
+			resident.draining, resident.drainFor, resident.drainRetry = false, "", time.Time{}
+		}
+	}
+	s.drainQueuePlacement()
 	return nil
 }
 
@@ -490,4 +548,20 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func placementDecisionMatchesMove(p *placementState, policy PlacementPolicy, decision *Decision) bool {
+	if p == nil || decision == nil || len(decision.Vector) != len(p.gpuOrder) {
+		return false
+	}
+	var occupied []string
+	for i, bytes := range decision.Vector {
+		if bytes > 0 {
+			occupied = append(occupied, p.gpuOrder[i])
+		}
+	}
+	target := append([]string(nil), policy.GPUs...)
+	sort.Strings(occupied)
+	sort.Strings(target)
+	return equalStrings(occupied, target)
 }

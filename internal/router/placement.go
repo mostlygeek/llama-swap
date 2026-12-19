@@ -24,6 +24,12 @@ const placementBytesPerMiB = int64(1 << 20)
 
 const placementGPUHeader = "X-Llama-Swap-GPU"
 
+// StripPlacementGPUOverride removes scheduler-only metadata before a request
+// leaves this process through a peer or generic upstream route.
+func StripPlacementGPUOverride(r *http.Request) {
+	r.Header.Del(placementGPUHeader)
+}
+
 func placementGPUOverride(r *http.Request, enabled bool) (mode string, gpus []string, status int, err error) {
 	values := r.Header.Values(placementGPUHeader)
 	r.Header.Del(placementGPUHeader)

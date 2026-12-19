@@ -53,7 +53,7 @@ func TestFIFO_Manual_ReassignRacesDispatch(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		loop.do(func() { _, _ = s.ReassignPlacementRequest(second.RequestID, 1, "m", "", nil) })
+		loop.do(func() { _, _ = s.ReassignPlacementRequest(second.RequestID, 1, "m", "force", []string{"gpu-1"}) })
 	}()
 	go func() {
 		defer wg.Done()
@@ -73,16 +73,16 @@ func TestFIFO_Manual_ReassignRacesCancel(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		loop.do(func() { _, _ = s.ReassignPlacementRequest(second.RequestID, 1, "other", "", nil) })
+		loop.do(func() { _, _ = s.ReassignPlacementRequest(second.RequestID, 1, "m", "force", []string{"gpu-1"}) })
 	}()
 	go func() { defer wg.Done(); loop.do(func() { s.OnCancel(second) }) }()
 	wg.Wait()
 	reserved := map[string]int{}
 	loop.do(func() {
 		s.OnServeDone(ServeDoneEvent{ModelID: "m", RequestID: "race-active"})
-		reserved["m"], reserved["other"] = s.reserved["m"], s.reserved["other"]
+		reserved["m"] = s.reserved["m"]
 	})
-	if reserved["m"] != 0 || reserved["other"] != 0 {
+	if reserved["m"] != 0 {
 		t.Fatalf("cancel/reassign leaked reservations: %v", reserved)
 	}
 }

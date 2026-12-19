@@ -448,14 +448,14 @@ func TestPlacement_Manual_M10(t *testing.T) {
 	s.OnRequest(first)
 	s.OnRequest(second)
 	deadline := s.placement.deadlines[first.Respond]
-	status, err := s.ReassignPlacementRequest("req-1", 1, "other", "", nil)
+	status, err := s.ReassignPlacementRequest("req-1", 1, "m", "force", []string{"gpu-1"})
 	if err != nil || status.Revision != 2 {
 		t.Fatalf("reassign result %+v, %v", status, err)
 	}
 	if len(s.queued) != 2 || s.queued[0].RequestID != "req-1" || s.queued[1].RequestID != "req-2" {
 		t.Fatalf("queue position changed: %+v", s.queued)
 	}
-	if s.placement.deadlines[first.Respond] != deadline || s.reserved["m"] != 0 || s.reserved["other"] != 1 {
+	if s.placement.deadlines[first.Respond] != deadline || s.reserved["m"] != 1 {
 		t.Fatalf("deadline/reservations not moved atomically: deadline=%+v reserved=%v", s.placement.deadlines[first.Respond], s.reserved)
 	}
 	*clock = clock.Add(time.Second)
@@ -506,7 +506,8 @@ func TestPlacement_Manual_M04(t *testing.T) {
 
 func TestPlacement_Manual_M05(t *testing.T) {
 	s, f, _ := elasticFixture(t, 2, 1, 0)
-	s.OnRequest(reqChWithPlacement("m", "force", "missing-gpu"))
+	f.gpus[1].Capacity = 8 * placementGiB
+	s.OnRequest(reqChWithPlacement("m", "force", "gpu-1"))
 	if len(f.starts) != 0 || f.errored("") != 1 {
 		t.Fatalf("invalid strict target was silently accepted: starts=%+v errors=%d", f.starts, f.errored(""))
 	}
@@ -516,9 +517,9 @@ func TestPlacement_Manual_M07(t *testing.T) {
 	s, f, _ := elasticFixture(t, 2, 1, 1)
 	elasticLoadPair(t, s, f)
 	before := len(f.starts)
-	m := s.placement.cfg.Models["m"]
-	m.Policy = PlacementPolicy{Mode: "auto"}
-	s.placement.cfg.Models["m"] = m
+	if err := s.UpdatePlacementPolicy("m", PlacementPolicy{Mode: "auto"}); err != nil {
+		t.Fatal(err)
+	}
 	if len(f.starts) != before || len(f.stops) != 0 {
 		t.Fatal("resetting policy moved or unloaded a model")
 	}
@@ -539,12 +540,23 @@ func TestPlacement_Manual_M09(t *testing.T) {
 
 func TestPlacement_Manual_M12(t *testing.T) {
 	s, f, _ := elasticFixture(t, 2, 1, 1)
+	f.stopConfirms = true
 	elasticLoadPair(t, s, f)
-	s.placement.residents[ReplicaKey("m")].draining = true
-	s.placement.residents[ReplicaKey("m")].drainFor = "other"
-	s.OnRequest(reqChWithPlacement("m", "force", "gpu-1"))
-	if f.served(ReplicaKey("m")) != 1 {
-		t.Fatal("manual request was granted to a draining replica")
+	s.OnRequest(reqCh("other"))
+	if !s.placement.residents[ReplicaKey("m")].draining {
+		t.Fatal("other queued model did not trigger a replica drain")
+	}
+	s.OnRequest(reqCh("m"))
+	if f.errored("") != 0 {
+		t.Fatalf("same-model request rejected during replica drain: %v", f.grants[len(f.grants)-1].err)
+	}
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	// The older other-model request keeps FIFO priority and can require m to
+	// reload after its primary becomes idle. Before SwapDone, the request must
+	// remain queued or attached to that replacement rather than be rejected or
+	// granted to the draining replica.
+	if f.errored("") != 0 || f.served(ReplicaKey("m")) != 1 || (f.served("m") != 2 && s.active["m"] == nil && len(s.queued) == 0) {
+		t.Fatalf("request was lost or served by draining replica: served=%d replica=%d queued=%d active=%v starts=%+v", f.served("m"), f.served(ReplicaKey("m")), len(s.queued), s.active, f.starts)
 	}
 }
 
@@ -562,12 +574,17 @@ func TestPlacement_Manual_M13(t *testing.T) {
 
 func TestPlacement_Manual_M15(t *testing.T) {
 	s, f, _ := elasticFixture(t, 2, 1, 0)
-	older := reqCh("other")
-	s.placement.claim = &placementClaim{respond: older.Respond, canonical: "other", need: map[string]int64{"gpu-1": placementGiB}}
-	s.queued = append(s.queued, older)
-	request := reqChWithPlacement("m", "force", "gpu-1")
-	if !s.placementClaimBlocks(request, Decision{Action: ActionLoad, GPUs: []string{"gpu-1"}}) || len(f.starts) != 0 {
-		t.Fatal("manual override bypassed another model's capacity claim")
+	s.placement.cfg.Models["blocker"] = PlacementModel{Request: Request{LogicalID: "blocker", Signature: placementSignature(), Split: []int64{10 * placementGiB, 10 * placementGiB}}}
+	s.OnRequest(reqCh("blocker"))
+	before := len(f.starts)
+	completeReplicaLoad(t, s, f, "blocker")
+	s.OnRequest(reqCh("other"))
+	if s.placement.claim == nil || s.placement.claim.canonical != "other" {
+		t.Fatal("older request did not establish its placement claim")
+	}
+	s.OnRequest(reqChWithPlacement("m", "force", "gpu-1"))
+	if len(f.starts) != before || len(s.queued) != 2 {
+		t.Fatalf("manual override bypassed another model's capacity claim: starts=%d/%d queue=%d claim=%+v", len(f.starts), before, len(s.queued), s.placement.claim)
 	}
 }
 

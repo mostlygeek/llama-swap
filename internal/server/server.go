@@ -586,6 +586,7 @@ func (s *Server) routes() {
 		rt.handleFunc("PUT /api/placement/policy", grant.Operator, s.handleAPIPlacementPolicy)
 		rt.handleFunc("POST /api/placement/move/preview", grant.Operator, s.handleAPIPlacementMovePreview)
 		rt.handleFunc("POST /api/placement/move", grant.Operator, s.handleAPIPlacementMove)
+		rt.handleFunc("DELETE /api/placement/move", grant.Operator, s.handleAPICancelPlacementMove)
 		rt.handleFunc("POST /api/placement/requests/{id}", grant.Operator, s.handleAPIPlacementReassign)
 	}
 	rt.handleFunc("GET /api/tailcat", grant.Operator, s.handleAPITailcat)

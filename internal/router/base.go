@@ -766,6 +766,22 @@ func (b *baseRouter) ApplyPlacementMove(ctx context.Context, model string, targe
 	return resultErr
 }
 
+func (b *baseRouter) CancelPlacementMove(ctx context.Context, model string) error {
+	var resultErr error
+	runErr := b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface{ CancelPlacementMove(string) error })
+		if !ok {
+			resultErr = scheduler.ErrManualPlacementDisabled
+			return
+		}
+		resultErr = controller.CancelPlacementMove(model)
+	})
+	if runErr != nil {
+		return runErr
+	}
+	return resultErr
+}
+
 func (b *baseRouter) Shutdown(timeout time.Duration) error {
 	if !b.shuttingDown.CompareAndSwap(false, true) {
 		return fmt.Errorf("%s shutdown already in progress", b.name)

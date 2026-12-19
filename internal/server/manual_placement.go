@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/router"
@@ -19,6 +18,10 @@ type manualPlacementBody struct {
 	Revision uint64   `json:"revision"`
 	Model    string   `json:"model"`
 	Confirm  bool     `json:"confirm"`
+}
+
+type manualCancelMoveBody struct {
+	Model string `json:"model"`
 }
 
 func (s *Server) manualPlacementRouter(w http.ResponseWriter) (router.ManualPlacementRouter, bool) {
@@ -58,11 +61,7 @@ func (s *Server) handleAPIPlacementPolicy(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := control.UpdatePlacementPolicy(r.Context(), body.Model, scheduler.PlacementPolicy{Mode: body.Mode, GPUs: body.GPUs}); err != nil {
-		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), "not found") {
-			status = http.StatusNotFound
-		}
-		http.Error(w, err.Error(), status)
+		http.Error(w, err.Error(), placementHTTPStatus(err))
 		return
 	}
 	event.Emit(swaputil.PlacementChangedEvent{Model: body.Model})
@@ -85,7 +84,7 @@ func (s *Server) handleAPIPlacementMovePreview(w http.ResponseWriter, r *http.Re
 	}
 	impact, err := control.PreviewPlacementMove(r.Context(), body.Model, body.GPUs)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), placementHTTPStatus(err))
 		return
 	}
 	writeManualJSON(w, http.StatusOK, impact)
@@ -103,14 +102,7 @@ func (s *Server) handleAPIPlacementReassign(w http.ResponseWriter, r *http.Reque
 	}
 	status, err := control.ReassignPlacementRequest(r.Context(), r.PathValue("id"), body.Revision, body.Model, body.Mode, body.GPUs)
 	if err != nil {
-		code := http.StatusConflict
-		if strings.Contains(err.Error(), "request not found") || errors.Is(err, scheduler.ErrModelNotFound) {
-			code = http.StatusNotFound
-		}
-		if strings.Contains(err.Error(), "GPU UUID") || strings.Contains(err.Error(), "policy") {
-			code = http.StatusBadRequest
-		}
-		http.Error(w, err.Error(), code)
+		http.Error(w, err.Error(), placementHTTPStatus(err))
 		return
 	}
 	event.Emit(swaputil.PlacementChangedEvent{Model: body.Model})
@@ -136,14 +128,49 @@ func (s *Server) handleAPIPlacementMove(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := control.ApplyPlacementMove(r.Context(), body.Model, body.GPUs); err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		http.Error(w, err.Error(), placementHTTPStatus(err))
 		return
 	}
 	event.Emit(swaputil.PlacementChangedEvent{Model: body.Model})
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func decodeManualPlacementBody(w http.ResponseWriter, r *http.Request, out *manualPlacementBody) error {
+func (s *Server) handleAPICancelPlacementMove(w http.ResponseWriter, r *http.Request) {
+	control, ok := s.manualPlacementRouter(w)
+	if !ok {
+		return
+	}
+	var body manualCancelMoveBody
+	if err := decodeManualPlacementBody(w, r, &body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if body.Model == "" {
+		http.Error(w, "model is required", http.StatusBadRequest)
+		return
+	}
+	if err := control.CancelPlacementMove(r.Context(), body.Model); err != nil {
+		http.Error(w, err.Error(), placementHTTPStatus(err))
+		return
+	}
+	event.Emit(swaputil.PlacementChangedEvent{Model: body.Model})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func placementHTTPStatus(err error) int {
+	switch {
+	case errors.Is(err, scheduler.ErrPlacementRequestNotFound), errors.Is(err, scheduler.ErrPlacementMoveNotFound), errors.Is(err, scheduler.ErrModelNotFound), errors.Is(err, scheduler.ErrManualPlacementDisabled):
+		return http.StatusNotFound
+	case errors.Is(err, scheduler.ErrPlacementRevisionConflict), errors.Is(err, scheduler.ErrPlacementRequestDispatched), errors.Is(err, scheduler.ErrPlacementMoveConflict), errors.Is(err, scheduler.ErrPlacementMoveBlocked):
+		return http.StatusConflict
+	case errors.Is(err, scheduler.ErrPlacementInvalidInput), errors.Is(err, scheduler.ErrPlacementReassignModel):
+		return http.StatusBadRequest
+	default:
+		return http.StatusServiceUnavailable
+	}
+}
+
+func decodeManualPlacementBody(w http.ResponseWriter, r *http.Request, out any) error {
 	defer r.Body.Close()
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()

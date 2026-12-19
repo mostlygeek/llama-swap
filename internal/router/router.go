@@ -100,4 +100,5 @@ type ManualPlacementRouter interface {
 	ReassignPlacementRequest(context.Context, string, uint64, string, string, []string) (scheduler.ManualRequestStatus, error)
 	PreviewPlacementMove(context.Context, string, []string) (map[string]any, error)
 	ApplyPlacementMove(context.Context, string, []string) error
+	CancelPlacementMove(context.Context, string) error
 }

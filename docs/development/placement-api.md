@@ -17,7 +17,7 @@ GPU selectors are stable configured UUIDs, never CUDA indices.
 - `requests`: stable request ID, revision, model, optional User-Agent client,
   state, predicted/actual destination and decision reason.
 - `moves`: operator initiated reloads and their requested GPU sets, with state
-  `draining` or `loading`.
+  `pending`, `draining` or `loading`.
 
 This is a read-only snapshot and does not reserve capacity.
 
@@ -43,8 +43,7 @@ processes.
 It returns `model`, sorted `currentGPUs` and `targetGPUs`, `requiresReload`,
 `activeRequests`, planner `planAction`, `planReason` and `planDetail`, eligible
 `victims`, and `claimBlocked`. Preview has no side effects. A move already in
-progress is reported as `planAction:"move_pending"`; a conflicting target is
-rejected.
+progress is reported in `moves`; a conflicting target is rejected.
 
 `POST /api/placement/move` accepts the same object plus `"confirm":true`.
 Without confirmation it returns 409. Confirmed movement marks current copies
@@ -52,6 +51,14 @@ DRAINING, lets assigned inference finish, confirms process exit and starts a
 replacement on the requested device set. New requests wait during the move.
 A foreign queued capacity claim blocks movement. One UUID means a single-GPU
 instance; two or more require a compatible configured split vector.
+
+`DELETE /api/placement/move` accepts `{"model":"..."}` and cancels a pending
+move. It clears DRAINING on source instances that are still present and stops
+an operator started replacement load when that load has no inference waiters.
+The endpoint returns 204 when cancellation succeeds and 404 when no move exists.
+Moves retry on placement capacity events and a bounded scheduler timer. A
+blocked destination leaves source instances running; an impossible plan is
+rejected before the move is recorded.
 
 ## Reassign a queued request
 
@@ -61,12 +68,13 @@ instance; two or more require a compatible configured split vector.
 {"revision":1,"model":"models/example","mode":"force","gpus":["GPU-..."]}
 ```
 
-`model` is required. `mode` and `gpus` are optional; when absent the model's
-current policy applies. The scheduler checks the revision and changes the
-request in one event-loop turn. Its deadline, queue order and response stream
-are retained. A waiter attached to a shared load is detached without cancelling
-the other waiters. A request already handed to a process returns 409. A stale
-revision also returns 409.
+`model` is required and must equal the request's original model. `mode` and
+`gpus` are optional; when absent the model's current policy applies. The
+scheduler checks the revision and changes the request in one event-loop turn.
+Its deadline, queue order and response stream are retained. A waiter attached
+to a shared load is detached without cancelling the other waiters. A request
+already handed to a process returns 409. A stale revision also returns 409;
+trying to change models returns 400.
 
 ## Per-request inference override
 
@@ -92,11 +100,12 @@ replicas are disabled.
 
 - 200: read or policy update accepted.
 - 202: confirmed move accepted; inspect `GET /api/placement` for completion.
+- 204: pending move cancelled.
 - 400: malformed body, policy or GPU set.
 - 403: missing grant or unauthorized inference override.
 - 404: manual placement disabled or model/request unknown.
 - 409: stale/already-dispatched request, missing move confirmation, or a
-  conflicting capacity claim.
+  conflicting capacity claim/move.
 - 503: placement inventory or run loop unavailable.
 
 The existing `GET /api/events` SSE stream publishes `placementChanged` after

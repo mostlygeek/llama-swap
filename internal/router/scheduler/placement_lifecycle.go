@@ -73,6 +73,9 @@ func (s *FIFO) nextPlacementDelay(now time.Time) (time.Duration, bool) {
 	for _, deadline := range s.placement.deadlines {
 		consider(deadline.at)
 	}
+	if len(s.placement.moves) > 0 {
+		consider(now.Add(time.Second))
+	}
 	for _, resident := range s.placement.residents {
 		if resident.draining && !resident.drainRetry.IsZero() {
 			consider(resident.drainRetry)

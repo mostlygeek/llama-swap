@@ -279,7 +279,7 @@ func overcommitted(snapshot Snapshot, includeExternal, includeReservations bool)
 
 func conflictingSignature(snapshot Snapshot, req Request) string {
 	for _, inst := range snapshot.Instances {
-		if inst.LogicalID == req.LogicalID && inst.Signature != req.Signature {
+		if inst.LogicalID == req.LogicalID && !inst.Draining && inst.Signature != req.Signature {
 			return fmt.Sprintf("logical identity %q is resident with an incompatible process signature", req.LogicalID)
 		}
 	}
@@ -430,7 +430,7 @@ func compatibleInstance(snapshot Snapshot, req Request) (Instance, bool) {
 	bestRank := 6
 	found := false
 	for _, inst := range snapshot.Instances {
-		if inst.LogicalID != req.LogicalID || inst.Signature != req.Signature {
+		if inst.LogicalID != req.LogicalID || inst.Signature != req.Signature || inst.Draining {
 			continue
 		}
 		rank := instanceStateRank(inst)

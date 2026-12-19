@@ -15,8 +15,9 @@ import (
 
 type manualStubRouter struct {
 	*stubRouter
-	policy scheduler.PlacementPolicy
-	status scheduler.ManualPlacementStatus
+	policy      scheduler.PlacementPolicy
+	status      scheduler.ManualPlacementStatus
+	reassignErr error
 }
 
 func (m *manualStubRouter) PlacementStatus(context.Context) (scheduler.ManualPlacementStatus, error) {
@@ -27,12 +28,16 @@ func (m *manualStubRouter) UpdatePlacementPolicy(_ context.Context, _ string, p 
 	return nil
 }
 func (m *manualStubRouter) ReassignPlacementRequest(_ context.Context, id string, revision uint64, model, mode string, gpus []string) (scheduler.ManualRequestStatus, error) {
+	if m.reassignErr != nil {
+		return scheduler.ManualRequestStatus{}, m.reassignErr
+	}
 	return scheduler.ManualRequestStatus{ID: id, Revision: revision + 1, Model: model, State: "pending"}, nil
 }
 func (m *manualStubRouter) PreviewPlacementMove(context.Context, string, []string) (map[string]any, error) {
 	return map[string]any{"requiresReload": true}, nil
 }
 func (m *manualStubRouter) ApplyPlacementMove(context.Context, string, []string) error { return nil }
+func (m *manualStubRouter) CancelPlacementMove(context.Context, string) error          { return nil }
 
 func TestServer_PlacementManualAPI(t *testing.T) {
 	local := &manualStubRouter{stubRouter: newStubRouter([]string{"m"}, ""), status: scheduler.ManualPlacementStatus{Requests: []scheduler.ManualRequestStatus{{ID: "r1", Revision: 1, Model: "m", State: "pending"}}}}
@@ -49,6 +54,10 @@ func TestServer_PlacementManualAPI(t *testing.T) {
 	s.ServeHTTP(w, jsonRequest(http.MethodPut, "/api/placement/policy", `{"model":"m","mode":"prefer","gpus":["GPU-11111111-1111-1111-1111-111111111111"]}`))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "prefer", local.policy.Mode)
+	local.reassignErr = scheduler.ErrPlacementReassignModel
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, jsonRequest(http.MethodPost, "/api/placement/requests/r1", `{"revision":1,"model":"other"}`))
+	require.Equal(t, http.StatusBadRequest, w.Code)
 
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, jsonRequest(http.MethodPost, "/api/placement/move", `{"model":"m","gpus":["GPU-11111111-1111-1111-1111-111111111111"]}`))
@@ -56,6 +65,9 @@ func TestServer_PlacementManualAPI(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, jsonRequest(http.MethodPost, "/api/placement/move", `{"model":"m","gpus":["GPU-11111111-1111-1111-1111-111111111111"],"confirm":true}`))
 	require.Equal(t, http.StatusAccepted, w.Code)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, jsonRequest(http.MethodDelete, "/api/placement/move", `{"model":"m"}`))
+	require.Equal(t, http.StatusNoContent, w.Code)
 }
 
 func jsonRequest(method, path, body string) *http.Request {
