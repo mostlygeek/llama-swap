@@ -6,7 +6,7 @@ Implementation: Codex. Design contracts, review and independent verification:
 Claude.
 
 **Status: accepted for development and compatible with current `main` at the
-merge above. Not validated on physical GPUs and not deployed.**
+merge above. Measured on two physical P40 before the last fixes. Not deployed.**
 
 ## Delivered
 
@@ -43,12 +43,28 @@ ETA, and draining without interrupting active requests.
 T11, T12, T13, T17, T23 and T24 are covered by tests that do not carry the
 scenario number in their name.
 
+## Verified on two physical Tesla P40
+
+Measured through a LiteLLM proxy, 78 requests per variant in four identical sequences. Load time is included. Contexts were kept short because the host is low on RAM, so only the comparison matters.
+
+| | One fixed card | `fit` selector | This branch |
+|---|---|---|---|
+| Errors | 0 | 0 | 0 |
+| Mean wait | 52.3 s | 32.3 s | 39.7 s |
+| Total time | 15 min 28 s | 12 min 17 s | 14 min 8 s |
+| Model loads | 24 | 18 | 25 |
+
+Automatic load, eviction, forced card, split, context change, unknown GPU (400) and streaming during a load also worked on the hardware.
+The simulation predicted a tie with `fit`; on the hardware the branch loaded models more often and was slower.
+
+**Recommendation:** use the existing `fit` selector. Do not deploy this branch for speed; what it adds is manual GPU control and one entry per model.
+
 ## Pending
 
-- **Physical GPUs.** Real VRAM use, load times, throughput, replica savings and
-  `singleMiB`/`marginMiB` values are unmeasured. Budgets are operator
-  estimates; a wrong one makes a load fail, not a safe plan.
-- **LiteLLM.** Whether it forwards `X-Llama-Swap-GPU` is untested.
+- The fixes made after these measurements, including model TTL under placement, have automated tests only. They were not run on the P40.
+- With placement enabled, commands that set `-ngl` or `-ot`, and servers other than `llama-server`, are rejected. Existing configurations need changes first.
+- LiteLLM does not forward the client's `X-Llama-Swap-GPU` header; use aliases with fixed `extra_headers`.
+- Replicas showed no gain in an earlier run with little free RAM; they stay off by default.
 
 ## Main compatibility validation
 
