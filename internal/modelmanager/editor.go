@@ -259,6 +259,8 @@ func (m *Manager) refreshGPUSetCapacities(raw []byte, ids []string) ([]byte, err
 	}
 	models := map[string]map[string]int64{}
 	replace := map[string]bool{}
+	scales := map[string]int64{}
+	devices := m.detected().GPUs
 	for _, id := range ids {
 		model, ok := cfg.Models[id]
 		if !ok {
@@ -270,6 +272,25 @@ func (m *Manager) refreshGPUSetCapacities(raw []byte, ids []string) ([]byte, err
 		pool := ""
 		for key := range model.Capacities {
 			pool = key
+		}
+		uuid := modelGPUUUID(model)
+		if uuid == "" {
+			return nil, fmt.Errorf("GPU copy %s has no CUDA_VISIBLE_DEVICES UUID", id)
+		}
+		scale, err := capacityPoolScale(cfg, pool, uuid, devices)
+		if err != nil {
+			return nil, err
+		}
+		if prior, exists := scales[pool]; exists && prior != scale {
+			return nil, fmt.Errorf("pool %q maps to GPUs with different capacity units", pool)
+		}
+		scales[pool] = scale
+		var gpu detectedGPU
+		for _, candidate := range devices {
+			if normalizedGPUUUID(candidate.UUID) == normalizedGPUUUID(uuid) {
+				gpu = candidate
+				break
+			}
 		}
 		path, projector, ctx, kv := launchArgs(model.Cmd)
 		parts, _, err := localHeaders(path)
@@ -289,8 +310,16 @@ func (m *Manager) refreshGPUSetCapacities(raw []byte, ids []string) ([]byte, err
 		if err != nil {
 			return nil, err
 		}
-		models[id] = map[string]int64{pool: toMiB(est.VRAMGiB), "evictCost": model.EvictCost}
+		usage := toMiB(est.VRAMGiB)
+		if err := validateGPUCapacityFits(id, uuid, pool, usage, gpu.VRAMMiB, cfg.Routing.Router.Settings.Capacity.Pools[pool], scale); err != nil {
+			return nil, err
+		}
+		models[id] = map[string]int64{pool: usage, "evictCost": model.EvictCost}
 		replace[id] = true
+	}
+	raw, err = normalizeGPUCapacityPools(raw, cfg, scales)
+	if err != nil {
+		return nil, err
 	}
 	return setRouting(raw, routingRequest{Models: models, replaceCaps: replace})
 }

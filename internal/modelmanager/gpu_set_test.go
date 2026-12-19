@@ -17,6 +17,7 @@ import (
 )
 
 func stringPtr(s string) *string { return &s }
+func ptrU64(v uint64) *uint64    { return &v }
 
 func TestFitSelectorAvailability(t *testing.T) {
 	for _, tc := range []struct {
@@ -102,7 +103,7 @@ func TestRegisterAutomaticGPUSetPlansFitSelectorWithDistinctPools(t *testing.T) 
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(root, "config.yaml")
-	raw := []byte("# retain unknown config\nmacros:\n  server-p40: /bin/llama-server --port ${PORT}\nmodels: {}\nmodelManager:\n  enabled: true\n  apiKeys: [secret]\n  dirs: [{id: cold, path: " + quote(modelDir) + "}]\n  templates:\n    p40: {cmd: '${server-p40}', group: large, defaultCtx: 8192, maxCtx: 32768, kvTypes: [q8_0], ttl: 600}\nrouting:\n  router:\n    use: capacity\n    settings:\n      groups:\n        large:\n          members: []\n      capacity:\n        pools: {gpu0: 16000, gpu1: 16000}\nother: preserve-me\n")
+	raw := []byte("# retain unknown config\nmacros:\n  server-p40: /bin/llama-server --port ${PORT}\nmodels: {}\nmodelManager:\n  enabled: true\n  apiKeys: [secret]\n  dirs: [{id: cold, path: " + quote(modelDir) + "}]\n  templates:\n    p40: {cmd: '${server-p40}', group: large, defaultCtx: 8192, maxCtx: 32768, kvTypes: [q8_0], ttl: 600}\nrouting:\n  router:\n    use: capacity\n    settings:\n      groups:\n        large:\n          members: []\n      capacity:\n        pools: {gpu0: 24, gpu1: 24}\nother: preserve-me\n")
 	if err := os.WriteFile(cfgPath, raw, 0o640); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestRegisterAutomaticGPUSetPlansFitSelectorWithDistinctPools(t *testing.T) 
 	}
 	m := New(cfgPath, "", nil)
 	m.Attach(cfg, &fakeRuntime{})
-	mem0, mem1 := uint64(16<<30), uint64(24<<30)
+	mem0, mem1 := uint64(24<<30), uint64(24<<30)
 	m.SetHardware(&hw.HardwareSnapshot{Memory: hw.SystemMemory{CapacityBytes: 32 << 30}, Accelerators: []hw.Accelerator{
 		{Index: 0, Kind: "gpu", UUID: "GPU-0", Model: stringPtr("P40-A"), Memory: hw.AcceleratorMemory{Kind: "dedicated", CapacityBytes: &mem0}},
 		{Index: 1, Kind: "gpu", UUID: "GPU-1", Model: stringPtr("P40-B"), Memory: hw.AcceleratorMemory{Kind: "dedicated", CapacityBytes: &mem1}},
@@ -132,6 +133,9 @@ func TestRegisterAutomaticGPUSetPlansFitSelectorWithDistinctPools(t *testing.T) 
 	}
 	if got := candidate.Selectors["q35"].Targets; !slices.Equal(got, []string{"q35-g0", "q35-g1"}) {
 		t.Fatalf("selector targets=%v", got)
+	}
+	if candidate.Routing.Router.Settings.Capacity.Pools["gpu0"] != 24576 || candidate.Routing.Router.Settings.Capacity.Pools["gpu1"] != 24576 {
+		t.Fatalf("GiB pools not normalized: %+v", candidate.Routing.Router.Settings.Capacity.Pools)
 	}
 	for id, want := range map[string]string{"q35-g0": "GPU-0", "q35-g1": "GPU-1"} {
 		model := candidate.Models[id]
@@ -154,10 +158,24 @@ func TestRegisterAutomaticGPUSetPlansFitSelectorWithDistinctPools(t *testing.T) 
 	if !bytes.Equal(unchanged, raw) {
 		t.Fatal("failed registration plan changed the config")
 	}
+	small := uint64(8 << 30)
+	m.SetHardware(&hw.HardwareSnapshot{Accelerators: []hw.Accelerator{
+		{Index: 0, Kind: "gpu", UUID: "GPU-0", Memory: hw.AcceleratorMemory{Kind: "dedicated", CapacityBytes: &small}},
+		{Index: 1, Kind: "gpu", UUID: "GPU-1", Memory: hw.AcceleratorMemory{Kind: "dedicated", CapacityBytes: &mem1}},
+	}})
+	if _, err := m.plan(cfg, raw, RegisterRequest{Name: "q36", Template: "p40", Dir: "cold", Repo: "org/repo", File: "m-Q4.gguf", Ctx: 8192, KVType: "q8_0", GPU: "auto", GPUPools: map[string]string{"GPU-0": "gpu0", "GPU-1": "gpu1"}}); err == nil || !strings.Contains(err.Error(), "VRAM") {
+		t.Fatalf("non-fitting registration error=%v", err)
+	}
+	convertCfg := cfg
+	convertCfg.Routing.Router.Settings.Capacity.Pools = map[string]int64{"gpu0": 2, "gpu1": 24}
+	convertCfg.Models = map[string]config.ModelConfig{"q35": {Cmd: plan.Cmd}}
+	if _, err := m.planGPUModels(convertCfg, RegisterRequest{Name: "q35", GPU: "auto", GPUPools: map[string]string{"GPU-0": "gpu0", "GPU-1": "gpu1"}}, modelPath, 8192, "q8_0", 0, plan.Cmd); err == nil || !strings.Contains(err.Error(), "VRAM") {
+		t.Fatalf("non-fitting conversion error=%v", err)
+	}
 }
 
 func TestConvertFixedModelToGPUFitSetMovesAliasesAndGroupOnce(t *testing.T) {
-	raw := []byte("# model note\nmodels:\n  q35:\n    cmd: 'llama-server --model /models/q.gguf ${PORT}'\n    aliases: [friendly]\n    capacities: {vram: 8000, ram: 1000}\n    evict_cost: 17\n    custom: keep\nrouting:\n  router:\n    use: capacity\n    settings:\n      groups:\n        large:\n          members:\n            - q35\n      capacity:\n        pools: {gpu0: 16000, gpu1: 16000, vram: 24000, ram: 32000}\nother: preserve\n")
+	raw := []byte("# model note\nmodels:\n  q35:\n    cmd: 'llama-server --model /models/q.gguf ${PORT}'\n    aliases: [friendly]\n    capacities: {gpu0: 8000}\n    evict_cost: 17\n    custom: keep\nrouting:\n  router:\n    use: capacity\n    settings:\n      groups:\n        large:\n          members:\n            - q35\n      capacity:\n        pools: {gpu0: 16000, gpu1: 16000, vram: 24000, ram: 32000}\nother: preserve\n")
 	cfg, err := config.LoadConfigFromReader(bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -239,6 +257,10 @@ func TestGPUSetEditRequiresExplicitConfirmationForDivergentCopies(t *testing.T) 
 			m.Attach(refreshed, runtime)
 		}
 	})
+	m.SetHardware(&hw.HardwareSnapshot{Accelerators: []hw.Accelerator{
+		{Index: 0, Kind: "gpu", UUID: "GPU-0", Memory: hw.AcceleratorMemory{Kind: "dedicated", CapacityBytes: ptrU64(24 << 30)}},
+		{Index: 1, Kind: "gpu", UUID: "GPU-1", Memory: hw.AcceleratorMemory{Kind: "dedicated", CapacityBytes: ptrU64(24 << 30)}},
+	}})
 	m.Attach(cfg, runtime)
 	response := call(m, "GET", "/api/manager/edit?id=q35", "secret", nil, nil)
 	if response.Code != 200 {
@@ -311,5 +333,178 @@ func TestInferPoolForGPUOnlyWhenUnique(t *testing.T) {
 	}
 	if got := inferPoolForGPU(cfg, "GPU-1"); got != "" {
 		t.Fatalf("unknown GPU guessed %q", got)
+	}
+}
+
+func TestGPUSetRealGiBConfigConvertsWithMeasuredCapacityAndPreservedEnv(t *testing.T) {
+	raw := []byte(`# retained
+macros:
+  server-p40: /bin/llama-server --port ${PORT}
+models:
+  q35:
+    cmd: '${server-p40} --model /tmp/q.gguf -c 8192 ${PORT}'
+    env:
+      - CUDA_VISIBLE_DEVICES=GPU-0 # source GPU assignment
+      - OMP_NUM_THREADS=8 # keep env comment
+    capacities: {gpu1: 19}
+    ttl: 600
+    # keep model comment
+  other:
+    cmd: '${server-p40} --model /tmp/other.gguf ${PORT}'
+    env: [CUDA_VISIBLE_DEVICES=GPU-1, OPENBLAS_NUM_THREADS=4]
+    capacities: {gpu0: 20}
+    ttl: 120
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        pools: {gpu0: 24, gpu1: 24}
+`)
+	cfg, err := config.LoadConfigFromReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies := []GPUModelPlan{{ID: "q35-g0", UUID: "GPU-0", Pool: "gpu1", CapacityMiB: 19456, PoolScale: 1024}, {ID: "q35-g1", UUID: "GPU-1", Pool: "gpu0", CapacityMiB: 19456, PoolScale: 1024}}
+	converted, err := convertModelToGPUSet(raw, cfg, "q35", copies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := New("", "", nil)
+	candidate, err := manager.loadCandidate("", converted)
+	if err != nil {
+		t.Fatalf("GiB pools failed candidate validation: %v\n%s", err, converted)
+	}
+	if candidate.Routing.Router.Settings.Capacity.Pools["gpu0"] < 24000 || candidate.Routing.Router.Settings.Capacity.Pools["gpu1"] < 24000 {
+		t.Fatalf("pools were not normalized to MiB: %+v", candidate.Routing.Router.Settings.Capacity.Pools)
+	}
+	for _, id := range []string{"q35-g0", "q35-g1"} {
+		model := candidate.Models[id]
+		if model.Capacities["gpu0"] != 19456 && model.Capacities["gpu1"] != 19456 {
+			t.Fatalf("%s did not inherit measured 19 GiB: %+v", id, model.Capacities)
+		}
+		if !slices.Contains(model.Env, "OMP_NUM_THREADS=8") {
+			t.Fatalf("%s lost sibling env: %v", id, model.Env)
+		}
+	}
+	back, err := convertGPUSetToFixed(converted, candidate, "q35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed, err := manager.loadCandidate("", back)
+	if err != nil {
+		t.Fatalf("round-trip config invalid: %v\n%s", err, back)
+	}
+	if !slices.Contains(fixed.Models["q35"].Env, "OMP_NUM_THREADS=8") || fixed.Models["q35"].Capacities["gpu1"] != 19456 || fixed.Models["q35"].UnloadAfter != 600 {
+		t.Fatalf("round-trip changed model: %+v", fixed.Models["q35"])
+	}
+	if !slices.Contains(fixed.Models["q35"].Env, "CUDA_VISIBLE_DEVICES=GPU-0") || fixed.Models["other"].Capacities["gpu0"] != 20480 || fixed.Models["other"].UnloadAfter != 120 {
+		t.Fatalf("non-target model or original env changed: q=%+v other=%+v", fixed.Models["q35"], fixed.Models["other"])
+	}
+	if !strings.Contains(string(back), "keep env comment") {
+		t.Fatal("environment comment was lost")
+	}
+	if !strings.Contains(string(back), "${server-p40}") {
+		t.Fatal("launch macro was lost")
+	}
+}
+
+func TestGPUCapacityUnitsInferGiBMiBAndRejectUnknown(t *testing.T) {
+	vram := int64(24576)
+	devices := []detectedGPU{{UUID: "GPU-0", VRAMMiB: vram}}
+	cfg := config.Config{}
+	cfg.Routing.Router.Settings.Capacity = &config.CapacityConfig{Pools: map[string]int64{"gib": 24, "mib": 24000, "bad": 100}}
+	for pool, want := range map[string]int64{"gib": 1024, "mib": 1} {
+		got, err := capacityPoolScale(cfg, pool, "GPU-0", devices)
+		if err != nil || got != want {
+			t.Fatalf("pool %s scale=%d err=%v want %d", pool, got, err, want)
+		}
+	}
+	if _, err := capacityPoolScale(cfg, "bad", "GPU-0", devices); err == nil || !strings.Contains(err.Error(), "set the pool capacity explicitly") {
+		t.Fatalf("unknown units error=%v", err)
+	}
+}
+
+func TestGPUCapacityFitRejectsCardOrPoolOverflow(t *testing.T) {
+	if err := validateGPUCapacityFits("copy", "GPU-0", "gpu0", 19000, 16384, 24, 1024); err == nil || !strings.Contains(err.Error(), "VRAM") {
+		t.Fatalf("GPU overflow error=%v", err)
+	}
+	if err := validateGPUCapacityFits("copy", "GPU-0", "gpu0", 25000, 32768, 24, 1024); err == nil || !strings.Contains(err.Error(), "pool") {
+		t.Fatalf("pool overflow error=%v", err)
+	}
+}
+
+func TestGPUSetConversionRejectsMultipleMeasuredPools(t *testing.T) {
+	raw := []byte("models:\n  q: {cmd: 'echo ${PORT}', capacities: {gpu0: 10, gpu1: 20}}\nrouting:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        pools: {gpu0: 24, gpu1: 24}\n")
+	cfg, err := config.LoadConfigFromReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = convertModelToGPUSet(raw, cfg, "q", []GPUModelPlan{{ID: "q-g0", UUID: "GPU-0", Pool: "gpu0", PoolScale: 1024, CapacityMiB: 10}})
+	if err == nil || !strings.Contains(err.Error(), "span multiple pools") {
+		t.Fatalf("multi-pool conversion error=%v", err)
+	}
+}
+
+func TestGPUSetConversionPreviewIsReadOnlyAndApplyRequiresFingerprint(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "config.yaml")
+	raw := []byte("models:\n  q35-g0:\n    cmd: 'echo ${PORT}'\n    env: [CUDA_VISIBLE_DEVICES=GPU-0, OMP_NUM_THREADS=8]\n    capacities: {gpu0: 1000}\n    unlisted: true\n  q35-g1:\n    cmd: 'echo ${PORT}'\n    env: [CUDA_VISIBLE_DEVICES=GPU-1, OMP_NUM_THREADS=8]\n    capacities: {gpu1: 1000}\n    unlisted: true\nselectors:\n  q35:\n    strategy: fit\n    targets: [q35-g0, q35-g1]\nrouting:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        pools: {gpu0: 24576, gpu1: 24576}\nmodelManager:\n  enabled: true\n  apiKeys: [secret]\n")
+	if err := os.WriteFile(path, raw, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(path, "", nil)
+	m.Attach(cfg, &fakeRuntime{})
+	request := map[string]any{"id": "q35", "mode": "fixed", "stage": "preview"}
+	w := call(m, "POST", "/api/manager/gpu-set/convert", "secret", request, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("preview status=%d body=%s", w.Code, w.Body)
+	}
+	var preview struct{ Diff, ConfigSHA, PlanSHA string }
+	if err := json.Unmarshal(w.Body.Bytes(), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(preview.Diff, "selectors") || preview.ConfigSHA == "" || preview.PlanSHA == "" {
+		t.Fatalf("preview incomplete: %+v", preview)
+	}
+	unchanged, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(unchanged, raw) {
+		t.Fatal("preview wrote config")
+	}
+	apply := map[string]any{"id": "q35", "mode": "fixed", "stage": "apply", "configSha": preview.ConfigSHA, "planSha": "wrong"}
+	w = call(m, "POST", "/api/manager/gpu-set/convert", "secret", apply, nil)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("stale apply status=%d body=%s", w.Code, w.Body)
+	}
+	unchanged, err = os.ReadFile(path)
+	if err != nil || !bytes.Equal(unchanged, raw) {
+		t.Fatal("rejected apply wrote config")
+	}
+	apply["planSha"] = preview.PlanSHA
+	w = call(m, "POST", "/api/manager/gpu-set/convert", "secret", apply, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("reviewed apply status=%d body=%s", w.Code, w.Body)
+	}
+}
+
+func TestGPUSetStatusComparesCapacitiesInDetectedGPUUnits(t *testing.T) {
+	raw := []byte("models:\n  q-g0: {cmd: 'echo ${PORT}', env: [CUDA_VISIBLE_DEVICES=GPU-0], capacities: {gpu0: 19}}\nselectors:\n  q: {strategy: fit, targets: [q-g0]}\nrouting:\n  router: {use: capacity, settings: {capacity: {pools: {gpu0: 24}}}}\n")
+	cfg, err := config.LoadConfigFromReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	devices := []detectedGPU{{Index: 0, UUID: "GPU-0", Name: "P40", VRAMMiB: 24576}}
+	sets, _ := gpuSetsStatus(cfg, nil, devices)
+	if len(sets) != 1 || !sets[0].Copies[0].Fits {
+		t.Fatalf("19 GiB copy status=%+v", sets)
+	}
+	cfg.Models["q-g0"].Capacities["gpu0"] = 25
+	sets, _ = gpuSetsStatus(cfg, nil, devices)
+	if sets[0].Copies[0].Fits {
+		t.Fatalf("25 GiB copy incorrectly fits: %+v", sets[0].Copies[0])
 	}
 }

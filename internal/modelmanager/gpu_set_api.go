@@ -14,9 +14,12 @@ import (
 )
 
 type gpuSetConvertRequest struct {
-	ID       string            `json:"id"`
-	Mode     string            `json:"mode"` // auto | fixed
-	GPUPools map[string]string `json:"gpuPools"`
+	ID        string            `json:"id"`
+	Mode      string            `json:"mode"` // auto | fixed
+	GPUPools  map[string]string `json:"gpuPools"`
+	Stage     string            `json:"stage"` // preview | apply
+	ConfigSHA string            `json:"configSha"`
+	PlanSHA   string            `json:"planSha"`
 }
 
 func (m *Manager) handleGPUSetConvert(w http.ResponseWriter, r *http.Request, actor string, cfg config.Config) {
@@ -27,8 +30,8 @@ func (m *Manager) handleGPUSetConvert(w http.ResponseWriter, r *http.Request, ac
 		writeErr(w, 400, err)
 		return
 	}
-	if req.ID == "" || (req.Mode != "auto" && req.Mode != "fixed") {
-		writeErr(w, 400, errors.New("id and mode (auto or fixed) are required"))
+	if req.ID == "" || (req.Mode != "auto" && req.Mode != "fixed") || (req.Stage != "preview" && req.Stage != "apply") {
+		writeErr(w, 400, errors.New("id, mode, and stage (preview or apply) are required"))
 		return
 	}
 	raw, err := m.readConfig()
@@ -84,6 +87,16 @@ func (m *Manager) handleGPUSetConvert(w http.ResponseWriter, r *http.Request, ac
 		writeErr(w, 400, fmt.Errorf("converted configuration failed validation: %w", err))
 		return
 	}
+	configSHA := sha(raw)
+	planSHA := gpuSetConversionSHA(raw, next, req.ID, req.Mode, req.GPUPools)
+	if req.Stage == "preview" {
+		writeJSON(w, http.StatusOK, map[string]string{"diff": configDiff(raw, next), "configSha": configSHA, "planSha": planSHA})
+		return
+	}
+	if req.ConfigSHA != configSHA || req.PlanSHA != planSHA {
+		writeErr(w, http.StatusConflict, staleEdit)
+		return
+	}
 	t, err := m.queue.add("edit", "convert GPU set: "+req.ID, actor, func(ctx context.Context, t *Task) (any, error) {
 		if err := m.waitIdle(ctx, t); err != nil {
 			return nil, err
@@ -111,4 +124,52 @@ func (m *Manager) handleGPUSetConvert(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	writeJSON(w, http.StatusAccepted, t)
+}
+
+func gpuSetConversionSHA(raw, next []byte, id, mode string, pools map[string]string) string {
+	binding, _ := json.Marshal(struct {
+		ID    string            `json:"id"`
+		Mode  string            `json:"mode"`
+		Pools map[string]string `json:"pools"`
+	}{id, mode, pools})
+	return sha([]byte(sha(raw) + sha(next) + string(binding)))
+}
+
+// configDiff returns a compact unified-style hunk around changed YAML lines.
+func configDiff(before, after []byte) string {
+	a := strings.Split(strings.TrimSuffix(string(before), "\n"), "\n")
+	b := strings.Split(strings.TrimSuffix(string(after), "\n"), "\n")
+	prefix := 0
+	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < len(a)-prefix && suffix < len(b)-prefix && a[len(a)-1-suffix] == b[len(b)-1-suffix] {
+		suffix++
+	}
+	start := prefix - 3
+	if start < 0 {
+		start = 0
+	}
+	endA := len(a) - suffix + 3
+	if endA > len(a) {
+		endA = len(a)
+	}
+	var out strings.Builder
+	out.WriteString("--- current\n+++ proposed\n")
+	for _, line := range a[start:prefix] {
+		out.WriteString(" " + line + "\n")
+	}
+	for _, line := range a[prefix : len(a)-suffix] {
+		out.WriteString("-" + line + "\n")
+	}
+	for _, line := range b[prefix : len(b)-suffix] {
+		out.WriteString("+" + line + "\n")
+	}
+	if suffix > 0 {
+		for _, line := range a[len(a)-suffix : endA] {
+			out.WriteString(" " + line + "\n")
+		}
+	}
+	return out.String()
 }

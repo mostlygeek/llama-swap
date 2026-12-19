@@ -633,10 +633,13 @@ func setRouting(raw []byte, req routingRequest) ([]byte, error) {
 		if len(req.Pools) > 0 {
 			pools := ensureMap(ensureMap(ensureMap(router, "settings"), "capacity"), "pools")
 			pools.Style = yaml.FlowStyle
-			for _, k := range []string{poolVRAM, poolRAM} {
-				if v, ok := req.Pools[k]; ok {
-					setKey(pools, k, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.FormatInt(v, 10)})
-				}
+			poolNames := make([]string, 0, len(req.Pools))
+			for pool := range req.Pools {
+				poolNames = append(poolNames, pool)
+			}
+			slices.Sort(poolNames)
+			for _, pool := range poolNames {
+				setKey(pools, pool, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.FormatInt(req.Pools[pool], 10)})
 			}
 			setKey(ensureMap(ensureMap(router, "settings"), "capacity"), "pools", pools)
 		}

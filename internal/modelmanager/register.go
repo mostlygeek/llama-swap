@@ -61,11 +61,14 @@ type RegisterPlan struct {
 }
 
 type GPUModelPlan struct {
-	ID          string `json:"id"`
-	UUID        string `json:"uuid"`
-	Pool        string `json:"pool"`
-	CapacityMiB int64  `json:"capacityMiB"`
-	Fits        bool   `json:"fits"`
+	ID              string `json:"id"`
+	UUID            string `json:"uuid"`
+	Pool            string `json:"pool"`
+	CapacityMiB     int64  `json:"capacityMiB"`
+	Fits            bool   `json:"fits"`
+	PoolScale       int64  `json:"-"`
+	SourcePool      string `json:"-"`
+	SourcePoolScale int64  `json:"-"`
 }
 
 var (
@@ -101,6 +104,7 @@ func validateExtra(extra, allowed []string) error {
 }
 
 func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*RegisterPlan, error) {
+	originalRaw := bytes.Clone(raw)
 	mm := cfg.ModelManager
 	tpl, ok := mm.Templates[req.Template]
 	if !ok {
@@ -194,6 +198,25 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 			return nil, err
 		}
 	}
+	if len(p.GPUModels) > 0 {
+		scales := map[string]int64{}
+		for _, gm := range p.GPUModels {
+			if gm.Pool == "" {
+				continue
+			}
+			if prior, ok := scales[gm.Pool]; ok && prior != gm.PoolScale {
+				return nil, fmt.Errorf("pool %q maps to GPUs with different capacity units", gm.Pool)
+			}
+			scales[gm.Pool] = gm.PoolScale
+			if gm.SourcePool != "" {
+				scales[gm.SourcePool] = gm.SourcePoolScale
+			}
+		}
+		raw, err = normalizeGPUCapacityPools(raw, cfg, scales)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if req.GPU == "auto" {
 		p.newRaw = raw
 		for _, gm := range p.GPUModels {
@@ -226,6 +249,9 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(p.GPUModels) > 0 {
+		p.Diff = configDiff(originalRaw, p.newRaw)
 	}
 	// The hash leaves out the date, so a preview stays valid past midnight.
 	var stable []byte

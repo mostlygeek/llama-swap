@@ -11,8 +11,9 @@
   let convertId = $state("");
   let convertMode = $state<"auto"|"fixed">("auto");
   let convertPools = $state<Record<string,string>>({});
+  let convertPreview = $state<{ diff: string; configSha: string; planSha: string }>();
   function beginConvert(id: string, mode: "auto"|"fixed") {
-    convertId=id;convertMode=mode;convertPools={};
+    convertId=id;convertMode=mode;convertPools={};convertPreview=undefined;
     for (const gpu of m.status?.gpus ?? []) convertPools[gpu.uuid]=m.status?.gpuPoolAssignments?.[gpu.uuid] ?? "";
   }
   const filtered = $derived(m.registered.filter((id) => id.toLowerCase().includes(query.trim().toLowerCase())));
@@ -91,9 +92,14 @@
           {/each}
         </div>
       {:else}<p>The first configured GPU copy becomes the fixed model. Other copies and the set selectors are removed.</p>{/if}
+      {#if convertPreview}<section class="space-y-2"><h4 class="font-medium">Configuration diff</h4><pre class="max-h-72 overflow-auto rounded-md border bg-muted p-3 text-xs">{convertPreview.diff}</pre></section>{/if}
       <Dialog.Footer>
-        <Button variant="outline" disabled={m.loading} onclick={() => convertId=""}>Cancel</Button>
-        <Button disabled={m.loading || convertMode === "auto" && (m.status?.gpus?.length ?? 0) === 0 || convertMode === "auto" && (m.status?.gpus ?? []).some((gpu) => !convertPools[gpu.uuid])} onclick={() => m.convertGPUSet(convertId,convertMode,convertPools).then(() => convertId="")}>{convertMode === "auto" ? "Review and convert" : "Convert"}</Button>
+        <Button variant="outline" disabled={m.loading} onclick={() => { convertId="";convertPreview=undefined; }}>Cancel</Button>
+        {#if convertPreview}
+          <Button disabled={m.loading} onclick={() => m.convertGPUSet(convertId,convertMode,convertPreview!,convertPools).then(() => { convertId="";convertPreview=undefined; })}>Apply conversion</Button>
+        {:else}
+          <Button disabled={m.loading || convertMode === "auto" && (m.status?.gpus?.length ?? 0) === 0 || convertMode === "auto" && (m.status?.gpus ?? []).some((gpu) => !convertPools[gpu.uuid])} onclick={() => m.previewGPUSet(convertId,convertMode,convertPools,(plan) => convertPreview=plan)}>Review conversion</Button>
+        {/if}
       </Dialog.Footer>
     </Dialog.Content>
   </Dialog.Root>

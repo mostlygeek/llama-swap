@@ -254,7 +254,19 @@ them and requires an explicit confirmation before applying the reviewed
 changes. **Convert to fixed GPU** keeps the first copy and removes the other
 copies and set selectors. A normal registration can be converted to an
 automatic set; select a pool for each detected card when the mapping is not
-known.
+known. Conversion now shows a configuration diff first; Apply uses the exact
+configuration and plan fingerprint shown in that preview.
+
+Capacity pool values are unitless in YAML. When registering or converting a
+GPU set, the manager compares each selected pool total with that card's
+reported VRAM and recognizes totals expressed in MiB or GiB. GiB pools and
+existing model reservations in those pools are normalized to MiB together.
+If neither unit matches closely, the manager asks for the pool capacity to be
+corrected instead of guessing. A converted model with one measured pool keeps
+that reservation across copies; a model split across multiple pools must be
+consolidated first. Conversion is refused when the preserved reservation does
+not fit every selected GPU or pool. Non-CUDA environment variables and their
+comments stay with the copies and the fixed model after conversion back.
 
 Moving the GGUF updates every registration that points to it, so all copies
 continue to share the destination file. Deleting a registered GGUF removes
