@@ -2537,3 +2537,21 @@ func BenchmarkFIFO_PlacementDrainBlockedQueue(b *testing.B) {
 		s.drainQueuePlacement()
 	}
 }
+
+// A force override remains constrained by the pre-existing capacity snapshot;
+// this case does not reproduce split fallback outside the selected GPU.
+func TestFIFO_PlacementForceDoesNotFallBackToSplit(t *testing.T) {
+	now := placementNow
+	f := newEvictionEffects(placementFreshGPUs(now))
+	model := placementModel(20 * placementGiB)
+	model.Request.Split = []int64{12 * placementGiB, 12 * placementGiB}
+	s := newEvictionFIFO(t, f, map[string]PlacementModel{"m": model, "busy": placementModel(20 * placementGiB)}, &now, 0)
+	seedEvictionResident(s, f, "busy", "busy", 20*placementGiB, 0, now)
+	decision, ok := s.placementPlanForRequest(reqChWithPlacement("m", "force", "gpu-0"), "m", now)
+	if !ok {
+		t.Fatal("inventory unavailable")
+	}
+	if decision.Action == ActionLoad && (len(decision.GPUs) != 1 || decision.GPUs[0] != "gpu-0") {
+		t.Fatalf("forced load escaped target or used split fallback: %+v", decision)
+	}
+}
