@@ -553,6 +553,29 @@ func TestServer_Preload(t *testing.T) {
 	}
 }
 
+func TestServer_LegacyRoutersDoNotExposePlacementAPI_T22(t *testing.T) {
+	tests := []struct {
+		name   string
+		router config.RouterConfig
+	}{
+		{name: "groups", router: config.RouterConfig{Use: "group", Settings: config.RouterSettings{Groups: map[string]config.GroupConfig{"g": {Swap: true, Members: []string{"a", "b"}}}}}},
+		{name: "matrix with evict_cost", router: config.RouterConfig{Use: "matrix", Settings: config.RouterSettings{Matrix: &config.MatrixConfig{Sets: config.OrderedSets{{Name: "a", DSL: "a"}, {Name: "b", DSL: "b"}}, EvictCosts: map[string]int{"a": 100, "b": 1}}}}},
+		{name: "capacity with evict_cost and no placement", router: config.RouterConfig{Use: "capacity", Settings: config.RouterSettings{Capacity: &config.CapacityConfig{Pools: map[string]int64{"ram": 20}}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.Config{Routing: config.RoutingConfig{Router: tt.router}}
+			s := newTestServerWithConfig(cfg, newStubRouter(nil, ""), newStubRouter(nil, ""))
+			t.Cleanup(func() { _ = s.Shutdown(time.Second) })
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/placement", nil))
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("legacy router exposed /api/placement: status=%d body=%q", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 // TestServer_New_OnStartupProfile verifies New activates the configured startup profile.
 func TestServer_New_OnStartupProfile(t *testing.T) {
 	discard := logmon.NewGroup(io.Discard, true, true, true)

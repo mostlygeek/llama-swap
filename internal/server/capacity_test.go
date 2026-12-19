@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +22,100 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/stretchr/testify/require"
 )
+
+func TestServer_PlacementAliasFiltersRemainPerRequest_T02(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test model process uses a POSIX shell")
+	}
+	processScript := filepath.Join(t.TempDir(), "llama-server")
+	require.NoError(t, os.WriteFile(processScript, []byte("#!/bin/sh\nwhile :; do sleep 1; done\n"), 0o755))
+	var mu sync.Mutex
+	bodies := make([]map[string]any, 0, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	input := fmt.Sprintf(`startPort: 10000
+maxRequestBodyMB: 10
+models:
+  m:
+    cmd: %q
+    proxy: %q
+    checkEndpoint: none
+    placement:
+      singleMiB: 8000
+    filters:
+      setParamsByID:
+        alias-a: {temperature: 0.1}
+        alias-b: {temperature: 0.9}
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        placement:
+          gpus:
+            - uuid: GPU-11111111-1111-1111-1111-111111111111
+              capacityMiB: 24000
+        `, processScript, upstream.URL)
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(input))
+	require.NoError(t, err)
+	st, err := sqlite.New("", "")
+	require.NoError(t, err)
+	logs := logmon.NewGroup(io.Discard, true, true, true)
+	s, err := New(cfg, logs, nil, st, BuildInfo{}, nil, nil, nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = s.Shutdown(3 * time.Second)
+		_ = st.Close()
+	})
+
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for _, alias := range []string{"alias-a", "alias-b"} {
+		go func(alias string) {
+			<-start
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}]}`, alias, alias)
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			results <- w
+		}(alias)
+	}
+	close(start)
+	for range 2 {
+		select {
+		case response := <-results:
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		case <-time.After(5 * time.Second):
+			t.Fatal("concurrent alias request did not complete")
+		}
+	}
+	require.Equal(t, map[string]process.ProcessState{"m": process.StateReady}, s.local.RunningModels(), "aliases must share one canonical process")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, bodies, 2)
+	got := make(map[string]map[string]any, 2)
+	for _, body := range bodies {
+		messages := body["messages"].([]any)
+		content := messages[0].(map[string]any)["content"].(string)
+		got[content] = body
+	}
+	for alias, temperature := range map[string]float64{"alias-a": 0.1, "alias-b": 0.9} {
+		body, ok := got[alias]
+		require.True(t, ok, "request body for %s was lost", alias)
+		require.Equal(t, temperature, body["temperature"], "request filters crossed between aliases")
+	}
+}
 
 // TestServer_CapacityProcessLifecycle exercises real subprocesses through server
 // dispatch, including preload, model resolution, unload, TTL, and a fresh budget.
@@ -83,6 +179,9 @@ models:
 	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil, nil)
 	require.NoError(t, err)
 	require.IsType(t, &router.Capacity{}, s.local)
+	placementRoute := httptest.NewRecorder()
+	s.ServeHTTP(placementRoute, httptest.NewRequest(http.MethodGet, "/api/placement", nil))
+	require.Equal(t, http.StatusNotFound, placementRoute.Code, "legacy capacity must not expose placement routes")
 	// Shutdown before closing the shared test store, including on failure.
 	defer s.Shutdown(3 * time.Second)
 	require.Eventually(t, func() bool { return s.local.RunningModels()["a"] == process.StateReady }, 5*time.Second, 10*time.Millisecond)

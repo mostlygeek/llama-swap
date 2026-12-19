@@ -421,6 +421,64 @@ func TestFIFO_PlacementTTL_UnloadsIdleResident(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementTTL_RequestArrivalRace(t *testing.T) {
+	t.Run("request wins deadline and remains active", func(t *testing.T) {
+		now := placementNow
+		f := newFakePlacementEffects(oneGPU(24))
+		cfg := placementConfig(f, &now, map[string]PlacementModel{"m": ttlModel(10*placementGiB, time.Minute)})
+		s := newPlacementFIFO(t, cfg, f)
+		s.OnRequest(reqCh("m"))
+		f.setState("m", process.StateReady)
+		s.OnSwapDone(f.done("m", nil))
+		s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+
+		now = now.Add(time.Minute)
+		request := reqCh("m")
+		s.OnRequest(request)
+		if s.inFlight["m"] != 1 {
+			t.Fatalf("arrival at TTL was not admitted to the resident: inFlight=%d", s.inFlight["m"])
+		}
+		s.OnPlacementTimer()
+		if len(f.stops) != 0 {
+			t.Fatalf("TTL stopped the process serving the new request: %+v", f.stops)
+		}
+		if _, ok := s.placement.residents["m"]; !ok {
+			t.Fatal("active resident was forgotten by the TTL pass")
+		}
+		s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+		if len(f.stops) != 0 || s.inFlight["m"] != 0 {
+			t.Fatalf("completion left an active TTL stop or inference: stops=%+v inFlight=%d", f.stops, s.inFlight["m"])
+		}
+	})
+
+	t.Run("TTL stop wins and arrival reloads", func(t *testing.T) {
+		now := placementNow
+		f := newFakePlacementEffects(oneGPU(24))
+		cfg := placementConfig(f, &now, map[string]PlacementModel{"m": ttlModel(10*placementGiB, time.Minute)})
+		s := newPlacementFIFO(t, cfg, f)
+		s.OnRequest(reqCh("m"))
+		f.setState("m", process.StateReady)
+		s.OnSwapDone(f.done("m", nil))
+		s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+
+		now = now.Add(time.Minute)
+		f.stopConfirms = true
+		s.OnPlacementTimer()
+		if _, ok := s.placement.residents["m"]; ok || len(f.stops) != 1 {
+			t.Fatalf("confirmed TTL stop was not reconciled: residents=%v stops=%+v", s.placement.residents, f.stops)
+		}
+		s.OnRequest(reqCh("m"))
+		if len(f.starts) != 2 || f.starts[1].model != "m" {
+			t.Fatalf("arrival after TTL did not start a fresh load: %+v", f.starts)
+		}
+		f.setState("m", process.StateReady)
+		s.OnSwapDone(f.done("m", nil))
+		if f.served("m") != 2 || len(s.active) != 0 {
+			t.Fatalf("arrival hung or was lost after TTL: served=%d active=%v", f.served("m"), s.active)
+		}
+	})
+}
+
 // TTL is per instance: a replica keeps its own last-completion time, so the
 // older primary is unloaded first and the replica only at its own deadline.
 func TestFIFO_PlacementTTL_PerReplica(t *testing.T) {

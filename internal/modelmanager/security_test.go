@@ -915,12 +915,15 @@ func TestModelManager_RoutingFragmentModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m *Manager
+	reloads := make(chan struct{}, 2)
 	m = New(base, dir, func() {
 		if cfg, err := config.LoadConfigSources(base, dir); err == nil {
 			m.Attach(cfg, &fakeRuntime{})
+			reloads <- struct{}{}
 		}
 	})
 	m.reload()
+	<-reloads
 	post := func(vram int64) *httptest.ResponseRecorder {
 		req := map[string]any{"configSha": sha([]byte(primary)), "use": "capacity", "pools": map[string]int64{"vram": 24576},
 			"models": map[string]map[string]int64{"a": {"vram": 1000}, "f": {"vram": vram}}}
@@ -931,5 +934,21 @@ func TestModelManager_RoutingFragmentModels(t *testing.T) {
 	}
 	if w := post(100); w.Code != http.StatusAccepted {
 		t.Fatalf("unchanged fragment model: %d %s", w.Code, w.Body)
+	}
+	select {
+	case <-reloads:
+	case <-time.After(5 * time.Second):
+		t.Fatal("configuration reload goroutine did not finish before temporary directory cleanup")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tasks := m.queue.list()
+		if len(tasks) == 1 && (tasks[0].State == TaskDone || tasks[0].State == TaskFailed || tasks[0].State == TaskCancelled) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("routing edit worker did not finish before temporary directory cleanup: %+v", tasks)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

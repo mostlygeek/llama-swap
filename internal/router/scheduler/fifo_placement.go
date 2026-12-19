@@ -1879,13 +1879,14 @@ func (s *FIFO) drainQueuePlacement() {
 
 	pending := append([]HandlerReq(nil), s.queued...)
 	var remaining []HandlerReq
+	drained := false
 	for index, req := range pending {
 		// A queued request may have been served or dispatched earlier in this
 		// drain pass. Reconcile only the demand that is still pending before
 		// planning the next request, so stale replica drains do not hide a
 		// compatible resident from it.
 		s.queued = append(append([]HandlerReq(nil), remaining...), pending[index:]...)
-		s.reconcileReplicaDrains(now)
+		drained = s.reconcileReplicaDrains(now) || drained
 		canonical := s.placement.canonical(req.Model)
 		// A delayed OnCancel must not let a dead caller be admitted from the
 		// queue or start a load. Release its slot exactly once here.
@@ -1954,7 +1955,7 @@ func (s *FIFO) drainQueuePlacement() {
 	s.queued = remaining
 	broadcastQueuePositions(s.queued)
 	s.ensurePlacementClaim(now)
-	drained := s.reconcileReplicaDrains(now)
+	drained = s.reconcileReplicaDrains(now) || drained
 	s.startPendingMoves(now)
 	if drained {
 		s.drainQueuePlacement()

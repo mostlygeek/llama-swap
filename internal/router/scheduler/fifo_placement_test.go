@@ -623,6 +623,55 @@ func TestFIFO_PlacementFailedSingleLoadRetriesOnOtherGPU_T09(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementRuntimeCapacityFailureReplansWithExternalPressure_T18(t *testing.T) {
+	now := placementNow
+	f := newFakePlacementEffects(placementFreshGPUs(now))
+	cfg := placementConfig(f, &now, map[string]PlacementModel{"m": placementModel(10 * placementGiB)})
+	s := newPlacementFIFO(t, cfg, f)
+
+	req := reqCh("m")
+	s.OnRequest(req)
+	if len(f.starts) != 1 || s.reserved["m"] != 1 {
+		t.Fatalf("initial plan did not reserve one load slot: starts=%+v reserved=%v", f.starts, s.reserved)
+	}
+	first := f.starts[0]
+	assertGPU(t, first, "gpu-0")
+
+	// GPU 0 becomes occupied by an external process after planning but before
+	// startup settles. The confirmed failure must release its VRAM reservation
+	// once, then replan the original waiter against the new snapshot.
+	f.gpus[0].External = 20 * placementGiB
+	f.setState(first.model, process.StateStopped)
+	s.OnSwapDone(SwapDone{ModelID: first.model, Generation: first.generation, Err: fmt.Errorf("capacity changed after plan")})
+
+	if len(f.starts) != 2 || s.reserved["m"] != 1 || f.errored("m") != 0 {
+		t.Fatalf("waiter/reservation changed during retry: starts=%+v reserved=%v grants=%+v", f.starts, s.reserved, f.grants)
+	}
+	second := f.starts[1]
+	assertGPU(t, second, "gpu-1")
+	if resident := s.placement.residents[second.model]; resident == nil || resident.vector[0] != 0 || resident.vector[1] != 10*placementGiB {
+		t.Fatalf("stale failed allocation remained charged or retry plan is wrong: %+v", s.placement.residents)
+	}
+	snapshot, ok := s.placementSnapshot()
+	if !ok {
+		t.Fatal("runtime placement snapshot became invalid")
+	}
+	used, available := placementResources(snapshot)
+	if used[0] != 0 || available[0] < 0 || used[1] != 10*placementGiB || available[1] < 0 {
+		t.Fatalf("runtime replan accounting invalid: used=%v available=%v", used, available)
+	}
+
+	f.setState(second.model, process.StateReady)
+	s.OnSwapDone(SwapDone{ModelID: second.model, Generation: second.generation})
+	if f.served("m") != 1 || s.reserved["m"] != 1 {
+		t.Fatalf("retry did not serve exactly once with its request slot retained: grants=%+v reserved=%v", f.grants, s.reserved)
+	}
+	s.OnServeDone(ServeDoneEvent{ModelID: second.model})
+	if s.reserved["m"] != 0 || s.inFlight[second.model] != 0 {
+		t.Fatalf("completion released request accounting incorrectly: reserved=%v inFlight=%v", s.reserved, s.inFlight)
+	}
+}
+
 func TestFIFO_PlacementFailedSingleLoadRetriesAtMostOnce_T09(t *testing.T) {
 	now := placementNow
 	f := newFakePlacementEffects(placementFreshGPUs(now))

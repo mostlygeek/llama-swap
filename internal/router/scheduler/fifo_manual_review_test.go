@@ -333,11 +333,20 @@ func TestPlacement_Manual_StatusIncludesModelPolicies(t *testing.T) {
 	}
 }
 
-func TestPlacement_Manual_Review_SeededEventInvariants(t *testing.T) {
+func TestPlacement_Manual_Review_DeterministicEventFuzz(t *testing.T) {
 	const seed int64 = 20261219
 	rng := rand.New(rand.NewSource(seed))
-	for trial := 0; trial < 5; trial++ {
-		s, f, _ := elasticFixture(t, 3, 1+rng.Intn(2), 1)
+	for trial := 0; trial < 16; trial++ {
+		gpuCount := 2 + rng.Intn(2)
+		s, f, _ := elasticFixture(t, gpuCount, 1+rng.Intn(2), 1)
+		f.stopConfirms = true
+		if rng.Intn(2) == 0 {
+			split := make([]int64, gpuCount)
+			split[0], split[1] = 15*placementGiB, 15*placementGiB
+			other := s.placement.cfg.Models["other"]
+			other.Request.Single, other.Request.Split = 0, split
+			s.placement.cfg.Models["other"] = other
+		}
 		m := s.placement.cfg.Models["m"]
 		m.ReplicaMinSavings = 0
 		s.placement.cfg.Models["m"] = m
@@ -382,7 +391,7 @@ func TestPlacement_Manual_Review_SeededEventInvariants(t *testing.T) {
 			}
 		}
 		models := []string{"m", "other", "small"}
-		for step = 0; step < 100; step++ {
+		for step = 0; step < 80; step++ {
 			switch rng.Intn(9) {
 			case 0, 1:
 				model := models[rng.Intn(len(models))]
@@ -417,28 +426,29 @@ func TestPlacement_Manual_Review_SeededEventInvariants(t *testing.T) {
 					s.OnCancel(requests[rng.Intn(len(requests))])
 				}
 			case 6:
-				target := fmt.Sprintf("gpu-%d", rng.Intn(3))
+				target := fmt.Sprintf("gpu-%d", rng.Intn(gpuCount))
 				if s.ApplyPlacementMove("m", []string{target}) == nil && rng.Intn(2) == 0 {
 					_ = s.CancelPlacementMove("m")
 				}
 			case 7:
 				req := idReq("m", fmt.Sprintf("seed-%d-trial-%d-override-%d", seed, trial, step))
 				req.PlacementMode = "force"
-				req.GPUUUIDs = []string{fmt.Sprintf("gpu-%d", rng.Intn(3))}
+				req.GPUUUIDs = []string{fmt.Sprintf("gpu-%d", rng.Intn(gpuCount))}
 				requests = append(requests, req)
 				s.OnRequest(req)
 			case 8:
 				if len(requests) > 0 {
 					req := requests[rng.Intn(len(requests))]
 					if req.RequestID != "" {
-						_, _ = s.ReassignPlacementRequest(req.RequestID, req.Revision, req.Model, "prefer", []string{fmt.Sprintf("gpu-%d", rng.Intn(3))})
+						_, _ = s.ReassignPlacementRequest(req.RequestID, req.Revision, req.Model, "prefer", []string{fmt.Sprintf("gpu-%d", rng.Intn(gpuCount))})
 					}
 				}
 			}
 			check()
 		}
 
-		for step = 100; step < 180; step++ {
+		f.stopConfirms = true
+		for step = 80; step < 160; step++ {
 			for _, req := range requests {
 				s.OnCancel(req)
 			}

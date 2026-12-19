@@ -1,6 +1,7 @@
 package router
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -209,9 +210,13 @@ func requireNoArg(t *testing.T, argv []string, unwanted string) {
 func TestRouterPlacement_AliasConcurrentRequestsShareOneStart(t *testing.T) {
 	f := newFakeLlamaServer(t)
 	var served atomic.Int32
+	bodies := make(chan map[string]any, 2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/chat/completions" {
 			served.Add(1)
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			bodies <- body
 		}
 		if strings.HasPrefix(r.URL.Path, "/v1/models") {
 			http.NotFound(w, r)
@@ -227,20 +232,20 @@ func TestRouterPlacement_AliasConcurrentRequestsShareOneStart(t *testing.T) {
 		// TestRouterPlacement_SplitRequestLaunchesOneDualProcess.
 		Placement: &config.ModelPlacement{SingleMiB: 8000},
 		Env:       []string{"FOO=bar"},
-		Aliases:   []string{"m-alias"},
-		Filters: config.ModelFilters{Filters: config.Filters{
-			SetParamsByID: map[string]map[string]any{"m-param": {"temperature": 0.1}},
-		}},
+		Aliases:   []string{"m-alias-a", "m-alias-b"},
 	}
 	r := newPlacementCapacity(t, placementConf(f, upstream.URL, model))
 
 	ready := make(chan struct{})
 	results := make(chan int, 2)
-	for _, name := range []string{"m", "m-param"} {
+	for _, name := range []string{"m-alias-a", "m-alias-b"} {
 		go func(name string) {
 			<-ready
 			w := httptest.NewRecorder()
-			r.ServeHTTP(w, newRequest(name))
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}]}`, name, name)
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
 			results <- w.Code
 		}(name)
 	}
@@ -256,6 +261,22 @@ func TestRouterPlacement_AliasConcurrentRequestsShareOneStart(t *testing.T) {
 
 	require.Len(t, waitForFileLines(t, f.launchFile, 1), 1, "alias and canonical request must share one launch")
 	require.Equal(t, int32(2), served.Load(), "both requests must reach the upstream")
+	gotBodies := make(map[string]map[string]any, 2)
+	for range 2 {
+		select {
+		case body := <-bodies:
+			messages := body["messages"].([]any)
+			message := messages[0].(map[string]any)
+			gotBodies[message["content"].(string)] = body
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for both alias request bodies")
+		}
+	}
+	for _, alias := range []string{"m-alias-a", "m-alias-b"} {
+		body, ok := gotBodies[alias]
+		require.True(t, ok, "request body for %s was lost or contaminated", alias)
+		require.Equal(t, alias, body["model"])
+	}
 
 	require.Equal(t, []string{testGPU0}, fileEnvValues(t, f.envFile, "CUDA_VISIBLE_DEVICES"))
 	require.Contains(t, fileEnvValues(t, f.envFile, "FOO"), "bar")
