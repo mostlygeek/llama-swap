@@ -495,6 +495,24 @@ func TestPlacement_ManualReassignRejectsInvalidSplitWithoutMutation(t *testing.T
 	}
 }
 
+func TestPlacement_ManualReassignReinsertsByPriority(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	s.cfg.Priority = map[string]int{"m": 10, "small": 0}
+	f.gpus[0].External, f.gpus[1].External = 20*placementGiB, 20*placementGiB
+	low := reqCh("small")
+	low.Sequence = 1
+	s.queued = []HandlerReq{low}
+	high := reqCh("m")
+	high.RequestID, high.Revision, high.Sequence = "reassigned-high", 1, 2
+	s.active["m"] = &activeSwap{modelID: "m", waiters: []HandlerReq{high}}
+	if _, err := s.ReassignPlacementRequest(high.RequestID, 1, "m", "", nil); err != nil {
+		t.Fatalf("reassign: %v", err)
+	}
+	if len(s.queued) != 2 || s.queued[0].RequestID != high.RequestID || s.queued[1].Model != "small" {
+		t.Fatalf("reassigned queue order = %+v, want high priority first", s.queued)
+	}
+}
+
 func TestPlacement_Manual_M02(t *testing.T) {
 	s, f, _ := elasticFixture(t, 2, 1, 0)
 	m := s.placement.cfg.Models["m"]

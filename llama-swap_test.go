@@ -106,6 +106,16 @@ models:
 	assert.Contains(t, buf.String(), `model "model1": manual placement flag "--ngl" conflicts with GPU placement`)
 }
 
+func TestRunValidate_RejectsInvalidPlacementReplicaCommand(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yml")
+	content := "routing:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        placement:\n          gpus:\n            - uuid: GPU-11111111-1111-1111-1111-111111111111\n              capacityMiB: 24000\n              marginMiB: 1000\n            - uuid: GPU-22222222-2222-2222-2222-222222222222\n              capacityMiB: 24000\n              marginMiB: 1000\nmodels:\n  model1:\n    cmd: llama-server --port 5800 --port 5801\n    proxy: http://localhost:5800\n    placement:\n      singleMiB: 20000\n      maxReplicas: 2\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0644))
+	var buf strings.Builder
+	assert.Equal(t, 1, runValidate(configPath, "", &buf))
+	assert.Contains(t, buf.String(), "replica")
+}
+
 func TestRunValidate_ConfigDir(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.yml"), []byte(`

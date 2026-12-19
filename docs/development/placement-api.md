@@ -71,10 +71,13 @@ rejected before the move is recorded.
 ```
 
 `model` is required and must equal the request's original model. `mode` and
-`gpus` are optional; when absent the model's current policy applies. The
-scheduler checks the revision and changes the request in one event-loop turn.
-Its deadline, queue order and response stream are retained. A waiter attached
-to a shared load is detached without cancelling the other waiters. A request
+`gpus` may both be omitted to use the model's current policy. When supplied,
+`auto` takes no GPU UUIDs, `prefer` and `force` take exactly one, and `split`
+takes at least two and requires a configured split vector. The scheduler checks
+the revision and changes the request in one event-loop turn. Its deadline and
+response stream are retained. Queue arrival order is retained among requests
+of equal priority; a waiter detached from a shared load is reinserted using the
+normal priority order without cancelling the other waiters. A request
 already handed to a process returns 409. A stale revision also returns 409;
 trying to change models returns 400.
 

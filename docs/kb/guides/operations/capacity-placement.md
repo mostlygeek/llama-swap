@@ -3,7 +3,7 @@ title: GPU capacity placement and elastic replicas
 summary: Place models within per-GPU memory budgets and configure measured, opportunistic replicas with graceful recovery.
 category: guides
 tags: [gpu, capacity, placement, replicas, vram, scheduling]
-config_keys: [routing.router.settings.capacity.placement, models.*.placement.maxReplicas, models.*.placement.replicaMinSavingsSeconds, models.*.placement.replicaQueueThreshold, models.*.placement.replicaTTLSeconds]
+config_keys: [routing.router.settings.capacity.placement, globalTTL, unloadTimeout, models.*.ttl, models.*.unloadTimeout, models.*.placement.maxReplicas, models.*.placement.replicaMinSavingsSeconds, models.*.placement.replicaQueueThreshold, models.*.placement.replicaTTLSeconds]
 updated: 2026-12-19
 ---
 
@@ -21,6 +21,11 @@ estimated saving is greater than `replicaMinSavingsSeconds`. It gathers these
 durations from completed scheduler loads and requests. Until both samples are
 available, it waits by default. `replicaQueueThreshold` enables an explicitly
 experimental queue length fallback; zero disables that fallback.
+Service durations are measured per completed inference request. The model's
+`ttl` controls idle unloading for both primary and replica instances unless a
+positive `replicaTTLSeconds` overrides the replica. An omitted model `ttl`
+inherits `globalTTL`; `unloadTimeout` sets the graceful stop limit and defaults
+to the global `unloadTimeout`.
 
 The second GPU must have enough effective capacity and contain no other model,
 reservation, claim, or queued demand for another model. A replica already
@@ -30,8 +35,8 @@ before the process is stopped and its exit is confirmed. An impossible request
 does not drain a replica, and protected models remain protected.
 
 `replicaTTLSeconds` optionally overrides the model's idle TTL for the secondary
-copy. If unset or zero, the replica inherits the model TTL. Neither timeout
-stops an active inference. A failed replica load is settled once and its callers
+copy. If unset or zero, the replica inherits the model TTL. TTL unloads never
+stop an active inference. A failed replica load is settled once and its callers
 return to the primary queue. If the primary disappears, a compatible ready copy
 serves as an ordinary model instance: it remains eligible for normal LRU
 eviction (unless the model is protected) and uses the model TTL by default.
