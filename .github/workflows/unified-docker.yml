@@ -23,7 +23,7 @@ on:
         required: false
         default: "main"
       ik_llama_ref:
-        description: "ik_llama.cpp commit hash, tag, or branch"
+        description: "ik_llama.cpp commit hash, tag, or branch (used when ik-llama is enabled)"
         required: false
         default: "main"
       llama_swap_version:
@@ -51,7 +51,7 @@ on:
         required: false
         default: true
       consumer:
-        description: "Pass --consumer: compile ik_llama.cpp on cuda13 amd64 for consumer GPUs only (RTX 20xx-50xx), so it fits the job time limit"
+        description: "When ik-llama is enabled, pass --consumer to compile it on cuda13 amd64 for consumer GPUs only (RTX 20xx-50xx)"
         type: boolean
         required: false
         default: true
@@ -69,7 +69,7 @@ permissions:
 # upstream project, and the runtime. Each compiles in its own job and publishes
 # an image; a final job copies the /install trees into the unified image.
 #
-# Building everything in one job put five concurrent CUDA compiles on a
+# Building everything in one job put four concurrent CUDA compiles on a
 # four-core runner, which stopped fitting in the 6h job limit; a cancelled job
 # also never reached --cache-to, so nothing was cached and every later run
 # rebuilt from scratch. Images are addressed by content -- the base by its
@@ -120,7 +120,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # 6.0.2
 
-      # Resolve every ref once, here. The build and assemble jobs are handed
+      # Resolve every enabled ref once, here. The build and assemble jobs are handed
       # full commit hashes, so a branch that moves mid-run cannot leave two
       # jobs building different revisions of the same project.
       - name: Resolve upstream commits
@@ -165,8 +165,9 @@ jobs:
             echo "build_vulkan=${build_vulkan}"
             echo "push_to_ghcr=${push}"
             echo "consumer=${consumer}"
-            echo 'cuda_projects=["whisper","sd","audio","llama","ik-llama"]'
-            echo 'vulkan_projects=["whisper","sd","audio","llama","ik-llama"]'
+            # ik-llama remains in the build recipes but is disabled for #1514.
+            echo 'cuda_projects=["whisper","sd","audio","llama"]'
+            echo 'vulkan_projects=["whisper","sd","audio","llama"]'
             echo 'amd64_only=["linux/amd64"]'
             echo "cuda13_platforms=${cuda13_platforms}"
             # Resolved once so every platform's image and the manifest that

@@ -20,13 +20,17 @@ runs `kubeswap delete`. A Kubernetes client (in-cluster token or kubeconfig)
 and namespaced RBAC (the Helm chart in `cmd/kubeswap/chart/`
 renders a starter ServiceAccount + Role + RoleBinding) are required.
 
+`ik-llama-server` is temporarily disabled in the unified image because its
+CUDA compile exceeds the CI time limit (issue #1514). Its Dockerfile and
+installer remain in this directory so it can be re-enabled later.
+
 ## Building
 
 ```bash
 ./build-image.sh --cuda      # or --cuda13, or --vulkan
 ```
 
-That compiles everything and assembles the image, same as before.
+That compiles the enabled projects and assembles the image.
 
 Three images are built, and `--cuda`/`--cuda13`/`--vulkan` picks which:
 
@@ -106,7 +110,7 @@ to be inferred from a shared file.
 
 ### How CI builds it
 
-Compiling every project in one job put five concurrent CUDA builds on a
+Compiling every project in one job put four concurrent CUDA builds on a
 four-core runner and stopped fitting in the 6h GitHub Actions job limit. Worse,
 a cancelled job never reaches its cache export, so nothing was cached and the
 next night rebuilt everything again — one overrun kept every later run failing.
@@ -114,11 +118,11 @@ next night rebuilt everything again — one overrun kept every later run failing
 `unified-docker.yml` gives each piece its own job and its own 6h budget:
 
 ```
-setup ── resolve every upstream ref once, fix the date tag
-  ├─ cuda ─── amd64 ── base ── whisper sd audio llama ik-llama ── assemble ─┬─ manifest
-  ├─ cuda13 ┬ amd64 ── base ── whisper sd audio llama ik-llama ── assemble ─┤
-  │         └ arm64 ── base ── whisper sd audio llama ik-llama ── assemble ─┼─ manifest
-  └─ vulkan ─ amd64 ── base ── whisper sd audio llama ik-llama ── assemble ─┴─ manifest
+setup ── resolve every enabled upstream ref once, fix the date tag
+  ├─ cuda ─── amd64 ── base ── whisper sd audio llama ── assemble ─┬─ manifest
+  ├─ cuda13 ┬ amd64 ── base ── whisper sd audio llama ── assemble ─┤
+  │         └ arm64 ── base ── whisper sd audio llama ── assemble ─┼─ manifest
+  └─ vulkan ─ amd64 ── base ── whisper sd audio llama ── assemble ─┴─ manifest
 ```
 
 Platforms are a matrix over the same backend workflow, so a variant's chain is
@@ -128,8 +132,8 @@ Each variant is a separate call to `unified-docker-backend.yml`, which holds
 the base → projects → assemble chain for one variant. They are separate calls
 rather than one matrix because `needs` applies to a whole job, not to
 individual matrix cells: sharing a job graph would keep every variant waiting
-on the slowest one to finish before any of them could publish, and
-ik_llama.cpp alone takes hours to compile on every backend.
+on the slowest one to finish before any of them could publish, and CUDA
+compiles can take hours on every backend.
 
 Every image is addressed by its content, so anything unchanged is skipped:
 
@@ -143,12 +147,12 @@ Which gives, concretely:
 |---|---|
 | `runtime.Dockerfile`, `rootless.Dockerfile`, this README | nothing |
 | `install-sd.sh` or `sd.Dockerfile` | sd, all three variants |
-| `ccache-build.sh` | all 5 projects of every variant |
-| `base-cuda.Dockerfile` | the base and all 5 projects of **both** CUDA variants; no Vulkan |
-| `CMAKE_CUDA_ARCHITECTURES` or `CUDA_VERSION` env var | the base and all 5 projects of the one variant being built, and its runtime image |
+| `ccache-build.sh` | all 4 enabled projects of every variant |
+| `base-cuda.Dockerfile` | the base and all 4 enabled projects of **both** CUDA variants; no Vulkan |
+| `CMAKE_CUDA_ARCHITECTURES` or `CUDA_VERSION` env var | the base and all 4 enabled projects of the one variant being built, and its runtime image |
 | the built-in `CMAKE_CUDA_ARCHITECTURES`/`CUDA_VERSION` default for one variant, in `build-image.sh` | that variant only, and only the platform whose default changed |
-| `--consumer`, the `IK_CUDA_ARCHITECTURES` env var, or the `--consumer` list in `build-image.sh` | ik-llama only, of the one variant and platform it applies to, and that runtime image |
-| `base-vulkan.Dockerfile` | the Vulkan base and all 4 Vulkan projects; no CUDA |
+| `--consumer`, the `IK_CUDA_ARCHITECTURES` env var, or the `--consumer` list in `build-image.sh` | when ik-llama is enabled: that project, one variant/platform, and the runtime image |
+| `base-vulkan.Dockerfile` | the Vulkan base and all 4 enabled Vulkan projects; no CUDA |
 
 and means a project that overruns its own job no longer discards the ones that
 finished, reruns are idempotent, and a failed assemble can be retried without
@@ -158,8 +162,8 @@ recompiling anything.
 
 CI creates a new buildx builder for every job, so the BuildKit cache mount
 holding ccache starts empty each time. Without anything else, every nightly
-build would compile ik_llama.cpp's ~430 CUDA files from scratch: about 3h on a
-typical runner and over 5.5h on a slow one, which is longer than the job limit.
+build would recompile the enabled CUDA projects from scratch; these builds can
+take hours on a typical runner and longer on a slow one.
 
 `--stage=<project>` therefore keeps ccache in the registry, one mutable tag per
 project, variant and platform: `:ccache-<project>-<variant>[-<arch>]` in
@@ -362,8 +366,8 @@ same CUDA. The default depends on the variant: `12.9.1` for `--cuda` and
 Set the `CUDA_VERSION` environment variable to use another one — it takes the
 version portion of the `nvidia/cuda` image tag, so `CUDA_VERSION=12.6.0` builds
 from `nvidia/cuda:12.6.0-devel-ubuntu24.04`. It changes the CUDA base's hash, so
-a new version rebuilds the base, all five CUDA projects, and the runtime image
-for that variant.
+a new version rebuilds the base, all four enabled CUDA projects, and the runtime
+image for that variant.
 
 ### GPU support
 
@@ -408,15 +412,15 @@ dropping `100` does not leave GB200 covered by `120`.
 PCIe part, so sm_121 cannot appear in an x86 host; it is listed on arm64, where
 it is the whole point.
 
-**ik_llama.cpp on `unified-cuda13` amd64 is consumer cards only.** Its CUDA
+**When re-enabled, ik_llama.cpp on `unified-cuda13` amd64 is consumer cards only.** Its CUDA
 build is several times larger than the others', and ik changes a ggml header
 that every CUDA file includes most weeks, which misses every object in ccache.
 Compiled for the full list, that cold build overran the CI job's time limit. So
 `build-image.sh --consumer` sets `IK_CUDA_ARCHITECTURES` to
 `75-virtual;86-real;89-real;120-real` for that image, and ik_llama.cpp alone
-compiles for it. CI passes `--consumer` unless the `consumer` input of a
-manual run is unticked; a local build without the flag compiles ik_llama.cpp
-for the full list:
+compiles for it. When ik-llama is enabled, CI passes `--consumer` unless the
+`consumer` input of a manual run is unticked; a local build with it enabled and
+without the flag compiles ik_llama.cpp for the full list:
 
 | GPU | ik-llama-server |
 |---|---|
@@ -425,8 +429,8 @@ for the full list:
 | A100 (80), H100/H200 (90), B200 (100) | not supported. They would JIT the 7.5 PTX, but ik picks kernels from the GPU's compute capability and can launch one that was never compiled and abort, as on Volta (issue #1185). Use llama.cpp in the same image |
 
 `/versions.txt` records the list as `ik_llama_cuda_architectures`. Set
-`IK_CUDA_ARCHITECTURES` when invoking `build-image.sh` to compile ik_llama.cpp
-for a list of your own, with or without `--consumer`.
+`IK_CUDA_ARCHITECTURES` when invoking `build-image.sh` with ik-llama enabled to
+compile it for a list of your own, with or without `--consumer`.
 Unlike mainline ggml, ik_llama.cpp does not rewrite `120` to `120a`, so neither
 list gives it native Blackwell FP4 code.
 
@@ -445,8 +449,8 @@ or Thor's `110`, say, both of which want an l4t base image rather than
 `nvidia/cuda` — set `CMAKE_CUDA_ARCHITECTURES` when invoking `build-image.sh`; to
 change a default, edit the `case` on `VARIANT` and `ARCH` near the top of that
 script. The base is what every CUDA project compiles from, so an addition
-lengthens all of them — and changes the base's hash, which rebuilds all five
-projects of that variant on that platform.
+lengthens all of them — and changes the base's hash, which rebuilds all four
+enabled projects of that variant on that platform.
 
 The Vulkan image builds audio.cpp with `ENGINE_ENABLE_VULKAN=ON`. audio.cpp is
 tuned for CUDA, and the server prints a notice on startup that a non-CUDA
