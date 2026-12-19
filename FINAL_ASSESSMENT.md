@@ -6,7 +6,7 @@ Implementation: Codex. Design contracts, review and independent verification:
 Claude.
 
 **Status: accepted for development and compatible with current `main` at the
-merge above. Measured on two physical P40 before the last fixes. Not deployed.**
+merge above. Validated on two physical P40. Not deployed.**
 
 ## Delivered
 
@@ -61,7 +61,7 @@ The simulation predicted a tie with `fit`; on the hardware the branch loaded mod
 
 ## Pending
 
-- The fixes made after these measurements, including model TTL under placement, have automated tests only. They were not run on the P40.
+- The speed comparison predates the last fixes. The final version passed every functional case on the P40, including model TTL, but its speed was not measured again.
 - With placement enabled, commands that set `-ngl` or `-ot`, and servers other than `llama-server`, are rejected. Existing configurations need changes first.
 - LiteLLM does not forward the client's `X-Llama-Swap-GPU` header; use aliases with fixed `extra_headers`.
 - Replicas showed no gain in an earlier run with little free RAM; they stay off by default.
