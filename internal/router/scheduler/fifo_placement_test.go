@@ -44,6 +44,7 @@ type fakePlacementEffects struct {
 	stops        []stopRec
 	canceled     map[uint64]bool
 	stopConfirms bool
+	onStop       func([]string)
 }
 
 func newFakePlacementEffects(gpus []GPU) *fakePlacementEffects {
@@ -98,6 +99,9 @@ func (f *fakePlacementEffects) GrantServe(req HandlerReq, modelID string) bool {
 }
 
 func (f *fakePlacementEffects) StopProcesses(timeout time.Duration, ids []string) {
+	if f.onStop != nil {
+		f.onStop(ids)
+	}
 	f.stops = append(f.stops, stopRec{timeout: timeout, ids: ids})
 	if f.stopConfirms {
 		for _, id := range ids {

@@ -1256,6 +1256,9 @@ func (s *FIFO) placementPlanForRequest(req HandlerReq, canonical string, now tim
 			}
 		}
 	}
+	if decision.Action == ActionLoad && s.residentCount(canonical) > 0 && !s.validReplicaLoad(req, canonical, decision, snapshot) {
+		decision = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: canonical, Context: request.Signature.Context, Detail: "another instance may load only as an eligible replica on a distinct empty GPU"}
+	}
 	if (policy.Mode == "force" || policy.Mode == "split") && decision.Action == ActionReject && decision.Reason == ReasonImpossible {
 		if activeVictimWouldFreePlacement(s.placement.planner, now, snapshot, request) {
 			decision = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Detail: "target capacity is occupied by active inference"}
@@ -1269,6 +1272,31 @@ func (s *FIFO) placementPlanForRequest(req HandlerReq, canonical string, now tim
 		return Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: canonical, Context: request.Signature.Context}, true
 	}
 	return decision, true
+}
+
+func (s *FIFO) validReplicaLoad(req HandlerReq, canonical string, decision Decision, snapshot Snapshot) bool {
+	model := s.placement.cfg.Models[canonical]
+	if _, moving := s.placement.moves[canonical]; moving {
+		return s.residentCount(canonical) == 0
+	}
+	if model.MaxReplicas != 2 || req.placementRetries > 0 || req.PlacementMode != "" || model.Request.Single <= 0 ||
+		decision.Reason != ReasonDirectSingle || positiveVectorEntries(decision.Vector) != 1 || len(decision.GPUs) != 1 ||
+		!s.replicaAdmissionAllowed(canonical, s.placementQueueDemand(canonical, &req)) {
+		return false
+	}
+	if s.residentCount(canonical) != 1 {
+		return false
+	}
+	_, available := placementResources(snapshot)
+	for i, bytes := range decision.Vector {
+		if bytes <= 0 {
+			continue
+		}
+		if i >= len(snapshot.GPUs) || available[i] < bytes || gpuActive(snapshot, i) || gpuHasResidentOrReservation(snapshot, i) {
+			return false
+		}
+	}
+	return true
 }
 
 func cloneManualPlacementSnapshot(snapshot Snapshot) Snapshot {
@@ -1849,9 +1877,15 @@ func (s *FIFO) drainQueuePlacement() {
 	now := s.placement.cfg.Clock()
 	s.reconcileResidents(now)
 
-	pending := s.queued
+	pending := append([]HandlerReq(nil), s.queued...)
 	var remaining []HandlerReq
-	for _, req := range pending {
+	for index, req := range pending {
+		// A queued request may have been served or dispatched earlier in this
+		// drain pass. Reconcile only the demand that is still pending before
+		// planning the next request, so stale replica drains do not hide a
+		// compatible resident from it.
+		s.queued = append(append([]HandlerReq(nil), remaining...), pending[index:]...)
+		s.reconcileReplicaDrains(now)
 		canonical := s.placement.canonical(req.Model)
 		// A delayed OnCancel must not let a dead caller be admitted from the
 		// queue or start a load. Release its slot exactly once here.

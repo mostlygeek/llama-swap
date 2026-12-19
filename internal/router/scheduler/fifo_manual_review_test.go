@@ -3,6 +3,7 @@ package scheduler
 import (
 	"errors"
 	"fmt"
+	"math/rand"
 	"testing"
 	"time"
 
@@ -164,25 +165,58 @@ func TestPlacement_Manual_Review_ForceImpossible(t *testing.T) {
 	}
 }
 
-// same-model request during a REAL replica drain goes to the primary or queues
+// Reconcile the stale replica drain before planning the later same-model request.
 func TestPlacement_Manual_Review_SameModelDuringRealDrain(t *testing.T) {
 	s, f, _ := elasticFixture(t, 2, 1, 1)
 	f.stopConfirms = true
 	elasticLoadPair(t, s, f)
-	s.OnRequest(reqCh("other"))
+	other := reqCh("other")
+	s.OnRequest(other)
 	if !s.placement.residents[ReplicaKey("m")].draining {
 		t.Fatal("setup")
 	}
-	s.OnRequest(reqCh("m"))
-	if f.errored("") != 0 {
-		t.Fatalf("rejected: %v", f.grants[len(f.grants)-1].err)
-	}
+	mRequest := reqCh("m")
+	s.OnRequest(mRequest)
 	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
-	// An older queued model retains FIFO priority and can require m to reload;
-	// the probe's original immediate-grant assertion ran before that load's
-	// SwapDone and confused a valid pending waiter with a lost request.
-	if f.errored("") != 0 || f.served(ReplicaKey("m")) != 1 || (f.served("m") != 2 && s.active["m"] == nil && len(s.queued) == 0) {
-		t.Fatalf("request lost or assigned to draining replica: served=%d queued=%d active=%v", f.served("m"), len(s.queued), s.active)
+	if len(f.starts) != 3 || f.starts[2].model != "other" {
+		t.Fatalf("older competing model did not take priority: starts=%+v", f.starts)
+	}
+	if len(s.queued) != 1 || s.queued[0].Respond != mRequest.Respond || s.placement.residents[ReplicaKey("m")] == nil {
+		t.Fatalf("same-model request did not wait for the surviving replica: queue=%+v active=%v residents=%+v", s.queued, s.active, s.placement.residents)
+	}
+	if s.placement.residents[ReplicaKey("m")].draining {
+		t.Fatal("replica remained DRAINING after its competing demand left the queue")
+	}
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	if g := lastGrant(t, f); g.req.Respond != mRequest.Respond || g.model != ReplicaKey("m") {
+		t.Fatalf("queued request did not use the surviving replica: %+v", g)
+	}
+}
+
+func TestPlacement_Manual_Review_DrainingReplicaCannotBeDuplicatedOnItsGPU(t *testing.T) {
+	s, f, clock := elasticFixture(t, 2, 1, 1)
+	elasticLoadPair(t, s, f)
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	s.OnServeDone(ServeDoneEvent{ModelID: ReplicaKey("m")})
+	f.setState("m", process.StateStopped)
+	s.reconcileResidents(*clock)
+
+	other := s.placement.cfg.Models["other"]
+	other.Request.Single = 15 * placementGiB
+	s.placement.cfg.Models["other"] = other
+	s.placement.residents["other"] = &placementResident{
+		key: "other", logicalID: "other", signature: other.Request.Signature,
+		vector: []int64{15 * placementGiB, 0}, state: InstanceReady,
+	}
+	s.placement.logicalByPhysical["other"] = "other"
+	f.setState("other", process.StateReady)
+	replica := s.placement.residents[ReplicaKey("m")]
+	replica.draining, replica.drainFor = true, "other"
+	starts := len(f.starts)
+	req := reqCh("m")
+	s.OnRequest(req)
+	if len(f.starts) != starts || len(s.queued) != 1 || s.queued[0].Respond != req.Respond {
+		t.Fatalf("started a second copy on a nonempty GPU instead of waiting: starts=%+v queue=%+v", f.starts, s.queued)
 	}
 }
 
@@ -279,5 +313,155 @@ func TestPlacement_Manual_Review_CancelKeepsReassignedRevision(t *testing.T) {
 	status := s.placement.manualRequests[req.RequestID]
 	if status.Revision != 2 || status.State != "cancelled" {
 		t.Fatalf("cancel regressed request revision/state: %+v", status)
+	}
+}
+
+func TestPlacement_Manual_Review_SeededEventInvariants(t *testing.T) {
+	const seed int64 = 20261219
+	rng := rand.New(rand.NewSource(seed))
+	for trial := 0; trial < 5; trial++ {
+		s, f, _ := elasticFixture(t, 3, 1+rng.Intn(2), 1)
+		m := s.placement.cfg.Models["m"]
+		m.ReplicaMinSavings = 0
+		s.placement.cfg.Models["m"] = m
+		requests := make([]HandlerReq, 0, 100)
+		step := 0
+		f.onStop = func(ids []string) {
+			for _, id := range ids {
+				if s.inFlight[id] != 0 {
+					t.Errorf("seed=%d trial=%d step=%d stopped %s with %d active inferences", seed, trial, step, id, s.inFlight[id])
+				}
+			}
+		}
+		check := func() {
+			t.Helper()
+			snapshot, ok := s.placementSnapshot()
+			if !ok {
+				t.Fatalf("seed=%d trial=%d step=%d: invalid GPU snapshot", seed, trial, step)
+			}
+			_, available := placementResources(snapshot)
+			for i, bytes := range available {
+				if bytes < 0 {
+					t.Fatalf("seed=%d trial=%d step=%d: GPU %s over budget by %d", seed, trial, step, snapshot.GPUs[i].UUID, -bytes)
+				}
+			}
+			byLogical := map[string][]Instance{}
+			for _, instance := range snapshot.Instances {
+				byLogical[instance.LogicalID] = append(byLogical[instance.LogicalID], instance)
+			}
+			for logical, copies := range byLogical {
+				if limit := s.replicaCopies(logical); len(copies) > limit {
+					t.Fatalf("seed=%d trial=%d step=%d: %s has %d copies, limit %d", seed, trial, step, logical, len(copies), limit)
+				}
+				for i := 0; i < len(copies); i++ {
+					for j := i + 1; j < len(copies); j++ {
+						for gpu, bytes := range copies[i].Vector {
+							if bytes > 0 && copies[j].Vector[gpu] > 0 {
+								t.Fatalf("seed=%d trial=%d step=%d: %s copies %s and %s overlap on %s", seed, trial, step, logical, copies[i].Key, copies[j].Key, snapshot.GPUs[gpu].UUID)
+							}
+						}
+					}
+				}
+			}
+		}
+		models := []string{"m", "other", "small"}
+		for step = 0; step < 100; step++ {
+			switch rng.Intn(9) {
+			case 0, 1:
+				model := models[rng.Intn(len(models))]
+				req := idReq(model, fmt.Sprintf("seed-%d-trial-%d-req-%d", seed, trial, step))
+				requests = append(requests, req)
+				s.OnRequest(req)
+			case 2:
+				physical := []string{"m", ReplicaKey("m"), "other", "small"}[rng.Intn(4)]
+				if sw := s.active[physical]; sw != nil {
+					f.setState(physical, process.StateReady)
+					s.OnSwapDone(f.done(physical, nil))
+				}
+			case 3:
+				physical := []string{"m", ReplicaKey("m"), "other", "small"}[rng.Intn(4)]
+				if sw := s.active[physical]; sw != nil {
+					f.setState(physical, process.StateStopped)
+					s.OnSwapDone(f.done(physical, errors.New("seeded load failure")))
+				}
+			case 4:
+				keys := make([]string, 0, len(s.inFlight))
+				for key, active := range s.inFlight {
+					if active > 0 {
+						keys = append(keys, key)
+					}
+				}
+				if len(keys) > 0 {
+					key := keys[rng.Intn(len(keys))]
+					s.OnServeDone(ServeDoneEvent{ModelID: key})
+				}
+			case 5:
+				if len(requests) > 0 {
+					s.OnCancel(requests[rng.Intn(len(requests))])
+				}
+			case 6:
+				target := fmt.Sprintf("gpu-%d", rng.Intn(3))
+				if s.ApplyPlacementMove("m", []string{target}) == nil && rng.Intn(2) == 0 {
+					_ = s.CancelPlacementMove("m")
+				}
+			case 7:
+				req := idReq("m", fmt.Sprintf("seed-%d-trial-%d-override-%d", seed, trial, step))
+				req.PlacementMode = "force"
+				req.GPUUUIDs = []string{fmt.Sprintf("gpu-%d", rng.Intn(3))}
+				requests = append(requests, req)
+				s.OnRequest(req)
+			case 8:
+				if len(requests) > 0 {
+					req := requests[rng.Intn(len(requests))]
+					if req.RequestID != "" {
+						_, _ = s.ReassignPlacementRequest(req.RequestID, req.Revision, req.Model, "prefer", []string{fmt.Sprintf("gpu-%d", rng.Intn(3))})
+					}
+				}
+			}
+			check()
+		}
+
+		for step = 100; step < 180; step++ {
+			for _, req := range requests {
+				s.OnCancel(req)
+			}
+			for model := range s.placement.moves {
+				_ = s.CancelPlacementMove(model)
+			}
+			for key, active := range s.inFlight {
+				for active > 0 {
+					s.OnServeDone(ServeDoneEvent{ModelID: key})
+					active = s.inFlight[key]
+				}
+			}
+			keys := make([]string, 0, len(s.active))
+			for key := range s.active {
+				keys = append(keys, key)
+			}
+			for _, key := range keys {
+				if s.active[key] != nil {
+					f.setState(key, process.StateReady)
+					s.OnSwapDone(f.done(key, nil))
+				}
+			}
+			s.drainQueuePlacement()
+			check()
+			if len(s.queued) == 0 && len(s.active) == 0 && len(s.placement.deadlines) == 0 && s.placement.claim == nil {
+				break
+			}
+		}
+		if len(s.queued) != 0 || len(s.active) != 0 || len(s.placement.deadlines) != 0 || s.placement.claim != nil {
+			t.Fatalf("seed=%d trial=%d: work did not quiesce: queued=%d active=%d deadlines=%d claim=%v", seed, trial, len(s.queued), len(s.active), len(s.placement.deadlines), s.placement.claim)
+		}
+		for model, reserved := range s.reserved {
+			if reserved != 0 {
+				t.Fatalf("seed=%d trial=%d: %s retained %d request reservations", seed, trial, model, reserved)
+			}
+		}
+		for _, swap := range s.active {
+			if len(swap.waiters) != 0 {
+				t.Fatalf("seed=%d trial=%d: active swap retained %d waiters", seed, trial, len(swap.waiters))
+			}
+		}
 	}
 }
