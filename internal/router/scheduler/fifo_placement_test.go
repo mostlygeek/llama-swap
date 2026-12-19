@@ -2573,3 +2573,19 @@ func TestFIFO_PlacementCancelledBeforePlacementActionForgetsDeadline(t *testing.
 		t.Fatalf("cancelled request deadline leaked: %d entries", len(s.placement.deadlines))
 	}
 }
+
+func TestFIFO_PlacementServiceStartsPairByRequestID(t *testing.T) {
+	now := placementNow
+	f := newFakePlacementEffects(oneGPU(24))
+	s := newPlacementFIFO(t, placementConfig(f, &now, map[string]PlacementModel{"m": placementModel(10*placementGiB)}), f)
+	s.placement.serviceStarts["slow"] = placementServiceStart{physical: "m", at: now.Add(-10 * time.Second)}
+	s.placement.serviceStarts["fast"] = placementServiceStart{physical: "m", at: now.Add(-time.Second)}
+	s.inFlight["m"], s.reserved["m"] = 2, 2
+	s.OnServeDone(ServeDoneEvent{ModelID: "m", RequestID: "fast", Inference: true})
+	if _, ok := s.placement.serviceStarts["fast"]; ok {
+		t.Fatal("finished request start was retained")
+	}
+	if start, ok := s.placement.serviceStarts["slow"]; !ok || start.at != now.Add(-10*time.Second) {
+		t.Fatalf("other request start was consumed: %+v/%v", start, ok)
+	}
+}

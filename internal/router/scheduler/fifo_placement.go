@@ -134,6 +134,11 @@ type contextTransition struct {
 	residents []string
 }
 
+type placementServiceStart struct {
+	physical string
+	at       time.Time
+}
+
 // placementState is immutable config plus the mutable resident accounting. It
 // is owned by FIFO and touched only on the serialized event loop.
 type placementState struct {
@@ -158,7 +163,7 @@ type placementState struct {
 	deadlines          map[chan HandlerResp]placementDeadline
 	contextTransitions map[string]contextTransition
 	timings            map[string]replicaTiming
-	serviceStarts      map[string][]time.Time
+	serviceStarts      map[string]placementServiceStart
 	moves              map[string]PlacementPolicy
 	manualRequests     map[string]ManualRequestStatus
 	manualRequestOrder []string
@@ -281,7 +286,7 @@ func (s *FIFO) EnablePlacement(cfg PlacementConfig) error {
 		deadlines:          make(map[chan HandlerResp]placementDeadline),
 		contextTransitions: make(map[string]contextTransition),
 		timings:            make(map[string]replicaTiming),
-		serviceStarts:      make(map[string][]time.Time),
+		serviceStarts:      make(map[string]placementServiceStart),
 		moves:              make(map[string]PlacementPolicy),
 		manualRequests:     make(map[string]ManualRequestStatus),
 	}
@@ -1675,7 +1680,11 @@ func (s *FIFO) reconcileReplicaDrains(now time.Time) bool {
 		}
 		delete(p.residents, key)
 		delete(p.logicalByPhysical, key)
-		delete(p.serviceStarts, key)
+		for requestID, start := range p.serviceStarts {
+			if start.physical == key {
+				delete(p.serviceStarts, requestID)
+			}
+		}
 		changed = true
 	}
 	return changed
@@ -1974,7 +1983,7 @@ func (s *FIFO) grantPhysical(req HandlerReq, physical, canonical string) {
 	if s.effects.GrantServe(req, physical) {
 		s.inFlight[physical]++
 		if req.Inference {
-			s.placement.serviceStarts[physical] = append(s.placement.serviceStarts[physical], s.placement.cfg.Clock())
+			s.placement.serviceStarts[req.RequestID] = placementServiceStart{physical: physical, at: s.placement.cfg.Clock()}
 		}
 		s.placement.logicalByPhysical[physical] = canonical
 		s.updateManualRequest(req, "active", physical, "dispatched")
@@ -2308,11 +2317,11 @@ func (s *FIFO) onServeDonePlacement(ev ServeDoneEvent) {
 
 	now := s.placement.cfg.Clock()
 	if ev.Inference {
-		if starts := s.placement.serviceStarts[ev.ModelID]; len(starts) > 0 {
-			elapsed := now.Sub(starts[0])
-			s.placement.serviceStarts[ev.ModelID] = starts[1:]
+		if start, ok := s.placement.serviceStarts[ev.RequestID]; ok {
+			elapsed := now.Sub(start.at)
+			delete(s.placement.serviceStarts, ev.RequestID)
 			if elapsed > 0 {
-				s.observeReplicaService(logical, ev.ModelID, elapsed)
+				s.observeReplicaService(logical, start.physical, elapsed)
 			}
 		}
 	}
