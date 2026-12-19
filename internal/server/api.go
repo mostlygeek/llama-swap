@@ -12,7 +12,6 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/process"
-	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
@@ -596,7 +595,7 @@ func handleUpstreamRedirect(w http.ResponseWriter, r *http.Request) {
 // handleUpstream proxies ANY request under /upstream/<model>/<path> directly to
 // the model's process, bypassing model dispatch by body/query inspection.
 func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
-	router.StripPlacementGPUOverride(r)
+	s.stripPlacementOverridesUnlessDisabled(r)
 	upstreamPath := r.PathValue("upstreamPath")
 
 	searchName, modelID, remainingPath, found := swaputil.FindModelInPath(s.cfg, "/"+upstreamPath)

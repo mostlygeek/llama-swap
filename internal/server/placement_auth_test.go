@@ -266,3 +266,18 @@ func TestServer_PlacementHeaderFlagsAreRemovedBeforePeer(t *testing.T) {
 	require.Empty(t, forwarded.Values("X-Llama-Swap-GPU"))
 	require.Empty(t, forwarded.Values("X-Llama-Swap-Context-Tokens"))
 }
+
+func TestServer_PlacementOverridesOnUpstreamPassthrough(t *testing.T) {
+	s, upstream := newPlacementAuthServer(t, "authFile", authFileKey("inference", "model: m", "upstream", "allowHeaderFlag: gpu", "allowHeaderFlag: context-tokens"), "", true)
+	r := placementAuthRequest("test-key", "force:"+placementAuthGPU2, "1024")
+	r.URL.Path = "/upstream/m/v1/chat/completions"
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Eventually(t, func() bool {
+		return strings.Contains(upstream.launches(), placementAuthGPU2+"|") && strings.Contains(upstream.launches(), "--ctx-size 1024")
+	}, time.Second, 10*time.Millisecond)
+	require.Len(t, upstream.requests(), 1)
+	require.Empty(t, upstream.requests()[0].Values("X-Llama-Swap-GPU"))
+	require.Empty(t, upstream.requests()[0].Values("X-Llama-Swap-Context-Tokens"))
+}

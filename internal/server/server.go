@@ -406,6 +406,15 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, modelID string) {
 	s.routeVia(w, r, modelID, s.serveLocal)
 }
 
+// stripPlacementOverridesUnlessDisabled leaves control headers for the local
+// capacity router to validate and consume. Other routers retain legacy stripping.
+func (s *Server) stripPlacementOverridesUnlessDisabled(r *http.Request) {
+	if s.cfg.Routing.Router.Use == "capacity" && s.cfg.Routing.Router.Settings.Capacity != nil && s.cfg.Routing.Router.Settings.Capacity.Placement != nil {
+		return
+	}
+	router.StripPlacementGPUOverride(r)
+}
+
 // routePassthrough is route for /upstream, /comfyui and /audiocpp, which
 // reach the local router through serveLocalPassthrough.
 func (s *Server) routePassthrough(w http.ResponseWriter, r *http.Request, modelID string) {
