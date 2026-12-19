@@ -141,20 +141,7 @@ func (m *Manager) planGPUModels(cfg config.Config, req RegisterRequest, model st
 		return nil, err
 	}
 	usage := toMiB(e.VRAMGiB)
-	sourcePool, sourceScale := "", int64(1)
-	if existing, ok := cfg.Models[req.Name]; ok && len(existing.Capacities) == 1 {
-		for pool := range existing.Capacities {
-			sourcePool = pool
-		}
-		oldUUID := modelGPUUUID(existing)
-		if oldUUID == "" {
-			return nil, fmt.Errorf("cannot infer units for measured pool %q: model %q has no assigned GPU UUID", sourcePool, req.Name)
-		}
-		sourceScale, err = capacityPoolScale(cfg, sourcePool, oldUUID, m.detected().GPUs)
-		if err != nil {
-			return nil, err
-		}
-	}
+	poolScales := map[string]int64{}
 	out := make([]GPUModelPlan, 0, len(devices))
 	for i, device := range devices {
 		id := req.Name
@@ -187,6 +174,10 @@ func (m *Manager) planGPUModels(cfg config.Config, req RegisterRequest, model st
 			if err != nil {
 				return nil, err
 			}
+			if prior, exists := poolScales[pool]; exists && prior != poolScale {
+				return nil, fmt.Errorf("pool %q maps to GPUs with different capacity units", pool)
+			}
+			poolScales[pool] = poolScale
 		}
 		if cfgModel, exists := cfg.Models[req.Name]; exists {
 			if len(cfgModel.Capacities) > 1 {
@@ -213,7 +204,7 @@ func (m *Manager) planGPUModels(cfg config.Config, req RegisterRequest, model st
 		} else if err := validateGPUCapacityFits(id, device.UUID, "(unpooled)", capacity, device.VRAMMiB, capacity, 1); err != nil {
 			return nil, err
 		}
-		out = append(out, GPUModelPlan{ID: id, UUID: device.UUID, Pool: pool, CapacityMiB: capacity, Fits: capacity <= device.VRAMMiB, PoolScale: poolScale, SourcePool: sourcePool, SourcePoolScale: sourceScale})
+		out = append(out, GPUModelPlan{ID: id, UUID: device.UUID, Pool: pool, CapacityMiB: capacity, Fits: capacity <= device.VRAMMiB, PoolScale: poolScale})
 	}
 	return out, nil
 }
@@ -346,35 +337,24 @@ func convertModelToGPUSet(raw []byte, cfg config.Config, id string, copies []GPU
 			return nil, fmt.Errorf("every GPU copy needs an explicit pool and estimated capacity")
 		}
 	}
-	scales := map[string]int64{}
-	for _, copy := range copies {
-		scale := copy.PoolScale
-		if scale == 0 {
-			scale = 1
-		}
-		if old, ok := scales[copy.Pool]; ok && old != scale {
-			return nil, fmt.Errorf("pool %q maps to GPUs with different capacity units", copy.Pool)
-		}
-		scales[copy.Pool] = scale
-		if copy.SourcePool != "" {
-			if prior, ok := scales[copy.SourcePool]; ok && prior != copy.SourcePoolScale {
-				return nil, fmt.Errorf("pool %q has conflicting capacity units", copy.SourcePool)
-			}
-			scales[copy.SourcePool] = copy.SourcePoolScale
-		}
-	}
-	var err error
-	raw, err = normalizeGPUCapacityPools(raw, cfg, scales)
-	if err != nil {
-		return nil, err
-	}
 	next, err := renameCloneModelAndGroups(raw, id, gpuTargetIDs(copies))
 	if err != nil {
 		return nil, err
 	}
 	changes := routingRequest{Models: map[string]map[string]int64{}, fields: map[string]map[string]string{}, replaceCaps: map[string]bool{}}
 	for _, copy := range copies {
-		changes.Models[copy.ID] = map[string]int64{copy.Pool: copy.CapacityMiB, "evictCost": model.EvictCost}
+		scale := copy.PoolScale
+		if scale == 0 {
+			scale = 1
+		}
+		usage, err := capacityPoolUnits(copy.CapacityMiB, scale)
+		if err != nil {
+			return nil, err
+		}
+		changes.Models[copy.ID] = map[string]int64{copy.Pool: usage}
+		if modelHasKey(raw, id, "evict_cost") {
+			changes.Models[copy.ID]["evictCost"] = model.EvictCost
+		}
 		changes.fields[copy.ID] = map[string]string{"aliases": "", "unlisted": "true"}
 		changes.replaceCaps[copy.ID] = true
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -139,37 +140,143 @@ func gpuSetConversionSHA(raw, next []byte, id, mode string, pools map[string]str
 func configDiff(before, after []byte) string {
 	a := strings.Split(strings.TrimSuffix(string(before), "\n"), "\n")
 	b := strings.Split(strings.TrimSuffix(string(after), "\n"), "\n")
-	prefix := 0
-	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
-		prefix++
-	}
-	suffix := 0
-	for suffix < len(a)-prefix && suffix < len(b)-prefix && a[len(a)-1-suffix] == b[len(b)-1-suffix] {
-		suffix++
-	}
-	start := prefix - 3
-	if start < 0 {
-		start = 0
-	}
-	endA := len(a) - suffix + 3
-	if endA > len(a) {
-		endA = len(a)
-	}
+	ops := compactLineDiff(a, b)
 	var out strings.Builder
 	out.WriteString("--- current\n+++ proposed\n")
-	for _, line := range a[start:prefix] {
-		out.WriteString(" " + line + "\n")
-	}
-	for _, line := range a[prefix : len(a)-suffix] {
-		out.WriteString("-" + line + "\n")
-	}
-	for _, line := range b[prefix : len(b)-suffix] {
-		out.WriteString("+" + line + "\n")
-	}
-	if suffix > 0 {
-		for _, line := range a[len(a)-suffix : endA] {
-			out.WriteString(" " + line + "\n")
+	for _, hunk := range diffHunks(ops, 3) {
+		oldStart, newStart := diffLineNumbers(ops, hunk[0])
+		oldCount, newCount := 0, 0
+		for _, op := range ops[hunk[0]:hunk[1]] {
+			if op.kind != '+' {
+				oldCount++
+			}
+			if op.kind != '-' {
+				newCount++
+			}
+		}
+		fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", oldStart, oldCount, newStart, newCount)
+		for _, op := range ops[hunk[0]:hunk[1]] {
+			out.WriteByte(op.kind)
+			out.WriteString(op.line)
+			out.WriteByte('\n')
 		}
 	}
 	return out.String()
+}
+
+type lineDiffOp struct {
+	kind byte
+	line string
+}
+type lineMatch struct{ a, b int }
+
+func compactLineDiff(a, b []string) []lineDiffOp {
+	type occurrence struct{ index, count int }
+	left, right := map[string]occurrence{}, map[string]occurrence{}
+	for i, line := range a {
+		v := left[line]
+		v.index, v.count = i, v.count+1
+		left[line] = v
+	}
+	for i, line := range b {
+		v := right[line]
+		v.index, v.count = i, v.count+1
+		right[line] = v
+	}
+	var candidates []lineMatch
+	for line, x := range left {
+		if y, ok := right[line]; ok && x.count == 1 && y.count == 1 {
+			candidates = append(candidates, lineMatch{x.index, y.index})
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].a < candidates[j].a })
+	tails, tailIndexes, previous := []int{}, []int{}, make([]int, len(candidates))
+	for i, pair := range candidates {
+		k := sort.Search(len(tails), func(k int) bool { return tails[k] >= pair.b })
+		prior := -1
+		if k > 0 {
+			prior = tailIndexes[k-1]
+		}
+		if k == len(tails) {
+			tails = append(tails, pair.b)
+			tailIndexes = append(tailIndexes, i)
+		} else {
+			tails[k], tailIndexes[k] = pair.b, i
+		}
+		previous[i] = prior
+	}
+	var anchors []lineMatch
+	if len(tailIndexes) > 0 {
+		for i := tailIndexes[len(tailIndexes)-1]; i >= 0; i = previous[i] {
+			anchors = append(anchors, candidates[i])
+			if previous[i] < 0 {
+				break
+			}
+		}
+		for i, j := 0, len(anchors)-1; i < j; i, j = i+1, j-1 {
+			anchors[i], anchors[j] = anchors[j], anchors[i]
+		}
+	}
+	ops := make([]lineDiffOp, 0, len(a)+len(b))
+	pa, pb := 0, 0
+	for _, anchor := range append(anchors, lineMatch{len(a), len(b)}) {
+		for ; pa < anchor.a; pa++ {
+			ops = append(ops, lineDiffOp{'-', a[pa]})
+		}
+		for ; pb < anchor.b; pb++ {
+			ops = append(ops, lineDiffOp{'+', b[pb]})
+		}
+		if anchor.a < len(a) {
+			ops = append(ops, lineDiffOp{' ', a[pa]})
+			pa++
+			pb++
+		}
+	}
+	return ops
+}
+
+func diffHunks(ops []lineDiffOp, context int) [][2]int {
+	var changes [][2]int
+	for i := 0; i < len(ops); {
+		if ops[i].kind == ' ' {
+			i++
+			continue
+		}
+		start := i
+		for i < len(ops) && ops[i].kind != ' ' {
+			i++
+		}
+		changes = append(changes, [2]int{start, i})
+	}
+	var hunks [][2]int
+	for _, change := range changes {
+		start, end := change[0]-context, change[1]+context
+		if start < 0 {
+			start = 0
+		}
+		if end > len(ops) {
+			end = len(ops)
+		}
+		if len(hunks) > 0 && start <= hunks[len(hunks)-1][1] {
+			if end > hunks[len(hunks)-1][1] {
+				hunks[len(hunks)-1][1] = end
+			}
+		} else {
+			hunks = append(hunks, [2]int{start, end})
+		}
+	}
+	return hunks
+}
+
+func diffLineNumbers(ops []lineDiffOp, at int) (int, int) {
+	oldLine, newLine := 1, 1
+	for _, op := range ops[:at] {
+		if op.kind != '+' {
+			oldLine++
+		}
+		if op.kind != '-' {
+			newLine++
+		}
+	}
+	return oldLine, newLine
 }

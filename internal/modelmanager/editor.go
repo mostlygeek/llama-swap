@@ -314,12 +314,15 @@ func (m *Manager) refreshGPUSetCapacities(raw []byte, ids []string) ([]byte, err
 		if err := validateGPUCapacityFits(id, uuid, pool, usage, gpu.VRAMMiB, cfg.Routing.Router.Settings.Capacity.Pools[pool], scale); err != nil {
 			return nil, err
 		}
-		models[id] = map[string]int64{pool: usage, "evictCost": model.EvictCost}
+		poolUsage, err := capacityPoolUnits(usage, scale)
+		if err != nil {
+			return nil, err
+		}
+		models[id] = map[string]int64{pool: poolUsage}
+		if modelHasKey(raw, id, "evict_cost") {
+			models[id]["evictCost"] = model.EvictCost
+		}
 		replace[id] = true
-	}
-	raw, err = normalizeGPUCapacityPools(raw, cfg, scales)
-	if err != nil {
-		return nil, err
 	}
 	return setRouting(raw, routingRequest{Models: models, replaceCaps: replace})
 }

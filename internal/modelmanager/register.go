@@ -61,14 +61,12 @@ type RegisterPlan struct {
 }
 
 type GPUModelPlan struct {
-	ID              string `json:"id"`
-	UUID            string `json:"uuid"`
-	Pool            string `json:"pool"`
-	CapacityMiB     int64  `json:"capacityMiB"`
-	Fits            bool   `json:"fits"`
-	PoolScale       int64  `json:"-"`
-	SourcePool      string `json:"-"`
-	SourcePoolScale int64  `json:"-"`
+	ID          string `json:"id"`
+	UUID        string `json:"uuid"`
+	Pool        string `json:"pool"`
+	CapacityMiB int64  `json:"capacityMiB"`
+	Fits        bool   `json:"fits"`
+	PoolScale   int64  `json:"-"`
 }
 
 var (
@@ -198,32 +196,17 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 			return nil, err
 		}
 	}
-	if len(p.GPUModels) > 0 {
-		scales := map[string]int64{}
-		for _, gm := range p.GPUModels {
-			if gm.Pool == "" {
-				continue
-			}
-			if prior, ok := scales[gm.Pool]; ok && prior != gm.PoolScale {
-				return nil, fmt.Errorf("pool %q maps to GPUs with different capacity units", gm.Pool)
-			}
-			scales[gm.Pool] = gm.PoolScale
-			if gm.SourcePool != "" {
-				scales[gm.SourcePool] = gm.SourcePoolScale
-			}
-		}
-		raw, err = normalizeGPUCapacityPools(raw, cfg, scales)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if req.GPU == "auto" {
 		p.newRaw = raw
 		for _, gm := range p.GPUModels {
 			copyPlan := *p
 			copyPlan.Name = gm.ID
 			copyPlan.GPUUUID = gm.UUID
-			copyPlan.Capacities = map[string]int64{gm.Pool: gm.CapacityMiB}
+			usage, err := capacityPoolUnits(gm.CapacityMiB, gm.PoolScale)
+			if err != nil {
+				return nil, err
+			}
+			copyPlan.Capacities = map[string]int64{gm.Pool: usage}
 			copyPlan.EvictCost = 0
 			copyPlan.Unlisted = true
 			var diff string
@@ -241,7 +224,11 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 	} else if len(p.GPUModels) == 1 {
 		p.GPUUUID = p.GPUModels[0].UUID
 		if p.GPUModels[0].Pool != "" {
-			p.Capacities = map[string]int64{p.GPUModels[0].Pool: p.GPUModels[0].CapacityMiB}
+			usage, err := capacityPoolUnits(p.GPUModels[0].CapacityMiB, p.GPUModels[0].PoolScale)
+			if err != nil {
+				return nil, err
+			}
+			p.Capacities = map[string]int64{p.GPUModels[0].Pool: usage}
 		}
 		p.newRaw, p.Diff, err = insertModel(raw, p, note(time.Now().Format("2006-01-02")))
 	} else {
@@ -260,7 +247,11 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 		for _, gm := range p.GPUModels {
 			copyPlan := *p
 			copyPlan.Name, copyPlan.GPUUUID = gm.ID, gm.UUID
-			copyPlan.Capacities, copyPlan.EvictCost, copyPlan.Unlisted = map[string]int64{gm.Pool: gm.CapacityMiB}, 0, true
+			usage, conversionErr := capacityPoolUnits(gm.CapacityMiB, gm.PoolScale)
+			if conversionErr != nil {
+				return nil, conversionErr
+			}
+			copyPlan.Capacities, copyPlan.EvictCost, copyPlan.Unlisted = map[string]int64{gm.Pool: usage}, 0, true
 			stable, _, err = insertModel(stable, &copyPlan, note("DATE"))
 			if err != nil {
 				return nil, err

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -134,8 +135,8 @@ func TestRegisterAutomaticGPUSetPlansFitSelectorWithDistinctPools(t *testing.T) 
 	if got := candidate.Selectors["q35"].Targets; !slices.Equal(got, []string{"q35-g0", "q35-g1"}) {
 		t.Fatalf("selector targets=%v", got)
 	}
-	if candidate.Routing.Router.Settings.Capacity.Pools["gpu0"] != 24576 || candidate.Routing.Router.Settings.Capacity.Pools["gpu1"] != 24576 {
-		t.Fatalf("GiB pools not normalized: %+v", candidate.Routing.Router.Settings.Capacity.Pools)
+	if candidate.Routing.Router.Settings.Capacity.Pools["gpu0"] != 24 || candidate.Routing.Router.Settings.Capacity.Pools["gpu1"] != 24 {
+		t.Fatalf("GiB pool totals changed: %+v", candidate.Routing.Router.Settings.Capacity.Pools)
 	}
 	for id, want := range map[string]string{"q35-g0": "GPU-0", "q35-g1": "GPU-1"} {
 		model := candidate.Models[id]
@@ -347,6 +348,7 @@ models:
       - CUDA_VISIBLE_DEVICES=GPU-0 # source GPU assignment
       - OMP_NUM_THREADS=8 # keep env comment
     capacities: {gpu1: 19}
+    evict_cost: 0
     ttl: 600
     # keep model comment
   other:
@@ -375,12 +377,12 @@ routing:
 	if err != nil {
 		t.Fatalf("GiB pools failed candidate validation: %v\n%s", err, converted)
 	}
-	if candidate.Routing.Router.Settings.Capacity.Pools["gpu0"] < 24000 || candidate.Routing.Router.Settings.Capacity.Pools["gpu1"] < 24000 {
-		t.Fatalf("pools were not normalized to MiB: %+v", candidate.Routing.Router.Settings.Capacity.Pools)
+	if candidate.Routing.Router.Settings.Capacity.Pools["gpu0"] != 24 || candidate.Routing.Router.Settings.Capacity.Pools["gpu1"] != 24 {
+		t.Fatalf("pool totals changed units or values: %+v", candidate.Routing.Router.Settings.Capacity.Pools)
 	}
 	for _, id := range []string{"q35-g0", "q35-g1"} {
 		model := candidate.Models[id]
-		if model.Capacities["gpu0"] != 19456 && model.Capacities["gpu1"] != 19456 {
+		if model.Capacities["gpu0"] != 19 && model.Capacities["gpu1"] != 19 {
 			t.Fatalf("%s did not inherit measured 19 GiB: %+v", id, model.Capacities)
 		}
 		if !slices.Contains(model.Env, "OMP_NUM_THREADS=8") {
@@ -395,10 +397,10 @@ routing:
 	if err != nil {
 		t.Fatalf("round-trip config invalid: %v\n%s", err, back)
 	}
-	if !slices.Contains(fixed.Models["q35"].Env, "OMP_NUM_THREADS=8") || fixed.Models["q35"].Capacities["gpu1"] != 19456 || fixed.Models["q35"].UnloadAfter != 600 {
+	if !slices.Contains(fixed.Models["q35"].Env, "OMP_NUM_THREADS=8") || fixed.Models["q35"].Capacities["gpu1"] != 19 || fixed.Models["q35"].UnloadAfter != 600 {
 		t.Fatalf("round-trip changed model: %+v", fixed.Models["q35"])
 	}
-	if !slices.Contains(fixed.Models["q35"].Env, "CUDA_VISIBLE_DEVICES=GPU-0") || fixed.Models["other"].Capacities["gpu0"] != 20480 || fixed.Models["other"].UnloadAfter != 120 {
+	if !slices.Contains(fixed.Models["q35"].Env, "CUDA_VISIBLE_DEVICES=GPU-0") || fixed.Models["other"].Capacities["gpu0"] != 20 || fixed.Models["other"].UnloadAfter != 120 {
 		t.Fatalf("non-target model or original env changed: q=%+v other=%+v", fixed.Models["q35"], fixed.Models["other"])
 	}
 	if !strings.Contains(string(back), "keep env comment") {
@@ -406,6 +408,173 @@ routing:
 	}
 	if !strings.Contains(string(back), "${server-p40}") {
 		t.Fatal("launch macro was lost")
+	}
+	if !reflect.DeepEqual(fixed.Models, cfg.Models) || !reflect.DeepEqual(fixed.Selectors, cfg.Selectors) || !reflect.DeepEqual(fixed.Routing, cfg.Routing) {
+		t.Fatalf("auto-to-fixed changed effective configuration\nfixed models=%+v\noriginal=%+v", fixed.Models, cfg.Models)
+	}
+	if !strings.Contains(string(converted), "evict_cost: 0") {
+		t.Fatal("explicit evict_cost: 0 was dropped during conversion")
+	}
+}
+
+func TestGPUSetConversionOnlyChangesTargetModelAndKeepsPoolUnits(t *testing.T) {
+	raw := []byte(`# hand-maintained header
+models:
+  q35:
+    cmd: |
+      llama-server --model /models/q35.gguf --port ${PORT}
+    env:
+      - CUDA_VISIBLE_DEVICES=GPU-0 # source device
+      - OMP_NUM_THREADS=8
+    capacities: {gpu0: 19}
+    ttl: 600
+    # target comment
+  other:
+    cmd: "llama-server --model /models/other.gguf\n--port ${PORT}"
+    env: [CUDA_VISIBLE_DEVICES=GPU-2, OMP_NUM_THREADS=4]
+    capacities: {gpu1: 7}
+    evict_cost: 5
+selectors:
+  keep:
+    strategy: pin
+    targets: [other]
+routing:
+  router:
+    use: capacity
+    settings:
+      groups:
+        g:
+          members:
+            - q35
+            - other
+      capacity:
+        pools: {gpu0: 24, gpu1: 24}
+`)
+	cfg, err := config.LoadConfigFromReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	converted, err := convertModelToGPUSet(raw, cfg, "q35", []GPUModelPlan{
+		{ID: "q35-g0", UUID: "GPU-0", Pool: "gpu0", CapacityMiB: 19456, PoolScale: 1024},
+		{ID: "q35-g1", UUID: "GPU-1", Pool: "gpu1", CapacityMiB: 19456, PoolScale: 1024},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unchanged := range []string{
+		"  other:\n    cmd: \"llama-server --model /models/other.gguf\\n--port ${PORT}\"\n    env: [CUDA_VISIBLE_DEVICES=GPU-2, OMP_NUM_THREADS=4]\n    capacities: {gpu1: 7}\n    evict_cost: 5\n",
+		"pools: {gpu0: 24, gpu1: 24}",
+		"  keep:\n    strategy: pin\n    targets: [other]",
+	} {
+		if !bytes.Contains(converted, []byte(unchanged)) {
+			t.Fatalf("conversion changed or lost untouched YAML fragment %q:\n%s", unchanged, converted)
+		}
+	}
+	if !strings.Contains(string(converted), "capacities: {gpu0: 19}") || !strings.Contains(string(converted), "capacities: {gpu1: 19}") {
+		t.Fatalf("measured GiB capacity was not preserved: %s", converted)
+	}
+	stripReviewedSections := func(text string, modelIDs ...string) string {
+		removeModel := map[string]bool{}
+		for _, id := range modelIDs {
+			removeModel[id] = true
+		}
+		var kept []string
+		lines := strings.SplitAfter(text, "\n")
+		inModels, skippingModel, skippingSelectors := false, false, false
+		membersIndent := -1
+		for _, line := range lines {
+			trim := strings.TrimSpace(line)
+			indent := len(line) - len(strings.TrimLeft(line, " "))
+			if indent == 0 {
+				if strings.HasPrefix(line, "selectors:") {
+					skippingSelectors = true
+					continue
+				}
+				if skippingSelectors {
+					skippingSelectors = false
+				}
+				if strings.HasPrefix(line, "models:") {
+					inModels = true
+				}
+				if !strings.HasPrefix(line, "models:") && inModels && trim != "" && !strings.HasPrefix(trim, "#") {
+					inModels = false
+				}
+			}
+			if skippingSelectors {
+				continue
+			}
+			if membersIndent >= 0 {
+				if trim == "" || strings.HasPrefix(trim, "#") || indent > membersIndent {
+					continue
+				}
+				membersIndent = -1
+			}
+			if strings.HasPrefix(trim, "members:") {
+				membersIndent = indent
+				continue
+			}
+			modelKey := strings.Trim(strings.TrimSuffix(trim, ":"), "\"'")
+			if inModels && indent == 2 && strings.HasSuffix(trim, ":") && removeModel[modelKey] {
+				skippingModel = true
+				continue
+			}
+			if skippingModel {
+				if trim == "" || strings.HasPrefix(trim, "#") || indent > 2 {
+					continue
+				}
+				skippingModel = false
+			}
+			kept = append(kept, line)
+		}
+		return strings.Join(kept, "")
+	}
+	if got, want := stripReviewedSections(string(converted), "q35-g0", "q35-g1"), stripReviewedSections(string(raw), "q35"); got != want {
+		t.Fatalf("bytes outside model/selector/group.members changed\nwant:\n%s\ngot:\n%s", want, got)
+	}
+	if strings.Contains(string(converted), "evict_cost: 0") {
+		t.Fatalf("conversion added evict_cost to a model which had none:\n%s", converted)
+	}
+	manager := New("", "", nil)
+	candidate, err := manager.loadCandidate("", converted)
+	if err != nil {
+		t.Fatalf("converted candidate invalid: %v", err)
+	}
+	back, err := convertGPUSetToFixed(converted, candidate, "q35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed, err := manager.loadCandidate("", back)
+	if err != nil {
+		t.Fatalf("fixed candidate invalid: %v", err)
+	}
+	if !reflect.DeepEqual(fixed.Models, cfg.Models) || !reflect.DeepEqual(fixed.Selectors, cfg.Selectors) || !reflect.DeepEqual(fixed.Routing, cfg.Routing) {
+		t.Fatalf("round-trip changed loaded config\nfixed=%+v\noriginal=%+v", fixed.Models, cfg.Models)
+	}
+}
+
+func TestReplaceModelGPUEnvPreservesAllOtherBytes(t *testing.T) {
+	for _, raw := range []string{
+		"models:\n  q:\n    cmd: |\n      llama-server --model /models/q.gguf\n    env: [CUDA_VISIBLE_DEVICES=GPU-0, OMP_NUM_THREADS=8] # inline\nother: keep\n",
+		"models:\n  q:\n    cmd: |\n      llama-server --model /models/q.gguf\n    env:\n      - CUDA_VISIBLE_DEVICES=GPU-0 # gpu\n      - OMP_NUM_THREADS=8 # threads\nother: keep\n",
+		"models:\n  q:\n    cmd: |\n      llama-server --model /models/q.gguf\n    env:\n        - CUDA_VISIBLE_DEVICES=GPU-0 # gpu\n        - OMP_NUM_THREADS=8 # threads\nother: keep\n",
+	} {
+		want := strings.Replace(raw, "CUDA_VISIBLE_DEVICES=GPU-0", "CUDA_VISIBLE_DEVICES=GPU-1", 1)
+		got, err := replaceModelGPUEnv([]byte(raw), "q", "GPU-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Fatalf("non-target YAML bytes changed\nwant:\n%s\ngot:\n%s", want, got)
+		}
+	}
+}
+
+func TestGPUConversionPreviewDiffContainsSeparateChunks(t *testing.T) {
+	before := []byte("first\nold-a\nkeep-1\nkeep-2\nkeep-3\nkeep-4\nkeep-5\nkeep-6\nkeep-7\nkeep-8\nkeep-9\nkeep-10\nold-b\nlast\n")
+	after := []byte("first\nnew-a\nkeep-1\nkeep-2\nkeep-3\nkeep-4\nkeep-5\nkeep-6\nkeep-7\nkeep-8\nkeep-9\nkeep-10\nnew-b\nlast\n")
+	diff := configDiff(before, after)
+	if strings.Contains(diff, "keep-6") || strings.Count(diff, "@@") < 2 {
+		t.Fatalf("diff should show two compact hunks only:\n%s", diff)
 	}
 }
 
@@ -422,6 +591,17 @@ func TestGPUCapacityUnitsInferGiBMiBAndRejectUnknown(t *testing.T) {
 	}
 	if _, err := capacityPoolScale(cfg, "bad", "GPU-0", devices); err == nil || !strings.Contains(err.Error(), "set the pool capacity explicitly") {
 		t.Fatalf("unknown units error=%v", err)
+	}
+}
+
+func TestCapacityPoolUnitsPreservesConfiguredScale(t *testing.T) {
+	for _, tc := range []struct{ mib, scale, want int64 }{
+		{19456, 1024, 19}, {19457, 1024, 20}, {19456, 1, 19456},
+	} {
+		got, err := capacityPoolUnits(tc.mib, tc.scale)
+		if err != nil || got != tc.want {
+			t.Fatalf("capacityPoolUnits(%d, %d) = %d, %v; want %d", tc.mib, tc.scale, got, err, tc.want)
+		}
 	}
 }
 
