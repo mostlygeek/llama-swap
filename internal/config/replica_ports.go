@@ -83,6 +83,18 @@ func ReplicaCommands(models map[string]ModelConfig, enabled []string, startPort 
 	return replicas, nil
 }
 
+// PlacementReplicaCommands performs the startup preflight for models that
+// request a second placement process, and returns their derived commands.
+func PlacementReplicaCommands(models map[string]ModelConfig, startPort int) (map[string]ModelConfig, error) {
+	var enabled []string
+	for id, model := range models {
+		if model.Placement != nil && model.Placement.MaxReplicas >= 2 {
+			enabled = append(enabled, id)
+		}
+	}
+	return ReplicaCommands(models, enabled, startPort)
+}
+
 // replicaSource validates that model can run as a port-rewritten clone and
 // returns its arguments plus the --port location to rewrite.
 func replicaSource(id string, model ModelConfig) ([]string, replicaPortArg, error) {

@@ -169,6 +169,10 @@ func runValidate(configPath, configDir string, out io.Writer) int {
 				return 1
 			}
 		}
+		if _, err := config.PlacementReplicaCommands(cfg.Models, cfg.StartPort); err != nil {
+			fmt.Fprintf(out, "config validation failed: %v\n", err)
+			return 1
+		}
 	}
 	fmt.Fprintf(out, "config is valid: %d model(s), %d peer(s)\n", len(cfg.Models), len(cfg.Peers))
 	return 0

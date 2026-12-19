@@ -55,13 +55,11 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 		if err != nil {
 			return nil, err
 		}
-		replicaIDs = placementReplicaIDs(conf.Models)
-		if len(replicaIDs) > 0 {
-			replicaModels, err = config.ReplicaCommands(conf.Models, replicaIDs, conf.StartPort)
-			if err != nil {
-				return nil, err
-			}
+		replicaModels, err = config.PlacementReplicaCommands(conf.Models, conf.StartPort)
+		if err != nil {
+			return nil, err
 		}
+		replicaIDs = placementReplicaIDs(conf.Models)
 	}
 
 	planner := &capacitySwapper{capacity: capacity, models: conf.Models, logger: logs.ProxyLogs}

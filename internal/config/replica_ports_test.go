@@ -517,3 +517,13 @@ func TestConfig_ReplicaCommands_Errors(t *testing.T) {
 		})
 	}
 }
+
+func TestConfig_PlacementReplicaCommandsPreflight(t *testing.T) {
+	models := map[string]ModelConfig{"m": {
+		Cmd: "python serve.py", Proxy: "http://localhost:5800",
+		Placement: &ModelPlacement{MaxReplicas: 2},
+	}}
+	if _, err := PlacementReplicaCommands(models, 5801); err == nil {
+		t.Fatal("invalid replica command passed placement startup preflight")
+	}
+}
