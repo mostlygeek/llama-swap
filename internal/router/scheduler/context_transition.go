@@ -102,7 +102,11 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 			s.markContextTransition(req, canonical, keys)
 			return true, true
 		}
-		s.failContextTransition(req, canonical, fmt.Errorf("%s: requested placement for %s has no viable destination: %s", s.name, canonical, decision.Detail))
+		if decision.Reason == ReasonInvalidInput {
+			s.failContextTransition(req, canonical, PlacementDecisionError{Model: canonical, Reason: decision.Reason, Detail: decision.Detail})
+		} else {
+			s.failContextTransition(req, canonical, fmt.Errorf("%s: requested placement for %s has no viable destination: %s", s.name, canonical, decision.Detail))
+		}
 		return false, true
 	}
 	if !inventoryOK || decision.Action == ActionWait || s.placementClaimBlocks(req, decision) {

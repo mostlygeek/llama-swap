@@ -350,6 +350,36 @@ func TestRouterPlacement_ForceUnknownGPUIsBadRequest(t *testing.T) {
 	require.Empty(t, upstream.requests())
 }
 
+func TestRouterPlacement_ForceUnknownGPUWithResidentIsBadRequest(t *testing.T) {
+	r, upstream := placementContextRouter(t, 1024)
+	initial := httptest.NewRecorder()
+	r.ServeHTTP(initial, newRequest("m"))
+	require.Equal(t, http.StatusOK, initial.Code)
+
+	req := contextOverrideIdentity(placementContextModelRequest("m"), auth.CredentialBearer, grant.AllowHeaderFlag(auth.FlagGPU))
+	req.Header.Set(placementGPUHeader, "force:GPU-33333333-3333-3333-3333-333333333333")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "forced GPU UUID is not configured")
+	require.Len(t, upstream.requests(), 1, "invalid override must not reach upstream")
+}
+
+func TestRouterPlacement_InvalidSplitWithResidentIsBadRequest(t *testing.T) {
+	r, upstream := placementContextRouter(t, 1024)
+	initial := httptest.NewRecorder()
+	r.ServeHTTP(initial, newRequest("m"))
+	require.Equal(t, http.StatusOK, initial.Code)
+
+	req := contextOverrideIdentity(placementContextModelRequest("m"), auth.CredentialBearer, grant.AllowHeaderFlag(auth.FlagGPU))
+	req.Header.Set(placementGPUHeader, "split:"+testGPU0+","+testGPU1)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "split policy requires a compatible")
+	require.Len(t, upstream.requests(), 1, "invalid override must not reach upstream")
+}
+
 func TestRouterPlacement_ContextModeRequiresActivePlacement(t *testing.T) {
 	model := config.ModelConfig{Placement: &config.ModelPlacement{SingleMiB: 1, MaxContextTokens: 1024}}
 	capacity := &config.CapacityConfig{Placement: &config.PlacementConfig{
