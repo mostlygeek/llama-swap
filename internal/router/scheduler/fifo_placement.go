@@ -87,15 +87,16 @@ type PlacementConfig struct {
 // after it sees the committed capacity. It stays recorded until OnSwapDone (or
 // unload/shutdown) even when all its waiters cancel.
 type placementResident struct {
-	key        string
-	logicalID  string
-	signature  ProcessSignature
-	vector     []int64
-	state      InstanceState
-	protected  bool
-	committed  bool
-	generation uint64
-	lastActive time.Time
+	key           string
+	logicalID     string
+	signature     ProcessSignature
+	vector        []int64
+	state         InstanceState
+	protected     bool
+	transitioning bool
+	committed     bool
+	generation    uint64
+	lastActive    time.Time
 	// ttlRetry postpones the next automatic unload after a stop that did not
 	// settle, so an unreachable process cannot spin the placement timer.
 	ttlRetry     time.Time
@@ -129,7 +130,8 @@ type placementClaim struct {
 }
 
 type contextTransition struct {
-	respond chan HandlerResp
+	respond   chan HandlerResp
+	residents []string
 }
 
 // placementState is immutable config plus the mutable resident accounting. It
@@ -1094,7 +1096,7 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 			Vector:        append([]int64(nil), resident.vector...),
 			Active:        active,
 			ServiceTime:   resident.serviceTime,
-			Protected:     resident.protected,
+			Protected:     resident.protected || resident.transitioning,
 			Committed:     resident.committed,
 			Draining:      resident.draining,
 			Opportunistic: resident.key == ReplicaKey(resident.logicalID) && s.residentCount(resident.logicalID) > 1,
@@ -1142,6 +1144,18 @@ func (s *FIFO) placementPlanForContext(canonical string, contextTokens int, now 
 // recomputing against a fresh snapshot. A failed single-GPU load gets one
 // alternate-GPU attempt; it cannot silently turn into a split or replica plan.
 func (s *FIFO) placementPlanForRequest(req HandlerReq, canonical string, now time.Time) (Decision, bool) {
+	snapshot, ok := s.placementSnapshot()
+	if !ok {
+		return Decision{Action: ActionWait, Reason: ReasonInvalidInput, Detail: "GPU inventory changed since placement was enabled"}, false
+	}
+	return s.placementPlanForRequestSnapshot(req, canonical, now, snapshot)
+}
+
+func (s *FIFO) placementPlanForRequestSnapshot(req HandlerReq, canonical string, now time.Time, snapshot Snapshot) (Decision, bool) {
+	return s.planPlacementRequestSnapshot(req, canonical, now, snapshot, true)
+}
+
+func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, now time.Time, snapshot Snapshot, applyGuards bool) (Decision, bool) {
 	model := s.placement.cfg.Models[canonical]
 	request := model.Request
 	request.LogicalID = canonical
@@ -1155,15 +1169,18 @@ func (s *FIFO) placementPlanForRequest(req HandlerReq, canonical string, now tim
 	}
 	policy := model.Policy
 	if req.PlacementMode != "" {
-		if policy.Mode == "split" && req.PlacementMode != "split" {
-			return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "request override cannot route a split model as a single-GPU instance"}, true
-		}
 		policy = PlacementPolicy{Mode: req.PlacementMode, GPUs: append([]string(nil), req.GPUUUIDs...)}
-		maxReplicas = 1
+		if policy.Mode != "force" {
+			maxReplicas = 1
+		}
 	}
-	snapshot, ok := s.placementSnapshot()
-	if !ok {
-		return Decision{Action: ActionWait, Reason: ReasonInvalidInput, Detail: "GPU inventory changed since placement was enabled"}, false
+	for i := range snapshot.Instances {
+		instance := &snapshot.Instances[i]
+		if instance.LogicalID == canonical && instance.Signature != request.Signature {
+			instance.LogicalID = "__placement-incompatible-context__"
+			instance.Signature = ProcessSignature{Weights: "placement-incompatible-context"}
+			instance.Protected = true
+		}
 	}
 	preferredGPU := ""
 	switch policy.Mode {
@@ -1256,22 +1273,84 @@ func (s *FIFO) placementPlanForRequest(req HandlerReq, canonical string, now tim
 			}
 		}
 	}
-	if decision.Action == ActionLoad && s.residentCount(canonical) > 0 && !s.validReplicaLoad(req, canonical, decision, snapshot) {
-		decision = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: canonical, Context: request.Signature.Context, Detail: "another instance may load only as an eligible replica on a distinct empty GPU"}
+	if applyGuards && decision.Action == ActionLoad && s.residentCount(canonical) > 0 && !s.validReplicaLoad(req, canonical, decision, snapshot) {
+		if replica, ok := s.directReplicaOnEmptyGPU(req, canonical, request, policy, snapshot); ok {
+			decision = replica
+		} else {
+			decision = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: canonical, Context: request.Signature.Context, Detail: "another instance may load only as an eligible replica on a distinct empty GPU"}
+		}
 	}
 	if (policy.Mode == "force" || policy.Mode == "split") && decision.Action == ActionReject && decision.Reason == ReasonImpossible {
 		if activeVictimWouldFreePlacement(s.placement.planner, now, snapshot, request) {
 			decision = Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Detail: "target capacity is occupied by active inference"}
 		}
 	}
-	if decision.Action == ActionReject && s.maybeDrainReplicaFor(canonical, req.ContextTokens, now) {
+	if applyGuards && decision.Action == ActionReject && s.maybeDrainReplicaFor(canonical, request.Signature.Context, now) {
 		return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Instance: canonical, Context: request.Signature.Context}, true
 	}
-	if decision.Action == ActionLoad && decision.Reason == ReasonDirectSingle && s.residentCount(canonical) > 0 &&
+	if applyGuards && decision.Action == ActionLoad && decision.Reason == ReasonDirectSingle && s.residentCount(canonical) > 0 &&
 		!s.replicaAdmissionAllowed(canonical, s.placementQueueDemand(canonical, &req)) {
 		return Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: canonical, Context: request.Signature.Context}, true
 	}
 	return decision, true
+}
+
+func (s *FIFO) directReplicaOnEmptyGPU(req HandlerReq, canonical string, request Request, policy PlacementPolicy, snapshot Snapshot) (Decision, bool) {
+	model := s.placement.cfg.Models[canonical]
+	if model.MaxReplicas != 2 || req.placementRetries > 0 || request.Single <= 0 || policy.Mode == "split" || policy.Mode == "instance" ||
+		s.residentCount(canonical) != 1 || !s.replicaAdmissionAllowed(canonical, s.placementQueueDemand(canonical, &req)) {
+		return Decision{}, false
+	}
+	_, available := placementResources(snapshot)
+	order := gpuOrder(snapshot)
+	if policy.Mode == "force" {
+		if len(policy.GPUs) != 1 {
+			return Decision{}, false
+		}
+		order = nil
+		for i, gpu := range snapshot.GPUs {
+			if gpu.UUID == policy.GPUs[0] {
+				order = []int{i}
+				break
+			}
+		}
+		if len(order) == 0 {
+			return Decision{}, false
+		}
+	} else if policy.Mode == "prefer" {
+		if len(policy.GPUs) != 1 {
+			return Decision{}, false
+		}
+		preferred := -1
+		for i, gpu := range snapshot.GPUs {
+			if gpu.UUID == policy.GPUs[0] {
+				preferred = i
+				break
+			}
+		}
+		if preferred < 0 {
+			return Decision{}, false
+		}
+		order = append([]int{preferred}, order...)
+	}
+	seen := make(map[int]bool, len(order))
+	for _, gi := range order {
+		if gi < 0 || gi >= len(snapshot.GPUs) || seen[gi] {
+			continue
+		}
+		seen[gi] = true
+		if gpuActive(snapshot, gi) || available[gi] < request.Single || gpuHasResidentOrReservation(snapshot, gi) {
+			continue
+		}
+		vector := make([]int64, len(snapshot.GPUs))
+		vector[gi] = request.Single
+		decision := loadDecision(snapshot, vector, []int{gi}, nil, nil, ReasonDirectSingle)
+		decision.Context = request.Signature.Context
+		if s.validReplicaLoad(req, canonical, decision, snapshot) {
+			return decision, true
+		}
+	}
+	return Decision{}, false
 }
 
 func (s *FIFO) validReplicaLoad(req HandlerReq, canonical string, decision Decision, snapshot Snapshot) bool {
@@ -1279,7 +1358,7 @@ func (s *FIFO) validReplicaLoad(req HandlerReq, canonical string, decision Decis
 	if _, moving := s.placement.moves[canonical]; moving {
 		return s.residentCount(canonical) == 0
 	}
-	if model.MaxReplicas != 2 || req.placementRetries > 0 || req.PlacementMode != "" || model.Request.Single <= 0 ||
+	if model.MaxReplicas != 2 || req.placementRetries > 0 || (req.PlacementMode != "" && req.PlacementMode != "force") || model.Request.Single <= 0 ||
 		decision.Reason != ReasonDirectSingle || positiveVectorEntries(decision.Vector) != 1 || len(decision.GPUs) != 1 ||
 		!s.replicaAdmissionAllowed(canonical, s.placementQueueDemand(canonical, &req)) {
 		return false
@@ -1886,6 +1965,7 @@ func (s *FIFO) drainQueuePlacement() {
 
 	pending := append([]HandlerReq(nil), s.queued...)
 	var remaining []HandlerReq
+	transitionBarrier := make(map[string]bool)
 	drained := false
 	for index, req := range pending {
 		// A queued request may have been served or dispatched earlier in this
@@ -1918,6 +1998,10 @@ func (s *FIFO) drainQueuePlacement() {
 			s.grantError(req, ErrModelNotFound)
 			continue
 		}
+		if transitionBarrier[canonical] {
+			remaining = append(remaining, req)
+			continue
+		}
 		// A confirmed move is an operator-controlled drain/reload transaction.
 		// New inference for this logical model waits until the replacement is
 		// ready instead of being served by a fallback placement mid-move.
@@ -1929,9 +2013,13 @@ func (s *FIFO) drainQueuePlacement() {
 			remaining = append(remaining, req)
 			continue
 		}
+		transition, transitioning := s.placement.contextTransitions[canonical]
+		ownsTransition := transitioning && transition.respond == req.Respond
+		needsTransition := len(s.incompatiblePlacementResidents(req, canonical)) > 0
 		if wait, handled := s.prepareContextTransition(req, canonical, now); handled {
 			if wait {
 				remaining = append(remaining, req)
+				transitionBarrier[canonical] = true
 			}
 			continue
 		}
@@ -1957,6 +2045,9 @@ func (s *FIFO) drainQueuePlacement() {
 		} else {
 			s.releasePlacementClaim(req)
 			s.releaseContextTransition(req)
+		}
+		if ownsTransition || (needsTransition && decision.Action != ActionReject) {
+			transitionBarrier[canonical] = true
 		}
 	}
 	s.queued = remaining

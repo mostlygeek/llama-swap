@@ -2276,10 +2276,12 @@ func TestFIFO_PlacementNoContextOverrideKeepsZero(t *testing.T) {
 	}
 }
 
-// An unauthenticated default-context request cannot change a ready resident.
+// A request without an override returns the resident to the model's configured
+// context, then later overrides can transition it back again.
 func TestFIFO_PlacementContextMismatchKeepsReadyResident(t *testing.T) {
 	now := placementNow
 	f := newFakePlacementEffects(placementFreshGPUs(now))
+	f.stopConfirms = true
 	model := placementModel(10 * placementGiB)
 	model.Request.Signature.Context = 0
 	s := newPlacementFIFO(t, placementConfig(f, &now, map[string]PlacementModel{"m": model}), f)
@@ -2289,29 +2291,27 @@ func TestFIFO_PlacementContextMismatchKeepsReadyResident(t *testing.T) {
 	s.OnRequest(first)
 	f.setState("m", process.StateReady)
 	s.OnSwapDone(f.done("m", nil))
-
-	before := *s.placement.residents["m"]
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
 
 	second := reqCh("m")
 	second.ContextTokens = 0
 	s.OnRequest(second)
 
-	if len(f.starts) != 1 {
-		t.Fatalf("incompatible context started another process: %+v", f.starts)
+	if len(f.stops) != 1 || len(f.starts) != 2 || f.starts[1].plan.Context != 0 {
+		t.Fatalf("default request did not transition to configured context: stops=%+v starts=%+v", f.stops, f.starts)
 	}
-	if f.errored("m") != 1 {
-		t.Errorf("incompatible context was not refused: %+v", f.grants)
-	}
-	after := s.placement.residents["m"]
-	if after == nil || !reflect.DeepEqual(*after, before) {
-		t.Fatalf("resident changed: before %+v after %+v", before, after)
+	f.setState("m", process.StateReady)
+	s.OnSwapDone(f.done("m", nil))
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	if resident := s.placement.residents["m"]; resident == nil || resident.signature.Context != 0 {
+		t.Fatalf("resident = %+v, want the configured context 0", resident)
 	}
 
 	third := reqCh("m")
 	third.ContextTokens = 65536
 	s.OnRequest(third)
-	if len(f.starts) != 1 || f.served("m") != 2 {
-		t.Errorf("resident was not reused at its own context: starts=%d served=%d", len(f.starts), f.served("m"))
+	if len(f.stops) != 2 || len(f.starts) != 3 || f.starts[2].plan.Context != 65536 {
+		t.Errorf("context override did not transition back to 65536: stops=%+v starts=%+v", f.stops, f.starts)
 	}
 }
 
@@ -2320,6 +2320,7 @@ func TestFIFO_PlacementContextMismatchKeepsReadyResident(t *testing.T) {
 func TestFIFO_PlacementContextMismatchDoesNotJoinLoad(t *testing.T) {
 	now := placementNow
 	f := newFakePlacementEffects(placementFreshGPUs(now))
+	f.stopConfirms = true
 	model := placementModel(10 * placementGiB)
 	model.Request.Signature.Context = 0
 	s := newPlacementFIFO(t, placementConfig(f, &now, map[string]PlacementModel{"m": model}), f)
@@ -2341,14 +2342,26 @@ func TestFIFO_PlacementContextMismatchDoesNotJoinLoad(t *testing.T) {
 	if got := len(s.active["m"].waiters); got != 1 {
 		t.Errorf("incompatible request joined the load: %d waiters, want 1", got)
 	}
-	if f.errored("m") != 1 {
-		t.Errorf("incompatible context was not refused: %+v", f.grants)
+	if f.errored("m") != 0 || len(s.queued) != 1 {
+		t.Fatalf("incompatible context should wait for the original load: errors=%d queued=%d", f.errored("m"), len(s.queued))
 	}
 
 	f.setState("m", process.StateReady)
 	s.OnSwapDone(f.done("m", nil))
 	if f.served("m") != 1 {
-		t.Errorf("served = %d, want only the compatible waiter", f.served("m"))
+		t.Errorf("served = %d, want original request served before transition", f.served("m"))
+	}
+	if len(f.starts) != 1 || f.errored("m") != 0 {
+		t.Fatalf("transition interrupted or rejected the original load: starts=%+v grants=%+v", f.starts, f.grants)
+	}
+	s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+	if len(f.stops) != 1 || len(f.starts) != 2 || f.starts[1].plan.Context != 0 {
+		t.Fatalf("configured-context reload after original request: stops=%+v starts=%+v", f.stops, f.starts)
+	}
+	f.setState("m", process.StateReady)
+	s.OnSwapDone(f.done("m", nil))
+	if f.served("m") != 2 {
+		t.Fatalf("served = %d after transition, want both requests", f.served("m"))
 	}
 }
 

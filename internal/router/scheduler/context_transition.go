@@ -8,11 +8,10 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/process"
 )
 
-// prepareContextTransition waits for work using an incompatible process to
-// finish, then replaces only those idle copies after proving the requested
-// context has a feasible placement with their memory removed.
+// prepareContextTransition uses the same drain/reload path for context
+// changes and strict force/split placement changes.
 func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now time.Time) (wait, handled bool) {
-	if req.Respond == nil {
+	if req.Respond == nil || s.placement == nil {
 		return false, false
 	}
 	p := s.placement
@@ -20,24 +19,72 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 	if ownsTransition && transition.respond != req.Respond {
 		return true, true
 	}
-	if req.ContextTokens <= 0 {
+	keys := s.incompatiblePlacementResidents(req, canonical)
+	if len(keys) == 0 {
+		if ownsTransition {
+			s.releaseContextTransition(req)
+		}
 		return false, false
 	}
 
-	keys := make([]string, 0, 1)
-	for key, resident := range p.residents {
-		if resident.logicalID == canonical && resident.signature.Context != req.ContextTokens {
-			keys = append(keys, key)
+	model := p.cfg.Models[canonical]
+	snapshot, ok := s.placementSnapshot()
+	if !ok {
+		s.markContextTransition(req, canonical, keys)
+		return true, true
+	}
+
+	// Keep an incompatible source charged while checking whether the configured
+	// replica policy can satisfy this request without a move.
+	candidate, _ := s.placementPlanForRequestSnapshot(req, canonical, now, snapshot)
+	if candidate.Action == ActionReuse || (isCompatibleWait(candidate) && s.compatibleTransitionResident(req, canonical, snapshot, candidate.Instance)) {
+		if ownsTransition {
+			s.releaseContextTransition(req)
+		}
+		return false, false
+	}
+	if model.MaxReplicas == 2 && s.residentCount(canonical) < 2 &&
+		s.replicaAdmissionAllowed(canonical, s.placementQueueDemand(canonical, &req)) &&
+		candidate.Action == ActionLoad && candidate.Reason == ReasonDirectSingle &&
+		s.validReplicaLoad(req, canonical, candidate, snapshot) {
+		if ownsTransition {
+			s.releaseContextTransition(req)
+		}
+		return false, false
+	}
+
+	remove := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		remove[key] = true
+	}
+	filtered := cloneManualPlacementSnapshot(snapshot)
+	filtered.Instances = filtered.Instances[:0]
+	for _, instance := range snapshot.Instances {
+		if !remove[instance.Key] {
+			filtered.Instances = append(filtered.Instances, instance)
 		}
 	}
-	if len(keys) == 0 {
+	decision, inventoryOK := s.planPlacementRequestSnapshot(req, canonical, now, filtered, false)
+	if decision.Action == ActionReuse || (isCompatibleWait(decision) && s.compatibleTransitionResident(req, canonical, filtered, decision.Instance)) {
+		if ownsTransition {
+			s.releaseContextTransition(req)
+		}
 		return false, false
 	}
-	if !ownsTransition {
-		p.contextTransitions[canonical] = contextTransition{respond: req.Respond}
+	if decision.Action == ActionReject {
+		s.failContextTransition(req, canonical, fmt.Errorf("%s: requested placement for %s has no viable destination: %s", s.name, canonical, decision.Detail))
+		return false, true
 	}
+	if !inventoryOK || decision.Action == ActionWait || s.placementClaimBlocks(req, decision) {
+		s.markContextTransition(req, canonical, keys)
+		return true, true
+	}
+	if decision.Action != ActionLoad {
+		s.markContextTransition(req, canonical, keys)
+		return true, true
+	}
+	s.markContextTransition(req, canonical, keys)
 
-	sort.Strings(keys)
 	for _, key := range keys {
 		resident := p.residents[key]
 		if resident == nil {
@@ -47,42 +94,13 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 			return true, true
 		}
 	}
-
-	snapshot, ok := s.placementSnapshot()
-	if !ok {
-		return true, true
-	}
-	filtered := snapshot
-	filtered.Instances = make([]Instance, 0, len(snapshot.Instances)-len(keys))
-	remove := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		remove[key] = true
-	}
-	for _, instance := range snapshot.Instances {
-		if !remove[instance.Key] {
-			filtered.Instances = append(filtered.Instances, instance)
-		}
-	}
-	request := p.cfg.Models[canonical].Request
-	request.LogicalID = canonical
-	request.Signature.Context = req.ContextTokens
-	decision := p.planner.PlanReplicas(now, filtered, request, p.cfg.Models[canonical].MaxReplicas)
-	decision.Context = req.ContextTokens
-	if decision.Action == ActionWait {
-		return true, true
-	}
-	if decision.Action != ActionLoad && decision.Action != ActionReuse {
-		s.failContextTransition(req, canonical, fmt.Errorf("%s: context %d has no viable placement: %s", s.name, req.ContextTokens, decision.Reason))
-		return false, true
-	}
-
 	for _, key := range keys {
 		state, known := s.effects.ModelState(key)
 		if !known {
 			if resident := p.residents[key]; resident != nil {
 				resident.state = InstanceSaturated
 			}
-			s.failContextTransition(req, canonical, fmt.Errorf("%s: cannot verify incompatible resident %s before context reload", s.name, key))
+			s.failContextTransition(req, canonical, fmt.Errorf("%s: cannot verify incompatible resident %s before placement transition", s.name, key))
 			return false, true
 		}
 		if stoppedProcess(state) {
@@ -94,8 +112,8 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 	}
 
 	s.effects.StopProcesses(p.stopTimeout(), keys)
-	allStopped := true
 	stopped := make(map[string]bool, len(keys))
+	allStopped := true
 	for _, key := range keys {
 		state, known := s.effects.ModelState(key)
 		if known && stoppedProcess(state) {
@@ -118,10 +136,109 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 	}
 	s.reconcileResidents(now)
 	if !allStopped {
-		s.failContextTransition(req, canonical, fmt.Errorf("%s: could not stop every incompatible resident for context reload", s.name))
+		s.failContextTransition(req, canonical, fmt.Errorf("%s: could not stop every incompatible resident for placement transition", s.name))
 		return false, true
 	}
+	s.releaseContextTransition(req)
 	return false, false
+}
+
+func isCompatibleWait(decision Decision) bool {
+	return decision.Action == ActionWait && (decision.Reason == ReasonCompatibleCommitted ||
+		decision.Reason == ReasonCompatibleLoading || decision.Reason == ReasonCompatibleSaturated)
+}
+
+func (s *FIFO) compatibleTransitionResident(req HandlerReq, canonical string, snapshot Snapshot, key string) bool {
+	model := s.placement.cfg.Models[canonical]
+	request := model.Request
+	request.LogicalID = canonical
+	if req.ContextTokens > 0 {
+		request.Signature.Context = req.ContextTokens
+	}
+	policy := effectivePlacementPolicy(req, model)
+	for _, instance := range snapshot.Instances {
+		if instance.Key != key || instance.LogicalID != canonical || instance.Signature != request.Signature {
+			continue
+		}
+		resident := &placementResident{vector: instance.Vector}
+		return residentFitsPolicy(resident, s.placement.gpuOrder, policy, request)
+	}
+	return false
+}
+
+func effectivePlacementPolicy(req HandlerReq, model PlacementModel) PlacementPolicy {
+	policy := model.Policy
+	if req.PlacementMode != "" {
+		policy = PlacementPolicy{Mode: req.PlacementMode, GPUs: req.GPUUUIDs}
+	}
+	return policy
+}
+
+func (s *FIFO) incompatiblePlacementResidents(req HandlerReq, canonical string) []string {
+	model := s.placement.cfg.Models[canonical]
+	policy := effectivePlacementPolicy(req, model)
+	if policy.Mode == "instance" {
+		return nil
+	}
+	request := model.Request
+	if req.ContextTokens > 0 {
+		request.Signature.Context = req.ContextTokens
+	}
+	strict := policy.Mode == "force" || policy.Mode == "split"
+	var keys []string
+	for key, resident := range s.placement.residents {
+		if resident.logicalID != canonical {
+			continue
+		}
+		incompatible := resident.signature.Context != request.Signature.Context
+		if !incompatible && strict {
+			incompatible = !residentFitsPolicy(resident, s.placement.gpuOrder, policy, request)
+		}
+		if incompatible {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func residentFitsPolicy(resident *placementResident, gpuOrder []string, policy PlacementPolicy, request Request) bool {
+	switch policy.Mode {
+	case "force":
+		if len(policy.GPUs) != 1 || len(resident.vector) != len(gpuOrder) || positiveVectorEntries(resident.vector) != 1 {
+			return false
+		}
+		for i, bytes := range resident.vector {
+			if bytes > 0 {
+				return gpuOrder[i] == policy.GPUs[0]
+			}
+		}
+		return false
+	case "split":
+		return equalVector(resident.vector, request.Split)
+	default:
+		return true
+	}
+}
+
+func (s *FIFO) markContextTransition(req HandlerReq, canonical string, keys []string) {
+	p := s.placement
+	transition, owns := p.contextTransitions[canonical]
+	if !owns {
+		transition.respond = req.Respond
+	}
+	for _, key := range transition.residents {
+		if resident := p.residents[key]; resident != nil {
+			resident.transitioning = false
+		}
+	}
+	transition.residents = append(transition.residents[:0], keys...)
+	p.contextTransitions[canonical] = transition
+	for _, key := range keys {
+		if resident := p.residents[key]; resident != nil {
+			resident.transitioning = true
+		}
+	}
 }
 
 func (s *FIFO) failContextTransition(req HandlerReq, canonical string, err error) {
@@ -140,6 +257,11 @@ func (s *FIFO) releaseContextTransition(req HandlerReq) bool {
 	transition, ok := s.placement.contextTransitions[canonical]
 	if !ok || transition.respond != req.Respond {
 		return false
+	}
+	for _, key := range transition.residents {
+		if resident := s.placement.residents[key]; resident != nil {
+			resident.transitioning = false
+		}
 	}
 	delete(s.placement.contextTransitions, canonical)
 	return true

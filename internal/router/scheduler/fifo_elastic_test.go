@@ -567,8 +567,8 @@ func TestPlacement_Manual_M13(t *testing.T) {
 	m.Policy = PlacementPolicy{Mode: "split", GPUs: []string{"gpu-0", "gpu-1"}}
 	s.placement.cfg.Models["m"] = m
 	s.OnRequest(reqChWithPlacement("m", "force", "gpu-0"))
-	if len(f.starts) != 0 || f.errored("") != 1 {
-		t.Fatalf("split model was treated as a single-GPU instance: %+v", f.starts)
+	if len(f.starts) != 1 || f.starts[0].plan.Reason != ReasonDirectSingle || f.starts[0].plan.GPUs[0] != "gpu-0" {
+		t.Fatalf("request force override did not take precedence over split policy: %+v", f.starts)
 	}
 }
 

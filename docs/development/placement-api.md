@@ -91,13 +91,20 @@ Send `X-Llama-Swap-GPU` on a local inference request. Supported values:
 The header requires a real credential and `allowHeaderFlag: gpu`. Context
 overrides use the separate `X-Llama-Swap-Context-Tokens` header and require
 `allowHeaderFlag: context-tokens`; neither grant authorizes the other header.
-Only a credential with the exact flag grant can use its override. Refused
-headers are stripped by auth middleware and return 403 in placement mode,
+The credential must hold an `allowHeaderFlag` grant whose pattern matches the
+header flag; a pattern such as `*` also matches. Refused headers are stripped
+by auth middleware and return 403 in placement mode,
 rather than silently falling back to automatic placement. A single empty
 context-token value means no override. Both control headers are removed before
 any local upstream or peer call. Authorized malformed or duplicate values
 return 400. The override applies only to this request and does not change model
-policy. Strict targets never fall back. A draining,
+policy. `auto` and `prefer` do not move a resident. An unavailable strict
+`force` or `split` destination may move an incompatible idle copy after the
+scheduler proves the destination plan is viable; active requests drain first.
+If the current replica policy admits a compatible replica at the destination,
+it is loaded before relocating a source copy. A request without a context
+header uses the model's configured context and reloads a copy left at a
+different override. Strict targets never fall back. A draining,
 incompatible or split instance cannot be selected as an individual GPU. The
 scheduler still enforces active inference protection, VRAM budgets, model
 compatibility and older claims. Overrides never duplicate a model when elastic

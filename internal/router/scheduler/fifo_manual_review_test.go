@@ -392,7 +392,7 @@ func TestPlacement_Manual_Review_DeterministicEventFuzz(t *testing.T) {
 		}
 		models := []string{"m", "other", "small"}
 		for step = 0; step < 80; step++ {
-			switch rng.Intn(9) {
+			switch rng.Intn(10) {
 			case 0, 1:
 				model := models[rng.Intn(len(models))]
 				req := idReq(model, fmt.Sprintf("seed-%d-trial-%d-req-%d", seed, trial, step))
@@ -437,6 +437,15 @@ func TestPlacement_Manual_Review_DeterministicEventFuzz(t *testing.T) {
 				requests = append(requests, req)
 				s.OnRequest(req)
 			case 8:
+				req := idReq("m", fmt.Sprintf("seed-%d-trial-%d-context-%d", seed, trial, step))
+				if rng.Intn(2) == 0 {
+					req.ContextTokens = 4096
+				} else {
+					req.ContextTokens = 8192
+				}
+				requests = append(requests, req)
+				s.OnRequest(req)
+			case 9:
 				if len(requests) > 0 {
 					req := requests[rng.Intn(len(requests))]
 					if req.RequestID != "" {

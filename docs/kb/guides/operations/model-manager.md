@@ -243,13 +243,19 @@ one process across its GPUs and is still limited to one active request when its
 to that limit. The request needs a real credential and the separate
 `allowHeaderFlag: context-tokens` grant; `allowHeaderFlag: gpu` does not permit
 context changes. The header is removed before forwarding to the inference
-server. If the
-requested context differs from the resident, llama-swap waits for active
-requests to finish, checks the new plan against the configured GPU budgets,
-then stops the incompatible copy and reloads. If no feasible plan exists, it
-keeps the existing resident. This budget check cannot prove the model's real
-KV-cache use, so verify long-context memory on the target hardware before
-enabling the override.
+server. A request without this header uses the model's configured context; if a
+previous override left a different context resident, llama-swap waits for its
+requests to finish, checks the configured-context plan against GPU budgets,
+then stops and reloads the copy. An explicit context override follows the same
+transition. If no feasible plan exists, it keeps the existing resident. For
+strict per-request `force` or `split` GPU targets, an idle incompatible copy
+can be reloaded on the requested GPUs after the destination plan is proven
+viable. Active requests finish first. `auto` and `prefer` do not move a copy.
+When `maxReplicas: 2` and replica admission allows it, a destination replica is
+loaded before any source copy is relocated. Policy changes alone do not move
+resident models; the next request needing the new strict target does. This
+budget check cannot prove the model's real KV-cache use, so verify long-context
+memory on the target hardware before enabling the override.
 
 Saving the first time moves top-level `groups` under
 `routing.router.settings`, comments included; they stay there, so switching
