@@ -1263,14 +1263,25 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 			restrictSnapshotToGPUs(preferredSnapshot, []string{preferredGPU})
 			preferred := s.placement.planner.Plan(now, preferredSnapshot, directRequest)
 			preferred.Context = request.Signature.Context
-			if preferred.Action == ActionLoad && len(preferred.GPUs) == 1 && preferred.GPUs[0] == preferredGPU &&
-				(preferred.Reason == ReasonDirectSingle || preferred.Reason == ReasonEvictSingle) {
+			preferredDirect := preferred.Action == ActionLoad && preferred.Reason == ReasonDirectSingle &&
+				len(preferred.GPUs) == 1 && preferred.GPUs[0] == preferredGPU
+			if preferredDirect {
 				decision = preferred
 			} else {
 				fallback := s.placement.planner.Plan(now, snapshot, directRequest)
 				fallback.Context = request.Signature.Context
-				if fallback.Action == ActionLoad && fallback.Reason == ReasonDirectSingle && len(fallback.GPUs) == 1 && fallback.GPUs[0] != preferredGPU {
+				fallbackDirect := fallback.Action == ActionLoad && fallback.Reason == ReasonDirectSingle &&
+					len(fallback.GPUs) == 1 && fallback.GPUs[0] != preferredGPU
+				if fallbackDirect {
 					fallback.Detail = "preferred GPU " + preferredGPU + " unavailable; fell back to GPU " + fallback.GPUs[0]
+					decision = fallback
+				} else if preferred.Action == ActionLoad && preferred.Reason == ReasonEvictSingle &&
+					len(preferred.GPUs) == 1 && preferred.GPUs[0] == preferredGPU {
+					// Prefer every allocation that fits without eviction, then evict
+					// on the preferred GPU before considering a fallback eviction.
+					decision = preferred
+				} else if fallback.Action == ActionLoad && fallback.Reason == ReasonEvictSingle &&
+					len(fallback.GPUs) == 1 && fallback.GPUs[0] != preferredGPU {
 					decision = fallback
 				}
 			}

@@ -2473,3 +2473,20 @@ func TestFIFO_PlacementPersistentForceEvictsOnlyTargetGPU(t *testing.T) {
 		t.Fatalf("persistent force plan = %+v (valid=%t), want gpu-0 with gemma victim", decision, ok)
 	}
 }
+
+func TestFIFO_PlacementPreferUsesEmptyFallbackBeforeEvictingPreferredGPU(t *testing.T) {
+	now := placementNow
+	f := newEvictionEffects(placementFreshGPUs(now))
+	q35 := placementModel(20 * placementGiB)
+	s := newEvictionFIFO(t, f, map[string]PlacementModel{
+		"q35":   q35,
+		"gemma": placementModel(19 * placementGiB),
+	}, &now, 0)
+	seedEvictionResident(s, f, "gemma", "gemma", 19*placementGiB, 0, now)
+
+	req := reqChWithPlacement("q35", "prefer", "gpu-0")
+	decision, ok := s.placementPlanForRequest(req, "q35", now)
+	if !ok || decision.Action != ActionLoad || decision.Reason != ReasonDirectSingle || len(decision.GPUs) != 1 || decision.GPUs[0] != "gpu-1" || len(decision.Victims) != 0 {
+		t.Fatalf("soft preference plan = %+v (valid=%t), want direct load on empty gpu-1", decision, ok)
+	}
+}
