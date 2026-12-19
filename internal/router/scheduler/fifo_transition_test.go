@@ -370,6 +370,49 @@ func TestFIFO_PlacementSplitAndSingleDestinationsTransition(t *testing.T) {
 	})
 }
 
+func TestFIFO_PlacementStrictSplitRequiresExactResidentVector(t *testing.T) {
+	const single = 20 * placementGiB
+	split := []int64{11500 << 20, 11500 << 20}
+	t.Run("request split cannot reuse single copy on overlapping GPU", func(t *testing.T) {
+		now := placementNow
+		model := placementModel(single)
+		model.Request.Split = append([]int64(nil), split...)
+		s, f := transitionFIFO(t, map[string]PlacementModel{"m": model}, &now)
+		seedEvictionResident(s, f, "m", "m", single, 0, now)
+		s.OnRequest(reqChWithPlacement("m", "split", "gpu-0", "gpu-1"))
+		if len(f.stops) != 1 || len(f.starts) != 1 || f.starts[0].plan.Reason != ReasonDirectSplit {
+			t.Fatalf("single resident was reused instead of strictly split: stops=%+v starts=%+v grants=%+v", f.stops, f.starts, f.grants)
+		}
+	})
+	t.Run("persistent split policy cannot reuse single copy", func(t *testing.T) {
+		now := placementNow
+		model := placementModel(single)
+		model.Request.Split = append([]int64(nil), split...)
+		model.Policy = PlacementPolicy{Mode: "split", GPUs: []string{"gpu-0", "gpu-1"}}
+		s, f := transitionFIFO(t, map[string]PlacementModel{"m": model}, &now)
+		seedEvictionResident(s, f, "m", "m", single, 0, now)
+		s.OnRequest(reqCh("m"))
+		if len(f.stops) != 1 || len(f.starts) != 1 || f.starts[0].plan.Reason != ReasonDirectSplit {
+			t.Fatalf("single resident was reused under split policy: stops=%+v starts=%+v grants=%+v", f.stops, f.starts, f.grants)
+		}
+	})
+	t.Run("force cannot reuse overlapping split copy", func(t *testing.T) {
+		now := placementNow
+		model := placementModel(single)
+		model.Request.Split = append([]int64(nil), split...)
+		model.Policy = PlacementPolicy{Mode: "split", GPUs: []string{"gpu-0", "gpu-1"}}
+		s, f := transitionFIFO(t, map[string]PlacementModel{"m": model}, &now)
+		vector := append([]int64(nil), split...)
+		f.setState("m", process.StateReady)
+		s.placement.residents["m"] = &placementResident{key: "m", logicalID: "m", signature: placementSignature(), vector: vector, state: InstanceReady}
+		s.placement.logicalByPhysical["m"] = "m"
+		s.OnRequest(reqChWithPlacement("m", "force", "gpu-0"))
+		if len(f.stops) != 1 || len(f.starts) != 1 || f.starts[0].plan.Reason != ReasonDirectSingle || f.starts[0].plan.GPUs[0] != "gpu-0" {
+			t.Fatalf("split resident was reused under force policy: stops=%+v starts=%+v grants=%+v", f.stops, f.starts, f.grants)
+		}
+	})
+}
+
 func TestFIFO_PlacementOpposingForceRequestsAreServedInOrder(t *testing.T) {
 	now := placementNow
 	model := placementModel(10 * placementGiB)

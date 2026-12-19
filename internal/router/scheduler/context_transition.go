@@ -53,7 +53,7 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 	// Keep an incompatible source charged while checking whether the configured
 	// replica policy can satisfy this request without a move.
 	candidate, _ := s.placementPlanForRequestSnapshot(req, canonical, now, snapshot)
-	if candidate.Action == ActionReuse || (isCompatibleWait(candidate) && s.compatibleTransitionResident(req, canonical, snapshot, candidate.Instance)) {
+	if (candidate.Action == ActionReuse || isCompatibleWait(candidate)) && s.compatibleTransitionResident(req, canonical, snapshot, candidate.Instance) {
 		if ownsTransition {
 			s.releaseContextTransition(req)
 		}
@@ -81,7 +81,7 @@ func (s *FIFO) prepareContextTransition(req HandlerReq, canonical string, now ti
 		}
 	}
 	decision, inventoryOK := s.planPlacementRequestSnapshot(req, canonical, now, filtered, false)
-	if decision.Action == ActionReuse || (isCompatibleWait(decision) && s.compatibleTransitionResident(req, canonical, filtered, decision.Instance)) {
+	if (decision.Action == ActionReuse || isCompatibleWait(decision)) && s.compatibleTransitionResident(req, canonical, filtered, decision.Instance) {
 		if ownsTransition {
 			s.releaseContextTransition(req)
 		}
