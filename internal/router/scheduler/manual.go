@@ -358,9 +358,15 @@ func (s *FIFO) ReassignPlacementRequest(id string, revision uint64, model, mode 
 	if model != req.Model {
 		return ManualRequestStatus{}, ErrPlacementReassignModel
 	}
+	if mode == "" && len(gpus) != 0 {
+		return ManualRequestStatus{}, fmt.Errorf("%w: GPU UUIDs require a placement mode", ErrPlacementInvalidInput)
+	}
 	if mode != "" {
 		if err := validateRuntimePolicy(PlacementPolicy{Mode: mode, GPUs: gpus}, s.placement.cfg.GPUs()); err != nil {
 			return ManualRequestStatus{}, err
+		}
+		if mode == "split" && len(s.placement.cfg.Models[model].Request.Split) == 0 {
+			return ManualRequestStatus{}, fmt.Errorf("%w: model %q has no split vector", ErrPlacementInvalidInput, model)
 		}
 	}
 	if sourceSwap != nil {
@@ -372,14 +378,7 @@ func (s *FIFO) ReassignPlacementRequest(id string, revision uint64, model, mode 
 	if queueIndex >= 0 {
 		s.queued[queueIndex] = req
 	} else {
-		s.queued = append(s.queued, req)
-		sort.SliceStable(s.queued, func(i, j int) bool {
-			a, b := s.queued[i].Sequence, s.queued[j].Sequence
-			if a == 0 || b == 0 {
-				return false
-			}
-			return a < b
-		})
+		s.enqueue(req)
 	}
 	status := ManualRequestStatus{ID: id, Revision: req.Revision, Model: req.Model, Client: req.Client, State: "pending", Reason: "operator reassigned before dispatch"}
 	// Replanning occurs after the mutation, before another request event can run.

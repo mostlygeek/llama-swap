@@ -472,6 +472,29 @@ func TestPlacement_Manual_M11(t *testing.T) {
 	}
 }
 
+func TestPlacement_ManualReassignRejectsInvalidSplitWithoutMutation(t *testing.T) {
+	s, f, _ := elasticFixture(t, 2, 1, 0)
+	f.gpus[0].External, f.gpus[1].External = 20*placementGiB, 20*placementGiB
+	model := s.placement.cfg.Models["m"]
+	model.Request.Split = nil
+	s.placement.cfg.Models["m"] = model
+	req := reqCh("m")
+	req.RequestID, req.Revision = "req-invalid-split", 1
+	s.OnRequest(req)
+	if _, err := s.ReassignPlacementRequest(req.RequestID, 1, "m", "split", []string{"gpu-0", "gpu-1"}); err == nil {
+		t.Fatal("split without configured vector accepted")
+	}
+	if len(s.queued) != 1 || s.queued[0].RequestID != req.RequestID || s.queued[0].PlacementMode != "" {
+		t.Fatalf("invalid reassignment mutated waiter: %+v", s.queued)
+	}
+	if _, err := s.ReassignPlacementRequest(req.RequestID, 1, "m", "", []string{"gpu-0"}); err == nil {
+		t.Fatal("GPU UUIDs without mode accepted")
+	}
+	if len(s.queued) != 1 || s.queued[0].RequestID != req.RequestID {
+		t.Fatalf("invalid GPU reassignment removed waiter: %+v", s.queued)
+	}
+}
+
 func TestPlacement_Manual_M02(t *testing.T) {
 	s, f, _ := elasticFixture(t, 2, 1, 0)
 	m := s.placement.cfg.Models["m"]
