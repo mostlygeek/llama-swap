@@ -716,7 +716,7 @@ func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 		}
 
 		sendPause := func() {
-			if j, err := json.Marshal(map[string]bool{"paused": s.pause.Paused()}); err == nil {
+			if j, err := json.Marshal(s.locks.Snapshot()); err == nil {
 				send(messageEnvelope{Type: msgTypePause, Data: string(j)})
 			}
 		}

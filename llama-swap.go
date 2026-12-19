@@ -23,6 +23,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/docagent"
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hw"
+	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/mcptools/sourcecode"
 	"github.com/mostlygeek/llama-swap/internal/perf"
@@ -295,10 +296,6 @@ func main() {
 		Ref:    sourcecode.RefForVersion(version),
 	})
 
-	// Shared the same way, so a config reload while inference is paused
-	// keeps it paused (issue #1268).
-	pauseState := server.NewPauseState()
-
 	initialStorePaths := configStorePaths(cfg)
 	initialStore, err := openStore(initialStorePaths)
 	if err != nil {
@@ -306,7 +303,15 @@ func main() {
 		os.Exit(1)
 	}
 
-	initialSrv, err := server.New(cfg, logs, perfMon, initialStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode, pauseState)
+	// Shared the same way, so a config reload keeps models locked (issue #1268).
+	locks, err := lock.New(context.Background(), initialStore.KeyValue())
+	if err != nil {
+		slog.Error("failed to load model locks", "error", err)
+		initialStore.Close()
+		os.Exit(1)
+	}
+
+	initialSrv, err := server.New(cfg, logs, perfMon, initialStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode, locks)
 	if err != nil {
 		slog.Error("failed to create server", "error", err)
 		initialStore.Close()
@@ -414,7 +419,7 @@ func main() {
 			}
 		}
 
-		newSrv, err := server.New(newCfg, logs, perfMon, newStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode, pauseState)
+		newSrv, err := server.New(newCfg, logs, perfMon, newStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode, locks)
 		if err != nil {
 			proxyLog.Warnf("failed to build new server during reload: %v", err)
 			if storeChanged {
@@ -446,6 +451,9 @@ func main() {
 			proxyLog.Warnf("error shutting down old server during reload: %v", err)
 		}
 		if storeChanged {
+			if err := locks.MoveTo(context.Background(), newStore.KeyValue()); err != nil {
+				proxyLog.Warnf("failed to save model locks to the new store: %v", err)
+			}
 			if err := oldStore.Close(); err != nil {
 				proxyLog.Warnf("error closing old store during reload: %v", err)
 			}

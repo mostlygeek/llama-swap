@@ -1,13 +1,14 @@
 <script lang="ts">
   import { params } from "svelte-spa-router";
-  import { models } from "../stores/api";
+  import { models, pausedModels, setModelPaused } from "../stores/api";
   import { loadingMessage, loadingPercent, statusDotColor } from "../stores/modelLoad";
   import type { Model } from "../lib/types";
   import ModelLoadButton from "../components/ModelLoadButton.svelte";
   import CopyableId from "../components/CopyableId.svelte";
+  import Tag from "../components/Tag.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import { Tabs, TabsList, TabsTrigger, TabsContent } from "$lib/components/ui/tabs/index.js";
-  import { ExternalLink } from "@lucide/svelte";
+  import { ExternalLink, Loader2, Lock, LockOpen } from "@lucide/svelte";
   import ActivityView from "../components/ActivityView.svelte";
   import ModelLogsTab from "../components/model/ModelLogsTab.svelte";
   import ModelDetailsTab from "../components/model/ModelDetailsTab.svelte";
@@ -23,6 +24,20 @@
       $models.find((m) => m.aliases?.includes(modelId)),
   );
   let resolvedId = $derived(model?.id ?? modelId);
+  let isLocked = $derived(!!model && $pausedModels[model.id] === true);
+  let pausePending = $state(false);
+
+  async function handleTogglePause(): Promise<void> {
+    if (!model) return;
+    pausePending = true;
+    try {
+      await setModelPaused(model.id, $pausedModels[model.id] !== true);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      pausePending = false;
+    }
+  }
   // Only show a separate name when it differs from the ID, so the ID isn't
   // displayed twice.
   let hasName = $derived(!!model?.name && model.name !== model.id);
@@ -56,17 +71,27 @@
       <a href="/" class="text-primary hover:underline">Back to Playground</a>
     </Card.Root>
   {:else}
-    <Card.Root class="shrink-0 gap-0 overflow-hidden py-0">
+    <Card.Root class={`shrink-0 gap-0 overflow-hidden py-0 ${isLocked ? "bg-warning/10 relative" : ""}`}>
+      {#if isLocked}
+        <span class="bg-warning absolute inset-y-1 left-0 w-0.5 rounded-full" aria-hidden="true"></span>
+      {/if}
       <Card.Header class="shrink-0 gap-2 px-4 py-3">
         <div class="flex items-start gap-2">
           <div class="flex min-w-0 flex-1 flex-col gap-1">
-            {#if hasName}
-              <Card.Title class="text-lg break-words">{model.name}</Card.Title>
-            {:else}
-              <Card.Title class="-ml-1 text-lg">
-                <CopyableId value={model.id} />
-              </Card.Title>
-            {/if}
+            <div class="flex flex-wrap items-center gap-2">
+              {#if hasName}
+                <Card.Title class="text-lg break-words">{model.name}</Card.Title>
+              {:else}
+                <Card.Title class="-ml-1 text-lg">
+                  <CopyableId value={model.id} />
+                </Card.Title>
+              {/if}
+              {#if isLocked}
+                <Tag class="border-warning/40 bg-warning/15 text-warning inline-flex shrink-0 items-center gap-1 border px-1.5 text-[0.625rem] uppercase">
+                  <Lock class="size-3" aria-hidden="true" />Locked
+                </Tag>
+              {/if}
+            </div>
             <div class="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
               {#if hasName}
                 <CopyableId value={model.id} class="-ml-1 font-mono text-xs" />
@@ -94,6 +119,22 @@
               >
                 <ExternalLink class="size-4" />
               </a>
+              <button
+                type="button"
+                class="text-muted-foreground hover:bg-accent hover:text-accent-foreground flex size-7 shrink-0 items-center justify-center rounded-md disabled:opacity-50"
+                onclick={handleTogglePause}
+                disabled={pausePending}
+                title={isLocked ? "Unlock inference for this model" : "Lock inference for this model"}
+                aria-label={isLocked ? "Unlock model" : "Lock model"}
+              >
+                {#if pausePending}
+                  <Loader2 class="size-4 animate-spin" />
+                {:else if isLocked}
+                  <Lock class="size-4" />
+                {:else}
+                  <LockOpen class="size-4" />
+                {/if}
+              </button>
               <ModelLoadButton {model} size="sm" />
             {/if}
           </div>
@@ -113,7 +154,7 @@
           </div>
         {/if}
       </Card.Header>
-      <!-- Load status bar; the state text in the header carries it for screen readers. -->
+      <!-- Load status bar; the loading percentage in the header carries it for screen readers. -->
       {#if percent !== undefined}
         <!-- The upstream reports progress, so fill the bar to it instead of pulsing. -->
         <div aria-hidden="true" class="bg-muted h-1 w-full shrink-0">

@@ -111,8 +111,10 @@ func (e ModelCapabilitiesChangedEvent) Type() uint32 {
 }
 
 // InferencePausedEvent is emitted when inference is paused or resumed.
+// ModelID is empty for a global pause or resume.
 type InferencePausedEvent struct {
-	Paused bool
+	Paused  bool
+	ModelID string
 }
 
 func (e InferencePausedEvent) Type() uint32 {

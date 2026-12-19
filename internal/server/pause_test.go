@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -153,7 +155,7 @@ func TestServer_PauseSkipsPreload(t *testing.T) {
 	s.cfg = config.Config{Hooks: config.HooksConfig{
 		OnStartup: config.HookOnStartup{Preload: []string{"m1"}},
 	}}
-	s.pause.set(true)
+	pauseServer(t, s)
 
 	got := make(chan swaputil.ModelPreloadedEvent, 1)
 	cancel := event.On(func(e swaputil.ModelPreloadedEvent) { got <- e })
@@ -171,8 +173,26 @@ func TestServer_PauseSkipsPreload(t *testing.T) {
 	}
 }
 
-// TestServer_PauseSurvivesReload checks that a Server built with an already
-// paused PauseState, as a hot config reload does, keeps rejecting requests.
+// TestServer_PauseAllowsConfiguredVoices checks voices answered from config are
+// still listed for a locked model: that never starts it.
+func TestServer_PauseAllowsConfiguredVoices(t *testing.T) {
+	cfg := config.Config{Models: map[string]config.ModelConfig{
+		"m1": {Capabilities: config.ModelCapConfig{Voices: []string{"v1"}}},
+	}}
+	s := newTestServerWithConfig(cfg, newStubRouter([]string{"m1"}, "ok"), newStubRouter(nil, ""))
+	if w := modelPauseRequest(t, s, "pause", "m1"); w.Code != http.StatusOK {
+		t.Fatalf("pause status=%d body=%q", w.Code, w.Body.String())
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/audio/voices?model=m1", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "v1") {
+		t.Fatalf("voices status=%d want 200; body=%q", w.Code, w.Body.String())
+	}
+}
+
+// TestServer_PauseSurvivesReload checks that a replacement Server built while
+// the old one is still serving shares its pause state, so a pause that lands
+// after the replacement was built still rejects requests on the new server.
 func TestServer_PauseSurvivesReload(t *testing.T) {
 	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
 models:
@@ -189,21 +209,96 @@ models:
 	}
 	defer st.Close()
 
-	pause := NewPauseState()
-	pause.set(true)
-	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil, pause)
+	locks, err := lock.New(context.Background(), st.KeyValue())
+	if err != nil {
+		t.Fatalf("lock.New: %v", err)
+	}
+
+	first, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil, locks)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	defer first.Shutdown(time.Second)
+
+	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil, locks)
+	if err != nil {
+		t.Fatalf("New after pause: %v", err)
+	}
 	defer s.Shutdown(time.Second)
+
+	pauseServer(t, first)
 
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, chatRequest("m1"))
 	assertPausedResponse(t, w)
 }
 
-// TestServer_PauseGatesRouterStarts covers a request that passed serveLocal's
-// check just before a pause: it reaches the router after the unload, and the
+// TestServer_PauseRejectsOversizedBody checks the pause API caps its body like
+// the model routes do.
+func TestServer_PauseRejectsOversizedBody(t *testing.T) {
+	s := newTestServerWithConfig(
+		config.Config{MaxRequestBodyMB: 1, Models: map[string]config.ModelConfig{"m1": {}}},
+		newStubRouter([]string{"m1"}, "ok"),
+		newStubRouter(nil, ""),
+	)
+	body := `{"model":"` + strings.Repeat("a", 1<<20) + `"}`
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/models/pause", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status=%d want 413; body=%q", w.Code, w.Body.String())
+	}
+}
+
+// TestServer_PauseChecksProfileTarget checks locking is applied to the
+// model the active profile resolves to, not the requested name it replaces.
+func TestServer_PauseChecksProfileTarget(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+models:
+  real:
+    cmd: echo ready
+    proxy: http://localhost:8080
+  hidden:
+    cmd: echo hidden
+    proxy: http://localhost:8081
+profiles:
+  p:
+    pins:
+      real: hidden
+`))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+	s := newTestServerWithConfig(cfg, newStubRouter([]string{"real", "hidden"}, "ok"), newStubRouter(nil, ""))
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/profiles/active", strings.NewReader(`{"name":"p"}`))
+	s.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("activate profile status=%d body=%q", w.Code, w.Body.String())
+	}
+
+	if w := modelPauseRequest(t, s, "pause", "real"); w.Code != http.StatusOK {
+		t.Fatalf("pause real status=%d body=%q", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, chatRequest("real"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("pinned unlocked target status=%d want 200; body=%q", w.Code, w.Body.String())
+	}
+
+	if w := modelPauseRequest(t, s, "pause", "hidden"); w.Code != http.StatusOK {
+		t.Fatalf("pause hidden status=%d body=%q", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, chatRequest("real"))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("pinned locked target status=%d want 503; body=%q", w.Code, w.Body.String())
+	}
+}
+
+// TestServer_PauseGatesRouterStarts covers a request that passed the lock
+// checks just before a pause: it reaches the router after the unload, and the
 // router's start gate must keep the model from starting.
 func TestServer_PauseGatesRouterStarts(t *testing.T) {
 	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
@@ -277,7 +372,7 @@ func TestServer_ResumeWaitsForPauseUnload(t *testing.T) {
 			t.Fatal("pause or resume did not return after the unload finished")
 		}
 	}
-	if s.pause.Paused() {
-		t.Error("Paused()=true want false after resume")
+	if s.locks.Snapshot().Paused {
+		t.Error("still paused after resume")
 	}
 }

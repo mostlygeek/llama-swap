@@ -35,8 +35,10 @@ export const activeProfile = writable<string | null>(null);
  * two switches never race and the earlier one lands last.
  */
 export const pendingProfileSwitch = writable<string | null | undefined>(undefined);
-/** True while inference is paused: the server rejects requests for local models. */
+/** True while inference is paused globally. */
 export const inferencePaused = writable<boolean>(false);
+/** Per-model pause state, keyed by the server's real model ID. */
+export const pausedModels = writable<Record<string, boolean>>({});
 
 // Model records used by Playground come from the OpenAI-compatible listing.
 export const profileModels = derived(
@@ -69,9 +71,10 @@ export const versionInfo = writable<VersionInfo>({
 
 let closeAPIEvents: (() => void) | undefined;
 let profileRevision = 0;
-// Bumped by every pause/resume request and pauseChanged event, so an HTTP
+// Bumped by global pause/resume requests and pauseChanged events, so an HTTP
 // response that arrives after newer state cannot overwrite it.
 let pauseRevision = 0;
+const modelPauseRevisions = new Map<string, number>();
 let playgroundModelsRequest = 0;
 let playgroundModelsFetch: Promise<Model[]> | null = null;
 let playgroundModelsRefreshQueued = false;
@@ -93,7 +96,9 @@ export function enableAPIEvents(enabled: boolean): void {
     activeProfile.set(null);
     profileRevision++;
     pauseRevision++;
+    modelPauseRevisions.clear();
     inferencePaused.set(false);
+    pausedModels.set({});
     return;
   }
 
@@ -112,7 +117,9 @@ export function enableAPIEvents(enabled: boolean): void {
     activeProfile.set(null);
     profileRevision++;
     pauseRevision++;
+    modelPauseRevisions.clear();
     inferencePaused.set(false);
+    pausedModels.set({});
     connectionState.set("connected");
     void fetchProfiles().catch((error) => console.error(error));
     void fetchTailcatStatus().catch((error) => console.error(error));
@@ -194,9 +201,10 @@ export function handleAPIEventMessage(data: string): void {
     }
 
     case "pauseChanged": {
-      const state = JSON.parse(message.data) as { paused: boolean };
+      const state = JSON.parse(message.data) as { paused: boolean; models?: Record<string, boolean> };
       pauseRevision++;
       inferencePaused.set(state.paused);
+      if (state.models) pausedModels.set(state.models);
       break;
     }
   }
@@ -469,12 +477,40 @@ async function setInferencePaused(paused: boolean): Promise<void> {
   const revision = ++pauseRevision;
   const response = await apiFetch(`/api/models/${action}`, { method: "POST" });
   if (!response.ok) {
-    throw new Error(`Failed to ${action} inference: ${response.status}`);
+    throw new Error(`Failed to ${paused ? "lock" : "unlock"} inference: ${response.status}`);
   }
-  const state = await response.json() as { paused: boolean };
+  const state = await response.json() as { paused: boolean; models?: Record<string, boolean> };
   // A pause blocks until every model stops, so a resume can be sent and
   // answered, and its event delivered, before the pause returns.
-  if (pauseRevision === revision) inferencePaused.set(state.paused);
+  if (pauseRevision === revision) {
+    inferencePaused.set(state.paused);
+    if (state.models) pausedModels.set(state.models);
+  }
+}
+
+/** Pauses or resumes inference for one local model. */
+export async function setModelPaused(modelID: string, paused: boolean): Promise<void> {
+  const action = paused ? "pause" : "resume";
+  const revision = (modelPauseRevisions.get(modelID) ?? 0) + 1;
+  modelPauseRevisions.set(modelID, revision);
+  const eventRevision = pauseRevision;
+  const response = await apiFetch(`/api/models/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: modelID }),
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to ${paused ? "lock" : "unlock"} model ${modelID}: ${response.status}`);
+  }
+  const state = await response.json() as { paused: boolean };
+  if (pauseRevision === eventRevision && modelPauseRevisions.get(modelID) === revision) {
+    pausedModels.update((current) => {
+      const next = { ...current };
+      if (state.paused) next[modelID] = true;
+      else delete next[modelID];
+      return next;
+    });
+  }
 }
 
 export async function unloadSingleModel(model: string): Promise<void> {

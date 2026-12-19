@@ -12,6 +12,7 @@ import {
   hasListedModels,
   inFlightRequests,
   inferencePaused,
+  pausedModels,
   inflightRequestEntries,
   models,
   pauseInference,
@@ -19,6 +20,7 @@ import {
   profileModels,
   profiles,
   resumeInference,
+  setModelPaused,
   selectorModels,
   setActiveProfile,
   pendingProfileSwitch,
@@ -33,6 +35,8 @@ afterEach(() => {
   playgroundModels.set([]);
   profiles.set([]);
   activeProfile.set(null);
+  inferencePaused.set(false);
+  pausedModels.set({});
   tailcatStatus.set({ enabled: false, address: "", models: [] });
 });
 
@@ -235,6 +239,35 @@ describe("api store event handling", () => {
       data: JSON.stringify({ paused: false }),
     }));
     expect(get(inferencePaused)).toBe(false);
+  });
+
+  it("applies per-model pause snapshots and clears empty snapshots", () => {
+    handleAPIEventMessage(JSON.stringify({
+      type: "pauseChanged",
+      data: JSON.stringify({ paused: false, models: { m1: true } }),
+    }));
+    expect(get(pausedModels)).toEqual({ m1: true });
+
+    handleAPIEventMessage(JSON.stringify({
+      type: "pauseChanged",
+      data: JSON.stringify({ paused: false, models: {} }),
+    }));
+    expect(get(pausedModels)).toEqual({});
+  });
+
+  it("sets per-model pause through the pause API", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ paused: true, model: "m1" }),
+    });
+    vi.stubGlobal("fetch", mockFetch);
+
+    await setModelPaused("m1", true);
+    expect(mockFetch).toHaveBeenCalledWith("/api/models/pause", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ model: "m1" }),
+    }));
+    expect(get(pausedModels)).toEqual({ m1: true });
   });
 
   it("ignores a pause response that arrives after a newer resume", async () => {

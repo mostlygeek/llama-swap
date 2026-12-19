@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -356,6 +357,7 @@ func upstreamMetricsServer(t *testing.T, response string) *Server {
 		logs:      logs,
 		inflight:  newInflightTracker(),
 		metrics:   newTestMetricsMonitor(t, proxylog, 10, 0),
+		locks:     &lock.State{},
 		local:     newStubRouter([]string{"m1"}, response),
 		peer:      newStubRouter(nil, ""),
 	}
@@ -610,6 +612,7 @@ func upstreamInflightServer(t *testing.T, local *stubRouter, mc config.ModelConf
 		logs:      logs,
 		inflight:  newInflightTracker(),
 		metrics:   newTestMetricsMonitor(t, proxylog, 10, 0),
+		locks:     &lock.State{},
 		local:     local,
 		peer:      newStubRouter(nil, ""),
 	}

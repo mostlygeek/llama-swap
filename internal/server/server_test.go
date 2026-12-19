@@ -18,6 +18,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/docagent"
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hint"
+	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/mcptools"
 	"github.com/mostlygeek/llama-swap/internal/process"
@@ -97,7 +98,7 @@ func (s *stubRouter) Unload(timeout time.Duration, models ...string) {
 		s.onUnload()
 	}
 }
-func (s *stubRouter) SetStartGate(func() error) {}
+func (s *stubRouter) SetStartGate(func(string) error) {}
 func (s *stubRouter) ProcessLogger(modelID string) (*logmon.Monitor, bool) {
 	if s.loggers != nil {
 		if lg, ok := s.loggers[modelID]; ok {
@@ -132,6 +133,10 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 	if err != nil {
 		panic(err)
 	}
+	locks, err := lock.New(ctx, st.KeyValue())
+	if err != nil {
+		panic(err)
+	}
 	s := &Server{
 		cfg:         cfg,
 		authHooks:   mustAuthHooks(cfg),
@@ -144,7 +149,7 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 		peer:        peer,
 		shutdownCtx: ctx,
 		shutdownFn:  cancel,
-		pause:       NewPauseState(),
+		locks:       locks,
 	}
 	s.routes()
 	return s

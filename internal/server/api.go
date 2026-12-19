@@ -537,8 +537,8 @@ func (s *Server) startPreload() {
 				s.logs.ProxyLogs.Warnf("preload: model %s is not a local model, skipping", modelID)
 				continue
 			}
-			if s.pause.Paused() {
-				s.logs.ProxyLogs.Infof("preload: inference is paused, skipping model %s", modelID)
+			if err := s.locks.Check(modelID); err != nil {
+				s.logs.ProxyLogs.Infof("preload: skipping model %s: %v", modelID, err)
 				continue
 			}
 			s.logs.ProxyLogs.Infof("preloading model: %s", modelID)

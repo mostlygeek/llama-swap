@@ -4,7 +4,7 @@ summary: How ttl, globalTTL, unloadTimeout and Docker cmdStop interact, plus how
 category: guides
 tags: [ttl, unload, vram, memory, idle, docker, container, cmd-stop, pause, resume, gaming]
 config_keys: [globalTTL, unloadTimeout, models.*.ttl, models.*.unloadTimeout, models.*.cmdStop, models.*.compat.ignoreWebsockets]
-updated: 2026-11-04
+updated: 2026-12-19
 ---
 
 # Automatic model unloading with ttl
@@ -95,16 +95,27 @@ GPU free, for example while playing a game, pause inference:
 ```console
 $ curl -X POST http://localhost:8080/api/models/pause    # unload all, reject requests
 $ curl -X POST http://localhost:8080/api/models/resume
+
+# Pause or resume only one model
+$ curl -X POST http://localhost:8080/api/models/pause \
+    -H 'Content-Type: application/json' -d '{"model":"qwen-coder"}'
+$ curl -X POST http://localhost:8080/api/models/resume \
+    -H 'Content-Type: application/json' -d '{"model":"qwen-coder"}'
 ```
 
-The Models page has a Pause / Resume button that does the same, and a banner
-across the top of the web UI shows while inference is paused.
+`model` can be an alias; the lock is on the model it resolves to, so it also
+applies through every other alias, selector or profile that leads there. Omit
+`model` to pause or resume everything; a misspelled field or empty name is a
+`400`. The Models page has per-model
+Lock / Unlock buttons and a global Lock / Unlock button; a banner across the
+top shows while global inference is locked.
 
-While paused, every request for a local model (`/v1/...`, `/upstream/...`,
-`/comfyui/...`, `/audiocpp/...`) gets a `503` with the message
-`all inference is paused`, and startup preloading is skipped. Requests that
-are running when you pause are stopped with their model. Peer models are not
-affected. A config reload keeps the pause; restarting llama-swap clears it.
+While paused, requests for an affected local model (`/v1/...`, `/upstream/...`,
+`/comfyui/...`, `/audiocpp/...`) get a `503`, and startup preloading is skipped.
+Requests that are running when you pause are stopped with their model. Peer
+models are not affected. Pause state is saved in the configured store and
+restored after a restart; an in-memory store clears it on restart. A config
+reload keeps it, even when the reload changes the store path.
 
 ## Picking a value
 

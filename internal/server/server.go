@@ -21,6 +21,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/hw"
+	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/mcptools"
 	"github.com/mostlygeek/llama-swap/internal/mcptools/sourcecode"
@@ -81,9 +82,9 @@ type Server struct {
 	profileMu     sync.RWMutex
 	activeProfile string
 
-	// pause rejects requests for local models while inference is paused. It
-	// is shared across the Server instances a hot config reload creates.
-	pause *PauseState
+	// locks says which local models may not serve requests. It is shared
+	// across the Server instances a hot config reload creates.
+	locks *lock.State
 
 	local router.LocalRouter
 	peer  router.PeerRouter
@@ -269,9 +270,9 @@ type BuildInfo struct {
 // and shared across reloads, so its checkout is fetched once per process; nil
 // leaves the code__* tools out.
 //
-// pause is shared across reloads too, so a reload keeps inference paused; nil
-// starts a fresh, unpaused state.
-func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs, code *sourcecode.Provider, pause *PauseState) (*Server, error) {
+// locks is shared across reloads too, so a reload keeps models locked; nil
+// loads them from st.
+func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs, code *sourcecode.Provider, locks *lock.State) (*Server, error) {
 	authHooks, err := auth.NewHooks(cfg.EffectiveAuth(), logs.ProxyLogs)
 	if err != nil {
 		return nil, fmt.Errorf("building auth hooks: %w", err)
@@ -310,10 +311,13 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		return nil, fmt.Errorf("store is required")
 	}
 
-	if pause == nil {
-		pause = NewPauseState()
+	if locks == nil {
+		locks, err = lock.New(context.Background(), st.KeyValue())
+		if err != nil {
+			return nil, fmt.Errorf("loading locks: %w", err)
+		}
 	}
-	local.SetStartGate(pause.startGate)
+	local.SetStartGate(locks.Check)
 
 	shutdownCtx, shutdownFn := context.WithCancel(context.Background())
 	s := &Server{
@@ -328,7 +332,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		hardware:      hardware,
 		reference:     refs,
 		activeProfile: cfg.Hooks.OnStartup.Profile,
-		pause:         pause,
+		locks:         locks,
 		local:         local,
 		peer:          peer,
 		shutdownCtx:   shutdownCtx,
@@ -388,11 +392,13 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // route sends r to the local or peer router that serves modelID, if the
-// request was granted grant.Model for it. Every client request for a model
-// reaches a router through here, so this is the one place that check is
-// made; modelID must be final, with aliases, selectors and profiles applied.
-// Startup preload calls the local router directly: it is internal and has no
-// auth.Identity.
+// request was granted grant.Model for it and the model is not locked. Every
+// client request for a model reaches a router through here, so this is the one
+// place those checks are made; modelID must be final, with aliases, selectors
+// and profiles applied. The grant comes first, so a refused client learns
+// nothing about locks. The router's start gate covers a lock that lands after
+// the check. Startup preload calls the local router directly: it is internal
+// and has no auth.Identity.
 func (s *Server) route(w http.ResponseWriter, r *http.Request, modelID string) {
 	s.routeVia(w, r, modelID, s.serveLocal)
 }
@@ -401,6 +407,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, modelID string) {
 // reach the local router through serveLocalPassthrough.
 func (s *Server) routePassthrough(w http.ResponseWriter, r *http.Request, modelID string) {
 	s.routeVia(w, r, modelID, s.serveLocalPassthrough)
+}
+
+// serveLocal dispatches a request to the local router. Only routeVia may lead
+// here: it checks the grant and the lock.
+func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request) {
+	s.local.ServeHTTP(w, r)
 }
 
 func (s *Server) routeVia(w http.ResponseWriter, r *http.Request, modelID string, serveLocal http.HandlerFunc) {
@@ -424,6 +436,10 @@ func (s *Server) routeVia(w http.ResponseWriter, r *http.Request, modelID string
 
 	switch {
 	case local:
+		if err := s.locks.Check(modelID); err != nil {
+			swaputil.SendError(w, r, err)
+			return
+		}
 		s.logs.ProxyLogs.Debugf("dispatch: using local process for model: %s", modelID)
 		serveLocal(w, r)
 	case peer:
