@@ -380,3 +380,27 @@ func TestController_Backfill(t *testing.T) {
 	c.Start()
 	assert.True(t, b.from.IsZero())
 }
+
+func TestController_MergesGPUReadingsByUUID(t *testing.T) {
+	older := Device{Kind: DeviceGPU, ID: "pci:0000:03:00.0", Index: 3, VendorUUID: gpuUUID0}
+	newer := Device{Kind: DeviceGPU, ID: "uuid:" + gpuUUID0, Index: 0}
+	first := &fakeCollector{name: config.MonitorRocmSmi, read: func() []Metric {
+		return []Metric{NewMetricAt(MetricGPUUtil, older, 25, UnitPercent, gpuSampleTime)}
+	}}
+	second := &fakeCollector{name: config.MonitorNvidiaSmi, read: func() []Metric {
+		return []Metric{NewMetricAt(MetricGPUUtil, newer, 80, UnitPercent, gpuSampleTime.Add(time.Second))}
+	}}
+	c := newTestController(t, alwaysOn, first, second)
+	c.Start()
+	require.Eventually(t, func() bool { return first.calls.Load() > 0 && second.calls.Load() > 0 }, time.Second, time.Millisecond)
+
+	c.mu.Lock()
+	merged := c.mergeLocked(time.Now())
+	c.mu.Unlock()
+	require.Len(t, merged, 1, "same physical GPU should produce one metric in history")
+	if got := GPUUtilizationByUUID(merged); !assert.Equal(t, map[string]GPUUtilization{
+		gpuUUID0: {Percent: 80, SampledAt: gpuSampleTime.Add(time.Second)},
+	}, got) {
+		t.Fatalf("merged GPU metrics=%v", got)
+	}
+}

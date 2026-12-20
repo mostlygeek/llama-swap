@@ -209,12 +209,24 @@ func stamp(m Metric, source string, now time.Time) Metric {
 }
 
 // metricKey identifies a metric for merging: the same metric from the same
-// device.
+// device. GPU metrics use a full vendor UUID when available because monitors
+// can report the same card under different device IDs.
 type metricKey struct {
 	device string
 	name   string
 }
 
 func keyOf(m Metric) metricKey {
-	return metricKey{device: m.Device().ID, name: m.Name()}
+	device := m.Device()
+	id := device.ID
+	if device.Kind == DeviceGPU {
+		uuid := canonicalGPUUUID(device.VendorUUID)
+		if uuid == "" && hasUUIDPrefix(device.ID) {
+			uuid = canonicalGPUUUID(device.ID)
+		}
+		if uuid != "" {
+			id = uuid
+		}
+	}
+	return metricKey{device: id, name: m.Name()}
 }
