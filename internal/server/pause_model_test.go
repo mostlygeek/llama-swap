@@ -129,6 +129,10 @@ func TestServer_PauseRefusesUnclearTarget(t *testing.T) {
 	}{
 		{"", `{"modle":"m1"}`, http.StatusBadRequest},
 		{"", `{"model":" "}`, http.StatusBadRequest},
+		{"", `{"model":null}`, http.StatusBadRequest},
+		{"", `{"model":7}`, http.StatusBadRequest},
+		{"", `null`, http.StatusBadRequest},
+		{"?model=m1", `{"model":null}`, http.StatusBadRequest},
 		{"", `{"model":"missing"}`, http.StatusNotFound},
 		{"?model=", "", http.StatusBadRequest},
 	} {

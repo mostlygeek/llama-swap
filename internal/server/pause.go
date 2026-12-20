@@ -56,12 +56,29 @@ func (s *Server) handleAPIResume(w http.ResponseWriter, r *http.Request) {
 // reading it as lock.All would stop every model. It writes the error response
 // when it returns false.
 func (s *Server) pauseTarget(w http.ResponseWriter, r *http.Request) (string, bool) {
-	var body struct {
-		Model *string `json:"model"`
-	}
+	// A null body or model must not read as an omitted one: null leaves body
+	// nil, and a RawMessage keeps it apart from a missing field.
+	body := &struct {
+		Model json.RawMessage `json:"model"`
+	}{}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.cfg.MaxRequestBodyBytes()))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+	err := dec.Decode(&body)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	query := r.URL.Query()
+	requested := query.Get("model")
+	if err == nil && body != nil {
+		if body.Model == nil && !query.Has("model") {
+			return lock.All, true
+		}
+		if body.Model != nil {
+			requested = ""
+			err = json.Unmarshal(body.Model, &requested)
+		}
+	}
+	if err != nil {
 		if bodyErr := bodyTooLargeFrom(err); bodyErr != nil {
 			swaputil.SendResponse(w, r, bodyErr.status, bodyErr.message)
 			return "", false
@@ -69,16 +86,9 @@ func (s *Server) pauseTarget(w http.ResponseWriter, r *http.Request) (string, bo
 		swaputil.SendResponse(w, r, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return "", false
 	}
-	if query := r.URL.Query(); body.Model == nil && query.Has("model") {
-		model := query.Get("model")
-		body.Model = &model
-	}
-	if body.Model == nil {
-		return lock.All, true
-	}
 
-	requested := strings.TrimSpace(*body.Model)
-	if requested == "" {
+	requested = strings.TrimSpace(requested)
+	if body == nil || requested == "" {
 		swaputil.SendResponse(w, r, http.StatusBadRequest, "model is empty; omit it to apply to every model")
 		return "", false
 	}
