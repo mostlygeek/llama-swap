@@ -87,6 +87,26 @@ ui:
   activity:
     session_id: ["X-Session-ID", "X-Litellm-Session-Id"]
 
+  # session: the browser session the web UI signs in to
+  # - optional; durations are strings like 90m or 168h
+  # - ttl: how long a session lasts without being used, default 168h (7 days)
+  #   - loading the UI, clicking or typing in it renews it, at most once a
+  #     minute; requests the UI makes in the background do not
+  #   - 0s turns the idle timeout off; otherwise at least 5m
+  # - maxLifetime: the longest a session lasts from sign-in, renewals
+  #   included, default 720h (30 days); 0s removes the cap; otherwise at
+  #   least 5m, and not shorter than ttl
+  # - secret: seals the session cookie, at least 32 characters; set but
+  #   empty is an error
+  #   - set it to keep sessions across restarts, and to share a sign-in
+  #     between instances with the same secret and keys
+  #   - leave it out for a random key per start, which signs everyone out
+  #     on a restart
+  # session:
+  #   ttl: 168h
+  #   maxLifetime: 720h
+  #   secret: "${env.LLAMA_SWAP_UI_SECRET}"
+
 # performance: configuration for system monitoring statistics
 # - timing values are duration strings like 1s, 1h30m, 90m, 2h10s, etc.
 performance:

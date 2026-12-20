@@ -4,7 +4,7 @@ name: Build Unified Docker Image (variant)
 # project -> assemble and push.
 #
 # unified-docker.yml calls this once per variant so they are fully independent.
-# ik_llama.cpp alone takes hours to compile, on every backend. With every
+# CUDA projects can take hours to compile, on every backend. With every
 # variant in one job graph, whichever image finished first could not publish
 # until the others did too, because `needs` applies to a whole job and not to
 # individual matrix cells. Separate calls are the only way GitHub expresses
@@ -34,7 +34,7 @@ on:
         required: true
         type: boolean
       consumer:
-        description: "Pass --consumer to build-image.sh (narrows ik_llama.cpp's CUDA architectures)"
+        description: "Pass --consumer when ik-llama is enabled (narrows its CUDA architectures)"
         required: false
         type: boolean
         default: true
@@ -51,7 +51,8 @@ on:
         required: true
         type: string
       ik_llama_hash:
-        required: true
+        description: "Resolved ik_llama.cpp revision; empty while ik-llama is disabled"
+        required: false
         type: string
       ls_hash:
         required: true
@@ -143,8 +144,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      # Hosted runners of the same label vary in speed: the same ik_llama.cpp
-      # compile has taken 3h on one and over 5.5h on another. Logged so a slow
+      # Hosted runners of the same label vary in speed. Logged so a slow CUDA
       # build can be told apart from a slow upstream change.
       - name: Runner hardware
         run: |
@@ -171,8 +171,8 @@ jobs:
           LS_VERSION: ${{ inputs.ls_hash }}
         run: |
           chmod +x docker/unified/build-image.sh
-          # The assemble job passes the same flag: it changes ik-llama's
-          # artifacts tag, which assemble has to look up.
+          # When ik-llama is enabled, the assemble job passes the same flag:
+          # it changes ik-llama's artifacts tag, which assemble has to look up.
           CONSUMER_FLAG=""
           if [[ "${{ inputs.consumer }}" == "true" ]]; then
             CONSUMER_FLAG="--consumer"

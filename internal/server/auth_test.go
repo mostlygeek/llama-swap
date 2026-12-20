@@ -82,7 +82,7 @@ func TestServer_AuthMiddleware(t *testing.T) {
 	logger := logmon.NewWriter(io.Discard)
 	serve := func(hooks []auth.Hook, r *http.Request) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		CreateAuthMiddleware(hooks, nil, logger)(final).ServeHTTP(w, r)
+		CreateAuthMiddleware(hooks, nil, nil, logger)(final).ServeHTTP(w, r)
 		return w
 	}
 	withKey := func(key string) *http.Request {
@@ -144,7 +144,7 @@ func TestServer_AuthMiddleware(t *testing.T) {
 			&stubHook{decision: auth.Pass, grants: []grant.Grant{grant.Operator}},
 			&stubHook{decision: auth.Allow, grants: []grant.Grant{grant.Model("m")}},
 		}
-		CreateAuthMiddleware(hooks, nil, logger)(check).ServeHTTP(httptest.NewRecorder(), withKey(""))
+		CreateAuthMiddleware(hooks, nil, nil, logger)(check).ServeHTTP(httptest.NewRecorder(), withKey(""))
 		if operator || !model {
 			t.Errorf("operator = %v, model = %v; want false, true", operator, model)
 		}
@@ -231,7 +231,7 @@ func TestServer_AuthMiddlewareGrantHooks(t *testing.T) {
 	}
 	run := func(hooks []auth.Hook, grantHooks []auth.GrantHook) (*httptest.ResponseRecorder, *auth.Identity) {
 		var got *auth.Identity
-		h := CreateAuthMiddleware(hooks, grantHooks, logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := CreateAuthMiddleware(hooks, grantHooks, nil, logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			got = auth.FromRequest(r)
 		}))
 		w := httptest.NewRecorder()
@@ -256,7 +256,7 @@ func TestServer_AuthMiddlewareGrantHooks(t *testing.T) {
 
 	t.Run("ungranted header flags are not forwarded", func(t *testing.T) {
 		var got http.Header
-		h := CreateAuthMiddleware([]auth.Hook{&stubHook{decision: auth.Allow, grants: []grant.Grant{grant.Inference}}}, nil, logger)(
+		h := CreateAuthMiddleware([]auth.Hook{&stubHook{decision: auth.Allow, grants: []grant.Grant{grant.Inference}}}, nil, nil, logger)(
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header.Clone() }))
 		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		r.Header.Set("X-Llama-Swap-No-Capture", "true")
@@ -454,7 +454,7 @@ func TestServer_UISession(t *testing.T) {
 	r.AddCookie(cookie)
 	r.AddCookie(&http.Cookie{Name: "upstream", Value: "existing"})
 	w = httptest.NewRecorder()
-	CreateAuthMiddleware(current.authHooks, current.grantHooks, logmon.NewWriter(io.Discard))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	CreateAuthMiddleware(current.authHooks, current.grantHooks, nil, logmon.NewWriter(io.Discard))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != "upstream=existing" || r.Header.Get("Authorization") != "" {
 			t.Error("browser session credentials reached the downstream handler")
 		}

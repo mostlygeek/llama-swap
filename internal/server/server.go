@@ -43,6 +43,8 @@ type Server struct {
 	authHooks []auth.Hook
 	// grantHooks is built from cfg.Grants alongside authHooks.
 	grantHooks []auth.GrantHook
+	// uiSessions is the UI's browser session, from ui.session.
+	uiSessions *uiSessions
 
 	logs *logmon.Group
 
@@ -332,6 +334,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		cfg:           cfg,
 		authHooks:     authHooks,
 		grantHooks:    grantHooks,
+		uiSessions:    newUISessions(cfg.UI.Session),
 		logs:          logs,
 		inflight:      newInflightTracker(),
 		metrics:       newMetricsMonitor(logs.ProxyLogs, cfg.MetricsMaxInMemory, cfg.CaptureBuffer, st),
@@ -514,7 +517,7 @@ func (s *Server) routes() {
 	modelChain := chain.New(modelMWs...)
 
 	mux := http.NewServeMux()
-	rt := newRouteTable(mux, CreateAuthMiddleware(s.authHooks, s.grantHooks, s.logs.ProxyLogs), s.logs.ProxyLogs)
+	rt := newRouteTable(mux, CreateAuthMiddleware(s.authHooks, s.grantHooks, s.uiSessions, s.logs.ProxyLogs), s.logs.ProxyLogs)
 	dispatch := http.HandlerFunc(s.localPeerHandler)
 
 	for _, path := range modelPostJSONRoutes {
@@ -551,7 +554,7 @@ func (s *Server) routes() {
 		redirectRelative(w, "ui/", http.StatusPermanentRedirect)
 	})
 	rt.publicFunc("GET /ui/", s.handleUI)
-	rt.handleGuarded(uiSessionPath, grant.Operator, newUISessionHandler)
+	rt.handleGuarded(uiSessionPath, grant.Operator, s.uiSessions.handler)
 	rt.publicFunc("GET /favicon.ico", s.handleFavicon)
 
 	rt.handleFunc("GET /logs", grant.Operator, s.handleLogs)

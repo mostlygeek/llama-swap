@@ -1,0 +1,5 @@
+data: {"id":"chatcmpl-bfd95fad957a4b9e843930dea8deeec0","object":"chat.completion.chunk","created":1797615820,"model":"nemochonk","seed":3163655237302173592,"choices":[{"index":0,"finish_reason":"tool_calls","stop_reason":null,"delta":{}}],"usage":null}
+
+data: {"id":"chatcmpl-bfd95fad957a4b9e843930dea8deeec0","object":"chat.completion.chunk","created":1797615820,"model":"nemochonk","seed":3163655237302173592,"choices":[],"usage":{"prompt_tokens":92144,"completion_tokens":248,"total_tokens":92392,"completion_tokens_details":{"reasoning_tokens":57},"prompt_tokens_details":{"cached_tokens":88612}},"timings":{"cache_n":88612,"prompt_n":3532,"prompt_ms":4232.180801016511,"prompt_per_token_ms":1.198239184885762,"prompt_per_second":834.557918497164,"predicted_n":248,"predicted_ms":3622.259578987723,"predicted_per_token_ms":14.605885399144045,"predicted_per_second":68.46555156858915,"draft_n":233,"draft_n_accepted":156,"draft_rounds":91}}
+
+data: [DONE]

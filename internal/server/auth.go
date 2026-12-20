@@ -25,10 +25,15 @@ import (
 //
 // Then every grant hook runs and adds the grants of what matched, before the
 // Identity is sealed. Grant hooks never let in a request the chain refused.
-func CreateAuthMiddleware(hooks []auth.Hook, grantHooks []auth.GrantHook, logger *logmon.Monitor) chain.Middleware {
+//
+// sessions reads the UI's session cookie; nil means ui.session's defaults.
+func CreateAuthMiddleware(hooks []auth.Hook, grantHooks []auth.GrantHook, sessions *uiSessions, logger *logmon.Monitor) chain.Middleware {
+	if sessions == nil {
+		sessions = newUISessions(config.UISessionConfig{})
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r, credentials := uiSessionAuthRequests(r)
+			r, credentials := sessions.authRequests(r)
 			for _, h := range hooks {
 				id := &auth.Identity{}
 				d, err := h.Auth(credentials, id)

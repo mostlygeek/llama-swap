@@ -3,7 +3,7 @@
   import { KeyRound, Loader2 } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
-  import { acceptSession, checkSession, isAuthRejection, loginRequired, signIn } from "$lib/uiAuth";
+  import { acceptSession, checkSession, isAuthRejection, loginRequired, renewOnActivity, signIn, signedIn } from "$lib/uiAuth";
   import { appTitle, connectionState, initSystemThemeListener, isDarkMode, themeName } from "../stores/theme";
 
   let { children }: { children: Snippet } = $props();
@@ -18,7 +18,7 @@
     checking = true;
     unavailable = false;
     try {
-      const response = await checkSession();
+      const response = await checkSession(true);
       if (response.ok) {
         opened = true;
         acceptSession();
@@ -81,6 +81,11 @@
   function openSignIn(dialog: HTMLDialogElement) {
     dialog.showModal();
   }
+
+  // Using the UI keeps its browser session alive; see renewOnActivity.
+  $effect(() => {
+    if (opened && $signedIn && !$loginRequired) return renewOnActivity();
+  });
 
   onMount(() => {
     void check();

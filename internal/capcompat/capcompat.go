@@ -316,7 +316,10 @@ type Prober interface {
 
 // defaultProbers is the registry Detect consults, in order.
 func defaultProbers() []Prober {
-	return []Prober{llamaServerProber{}, halogenProber{}, hipfireProber{}, fastFlowLMProber{}, tensorFoldProber{}, defaultProber{}}
+	return []Prober{
+		llamaServerProber{}, halogenProber{}, hipfireProber{}, fastFlowLMProber{},
+		tensorFoldProber{}, crucibleProber{}, defaultProber{},
+	}
 }
 
 // Detect identifies the upstream behind c and returns what it reports about

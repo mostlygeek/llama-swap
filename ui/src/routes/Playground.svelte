@@ -6,6 +6,7 @@
   import SpeechInterface from "../components/playground/SpeechInterface.svelte";
   import RealtimeInterface from "../components/playground/RealtimeInterface.svelte";
   import RerankInterface from "../components/playground/RerankInterface.svelte";
+  import EmbeddingsInterface from "../components/playground/EmbeddingsInterface.svelte";
   import ConcurrencyInterface from "../components/playground/ConcurrencyInterface.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import { Tabs, TabsList, TabsTrigger } from "$lib/components/ui/tabs/index.js";
@@ -19,6 +20,7 @@
     audio: AudioInterface,
     realtime: RealtimeInterface,
     rerank: RerankInterface,
+    embeddings: EmbeddingsInterface,
     concurrency: ConcurrencyInterface,
   };
 

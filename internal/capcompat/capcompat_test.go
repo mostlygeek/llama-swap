@@ -739,6 +739,41 @@ func TestCapcompat_DetectTensorFoldWithoutContext(t *testing.T) {
 	require.NoError(t, info.Capabilities.Validate())
 }
 
+// crucible/v1_models.json is a Crucible 0.46.8 nemochonk /v1/models capture.
+// A synthetic variant enables the explicit vision flag.
+func TestCapcompat_DetectCrucible(t *testing.T) {
+	up := newUpstream(t, map[string][]byte{
+		"/v1/models": fixture(t, "crucible", "v1_models.json"),
+	})
+
+	info, err := Detect(context.Background(), up.client(t), "nemochonk")
+	require.NoError(t, err)
+
+	assert.Equal(t, hint.Crucible, info.Upstream)
+	assert.True(t, info.Upstream.Known())
+	assert.Equal(t, 1048576, info.Capabilities.Context)
+	assert.Equal(t, []string{"text"}, info.Capabilities.In)
+	assert.Equal(t, []string{"text"}, info.Capabilities.Out)
+	assert.False(t, info.Capabilities.Tools, "Crucible does not report tool support in /v1/models")
+	assert.False(t, info.Capabilities.SupportsReasoning(), "enable_thinking is a sampling default, not a reported capability")
+	assert.Len(t, up.hits, 1, "only /v1/models is needed")
+	require.NoError(t, info.Capabilities.Validate())
+}
+
+func TestCapcompat_DetectCrucibleVision(t *testing.T) {
+	up := newUpstream(t, map[string][]byte{
+		"/v1/models": []byte(`{"object":"list","data":[{"id":"m","owned_by":"crucible","context_length":8192,"capabilities":{"vision":true}}]}`),
+	})
+
+	info, err := Detect(context.Background(), up.client(t), "m")
+	require.NoError(t, err)
+
+	assert.Equal(t, hint.Crucible, info.Upstream)
+	assert.Equal(t, []string{"text", "image"}, info.Capabilities.In)
+	assert.Equal(t, 8192, info.Capabilities.Context)
+	require.NoError(t, info.Capabilities.Validate())
+}
+
 func TestCapcompat_DetectHalogen(t *testing.T) {
 	up := newUpstream(t, map[string][]byte{
 		"/v1/models": fixture(t, "halogen", "v1_models.json"),
