@@ -86,6 +86,11 @@ Available host RAM fell further, from about 2.2 GB to 1.75 GB on average
 (minimum 1.59 GB). These processes do not explain that drop, and its cause was
 not identified. No Xid, AER or OOM events.
 
+Sharing one model beats separate copies. With 3 agents on one P40 (two runs,
+9/9 correct each): three separate 9B models gave 30 tok/s in total, one shared
+9B with 3 slots 60, and the shared 35B with 3 slots 82. The separate copies ran
+with smaller batches (256/128), which mainly slows their prompt processing.
+
 ### Recommendation
 
 1. Use four slots and limited context checkpoints for the 35B. This gives the
