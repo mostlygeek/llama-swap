@@ -345,7 +345,10 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 				return nil, err
 			}
 			err = copyFile(ctx, root, f, rel, func(n int64) {
-				m.queue.update(t, func(t *Task) { t.BytesDone = done + n })
+				m.queue.update(t, func(t *Task) {
+					t.BytesDone = done + n
+					t.ReservedBytes = max(src.size-done-n, 0)
+				})
 			})
 			if errors.Is(err, errLinked) {
 				copied = append(copied, rel)

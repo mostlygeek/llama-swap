@@ -1046,6 +1046,26 @@ func TestDiskTaskYieldsTurnDuringConfigIdleWait(t *testing.T) {
 	t.Fatal("yielded disk task did not resume after later write")
 }
 
+func TestTaskQueueReservesOnlyRemainingDiskWrites(t *testing.T) {
+	q := newTaskQueue(nil)
+	release := make(chan struct{})
+	started := make(chan *Task, 1)
+	_, err := q.addDisk("", "/disk", 100, 0, 60, "download", "first", "test", func(ctx context.Context, task *Task) (any, error) {
+		started <- task
+		<-release
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := <-started
+	q.update(task, func(task *Task) { task.ReservedBytes = 40 })
+	if _, err := q.addDisk("", "/disk", 100, 0, 50, "download", "second", "test", func(context.Context, *Task) (any, error) { return nil, nil }); err != nil {
+		t.Fatalf("rejected write that fits after first task made progress: %v", err)
+	}
+	close(release)
+}
+
 func TestTaskQueueReservesSpaceForQueuedDiskWrites(t *testing.T) {
 	q := newTaskQueue(nil)
 	release := make(chan struct{})

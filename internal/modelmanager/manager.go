@@ -571,7 +571,8 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 		}
 		var warnings []string
 		var remaining int64
-		for _, item := range items {
+		for i := range items {
+			item := &items[i]
 			path, err := targetPath(disk, info.Repo, item.file)
 			if err != nil || path != item.dest {
 				return nil, errOutside
@@ -580,6 +581,7 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 			if err != nil {
 				return nil, err
 			}
+			item.have = have
 			remaining += item.size - have
 		}
 		if err := checkSpace(disk.Path, remaining, current.ModelManager.FreeMarginPercent); err != nil {
@@ -600,6 +602,10 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 				now := time.Now()
 				m.queue.update(t, func(t *Task) {
 					t.BytesDone = base + n
+					t.ReservedBytes = max(it.size-n, 0)
+					for _, later := range items[i+1:] {
+						t.ReservedBytes += max(later.size-later.have, 0)
+					}
 					if dt := now.Sub(last).Seconds(); dt >= 1 {
 						t.Speed = float64(t.BytesDone-lastBytes) / dt
 						last, lastBytes = now, t.BytesDone
