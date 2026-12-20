@@ -231,7 +231,7 @@ func TestMatrixSolver_TieBreakDefinitionOrder(t *testing.T) {
 
 	// No models running, request "a": both sets have cost 0 and contain a.
 	// Definition order: "first" wins.
-	result := s.Solve("a", nil)
+	result := s.Solve("a", nil, nil)
 	if result.SetName != "first" {
 		t.Errorf("SetName=%q want %q", result.SetName, "first")
 	}
@@ -247,7 +247,7 @@ func TestMatrixSolver_EvictCostsPreferred(t *testing.T) {
 		{Name: "a_with_b", DSL: "a & b"}, // would evict c (cost 1)
 	}, map[string]int{"b": 10, "c": 1}, "a", "b", "c")
 
-	result := s.Solve("a", []string{"b", "c"})
+	result := s.Solve("a", []string{"b", "c"}, nil)
 	if result.SetName != "a_with_b" {
 		t.Errorf("SetName=%q want %q (keep expensive b)", result.SetName, "a_with_b")
 	}

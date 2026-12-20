@@ -551,26 +551,191 @@ func TestServer_Running(t *testing.T) {
 	}
 }
 
+// TestServer_Preload verifies preload success follows the model's process
+// state rather than the upstream's response to GET /.
 func TestServer_Preload(t *testing.T) {
-	local := newStubRouter([]string{"m1"}, "ok")
-	s := newTestServer(local, newStubRouter(nil, ""))
-	s.cfg = config.Config{Hooks: config.HooksConfig{
-		OnStartup: config.HookOnStartup{Preload: []string{"m1"}},
-	}}
+	tests := []struct {
+		name    string
+		status  int
+		state   process.ProcessState
+		success bool
+	}{
+		{"ready, upstream has no route for /", http.StatusNotFound, process.StateReady, true},
+		{"ready, upstream serves /", http.StatusOK, process.StateReady, true},
+		{"failed to start", http.StatusBadGateway, "", false},
+		{"not ready", http.StatusOK, process.StateStarting, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			local := newStubRouter([]string{"m1"}, "")
+			local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+				if tt.state != "" {
+					local.running = map[string]process.ProcessState{"m1": tt.state}
+				}
+				w.WriteHeader(tt.status)
+			}
+			s := newTestServer(local, newStubRouter(nil, ""))
+			s.cfg = config.Config{Hooks: config.HooksConfig{
+				OnStartup: config.HookOnStartup{Preload: []string{"m1"}},
+			}}
 
-	got := make(chan swaputil.ModelPreloadedEvent, 1)
-	cancel := event.On(func(e swaputil.ModelPreloadedEvent) { got <- e })
-	defer cancel()
+			got := make(chan swaputil.ModelPreloadedEvent, 1)
+			cancel := event.On(func(e swaputil.ModelPreloadedEvent) { got <- e })
+			defer cancel()
 
-	s.startPreload()
+			s.startPreload()
 
-	select {
-	case e := <-got:
-		if e.ModelName != "m1" || !e.Success {
-			t.Errorf("event=%+v want {ModelName:m1 Success:true}", e)
+			select {
+			case e := <-got:
+				if e.ModelName != "m1" || e.Success != tt.success {
+					t.Errorf("event=%+v want {ModelName:m1 Success:%v}", e, tt.success)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("preload event not received")
+			}
+		})
+	}
+}
+
+func TestServer_StartPreload_IdempotentAndSkipsAfterShutdown(t *testing.T) {
+	t.Run("idempotent", func(t *testing.T) {
+		var calls atomic.Int32
+		local := newStubRouter([]string{"m1"}, "ok")
+		local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			local.running = map[string]process.ProcessState{"m1": process.StateReady}
+			w.WriteHeader(http.StatusOK)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("preload event not received")
+		s := newTestServer(local, newStubRouter(nil, ""))
+		s.cfg = config.Config{Hooks: config.HooksConfig{
+			OnStartup: config.HookOnStartup{Preload: []string{"m1"}},
+		}}
+
+		got := make(chan swaputil.ModelPreloadedEvent, 2)
+		cancel := event.On(func(e swaputil.ModelPreloadedEvent) { got <- e })
+		defer cancel()
+
+		s.StartPreload()
+		s.StartPreload()
+
+		select {
+		case e := <-got:
+			if e.ModelName != "m1" || !e.Success {
+				t.Fatalf("event=%+v want success for m1", e)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("preload event not received")
+		}
+		if err := s.Shutdown(time.Second); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		if n := calls.Load(); n != 1 {
+			t.Fatalf("preload calls=%d want 1", n)
+		}
+	})
+
+	t.Run("skipped after shutdown", func(t *testing.T) {
+		var calls atomic.Int32
+		local := newStubRouter([]string{"m1"}, "ok")
+		local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}
+		s := newTestServer(local, newStubRouter(nil, ""))
+		s.cfg = config.Config{Hooks: config.HooksConfig{
+			OnStartup: config.HookOnStartup{Preload: []string{"m1"}},
+		}}
+
+		if err := s.Shutdown(time.Second); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		s.StartPreload()
+		s.preloadMu.Lock()
+		started := s.preloadStarted
+		s.preloadMu.Unlock()
+		if started {
+			t.Fatal("preloadStarted=true after Shutdown, want false")
+		}
+		if n := calls.Load(); n != 0 {
+			t.Fatalf("preload calls after shutdown=%d want 0", n)
+		}
+	})
+
+	t.Run("shutdown cancels and waits for inflight preload", func(t *testing.T) {
+		started := make(chan struct{})
+		var handlerDone atomic.Bool
+		local := newStubRouter([]string{"m1", "m2"}, "ok")
+		local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			<-r.Context().Done()
+			time.Sleep(25 * time.Millisecond)
+			handlerDone.Store(true)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		s := newTestServer(local, newStubRouter(nil, ""))
+		s.cfg = config.Config{Hooks: config.HooksConfig{
+			OnStartup: config.HookOnStartup{Preload: []string{"m1", "m2"}},
+		}}
+
+		got := make(chan swaputil.ModelPreloadedEvent, 2)
+		cancel := event.On(func(e swaputil.ModelPreloadedEvent) { got <- e })
+		defer cancel()
+
+		s.StartPreload()
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("preload did not start")
+		}
+
+		if err := s.Shutdown(time.Second); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		if !handlerDone.Load() {
+			t.Fatal("Shutdown returned before inflight preload goroutine finished")
+		}
+		select {
+		case e := <-got:
+			t.Fatalf("unexpected preload event during shutdown: %+v", e)
+		default:
+		}
+	})
+}
+
+func TestServer_NewDoesNotAutoPreload(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+hooks:
+  on_startup:
+    preload: [m1]
+models:
+  m1:
+    cmd: serve --port ${PORT}
+    proxy: http://127.0.0.1:1
+`))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+	st, err := store.New("")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer st.Close()
+
+	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s.Shutdown(time.Second)
+
+	s.preloadMu.Lock()
+	started := s.preloadStarted
+	s.preloadMu.Unlock()
+	if started {
+		t.Fatal("New started preload before StartPreload was called")
 	}
 }
 

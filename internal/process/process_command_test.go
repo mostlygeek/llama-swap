@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1152,5 +1153,111 @@ func TestProcessCommand_PrematureExitSurfacesOutput(t *testing.T) {
 	// The captured upstream output must be surfaced so the real cause is visible.
 	if !strings.Contains(err.Error(), "nonexistent-flag") {
 		t.Errorf("expected error to include upstream output, got: %v", err)
+	}
+}
+
+func TestProcessCommand_ResolveAbortGrace(t *testing.T) {
+	cases := []struct {
+		name          string
+		unloadTimeout int
+		stopTimeout   time.Duration // negative means unset (e.g. health-check timeout)
+		want          time.Duration
+	}{
+		{
+			name:          "explicit stop timeout shorter than default",
+			unloadTimeout: 30,
+			stopTimeout:   200 * time.Millisecond,
+			want:          200 * time.Millisecond,
+		},
+		{
+			name:          "explicit stop timeout longer than default",
+			unloadTimeout: 10,
+			stopTimeout:   30 * time.Second,
+			want:          30 * time.Second,
+		},
+		{
+			name:          "explicit zero stop timeout",
+			unloadTimeout: 30,
+			stopTimeout:   0,
+			want:          0,
+		},
+		{
+			name:          "fallback uses unloadTimeout when larger than default",
+			unloadTimeout: 25,
+			stopTimeout:   -1,
+			want:          25 * time.Second,
+		},
+		{
+			name:          "fallback floors at default when unloadTimeout is smaller",
+			unloadTimeout: 2,
+			stopTimeout:   -1,
+			want:          defaultAbortGraceTimeout,
+		},
+		{
+			name:          "fallback uses default when unloadTimeout is unset",
+			unloadTimeout: 0,
+			stopTimeout:   -1,
+			want:          defaultAbortGraceTimeout,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &ProcessCommand{config: config.ModelConfig{UnloadTimeout: tc.unloadTimeout}}
+			var abortGrace atomic.Int64
+			abortGrace.Store(int64(tc.stopTimeout))
+			if got := p.resolveAbortGrace(&abortGrace); got != tc.want {
+				t.Errorf("resolveAbortGrace() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProcessCommand_DisablePassthroughAuth(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+
+	for _, disable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disable=%v", disable), func(t *testing.T) {
+			var got http.Header
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/health" {
+					got = r.Header.Clone()
+				}
+			}))
+			t.Cleanup(upstream.Close)
+
+			cmd, _ := simpleResponderCmd(t, "-silent")
+			p, err := New(context.Background(), t.Name(), config.ModelConfig{
+				Cmd:                    cmd,
+				Proxy:                  upstream.URL,
+				CheckEndpoint:          "/health",
+				HealthCheckTimeout:     10,
+				DisablePassthroughAuth: disable,
+			}, logmon.NewWriter(io.Discard), logmon.NewWriter(io.Discard))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			t.Cleanup(func() { p.Stop(testStopTimeout) })
+			_ = runAsync(t, p)
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
+			req.Header.Set("Authorization", "Bearer client-key")
+			req.Header.Set("x-api-key", "client-key")
+			p.ServeHTTP(httptest.NewRecorder(), req)
+
+			if got == nil {
+				t.Fatal("upstream never received a proxied request; cannot judge header stripping")
+			}
+			wantAuth, wantKey := "Bearer client-key", "client-key"
+			if disable {
+				wantAuth, wantKey = "", ""
+			}
+			if v := got.Get("Authorization"); v != wantAuth {
+				t.Errorf("Authorization=%q want %q", v, wantAuth)
+			}
+			if v := got.Get("x-api-key"); v != wantKey {
+				t.Errorf("x-api-key=%q want %q", v, wantKey)
+			}
+		})
 	}
 }

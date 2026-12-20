@@ -83,6 +83,11 @@ const cmdWaitDelay = 10 * time.Second
 // bounds the rare case where a process is still alive when its context is cut.
 const parentCancelGraceTimeout = time.Second
 
+// defaultAbortGraceTimeout is the minimum graceful timeout used when doStart
+// tears down a child on its own (e.g. health check timeout) and no larger
+// unloadTimeout is configured.
+const defaultAbortGraceTimeout = 5 * time.Second
+
 // startReq asks the run loop to bring the process up. Run and EnsureReady share
 // this one request type — and therefore one code path — so there is only ever a
 // single way to start a process. block selects the caller's semantics: Run parks
@@ -326,9 +331,11 @@ func (p *ProcessCommand) run() {
 			setState(StateStarting)
 
 			startCtx, cancelStart := context.WithCancel(context.Background())
+			var abortGrace atomic.Int64
+			abortGrace.Store(-1)
 			resultCh := make(chan startResult, 1)
 			go func() {
-				resultCh <- p.doStart(startCtx, req.timeout)
+				resultCh <- p.doStart(startCtx, req.timeout, &abortGrace)
 			}()
 
 			// pendingStop holds a Stop request that arrived mid-start, so we
@@ -397,6 +404,7 @@ func (p *ProcessCommand) run() {
 			// must kill ourselves. The Run caller gets ErrAbort; the Stop
 			// caller is parked in pendingStop and answered below.
 			case stop := <-p.stopCh:
+				abortGrace.Store(int64(stop.timeout))
 				cancelStart()
 				res := <-resultCh
 				if res.cmd != nil {
@@ -412,6 +420,7 @@ func (p *ProcessCommand) run() {
 			// done and never sends on stopCh, so we must handle shutdown
 			// here to avoid leaving doStart running indefinitely.
 			case <-p.parentCtx.Done():
+				abortGrace.Store(int64(parentCancelGraceTimeout))
 				cancelStart()
 				// Mark shutdown before tearing the process down: killProcess
 				// may block (e.g. taskkill on Windows is slow to spawn), and
@@ -462,7 +471,19 @@ func (p *ProcessCommand) run() {
 	}
 }
 
-func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout time.Duration) startResult {
+func (p *ProcessCommand) resolveAbortGrace(abortGrace *atomic.Int64) time.Duration {
+	if abortGrace != nil {
+		if grace := time.Duration(abortGrace.Load()); grace >= 0 {
+			return grace
+		}
+	}
+	if t := time.Duration(p.config.UnloadTimeout) * time.Second; t > defaultAbortGraceTimeout {
+		return t
+	}
+	return defaultAbortGraceTimeout
+}
+
+func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout time.Duration, abortGrace *atomic.Int64) startResult {
 	if p.config.Proxy == "" {
 		return startResult{err: fmt.Errorf("upstream proxy missing")}
 	}
@@ -483,21 +504,46 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 		return startResult{err: fmt.Errorf("invalid proxy URL %q: %w", p.config.Proxy, err)}
 	}
 
-	reverseProxy := httputil.NewSingleHostReverseProxy(proxyURL)
-	reverseProxy.Transport = &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   time.Duration(p.config.Timeouts.Connect) * time.Second,
-			KeepAlive: time.Duration(p.config.Timeouts.KeepAlive) * time.Second,
-		}).DialContext,
-		TLSHandshakeTimeout:   time.Duration(p.config.Timeouts.TLSHandshake) * time.Second,
-		ResponseHeaderTimeout: time.Duration(p.config.Timeouts.ResponseHeader) * time.Second,
-		ExpectContinueTimeout: time.Duration(p.config.Timeouts.ExpectContinue) * time.Second,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   10,
-		IdleConnTimeout:       time.Duration(p.config.Timeouts.IdleConn) * time.Second,
-		DisableKeepAlives:     p.config.DisableKeepAlives,
+	reverseProxy := &httputil.ReverseProxy{
+		// Rewrite (not Director) so header changes cannot be undone by the
+		// proxy's outbound processing, and so DisablePassthroughAuth stripping
+		// happens right before the request goes out.
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(proxyURL)
+			// Rewrite mode strips the inbound X-Forwarded-* and Forwarded
+			// headers before this func runs; the Director era forwarded them
+			// untouched and appended the client IP to X-Forwarded-For, so
+			// copy them back from pr.In explicitly.
+			if clientIP, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
+				if prior := pr.In.Header.Get("X-Forwarded-For"); prior != "" {
+					clientIP = prior + ", " + clientIP
+				}
+				pr.Out.Header.Set("X-Forwarded-For", clientIP)
+			}
+			for _, h := range []string{"X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
+				if v := pr.In.Header.Get(h); v != "" {
+					pr.Out.Header.Set(h, v)
+				}
+			}
+			if p.config.DisablePassthroughAuth {
+				swaputil.StripAuthHeaders(pr.Out.Header)
+			}
+		},
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   time.Duration(p.config.Timeouts.Connect) * time.Second,
+				KeepAlive: time.Duration(p.config.Timeouts.KeepAlive) * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   time.Duration(p.config.Timeouts.TLSHandshake) * time.Second,
+			ResponseHeaderTimeout: time.Duration(p.config.Timeouts.ResponseHeader) * time.Second,
+			ExpectContinueTimeout: time.Duration(p.config.Timeouts.ExpectContinue) * time.Second,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          100,
+			MaxIdleConnsPerHost:   10,
+			IdleConnTimeout:       time.Duration(p.config.Timeouts.IdleConn) * time.Second,
+			DisableKeepAlives:     p.config.DisableKeepAlives,
+		},
 	}
 	reverseProxy.ErrorHandler = newProxyErrorHandler(p.id, p.proxyLogger)
 	reverseProxy.ModifyResponse = func(resp *http.Response) error {
@@ -578,7 +624,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	}()
 
 	abort := func(err error) startResult {
-		p.killProcess(cmd, cmdCancel, cmdDone, 5*time.Second)
+		p.killProcess(cmd, cmdCancel, cmdDone, p.resolveAbortGrace(abortGrace))
 		return startResult{err: err}
 	}
 	prematureExit := func() startResult {

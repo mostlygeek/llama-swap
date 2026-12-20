@@ -15,8 +15,14 @@ type PeerConfig struct {
 	ProxyURL   *url.URL `yaml:"-"`
 	ApiKey     string   `yaml:"apiKey"`
 	TailcatKey string   `yaml:"tailcatKey"`
-	Models     []string `yaml:"models"`
-	Filters    Filters  `yaml:"filters"`
+
+	// EnablePassthroughAuth forwards the client's Authorization and
+	// x-api-key headers to the peer. Off by default so a client's key for
+	// this llama-swap is not leaked to a third party.
+	EnablePassthroughAuth bool `yaml:"enablePassthroughAuth"`
+
+	Models  []string `yaml:"models"`
+	Filters Filters  `yaml:"filters"`
 
 	// Timeout settings for proxy connections
 	Timeouts TimeoutsConfig `yaml:"timeouts"`

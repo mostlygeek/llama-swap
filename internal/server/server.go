@@ -85,6 +85,9 @@ type Server struct {
 	shutdownCtx    context.Context
 	shutdownFn     context.CancelFunc
 	shuttingDown   atomic.Bool
+	preloadMu      sync.Mutex
+	preloadStarted bool
+	preloadWg      sync.WaitGroup
 	tailcatAddress atomic.Pointer[string]
 }
 
@@ -290,8 +293,16 @@ func New(cfg config.Config, logs *logmon.Group, perfMon *perf.Monitor, st *store
 	s.tools = tools
 
 	s.routes()
-	s.startPreload()
 	return s, nil
+}
+
+// StartPreload launches background preloading for Hooks.OnStartup.Preload so
+// configured models are warm before the first real request. Callers should
+// invoke it only once the server is ready to claim upstream ports and GPUs
+// (for example, after the previous server finishes Shutdown during a config
+// reload). Safe to call repeatedly; a no-op once Shutdown has begun.
+func (s *Server) StartPreload() {
+	s.startPreload()
 }
 
 // localPeerHandler dispatches a model-routed request to the local or peer
@@ -542,6 +553,10 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 		return nil
 	}
 	s.shutdownFn()
+	// Synchronize with any concurrent StartPreload call so preloadWg.Add(1)
+	// happens-before preloadWg.Wait() below.
+	s.preloadMu.Lock()
+	s.preloadMu.Unlock()
 	if s.capcompatCancel != nil {
 		s.capcompatCancel()
 	}
@@ -573,5 +588,6 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 	}
 
 	wg.Wait()
+	s.preloadWg.Wait()
 	return errors.Join(errs...)
 }

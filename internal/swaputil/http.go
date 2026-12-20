@@ -359,6 +359,11 @@ func ReplaceRequestModel(r *http.Request, model, replacement string) (*http.Requ
 		}
 		r.PostForm.Set("model", replacement)
 		replaceRequestBody(r, []byte(r.PostForm.Encode()))
+		// ParseForm leaves r.Form holding the old model and does nothing on a
+		// second call, so clear the parsed fields as the multipart case does:
+		// later handlers then read the model from the rewritten body.
+		r.Form = nil
+		r.PostForm = nil
 	default:
 		if err := r.ParseForm(); err != nil {
 			return r, fmt.Errorf("could not parse form: %w", err)
@@ -405,7 +410,10 @@ func replaceMultipartModel(form *multipart.Form, replacement string) ([]byte, st
 
 	for key, headers := range form.File {
 		for _, fh := range headers {
-			part, err := mw.CreateFormFile(key, fh.Filename)
+			// Reuse the part's original headers: CreateFormFile would replace
+			// the client's Content-Type (e.g. image/png) with
+			// application/octet-stream, which some upstreams reject.
+			part, err := mw.CreatePart(fh.Header)
 			if err != nil {
 				return nil, "", fmt.Errorf("error recreating form file %s: %w", key, err)
 			}
@@ -583,6 +591,22 @@ func extractContext(r *http.Request) (ReqContextData, error) {
 	// after parsing.
 	r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	if strings.Contains(contentType, "multipart/form-data") {
+		// Uploads larger than MaxMultiPartSize are spooled to temp files.
+		// ParseMultipartForm can set MultipartForm and still fail (a URL
+		// query parse error falls through after the read), so clean up on
+		// every path: the server only removes the form of the request it
+		// created, and middlewares pass WithContext copies. The body is
+		// restored from bodyBytes, so later handlers can parse it again;
+		// clear the parsed fields so a re-parse starts fresh instead of
+		// appending duplicate values to the old ones.
+		defer func() {
+			if r.MultipartForm != nil {
+				r.MultipartForm.RemoveAll() // #nosec G104 -- best-effort temp-file cleanup in a defer; nothing actionable on failure
+				r.MultipartForm = nil
+				r.Form = nil
+				r.PostForm = nil
+			}
+		}()
 		// #nosec G120 -- parses from the already-buffered body; in-memory use is
 		// bounded to MaxMultiPartSize (32MB). See the note on the other call.
 		if err := r.ParseMultipartForm(MaxMultiPartSize); err != nil {
@@ -600,6 +624,21 @@ func extractContext(r *http.Request) (ReqContextData, error) {
 		ApiKey:    apiKey,
 		Metadata:  make(map[string]string),
 	}, nil
+}
+
+// StripAuthHeaders deletes the request headers ExtractAPIKey reads a client
+// credential from, so a proxied request does not hand the client's key to an
+// upstream.
+func StripAuthHeaders(h http.Header) {
+	h.Del("Authorization")
+	h.Del("X-Api-Key")
+}
+
+// IsInformationalStatus reports whether status is an interim 1xx code, such as
+// the 100 Continue "Expect: 100-continue" requests receive before the real
+// response. Recorders must forward it without treating it as the final status.
+func IsInformationalStatus(status int) bool {
+	return status >= 100 && status < 200
 }
 
 // extractAPIKey pulls a candidate API key from the request, preferring Basic,

@@ -5,6 +5,123 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-20 — Upstream catch-up batch 2: swaputil/server/router fixes + PR shortlist ports
+
+### What
+
+Ten upstream commits and six open upstream PRs ported, adapted where this
+fork's architecture differs.
+
+Upstream main commits:
+
+- `swaputil` (#1443, #1438, #1409): multipart rewrites reuse the file
+  part's original headers (`mw.CreatePart(fh.Header)` instead of
+  `CreateFormFile`); the urlencoded branch clears `r.Form`/`r.PostForm`
+  after rewriting so `ExtractModel` re-reads the body;
+  `extractContext`'s multipart branch defers `MultipartForm.RemoveAll()`
+  plus parsed-field clearing so spooled temp files never leak on failed
+  parses (gosec G104 suppressed, ledger updated).
+- filters (#1354): new `hasFilterableBody` guard (POST + not a websocket
+  upgrade) in both filter middlewares.
+- recorders (#1319): `swaputil.IsInformationalStatus` added; `statusRecorder`,
+  `responseBodyCopier`, `inflightResponseWriter` forward 1xx without
+  recording them; `discardResponseWriter` ignores them. This fork has no
+  `deferredUpgradeWriter` (upstream-only), so four writers were covered.
+- preload success (#1389): `success := s.local.RunningModels()[modelID] ==
+  process.StateReady` replaces the `< 400` status check.
+- matrix idle evictions (#1419): `Swapper` interface signatures now take
+  `inFlight map[string]int` (`EvictionFor`, `OnSwapStart`); `matrixSwapper`
+  caches on (target, running, inFlight); `matrix.Program.Solve` prefers
+  sets that keep busy models (`keepsBusy` tie-break before cost); FIFO
+  passes `s.inFlight` at all planner call sites; group planner updated.
+- credential stripping (#1494): `swaputil.StripAuthHeaders`;
+  `models.*.disablePassthroughAuth` and `peers.*.enablePassthroughAuth`
+  config keys; the per-model strip is applied in the outbound proxy's
+  **Rewrite** hook (converted from `NewSingleHostReverseProxy`'s Director to
+  satisfy the semgrep `reverseproxy-director` rule, explicitly copying the
+  inbound `X-Forwarded-For` chain + client IP and the `X-Forwarded-Host`,
+  `X-Forwarded-Proto` and `Forwarded` headers that Rewrite mode strips);
+  the peer path strips in `Peer.ServeHTTP` unless opted in.
+- listen URL (#1444): `listenURL()` formats `:8080` as
+  `http://localhost:8080`.
+- wol-proxy `-broadcast` (#1504): `parseBroadcast` validates an IPv4 target,
+  `sendMagicPacket` dials it instead of `net.IPv4bcast`; README updated.
+
+Open PR ports:
+
+- **#1512 `-print-config`**: `runPrintConfig` loads (validating), drops
+  macro declarations, then prints `RedactedYAML(path)`. Flag detection uses
+  `flag.Visit` so `-print-config ""` still prints. Adaptation: upstream's
+  auth-hooks pre-check (`auth.NewHooks(cfg.EffectiveAuth(), …)`) is NOT
+  carried — this fork has no auth subsystem; the `MissingAuthFile` test is
+  correspondingly skipped. The PR's redaction rewrite is fully carried:
+  redact-before-select, longest-match `navigateConfig` (dotted model IDs),
+  `idMapPaths` ID-map exemption, word-based `redactCmd`/`cmdWords` shlex
+  parsing replacing the regex `cmdSecretPatterns`, `auth` added to
+  `envSecretName`.
+- **#1463 zlib deflate**: `decompressBody` tries zlib first, falls back to
+  raw flate only when the zlib failure is `ErrHeader` and the raw decode
+  consumes the whole body; checksum errors surface as `zlib.ErrChecksum`.
+- **#1231 wall-clock prompt-rate fallback**: `buildMetrics` fills
+  `PromptPerSecond` from wall duration when no backend rate applies and
+  outputTokens == 0.
+- **#1475 abort grace**: `resolveAbortGrace` (stop timeout → larger of
+  `unloadTimeout`/5s default → parentCancelGrace for parent-cancel);
+  `doStart` takes `*atomic.Int64`; both abort sites store their timeout.
+- **#1496 preload ordering**: `StartPreload()` exported; `New` no longer
+  preloads; `startPreload` is idempotent (`preloadMu`/`preloadStarted`),
+  refuses after shutdown, and bumps `preloadWg`; `Shutdown` syncs with
+  concurrent StartPreload and waits on the WG. `finalizeReload` in
+  llama-swap.go orders old.Shutdown → oldStore.Close → new.StartPreload;
+  main calls `initialSrv.StartPreload()` after tailcat setup. Adapted to
+  this fork's `*store.Store` (upstream uses the sqlite-refactored store).
+- **#1050 `make native`** (no `ui` dependency — this fork has no npm step).
+
+### Why
+
+Upstream fixed real correctness bugs (multipart uploads corrupted toward
+pickier upstreams, urlencoded re-extract misses, 100-continue swallowing
+error statuses, reloads racing preloads onto ports the old server still
+holds) and the credential-stripping defaults close a real leak class for
+peer meshes. This fork consumes all of it with the same shape as upstream
+so future merges stay small.
+
+### Commands
+
+    go build ./... && go vet ./...
+    go test -short ./...
+    GOOS=linux gosec ./...   # 0 issues; G104 suppression ledgered
+    aidc-scan                 # semgrep/gosec clean; gitleaks = upstream-history only
+
+### Verification
+
+- 30+ new tests: `TestReplaceRequestModel_MultipartKeepsFilePartHeaders`,
+  `TestReplaceRequestModel/urlencoded…`, multipart temp-file cleanup,
+  `TestProxy_ExpectContinueKeepsUpstreamStatus` (3 recorders ×
+  expect/no-expect), `TestServer_Preload` (table), `TestFIFO_NoEvict_*` n/a
+  (next block), `TestProcessCommand_ResolveAbortGrace`,
+  `TestProcessCommand_StopWhileStartingUsesCallerTimeout`,
+  `TestProcessCommand_DisablePassthroughAuth`,
+  `TestServer_StartPreload_IdempotentAndSkipsAfterShutdown`,
+  `TestServer_NewDoesNotAutoPreload`,
+  `TestFinalizeReload_*` (incl. the subprocess slow-port reproduction of
+  #1495), 11 `TestRunPrintConfig_*`, 6 new redact-path tests, zlib decode
+  cases, wall-clock fallback.
+- Full `go test -short ./...` green (26 packages); `-run` suites above all
+  green; vet clean; gosec 0 on linux/darwin/windows.
+
+### Notes
+
+- Deferred to the next block, with reasons: #1393/#1399 (need the unported
+  `internal/server/usage` package), #1424 (needs pause/resume #1273 +
+  body-size cap #1249), PRs #1253/#1301/#924/#738 (each is a 250–900 line
+  feature; batched into Block 3).
+- gitleaks findings in `aidc-scan` are from upstream's fetched history
+  (dummy test secrets in upstream commit `0ac22ea` and one newer upstream
+  commit); `gitleaks detect --no-git` on the working tree is clean.
+
+---
+
 ## 2026-12-20 — Upstream catch-up batch 1: config validation hardening + secret redaction
 
 ### What

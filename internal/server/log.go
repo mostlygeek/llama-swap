@@ -134,6 +134,12 @@ type statusRecorder struct {
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {
+	// Forward 1xx interim responses (e.g. 100 Continue) without treating them
+	// as the final status (#1316).
+	if swaputil.IsInformationalStatus(code) {
+		sr.ResponseWriter.WriteHeader(code)
+		return
+	}
 	// net/http commits the first status and ignores every later one, so the
 	// access log has to do the same. Handlers do call WriteHeader after a
 	// response has started — a shutdown or dispatch error arriving once the

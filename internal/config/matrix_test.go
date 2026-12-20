@@ -40,12 +40,12 @@ func TestValidateMatrix_Basic(t *testing.T) {
 	err := ValidateMatrix(&matrix, models)
 	require.NoError(t, err)
 
-	result := matrix.Program().Solve("gemma", []string{"voxtral"}, matrix.ResolvedEvictCosts())
+	result := matrix.Program().Solve("gemma", []string{"voxtral"}, matrix.ResolvedEvictCosts(), nil)
 	assert.Equal(t, "standard", result.SetName)
 	assert.Equal(t, []string{"gemma", "voxtral"}, result.TargetSet)
 	assert.Empty(t, result.Evict)
 
-	result = matrix.Program().Solve("llama70B", []string{"voxtral"}, matrix.ResolvedEvictCosts())
+	result = matrix.Program().Solve("llama70B", []string{"voxtral"}, matrix.ResolvedEvictCosts(), nil)
 	assert.Equal(t, "full", result.SetName)
 	assert.Equal(t, []string{"llama70B"}, result.TargetSet)
 	assert.Equal(t, []string{"voxtral"}, result.Evict)
@@ -72,7 +72,7 @@ func TestValidateMatrix_WithRef(t *testing.T) {
 	err := ValidateMatrix(&matrix, models)
 	require.NoError(t, err)
 
-	result := matrix.Program().Solve("reranker", []string{"gemma", "voxtral"}, nil)
+	result := matrix.Program().Solve("reranker", []string{"gemma", "voxtral"}, nil, nil)
 	assert.Equal(t, "mega", result.SetName)
 	assert.Equal(t, []string{"gemma", "reranker", "voxtral"}, result.TargetSet)
 	assert.Empty(t, result.Evict)
@@ -88,7 +88,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 
 		err := ValidateMatrix(&matrix, models)
 		require.NoError(t, err)
-		result := matrix.Program().Solve("gemma", []string{"voxtral"}, nil)
+		result := matrix.Program().Solve("gemma", []string{"voxtral"}, nil, nil)
 		assert.Equal(t, []string{"gemma", "voxtral"}, result.TargetSet)
 	})
 
@@ -103,7 +103,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 
 		err := ValidateMatrix(&matrix, models)
 		require.NoError(t, err)
-		result := matrix.Program().Solve("qwen", []string{"voxtral"}, nil)
+		result := matrix.Program().Solve("qwen", []string{"voxtral"}, nil, nil)
 		assert.Equal(t, "combo", result.SetName)
 		assert.Equal(t, []string{"qwen", "voxtral"}, result.TargetSet)
 	})
@@ -116,7 +116,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 
 		err := ValidateMatrix(&matrix, models)
 		require.NoError(t, err)
-		result := matrix.Program().Solve("gemma", nil, nil)
+		result := matrix.Program().Solve("gemma", nil, nil, nil)
 		assert.Equal(t, []string{"gemma"}, result.TargetSet)
 	})
 
@@ -128,7 +128,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 
 		err := ValidateMatrix(&matrix, models)
 		require.NoError(t, err)
-		result := matrix.Program().Solve("gemma", nil, nil)
+		result := matrix.Program().Solve("gemma", nil, nil, nil)
 		assert.Equal(t, []string{"gemma"}, result.TargetSet)
 	})
 }

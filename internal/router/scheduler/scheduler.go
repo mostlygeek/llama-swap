@@ -34,13 +34,14 @@ type Swapper interface {
 	// live: every process that is not stopped, unioned with the targets of
 	// in-flight swaps the scheduler has already committed to (which are not yet
 	// visible in process state). The planner does not inspect process state
-	// itself. Pure decision; must not log.
-	EvictionFor(target string, running []string) []string
+	// itself. inFlight holds request counts by model and is read-only for the
+	// duration of the call. Pure decision; must not log.
+	EvictionFor(target string, running []string, inFlight map[string]int) []string
 
 	// OnSwapStart runs once at the start of every swap, with the same running
-	// set EvictionFor was given for this decision. Planners may log their
-	// decision here at whatever verbosity they choose.
-	OnSwapStart(target string, running []string)
+	// set and in-flight counts EvictionFor was given for this decision.
+	// Planners may log their decision here at whatever verbosity they choose.
+	OnSwapStart(target string, running []string, inFlight map[string]int)
 }
 
 // Scheduler decides what happens to each event the router's run loop receives.

@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -554,6 +556,12 @@ func buildMetrics(modelID string, start time.Time, inputTokens, outputTokens, ca
 	if meanInterTokenLatency := responseMetrics.Get("mean_itl_ms"); meanInterTokenLatency.Exists() && meanInterTokenLatency.Float() > 0 {
 		tokensPerSecond = 1000 / meanInterTokenLatency.Float()
 	}
+	// Embedding and rerank requests generate no output tokens and carry no
+	// backend rates, so fall back to the wall-clock duration to supply the
+	// prompt rate — Activity then shows a prefill speed instead of "unknown".
+	if promptPerSecond < 0 && outputTokens == 0 && inputTokens > 0 && wallDurationMs > 0 {
+		promptPerSecond = float64(inputTokens) / (float64(wallDurationMs) / 1000)
+	}
 
 	return ActivityLogEntry{
 		Timestamp: time.Now(),
@@ -582,9 +590,27 @@ func decompressBody(body []byte, encoding string) ([]byte, error) {
 		defer reader.Close()
 		return io.ReadAll(reader)
 	case "deflate":
-		reader := flate.NewReader(bytes.NewReader(body))
+		// HTTP deflate uses zlib, but some servers omit the wrapper (RFC 9110 §8.4.1.2).
+		zr, zerr := zlib.NewReader(bytes.NewReader(body))
+		if zerr == nil {
+			defer zr.Close()
+			var decoded []byte
+			decoded, zerr = io.ReadAll(zr)
+			if zerr == nil || errors.Is(zerr, zlib.ErrChecksum) {
+				return decoded, zerr
+			}
+		}
+
+		// A raw stream can start with a valid zlib header. In that case,
+		// accept the raw decode only if it accounts for the whole body.
+		src := bytes.NewReader(body)
+		reader := flate.NewReader(src)
 		defer reader.Close()
-		return io.ReadAll(reader)
+		decoded, err := io.ReadAll(reader)
+		if !errors.Is(zerr, zlib.ErrHeader) && (err != nil || src.Len() != 0) {
+			return nil, zerr
+		}
+		return decoded, err
 	default:
 		return body, nil
 	}
@@ -644,6 +670,12 @@ func (w *responseBodyCopier) Write(b []byte) (int, error) {
 }
 
 func (w *responseBodyCopier) WriteHeader(statusCode int) {
+	// Forward 1xx interim responses (e.g. 100 Continue) without treating them
+	// as the final status (#1316).
+	if swaputil.IsInformationalStatus(statusCode) {
+		w.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
 	if w.wroteHeader {
 		return
 	}

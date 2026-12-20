@@ -425,18 +425,41 @@ func (d *discardResponseWriter) Header() http.Header {
 
 func (d *discardResponseWriter) Write(p []byte) (int, error) { return len(p), nil }
 
-func (d *discardResponseWriter) WriteHeader(status int) { d.status = status }
+func (d *discardResponseWriter) WriteHeader(status int) {
+	if swaputil.IsInformationalStatus(status) {
+		return
+	}
+	d.status = status
+}
 
 // startPreload fires a background GET / at every model named in
 // Hooks.OnStartup.Preload so they are warm before the first real request.
 // Preload names are already resolved to real model IDs by config loading.
+//
+// The GET / only triggers the swap. Success is judged by whether the model's
+// process reached StateReady, not by the upstream's response: many upstreams
+// (llama-server built without its web UI, kokoro-fastapi, ...) answer "/"
+// with 404 even though they are up and serving.
 func (s *Server) startPreload() {
 	models := s.cfg.Hooks.OnStartup.Preload
 	if len(models) == 0 {
 		return
 	}
+	s.preloadMu.Lock()
+	if s.preloadStarted || s.shuttingDown.Load() || s.shutdownCtx.Err() != nil {
+		s.preloadMu.Unlock()
+		return
+	}
+	s.preloadStarted = true
+	s.preloadWg.Add(1)
+	s.preloadMu.Unlock()
+
 	go func() {
+		defer s.preloadWg.Done()
 		for _, modelID := range models {
+			if s.shutdownCtx.Err() != nil {
+				return
+			}
 			if !s.local.Handles(modelID) {
 				s.logs.ProxyLogs.Warnf("preload: model %s is not a local model, skipping", modelID)
 				continue
@@ -452,9 +475,13 @@ func (s *Server) startPreload() {
 			dw := &discardResponseWriter{status: http.StatusOK}
 			s.local.ServeHTTP(dw, req)
 
-			success := dw.status < http.StatusBadRequest
+			if s.shutdownCtx.Err() != nil {
+				return
+			}
+
+			success := s.local.RunningModels()[modelID] == process.StateReady
 			if !success {
-				s.logs.ProxyLogs.Errorf("failed to preload model %s: status %d", modelID, dw.status)
+				s.logs.ProxyLogs.Errorf("failed to preload model %s: not ready (status %d)", modelID, dw.status)
 			}
 			event.Emit(swaputil.ModelPreloadedEvent{ModelName: modelID, Success: success})
 		}

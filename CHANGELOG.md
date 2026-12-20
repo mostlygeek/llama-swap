@@ -12,6 +12,47 @@ Long-form entries with full context live in
 
 ### Added
 
+- **`-print-config` flag** (upstream PR #1512): prints the resolved config —
+  macros expanded, `${PORT}` filled in, credentials redacted — then exits.
+  Takes `.` for everything or a dotted path for one part
+  (`models.qwen2.5.cmd` works even though the ID contains a dot). Loading
+  runs the same checks as `-validate`, so it covers validation too; macro
+  declarations are omitted so a credential in an innocently named macro is
+  never printed. (Adapted: the upstream auth-hooks pre-check is not carried
+  — this fork does not include the upstream auth subsystem.)
+- **Credential stripping on outbound proxying** (upstream #1494): new
+  `models.*.disablePassthroughAuth` removes the client's `Authorization` and
+  `x-api-key` headers before a request reaches the upstream (off by default,
+  so the local-model default is unchanged), and new
+  `peers.*.enablePassthroughAuth` controls whether a client's credentials are
+  forwarded to a peer — peer forwarding is now opt-in, which is a deliberate
+  default change: peer requests no longer carry the client's key unless
+  configured.
+- **`on_unload` restore hook deferred; wol-proxy `-broadcast`, `make native`**:
+  wol-proxy gains `-broadcast` to target a directed broadcast address on
+  multi-homed hosts (upstream #1504); `make native` builds for the current
+  host (upstream PR #1050). The `hooks.on_unload.restore` feature
+  (upstream PR #1301), busyCheck (PR #1253), Open WebUI unload (PR #924) and
+  disabled models (PR #738) are queued for the next port block.
+- **Preload ordering on config reload** (upstream PR #1496): a config reload
+  now shuts the old server down (and closes a replaced store) *before*
+  preloading on the replacement, so old upstream processes release their
+  ports and GPUs first (#1495). Preload runs once per server, is skipped
+  after shutdown begins, and Shutdown waits for an in-flight preload to
+  finish.
+- **Stop/unload timeouts honored when aborting a start** (upstream PR
+  #1475): tearing down a child after a failed start uses the caller's stop
+  timeout (bounded below by the larger of `unloadTimeout` and a 5s default)
+  instead of a hardcoded 5s grace, so short timeouts escalate promptly and
+  long graceful exits complete.
+- **Config secret redaction hardening** (upstream PR #1512): `RedactedYAML`
+  redacts *before* path selection, so `-print-config models.m1.env` still
+  hides secrets; paths may address keys containing dots (`models.qwen2.5`);
+  model IDs that merely look like credential words (`tokenizer`) are no
+  longer blanked; cmd/cmdStop redaction became word-based (shlex-style
+  parsing) so `--tokenizer-path` stays readable while `--token`,
+  `--api-key`, `HF_TOKEN=…` and `AUTHORIZATION=Bearer …` are hidden; the
+  `auth` word now flags env entries too.
 - **oMLX upstream guide and config example**: new KB article
   `guides/upstreams/omlx` explaining why the stock `mlx-lm server` leaves
   Activity prompt/generation speeds unknown (usage carries token counts only,
@@ -166,6 +207,38 @@ Long-form entries with full context live in
 
 ### Fixed
 
+- **swaputil rewrite fixes** (upstream #1443, #1438, #1409): multipart model
+  rewrites keep the file part's original headers (a client `Content-Type`
+  like `image/png` is no longer replaced with `application/octet-stream`);
+  urlencoded model rewrites clear the parsed form fields so later handlers
+  read the model from the rewritten body; `extractContext` removes multipart
+  temp files on every path, including failed parses.
+- **Filter middleware skips body-less requests** (upstream #1354): JSON and
+  multipart filters only engage on POSTs that are not websocket upgrades, so
+  `GET`-style upstream routes pass through untouched (#1352).
+- **1xx interim responses forwarded, not recorded** (upstream #1319): with
+  `Expect: 100-continue` requests the recorders no longer mistake the 100
+  Continue for the final status, so upstream 4xx/5xx reach clients with the
+  right code and the access log records the real one (#1316).
+- **Preload success judged by process state** (upstream #1389): a model whose
+  upstream answers `/` with 404 (llama-server without web UI, kokoro-fastapi)
+  now counts as preloaded once its process is ready, instead of logging a
+  failure.
+- **Matrix eviction prefers idle models** (upstream #1419): matrix and FIFO
+  eviction planning receives per-model in-flight request counts; among
+  feasible sets the solver keeps one that retains every model serving a
+  request before minimizing eviction cost, so FIFO retries queued requests
+  as models become idle.
+- **Prompt-rate wall-clock fallback** (upstream PR #1231): embedding and
+  rerank requests (zero output tokens, no backend rates) report a prefill
+  speed from the wall-clock duration instead of "unknown" in Activity.
+- **deflate metrics decoding accepts zlib wrappers** (upstream PR #1463):
+  HTTP `deflate` responses that use a zlib container (and raw streams whose
+  first bytes merely look like one) are decoded correctly, fixing metrics
+  collection against servers that follow RFC 9110 §8.4.1.2 loosely.
+- **Valid listen URL in the startup log** (upstream #1444): the default
+  `:8080` listen prints as `http://localhost:8080` instead of the invalid
+  `http://:8080`.
 - **Config validation hardening** (upstream #1358, #1425, #1447, #1454,
   #1457, #1462; upstream PRs #1459, #1461): the loader now rejects a model
   alias equal to its own ID, an alias that shadows another model's ID, a

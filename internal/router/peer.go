@@ -21,11 +21,14 @@ import (
 )
 
 type peerMember struct {
-	peerID       string
-	reverseProxy *httputil.ReverseProxy
-	transport    *http.Transport
-	tailcat      *tailcat.Client
-	apiKey       string
+	// passthroughAuth forwards the client's credentials to the peer
+	// instead of stripping them.
+	passthroughAuth bool
+	peerID          string
+	reverseProxy    *httputil.ReverseProxy
+	transport       *http.Transport
+	tailcat         *tailcat.Client
+	apiKey          string
 }
 
 type peerRoute struct {
@@ -153,11 +156,12 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 		}
 
 		pp := &peerMember{
-			peerID:       peerID,
-			reverseProxy: reverseProxy,
-			transport:    peerTransport,
-			tailcat:      tailcatClient,
-			apiKey:       peer.ApiKey,
+			peerID:          peerID,
+			reverseProxy:    reverseProxy,
+			transport:       peerTransport,
+			tailcat:         tailcatClient,
+			apiKey:          peer.ApiKey,
+			passthroughAuth: peer.EnablePassthroughAuth,
 		}
 		members = append(members, pp)
 
@@ -313,6 +317,9 @@ func (r *Peer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	if !pp.passthroughAuth {
+		swaputil.StripAuthHeaders(req.Header)
+	}
 	if pp.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+pp.apiKey)
 		req.Header.Set("x-api-key", pp.apiKey)

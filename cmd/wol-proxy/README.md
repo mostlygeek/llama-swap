@@ -23,6 +23,9 @@ $ ./wol-proxy -mac BA:DC:0F:FE:E0:00 -upstream http://192.168.1.13:8080 \
     # API key sent as Bearer token to the upstream SSE endpoint
     # (can also be set via the LLAMA_SWAP_API_KEY env var; the flag wins if both are set)
     -api-key <key> \
+    # address for the WoL packet; on a host with several interfaces a
+    # directed broadcast picks the one facing the server (default 255.255.255.255)
+    -broadcast 192.168.1.255 \
     # do not wake the server automatically, ask for confirmation first
     -require-confirm
 ```

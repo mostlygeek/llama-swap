@@ -18,6 +18,6 @@ func newMatrixSolver(program *matrixdsl.Program, evictCosts map[string]int) *mat
 
 type solveResult = matrixdsl.Decision
 
-func (s *matrixSolver) Solve(requestedModel string, runningModels []string) solveResult {
-	return s.program.Solve(requestedModel, runningModels, s.evictCosts)
+func (s *matrixSolver) Solve(requestedModel string, runningModels []string, inFlight map[string]int) solveResult {
+	return s.program.Solve(requestedModel, runningModels, s.evictCosts, inFlight)
 }

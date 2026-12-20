@@ -353,3 +353,75 @@ func killChildFromPidFile(pidFile string) {
 	}
 	_ = proc.Kill()
 }
+
+// TestProcessCommand_StopWhileStartingUsesCallerTimeout verifies that aborting
+// a start via Stop honors the caller's stop timeout instead of a hardcoded 5s
+// grace period: short timeouts escalate promptly, and longer timeouts allow a
+// slow graceful shutdown to finish without a premature SIGKILL.
+func TestProcessCommand_StopWhileStartingUsesCallerTimeout(t *testing.T) {
+	t.Run("short timeout escalates before 5s", func(t *testing.T) {
+		port := getFreePort(t)
+		logBuf := &syncBuffer{}
+		p, err := New(context.Background(), t.Name(), config.ModelConfig{
+			// Trap and ignore SIGTERM so teardown depends on the grace timer.
+			Cmd:                `sh -c 'trap "" TERM; printf "started\n"; sleep 30'`,
+			Proxy:              fmt.Sprintf("http://127.0.0.1:%d", port),
+			CheckEndpoint:      "/health",
+			HealthCheckTimeout: 30,
+			UnloadTimeout:      30,
+		}, logmon.NewWriter(logBuf), logmon.NewWriter(io.Discard))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		runErr := make(chan error, 1)
+		go func() { runErr <- p.Run(30 * time.Second) }()
+
+		if !waitForLog(logBuf, "started") {
+			t.Fatalf("child never started; log=%q", logBuf.String())
+		}
+
+		start := time.Now()
+		if err := p.Stop(200 * time.Millisecond); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		elapsed := time.Since(start)
+		if elapsed >= 3*time.Second {
+			t.Errorf("Stop(200ms) while starting took %v, want < 3s (must not wait for hardcoded 5s)", elapsed)
+		}
+		if err := <-runErr; err != ErrStartAborted {
+			t.Errorf("Run err = %v, want ErrStartAborted", err)
+		}
+	})
+
+	t.Run("graceful handler completes within stop timeout", func(t *testing.T) {
+		port := getFreePort(t)
+		logBuf := &syncBuffer{}
+		p, err := New(context.Background(), t.Name(), config.ModelConfig{
+			Cmd:                `sh -c 'trap "sleep 0.4; printf \"clean-exit\n\"; exit 0" TERM; printf "started\n"; sleep 30 & wait'`,
+			Proxy:              fmt.Sprintf("http://127.0.0.1:%d", port),
+			CheckEndpoint:      "/health",
+			HealthCheckTimeout: 30,
+		}, logmon.NewWriter(logBuf), logmon.NewWriter(io.Discard))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		runErr := make(chan error, 1)
+		go func() { runErr <- p.Run(30 * time.Second) }()
+
+		if !waitForLog(logBuf, "started") {
+			t.Fatalf("child never started; log=%q", logBuf.String())
+		}
+
+		if err := p.Stop(3 * time.Second); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if !waitForLog(logBuf, "clean-exit") {
+			t.Errorf("expected graceful exit marker in log, got %q", logBuf.String())
+		}
+		if err := <-runErr; err != ErrStartAborted {
+			t.Errorf("Run err = %v, want ErrStartAborted", err)
+		}
+	})
+}
