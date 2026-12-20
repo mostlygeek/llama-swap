@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -67,6 +68,17 @@ type StorageDuplicate struct {
 	Size        int64  `json:"size"`
 	Identity    string `json:"identity"`
 	InUse       bool   `json:"inUse"`
+}
+
+type storageDeleteRequest struct {
+	Identities []string `json:"identities"`
+}
+
+type storageDeleteEntry struct {
+	Identity string `json:"identity"`
+	Path     string `json:"path"`
+	Status   string `json:"status"`
+	Code     string `json:"code,omitempty"`
 }
 
 func filesystemID(info os.FileInfo, fallback string) string {
@@ -845,4 +857,193 @@ func configuredPathsOnDevice(dirs []config.ModelManagerDir, id string) []string 
 	}
 	sort.Strings(paths)
 	return slices.Compact(paths)
+}
+
+func (m *Manager) handleStorageDelete(w http.ResponseWriter, r *http.Request, actor string) {
+	var req storageDeleteRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(req.Identities) == 0 || len(req.Identities) > 256 {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("select between 1 and 256 storage items"))
+		return
+	}
+	selected := make(map[string]bool, len(req.Identities))
+	for _, id := range req.Identities {
+		if id == "" || selected[id] {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("storage identities must be non-empty and unique"))
+			return
+		}
+		selected[id] = true
+	}
+	cfg, _ := m.state()
+	snapshot := m.storageSnapshot(r.Context(), cfg)
+	items := make(map[string]StorageItem, len(snapshot.items))
+	for _, item := range snapshot.items {
+		items[item.Identity] = item
+	}
+	candidates := make([]StorageItem, 0, len(selected))
+	for id := range selected {
+		item, ok := items[id]
+		if !ok || (item.Kind != "unused_model" && item.Kind != "duplicate" && item.Kind != "partial_download" && item.Kind != "incomplete_model" && item.Kind != "config_backup" && item.Kind != "manager_temp") {
+			writeErr(w, http.StatusConflict, fmt.Errorf("storage changed; search again before deleting"))
+			return
+		}
+		candidates = append(candidates, item)
+	}
+	// If both rows in a duplicate pair are selected, keep the primary and
+	// delete the explicitly selected duplicate.
+	keep := map[string]bool{}
+	for _, item := range candidates {
+		if item.DuplicateOf != "" {
+			if primary, err := storageFileAt(item.DuplicateOf); err == nil {
+				keep[storageIdentity(primary)] = true
+			}
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Path < candidates[j].Path })
+	task, err := m.queue.add("delete", "Delete selected storage leftovers", actor, func(ctx context.Context, task *Task) (any, error) {
+		if err := m.queue.acquireDisk(ctx, task); err != nil {
+			return nil, err
+		}
+		entries := make([]storageDeleteEntry, 0, len(candidates))
+		for i, item := range candidates {
+			if err := ctx.Err(); err != nil {
+				return map[string]any{"entries": entries}, err
+			}
+			if keep[item.Identity] {
+				entries = append(entries, storageDeleteEntry{Identity: item.Identity, Path: item.Path, Status: "skipped", Code: "duplicate_primary_preserved"})
+				m.queue.update(task, func(current *Task) {
+					current.BytesDone = int64(i + 1)
+					current.BytesTotal = int64(len(candidates))
+				})
+				continue
+			}
+			code := m.deleteStorageCandidate(ctx, item, cfg)
+			status := "skipped"
+			if code == "" {
+				status = "deleted"
+			}
+			entries = append(entries, storageDeleteEntry{Identity: item.Identity, Path: item.Path, Status: status, Code: code})
+			m.queue.update(task, func(current *Task) {
+				current.BytesDone = int64(i + 1)
+				current.BytesTotal = int64(len(candidates))
+			})
+		}
+		result := map[string]any{"entries": entries}
+		m.audit(actor, "storage-delete", result)
+		return result, nil
+	})
+	if err != nil {
+		writeQueueErr(w, task, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, task)
+}
+
+func (m *Manager) deleteStorageCandidate(ctx context.Context, candidate StorageItem, _ config.Config) string {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "cancelled"
+	}
+	currentCfg, _ := m.state()
+	if m.configPath != "" || m.configDir != "" {
+		diskCfg, err := config.LoadConfigSources(m.configPath, m.configDir)
+		if err != nil {
+			return "usage_unverified"
+		}
+		currentCfg = diskCfg
+	}
+	used, uncertain := filesInUse(currentCfg)
+	if len(uncertain) != 0 {
+		return "usage_unverified"
+	}
+	snapshot := m.storageSnapshot(ctx, currentCfg)
+	present := false
+	for _, item := range snapshot.items {
+		if item.Path == candidate.Path && item.Identity == candidate.Identity {
+			present = true
+			break
+		}
+	}
+	if !present {
+		return "changed"
+	}
+	info, err := os.Lstat(candidate.Path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || (!info.Mode().IsRegular() && !(info.IsDir() && candidate.Kind == "manager_temp")) {
+		return "changed"
+	}
+	current := storageFile{path: candidate.Path, info: info, id: identityOf(candidate.Path, info), dev: filesystemID(info, candidate.Path)}
+	if storageIdentity(current) != candidate.Identity {
+		return "changed"
+	}
+	if _, inUse := used[current.id]; inUse {
+		return "in_use"
+	}
+	if m.activeTaskFileIDs(currentCfg)[current.id] {
+		return "active_task"
+	}
+	if openFileIdentities()[current.id] {
+		return "file_open"
+	}
+	rootPath, relative, ok := m.storageRootFor(candidate.Path, currentCfg)
+	if !ok || relative == "." || !filepath.IsLocal(relative) {
+		return "outside_storage_root"
+	}
+	resolved, err := filepath.EvalSymlinks(rootPath)
+	if err != nil || resolved != rootPath {
+		return "storage_root_changed"
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return "storage_root_unavailable"
+	}
+	defer root.Close()
+	info, err = root.Lstat(relative)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || (!info.Mode().IsRegular() && !(info.IsDir() && candidate.Kind == "manager_temp")) {
+		return "changed"
+	}
+	actual := storageFile{path: candidate.Path, info: info, id: identityOf(candidate.Path, info), dev: filesystemID(info, candidate.Path)}
+	if storageIdentity(actual) != candidate.Identity {
+		return "changed"
+	}
+	if err := ctx.Err(); err != nil {
+		return "cancelled"
+	}
+	if err := root.Remove(relative); err != nil {
+		return "remove_failed"
+	}
+	m.storageHashMu.Lock()
+	delete(m.storageHashes, storageIdentity(current))
+	m.storageHashMu.Unlock()
+	return ""
+}
+
+func (m *Manager) storageRootFor(path string, cfg config.Config) (string, string, bool) {
+	var best string
+	for _, dir := range cfg.ModelManager.Dirs {
+		root, err := filepath.EvalSymlinks(dir.Path)
+		if err != nil {
+			continue
+		}
+		if _, err := filepath.Rel(root, path); err == nil && within(root, path) == nil && len(root) > len(best) {
+			best = root
+		}
+	}
+	if best == "" && m.configPath != "" {
+		root, err := filepath.EvalSymlinks(filepath.Dir(m.configPath))
+		if err == nil {
+			base := filepath.Base(path)
+			if strings.HasPrefix(path, m.configPath+".bak-manager-") || (strings.HasPrefix(base, ".manager-") && strings.HasSuffix(base, ".tmp")) {
+				best = root
+			}
+		}
+	}
+	if best == "" {
+		return "", "", false
+	}
+	rel, err := filepath.Rel(best, path)
+	return best, rel, err == nil && filepath.IsLocal(rel)
 }

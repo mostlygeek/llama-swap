@@ -342,3 +342,179 @@ func TestModelManager_StorageDuplicateScanIsRateLimitedAndCancellable(t *testing
 	current, _ := m.queue.get(scan.ID)
 	t.Fatalf("scan did not cancel: %+v", current)
 }
+
+func TestModelManager_StorageDeleteRevalidatesEveryCandidate(t *testing.T) {
+	makeManager := func(t *testing.T, files ...string) (*Manager, string) {
+		t.Helper()
+		disk := t.TempDir()
+		for i, name := range files {
+			if err := os.WriteFile(filepath.Join(disk, name), []byte(fmt.Sprintf("model-%d-data", i)), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg := config.Config{ModelManager: config.ModelManagerConfig{Enabled: true, APIKeys: []string{"secret"}, Dirs: []config.ModelManagerDir{{ID: "models", Path: disk}}}}
+		m := New("", "", nil)
+		m.Attach(cfg, &fakeRuntime{})
+		t.Cleanup(m.queue.closePersistence)
+		return m, disk
+	}
+	find := func(t *testing.T, m *Manager, paths ...string) []StorageItem {
+		t.Helper()
+		w := call(m, http.MethodGet, "/api/manager/storage/leftovers", "secret", nil, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("list leftovers: %d %s", w.Code, w.Body)
+		}
+		var response struct {
+			Items []StorageItem `json:"items"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		var selected []StorageItem
+		for _, path := range paths {
+			index := slices.IndexFunc(response.Items, func(item StorageItem) bool { return item.Path == path })
+			if index < 0 {
+				t.Fatalf("leftover not found: %s (%+v)", path, response.Items)
+			}
+			selected = append(selected, response.Items[index])
+		}
+		return selected
+	}
+	startBlocked := func(t *testing.T, m *Manager, items []StorageItem) Task {
+		t.Helper()
+		m.queue.mu.Lock()
+		m.queue.diskRunning = true
+		m.queue.mu.Unlock()
+		ids := make([]string, len(items))
+		for i, item := range items {
+			ids[i] = item.Identity
+		}
+		w := call(m, http.MethodPost, "/api/manager/storage/delete", "secret", storageDeleteRequest{Identities: ids}, nil)
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("enqueue deletion: %d %s", w.Code, w.Body)
+		}
+		var task Task
+		if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	finishBlocked := func(t *testing.T, m *Manager, task Task) Task {
+		t.Helper()
+		m.queue.mu.Lock()
+		m.queue.diskRunning = false
+		m.queue.mu.Unlock()
+		m.queue.signalDispatch()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			current, ok := m.queue.get(task.ID)
+			if ok && current.State == TaskDone {
+				return current
+			}
+			if ok && (current.State == TaskFailed || current.State == TaskCancelled) {
+				t.Fatalf("delete task: %+v", current)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		current, _ := m.queue.get(task.ID)
+		t.Fatalf("delete task did not finish: %+v", current)
+		return Task{}
+	}
+	if m, _ := makeManager(t, "auth.gguf"); call(m, http.MethodPost, "/api/manager/storage/delete", "", storageDeleteRequest{Identities: []string{"x"}}, nil).Code != http.StatusUnauthorized {
+		t.Fatal("unauthenticated delete was not rejected")
+	}
+
+	t.Run("file becomes used after search", func(t *testing.T) {
+		m, disk := makeManager(t, "use-later.gguf")
+		path := filepath.Join(disk, "use-later.gguf")
+		task := startBlocked(t, m, find(t, m, path))
+		cfg, _ := m.state()
+		cfg.Models = map[string]config.ModelConfig{"late": {Cmd: "/bin/true --port ${PORT} --model " + path}}
+		m.Attach(cfg, &fakeRuntime{})
+		finishBlocked(t, m, task)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("newly used file was removed: %v", err)
+		}
+	})
+	t.Run("same-name replacement survives", func(t *testing.T) {
+		m, disk := makeManager(t, "replace.gguf")
+		path := filepath.Join(disk, "replace.gguf")
+		task := startBlocked(t, m, find(t, m, path))
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("replacement with a different size"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		finishBlocked(t, m, task)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("replacement was removed: %v", err)
+		}
+	})
+	t.Run("symlink substitution survives", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink permissions vary on Windows")
+		}
+		m, disk := makeManager(t, "link-target.gguf", "link.gguf")
+		path := filepath.Join(disk, "link.gguf")
+		outside := filepath.Join(t.TempDir(), "outside.gguf")
+		if err := os.WriteFile(outside, []byte("outside data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		task := startBlocked(t, m, find(t, m, path))
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, path); err != nil {
+			t.Fatal(err)
+		}
+		finishBlocked(t, m, task)
+		if _, err := os.Stat(outside); err != nil {
+			t.Fatalf("symlink target was removed: %v", err)
+		}
+		if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("substitute symlink changed: %v", err)
+		}
+	})
+	t.Run("active download part survives", func(t *testing.T) {
+		m, disk := makeManager(t, "download.gguf")
+		path := filepath.Join(disk, "download.gguf")
+		part := partialPath(path, "https://example.test/download.gguf")
+		if err := os.Rename(path, part); err != nil {
+			t.Fatal(err)
+		}
+		item := find(t, m, part)[0]
+		task := startBlocked(t, m, []StorageItem{item})
+		m.queue.mu.Lock()
+		m.queue.tasks["new-active-download"] = &Task{ID: "new-active-download", Kind: "download", State: TaskInterrupted, Resume: &DownloadResume{Files: []DownloadPart{{Dest: path, URL: "https://example.test/download.gguf"}}}}
+		m.queue.order = append(m.queue.order, "new-active-download")
+		m.queue.mu.Unlock()
+		finishBlocked(t, m, task)
+		if _, err := os.Stat(part); err != nil {
+			t.Fatalf("active download part was removed: %v", err)
+		}
+	})
+	t.Run("selecting both duplicate copies keeps one", func(t *testing.T) {
+		m, disk := makeManager(t, "a.gguf", "b.gguf")
+		a, b := filepath.Join(disk, "a.gguf"), filepath.Join(disk, "b.gguf")
+		if err := os.WriteFile(b, []byte("model-0-data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fa, _ := storageFileAt(a)
+		fb, _ := storageFileAt(b)
+		m.cacheStorageHash(fa, storageHashResult{SHA256: "identical"})
+		m.cacheStorageHash(fb, storageHashResult{SHA256: "identical"})
+		items := find(t, m, a, b)
+		task := startBlocked(t, m, items)
+		finishBlocked(t, m, task)
+		remaining := 0
+		for _, path := range []string{a, b} {
+			if _, err := os.Stat(path); err == nil {
+				remaining++
+			}
+		}
+		if remaining != 1 {
+			t.Fatalf("remaining duplicate files = %d, want one", remaining)
+		}
+	})
+}

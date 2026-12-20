@@ -733,6 +733,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": snapshot.items})
 	case r.Method == http.MethodPost && path == "/storage/duplicates":
 		m.handleStorageDuplicateScan(w, r, actor)
+	case r.Method == http.MethodPost && path == "/storage/delete":
+		m.handleStorageDelete(w, r, actor)
 	case r.Method == http.MethodPost && path == "/orphans/delete":
 		var req struct {
 			Path string `json:"path"`
