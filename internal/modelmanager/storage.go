@@ -976,6 +976,9 @@ func (m *Manager) handleStorageDelete(w http.ResponseWriter, r *http.Request, ac
 				status = "deleted"
 			}
 			entries = append(entries, storageDeleteEntry{Identity: item.Identity, Path: item.Path, Status: status, Code: code})
+			if status == "deleted" {
+				m.audit(actor, "storage-delete", map[string]any{"entry": entries[len(entries)-1]})
+			}
 			m.queue.update(task, func(current *Task) {
 				current.BytesDone = int64(i + 1)
 				current.BytesTotal = int64(len(candidates))

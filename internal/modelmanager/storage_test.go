@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -586,5 +588,97 @@ func TestModelManager_StorageDeleteChecksMemoryConfigAndDiskConfig(t *testing.T)
 	}
 	if got := call(m, http.MethodGet, "/api/manager/storage/leftovers", "secret", nil, nil).Code; got != http.StatusOK {
 		t.Fatalf("inventory after in-memory model registration: %d", got)
+	}
+}
+
+type cancelAfterStorageDeleteAudit struct {
+	queue  *taskQueue
+	taskID string
+	once   sync.Once
+}
+
+func (l *cancelAfterStorageDeleteAudit) Infof(format string, args ...any) {
+	if strings.Contains(fmt.Sprintf(format, args...), "model manager: storage-delete by") {
+		l.once.Do(func() { l.queue.cancel(l.taskID) })
+	}
+}
+
+func (*cancelAfterStorageDeleteAudit) Warnf(string, ...any) {}
+
+func TestModelManager_StorageDeleteAuditsBeforeCancellation(t *testing.T) {
+	disk, auditDir := t.TempDir(), t.TempDir()
+	first, second := filepath.Join(disk, "a.gguf"), filepath.Join(disk, "b.gguf")
+	for _, path := range []string{first, second} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auditPath := filepath.Join(auditDir, "audit.jsonl")
+	cfg := config.Config{ModelManager: config.ModelManagerConfig{Enabled: true, APIKeys: []string{"secret"}, AuditLog: auditPath, Dirs: []config.ModelManagerDir{{ID: "models", Path: disk}}}}
+	m := New("", "", nil)
+	defer m.queue.closePersistence()
+	m.Attach(cfg, &fakeRuntime{})
+	w := call(m, http.MethodGet, "/api/manager/storage/leftovers", "secret", nil, nil)
+	var response struct {
+		Items []StorageItem `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, 2)
+	for _, item := range response.Items {
+		if item.Path == first || item.Path == second {
+			ids = append(ids, item.Identity)
+		}
+	}
+	if len(ids) != 2 {
+		t.Fatalf("initial candidates = %d, want two: %+v", len(ids), response.Items)
+	}
+	m.queue.mu.Lock()
+	m.queue.diskRunning = true
+	m.queue.mu.Unlock()
+	w = call(m, http.MethodPost, "/api/manager/storage/delete", "secret", storageDeleteRequest{Identities: ids}, nil)
+	var task Task
+	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &task) != nil {
+		t.Fatalf("enqueue: %d %s", w.Code, w.Body)
+	}
+	logger := &cancelAfterStorageDeleteAudit{queue: m.queue, taskID: task.ID}
+	m.SetLogger(logger)
+	m.queue.mu.Lock()
+	m.queue.diskRunning = false
+	m.queue.mu.Unlock()
+	m.queue.signalDispatch()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		current, ok := m.queue.get(task.ID)
+		if ok && current.State == TaskCancelled {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if current, _ := m.queue.get(task.ID); current.State != TaskCancelled {
+		t.Fatalf("task was not cancelled after first audited removal: %+v", current)
+	}
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatalf("first file was not deleted before cancellation: %v", err)
+	}
+	if _, err := os.Stat(second); err != nil {
+		t.Fatalf("second file should remain after cancellation: %v", err)
+	}
+	data, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deleted int
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var entry struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Action == "storage-delete" {
+			deleted++
+		}
+	}
+	if deleted != 1 {
+		t.Fatalf("audited deleted files = %d, want one; log: %s", deleted, data)
 	}
 }
