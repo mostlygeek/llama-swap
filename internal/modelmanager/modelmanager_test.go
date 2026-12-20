@@ -823,6 +823,27 @@ func TestModelManager_MergeKeepsLargestReservationAndCanonicalDisplayFields(t *t
 	}
 }
 
+func TestModelManager_ModelAssetFilesListsDeclaredCommandAssetsOnly(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	vae := filepath.Join(root, "vae.safetensors")
+	textEncoder := filepath.Join(root, "text-encoder.gguf")
+	if err := os.WriteFile(vae, []byte("vae"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(textEncoder, []byte("encoder"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	escaped := filepath.Join(outside, "secret.bin")
+	if err := os.WriteFile(escaped, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	files, size := modelAssetFiles("server --vae "+vae+" --t5xxl "+textEncoder+" --llm "+escaped, []config.ModelManagerDir{{ID: "assets", Path: root, Kind: "assets"}})
+	if !slices.Equal(files, []string{textEncoder, vae}) || size != 10 {
+		t.Fatalf("asset set = %v, %d bytes", files, size)
+	}
+}
+
 // --- downloads ----------------------------------------------------------------
 
 func TestModelManager_DownloadResumesAndVerifies(t *testing.T) {

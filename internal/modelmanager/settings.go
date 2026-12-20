@@ -136,7 +136,7 @@ func (m *Manager) handleSettingsPost(w http.ResponseWriter, r *http.Request, act
 		}
 	}
 	for _, d := range want.Dirs {
-		if strings.ContainsAny(d.Path, "$\r\n") || strings.Contains(d.Label, "${") {
+		if strings.ContainsAny(d.Path, "$\r\n") || strings.Contains(d.Label, "${") || d.Kind != "" && d.Kind != "gguf" && d.Kind != "assets" {
 			writeErr(w, 400, errors.New("invalid disk settings"))
 			return
 		}

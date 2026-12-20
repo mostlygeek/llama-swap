@@ -183,7 +183,7 @@ func (m *Manager) handleRegisterInspect(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	dir, ok := findDir(cfg.ModelManager, req.Dir)
-	if !ok {
+	if !ok || dir.Kind == "assets" {
 		writeErr(w, http.StatusBadRequest, errors.New("unknown model directory"))
 		return
 	}
@@ -372,7 +372,7 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 		return nil, err
 	}
 	dir, ok := findDir(mm, req.Dir)
-	if !ok {
+	if !ok || dir.Kind == "assets" {
 		return nil, errors.New("unknown dir")
 	}
 	model, err := localTargetPath(dir, req.Repo, req.File)

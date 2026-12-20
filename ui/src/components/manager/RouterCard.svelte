@@ -132,6 +132,13 @@
               <tr>
                 <td class="py-2 wrap-anywhere">
                   <span class="font-mono">{row.id}</span>
+                  {#if row.files?.length}
+                    <details class="mt-1 text-muted-foreground">
+                      <summary class="cursor-pointer">Model asset set · {mib(row.assetBytes ?? 0)}</summary>
+                      <ul class="mt-1 space-y-1">{#each row.files as file (file)}<li class="break-all font-mono">{file}</li>{/each}</ul>
+                      <p>Memory is manual for this model type.</p>
+                    </details>
+                  {/if}
                   {#if row.lazyMiB}
                     <div class="text-muted-foreground">{mib(row.lazyMiB)} on demand from disk</div>
                   {/if}

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -50,6 +51,7 @@ type modelCapacity struct {
 	Note               string           `json:"note,omitempty"` // why it could not be estimated
 	Estimated          bool             `json:"estimated"`
 	ModelFiles         []string         `json:"files,omitempty"`
+	AssetBytes         int64            `json:"assetBytes,omitempty"`
 	PlacementSingleMiB int64            `json:"placementSingleMiB,omitempty"`
 	SuggestedSingleMiB int64            `json:"suggestedSingleMiB,omitempty"`
 	PlacementSplitMiB  map[string]int64 `json:"placementSplitMiB,omitempty"`
@@ -165,6 +167,7 @@ func (m *Manager) capacities(cfg config.Config, raw []byte, suggest bool, vram, 
 		c.Ctx, c.KVType = ctx, kv
 		if !strings.HasSuffix(strings.ToLower(model), ".gguf") {
 			c.Note = "not a llama-server GGUF model; set its capacities by hand"
+			c.ModelFiles, c.AssetBytes = modelAssetFiles(mc.Cmd, cfg.ModelManager.Dirs)
 			out = append(out, c)
 			continue
 		}
@@ -204,6 +207,64 @@ func (m *Manager) capacities(cfg config.Config, raw []byte, suggest bool, vram, 
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func modelAssetFiles(command string, dirs []config.ModelManagerDir) ([]string, int64) {
+	args, err := config.SanitizeCommand(command)
+	if err != nil {
+		return nil, 0
+	}
+	values := []string{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if key, value, ok := strings.Cut(arg, "="); ok {
+			arg = key
+			if slices.Contains([]string{"--diffusion-model", "--vae", "--llm", "--t5xxl", "--clip_l", "--clip_g", "--mmproj", "--model", "--models"}, arg) {
+				values = append(values, value)
+			}
+		}
+		if slices.Contains([]string{"--diffusion-model", "--vae", "--llm", "--t5xxl", "--clip_l", "--clip_g", "--mmproj", "--model"}, arg) && i+1 < len(args) {
+			values = append(values, args[i+1])
+		}
+		if arg == "--models" && i+1 < len(args) {
+			values = append(values, args[i+1]+string(filepath.Separator)+"*")
+		}
+	}
+	files := map[string]int64{}
+	for _, value := range values {
+		if strings.ContainsAny(value, "*?[]") {
+			matches, _ := filepath.Glob(value)
+			values = append(values, matches...)
+			continue
+		}
+		for _, dir := range dirs {
+			if dir.Kind != "assets" {
+				continue
+			}
+			root, err := filepath.EvalSymlinks(dir.Path)
+			if err != nil {
+				continue
+			}
+			path := value
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(root, path)
+			}
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil || within(root, resolved) != nil {
+				continue
+			}
+			fi, err := os.Stat(resolved)
+			if err == nil && fi.Mode().IsRegular() {
+				files[resolved] = fi.Size()
+			}
+		}
+	}
+	paths := slices.Sorted(maps.Keys(files))
+	var total int64
+	for _, path := range paths {
+		total += files[path]
+	}
+	return paths, total
 }
 
 func (m *Manager) handleRoutingGet(w http.ResponseWriter, cfg config.Config, suggest bool) {
