@@ -131,6 +131,14 @@ func TestModelManager_ParseGGUFAndEstimate(t *testing.T) {
 	if e.KVBytesToken != 2*2*256*2 || e.AttnLayers != 2 {
 		t.Fatalf("kv bytes/token %d layers %d", e.KVBytesToken, e.AttnLayers)
 	}
+	spec, err := estimate([]*ggufHeader{h}, 0, 1000, "f16", 24, 10,
+		"llama-server -ngl all -np 2 --spec-type draft-mtp --spec-draft-n-max 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := spec.VRAMGiB - e.VRAMGiB; got != 1 {
+		t.Fatalf("draft MTP buffer overhead %.3f GiB, want 1 GiB for two slots and two draft tokens", got)
+	}
 	// Input layer (token_embd + per_layer_token_embd) on the CPU; no
 	// output.weight, so a tied copy of token_embd sits on the GPU.
 	if e.CPUGiB*gib != 4096+8192 || e.GPUGiB*gib != 1000+4096 || e.CPUMapped || e.Fit != "ok" {

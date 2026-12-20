@@ -44,6 +44,7 @@ type Estimate struct {
 const (
 	computeOverheadGiB = 1.0
 	hostOverheadGiB    = 0.75
+	mtpScratchMiB      = 256
 )
 
 var kvBytesPerElem = map[string]float64{"f16": 2, "bf16": 2, "f32": 4, "q8_0": 34.0 / 32, "q4_0": 18.0 / 32, "q4_1": 20.0 / 32, "q5_0": 22.0 / 32, "q5_1": 24.0 / 32}
@@ -232,6 +233,14 @@ func estimate(parts []*ggufHeader, mmprojBytes int64, ctx int, kvType string, vr
 		e.ComputeGiB = computeOverheadGiB
 	}
 	e.VRAMGiB = e.GPUGiB + (e.KVGiB - e.KVCPUGiB) + mmGPU + e.ComputeGiB
+	if pl.specMTP {
+		draftTokens := pl.specNMax
+		if draftTokens == 0 {
+			draftTokens = 16 // llama-server's default n_max
+		}
+		e.VRAMGiB += float64(mtpScratchMiB*draftTokens*pl.seqs) / 1024
+		e.Reasons = append(e.Reasons, fmt.Sprintf("draft MTP reserves %d MiB per draft token and sequence for speculative buffers", mtpScratchMiB))
+	}
 	e.RAMGiB = e.KVCPUGiB + mmCPU + hostOverheadGiB
 	e.LazyGiB = float64(lazy) / gib
 	e.HostCopyGiB = float64(hostCopy) / gib

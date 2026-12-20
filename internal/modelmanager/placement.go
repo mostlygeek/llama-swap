@@ -41,6 +41,8 @@ type placement struct {
 	ubatch    int
 	swaFull   bool
 	lazyMode  string // --lazy-mode: auto (default), on, off
+	specMTP   bool
+	specNMax  int
 	flags     []string
 	notes     []string
 }
@@ -152,6 +154,12 @@ func parsePlacement(cmd string) placement {
 		case "-lzm", "--lazy-mode":
 			p.lazyMode = next()
 			p.flags = append(p.flags, "--lazy-mode "+p.lazyMode)
+		case "--spec-type":
+			p.specMTP = next() == "draft-mtp"
+		case "--spec-draft-n-max":
+			if n, err := strconv.Atoi(next()); err == nil && n >= 0 && n <= 1024 {
+				p.specNMax = n
+			}
 		}
 	}
 	if p.cpuOnly {
