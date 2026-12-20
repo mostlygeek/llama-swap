@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -22,6 +23,56 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"gopkg.in/yaml.v3"
 )
+
+func canonicalHFRepo(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	if u, err := url.Parse(value); err == nil && u.IsAbs() {
+		if !strings.EqualFold(u.Hostname(), "huggingface.co") {
+			return ""
+		}
+		value = u.Path
+	}
+	parts := strings.Split(strings.Trim(value, "/"), "/")
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return ""
+	}
+	for _, part := range parts[:2] {
+		if part == "." || part == ".." || strings.ContainsAny(part, "?#\\") {
+			return ""
+		}
+	}
+	return parts[0] + "/" + parts[1]
+}
+
+func modelRepository(meta map[string]any) string {
+	for _, key := range []string{"general.repo_url", "general.base_model.0.repo_url"} {
+		if repo := canonicalHFRepo(metaStringValue(meta[key])); repo != "" {
+			return repo
+		}
+	}
+	return ""
+}
+
+func metaStringValue(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case []string:
+		if len(v) > 0 {
+			return v[0]
+		}
+	case []any:
+		if len(v) > 0 {
+			if s, ok := v[0].(string); ok {
+				return s
+			}
+		}
+	}
+	return ""
+}
 
 type RegisterRequest struct {
 	Policy       string            `json:"policy"`
@@ -190,7 +241,7 @@ func (m *Manager) handleRegisterInspect(w http.ResponseWriter, r *http.Request, 
 		"contextLength": metaInt(h.Meta, h.Arch+".context_length"),
 		"reasoning":     reasoning, "reasoningDefault": reasoningDefault,
 		"projectors": projectors, "projectorDefault": projectorDefault,
-		"repo": metaString("general.repo_url", "general.base_model", "general.license.link"),
+		"repo": modelRepository(h.Meta),
 	}, nil)
 }
 

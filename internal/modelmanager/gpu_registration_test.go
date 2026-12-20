@@ -238,7 +238,7 @@ func TestRegisterInspect_ReportsReasoningRepoAndCompatibleProjector(t *testing.T
 		{"general.architecture", 8, "qwen3vl"}, {"qwen3vl.context_length", 4, uint32(65536)},
 		{"qwen3vl.embedding_length", 4, uint32(2048)}, {"clip.vision.projection_dim", 4, uint32(2048)},
 		{"tokenizer.chat_template", 8, "{% set enable_thinking = true %}<think>"},
-		{"general.repo_url", 8, "https://huggingface.co/owner/repo"},
+		{"general.repo_url", 8, "https://huggingface.co/owner/repo/blob/main/LICENSE"},
 	}, nil)
 	projectorData := buildGGUF(t, []kv{{"general.architecture", 8, "clip"}, {"clip.vision.projection_dim", 4, uint32(2048)}, {"clip.projector_type", 8, "mlp"}}, nil)
 	if err := os.WriteFile(filepath.Join(repoDir, "model.gguf"), modelData, 0o640); err != nil {
@@ -265,8 +265,22 @@ func TestRegisterInspect_ReportsReasoningRepoAndCompatibleProjector(t *testing.T
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.ContextLength != 65536 || !got.Reasoning || got.ReasoningDefault != "on" || got.Repo != "https://huggingface.co/owner/repo" || len(got.Projectors) != 1 || got.Projectors[0] != "mmproj-f16.gguf" || got.ProjectorDefault != "mmproj-f16.gguf" {
+	if got.ContextLength != 65536 || !got.Reasoning || got.ReasoningDefault != "on" || got.Repo != "owner/repo" || len(got.Projectors) != 1 || got.Projectors[0] != "mmproj-f16.gguf" || got.ProjectorDefault != "mmproj-f16.gguf" {
 		t.Fatalf("inspection=%+v", got)
+	}
+}
+
+func TestModelRepositoryUsesBaseModelRepoWhenPrimaryIsNotARepository(t *testing.T) {
+	meta := map[string]any{
+		"general.repo_url":              "https://huggingface.co/unsloth",
+		"general.base_model.0.repo_url": "https://huggingface.co/base/model/tree/main",
+		"general.license.link":          "https://huggingface.co/base/model/blob/main/LICENSE",
+	}
+	if got := modelRepository(meta); got != "base/model" {
+		t.Fatalf("base model repo=%q", got)
+	}
+	if got := modelRepository(map[string]any{"general.repo_url": "https://huggingface.co/unsloth", "general.license.link": "https://huggingface.co/base/model/blob/main/LICENSE"}); got != "" {
+		t.Fatalf("license link exposed as model repository: %q", got)
 	}
 }
 
