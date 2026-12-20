@@ -25,18 +25,20 @@ type localRequest struct {
 	Path string `json:"path"`
 	To   string `json:"to"` // move only: target dir id
 	// Unregister lets delete also remove the models that use the file.
-	Unregister bool `json:"unregister"`
+	Unregister bool     `json:"unregister"`
+	Paths      []string `json:"paths,omitempty"`
 }
 
 // localModel is a model file set inside one configured dir: path as the
 // config refers to it, the resolved dir root and every shard.
 type localModel struct {
-	dir       config.ModelManagerDir
-	root      string
-	path      string
-	files     []string
-	originals []os.FileInfo
-	size      int64
+	dir          config.ModelManagerDir
+	root         string
+	path         string
+	files        []string
+	originals    []os.FileInfo
+	logicalPaths []string
+	size         int64
 }
 
 // resolveLocal checks that path is the first file of a model inside dir.
@@ -50,17 +52,21 @@ func resolveLocal(mm config.ModelManagerConfig, dirID, path string) (*localModel
 		return nil, err
 	}
 	clean := filepath.Clean(path)
-	if !filepath.IsAbs(clean) || !strings.HasSuffix(strings.ToLower(clean), ".gguf") {
+	if !filepath.IsAbs(clean) || d.Kind != "assets" && !strings.HasSuffix(strings.ToLower(clean), ".gguf") {
 		return nil, errors.New("path must be an absolute .gguf path")
 	}
 	if err := within(filepath.Clean(d.Path), clean); err != nil {
 		return nil, err
 	}
 	files, err := shardPaths(clean)
+	if d.Kind == "assets" {
+		files, err = []string{clean}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	lm := &localModel{dir: d, root: root, path: clean}
+	lm.logicalPaths = slices.Clone(files)
 	for i, f := range files {
 		resolved, err := filepath.EvalSymlinks(f)
 		if err != nil {
@@ -81,6 +87,49 @@ func resolveLocal(mm config.ModelManagerConfig, dirID, path string) (*localModel
 		lm.files = append(lm.files, resolved)
 		lm.originals = append(lm.originals, fi)
 		lm.size += fi.Size()
+	}
+	return lm, nil
+}
+
+func resolveMoveSource(mm config.ModelManagerConfig, dirID, path string, recorded []string) (*localModel, error) {
+	if len(recorded) == 0 {
+		return resolveLocal(mm, dirID, path)
+	}
+	dir, ok := findDir(mm, dirID)
+	if !ok {
+		return nil, errors.New("unknown dir")
+	}
+	root, err := filepath.EvalSymlinks(dir.Path)
+	if err != nil {
+		return nil, err
+	}
+	lm := &localModel{dir: dir, root: root, path: filepath.Clean(path)}
+	seen := map[fileIdentity]bool{}
+	for _, rel := range recorded {
+		if !filepath.IsLocal(rel) {
+			return nil, errOutside
+		}
+		candidate := filepath.Join(root, rel)
+		resolved, err := filepath.EvalSymlinks(candidate)
+		if err != nil || within(root, resolved) != nil {
+			return nil, errors.New("move source changed")
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, errors.New("move source changed")
+		}
+		identity := identityOf(resolved, info)
+		if seen[identity] {
+			continue
+		}
+		seen[identity] = true
+		lm.files = append(lm.files, resolved)
+		lm.logicalPaths = append(lm.logicalPaths, candidate)
+		lm.originals = append(lm.originals, info)
+		lm.size += info.Size()
+	}
+	if len(lm.files) == 0 {
+		return nil, errors.New("move source set is empty")
 	}
 	return lm, nil
 }
@@ -193,8 +242,11 @@ func (lm *localModel) unchanged() error {
 	}
 	// The path the config uses must still lead to the same files: a link
 	// retargeted meanwhile would make the config and the files disagree.
-	logical, err := shardPaths(lm.path)
-	if err != nil || len(logical) != len(lm.files) {
+	logical := lm.logicalPaths
+	if len(logical) == 0 {
+		logical, _ = shardPaths(lm.path)
+	}
+	if len(logical) != len(lm.files) {
 		return errors.New("source path changed during task")
 	}
 	for i, f := range lm.files {
@@ -236,8 +288,46 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if len(req.Paths) > 0 {
+		if src.dir.Kind != "assets" {
+			writeErr(w, http.StatusBadRequest, errors.New("asset-set moves require a directory declared with kind: assets"))
+			return
+		}
+		var setFiles []string
+		seen := map[fileIdentity]bool{}
+		for _, path := range req.Paths {
+			item, err := resolveLocal(mm, req.Dir, path)
+			if err != nil || item.dir.ID != src.dir.ID {
+				writeErr(w, http.StatusBadRequest, errors.New("asset set must contain regular files from one declared directory"))
+				return
+			}
+			for i, file := range item.files {
+				identity := identityOf(file, item.originals[i])
+				if !seen[identity] {
+					seen[identity] = true
+					setFiles = append(setFiles, file)
+				}
+			}
+		}
+		if len(setFiles) == 0 {
+			writeErr(w, http.StatusBadRequest, errors.New("asset set is empty"))
+			return
+		}
+		src.files, src.originals, src.logicalPaths, src.size = nil, nil, nil, 0
+		for _, file := range setFiles {
+			info, err := os.Stat(file)
+			if err != nil || !info.Mode().IsRegular() {
+				writeErr(w, http.StatusBadRequest, errors.New("asset set changed"))
+				return
+			}
+			src.files = append(src.files, file)
+			src.originals = append(src.originals, info)
+			src.logicalPaths = append(src.logicalPaths, file)
+			src.size += info.Size()
+		}
+	}
 	to, ok := findDir(mm, req.To)
-	if !ok || to.ID == src.dir.ID {
+	if !ok || to.ID == src.dir.ID || len(req.Paths) > 0 && to.Kind != "assets" {
 		writeErr(w, http.StatusBadRequest, errors.New("choose another dir as target"))
 		return
 	}
@@ -283,6 +373,68 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 		return
 	}
 	ids := registeredBy(cfg, src.path)
+	if len(req.Paths) > 0 {
+		users, uncertain := filesInUse(cfg)
+		if len(uncertain) > 0 {
+			writeErr(w, http.StatusConflict, fmt.Errorf("cannot verify asset usage at %s", uncertain[0]))
+			return
+		}
+		idSet := map[string]bool{}
+		for _, file := range src.files {
+			info, err := os.Stat(file)
+			if err != nil {
+				writeErr(w, http.StatusConflict, errors.New("asset set changed"))
+				return
+			}
+			for _, id := range users[identityOf(file, info)] {
+				idSet[id] = true
+			}
+		}
+		if len(idSet) > 1 {
+			ids := make([]string, 0, len(idSet))
+			for id := range idSet {
+				ids = append(ids, id)
+			}
+			slices.Sort(ids)
+			writeErr(w, http.StatusConflict, fmt.Errorf("asset set is shared by models %s", strings.Join(ids, ", ")))
+			return
+		}
+		if len(idSet) == 1 {
+			ids = []string{}
+			for id := range idSet {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 1 {
+			if err := ensureNoAssetSymlinks(modelAssetFolders(cfg.Models[ids[0]].Cmd, mm.Dirs)); err != nil {
+				writeErr(w, http.StatusConflict, err)
+				return
+			}
+			expected, _ := modelAssetFiles(cfg.Models[ids[0]].Cmd, mm.Dirs)
+			expectedSet := map[fileIdentity]bool{}
+			requestSet := map[fileIdentity]bool{}
+			for _, file := range src.files {
+				if info, err := os.Stat(file); err == nil {
+					requestSet[identityOf(file, info)] = true
+				}
+			}
+			for _, path := range expected {
+				if info, err := os.Stat(path); err == nil {
+					expectedSet[identityOf(path, info)] = true
+				}
+			}
+			if len(expectedSet) != len(requestSet) {
+				writeErr(w, http.StatusBadRequest, errors.New("move must include the complete model asset set"))
+				return
+			}
+			for identity := range requestSet {
+				if !expectedSet[identity] {
+					writeErr(w, http.StatusBadRequest, errors.New("move must include the complete model asset set"))
+					return
+				}
+			}
+		}
+	}
 	if len(ids) > 0 && m.configPath == "" {
 		writeErr(w, http.StatusConflict, errors.New("moving a registered model needs -config"))
 		return
@@ -300,8 +452,10 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 			t.MoveSourceDir = req.Dir
 			t.MoveTargetDir = req.To
 			t.MovePath = req.Path
+			t.MoveSourcePaths = make([]string, len(src.files))
 			t.MovePartPaths = make([]string, len(dests))
 			for i, dest := range dests {
+				t.MoveSourcePaths[i], _ = filepath.Rel(src.root, src.files[i])
 				rel, _ := filepath.Rel(toRoot, dest)
 				t.MovePartPaths[i] = rel + ".part"
 			}
@@ -336,7 +490,7 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 			return nil, err
 		}
 		defer root.Close()
-		fresh, err := resolveLocal(current.ModelManager, req.Dir, req.Path)
+		fresh, err := resolveMoveSource(current.ModelManager, req.Dir, req.Path, t.MoveSourcePaths)
 		if err != nil || fresh.size != src.size || !slices.Equal(fresh.files, src.files) {
 			return nil, errors.New("move source changed")
 		}
@@ -411,12 +565,51 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 		}
 		var backup string
 		current, _ = m.state()
-		if !slices.Equal(ids, registeredBy(current, src.path)) {
+		if len(req.Paths) == 0 && !slices.Equal(ids, registeredBy(current, src.path)) {
 			return nil, errors.New("registrations changed during move; both copies kept")
+		}
+		if len(req.Paths) > 0 {
+			currentIDs := map[string]bool{}
+			for _, file := range src.files {
+				users, err := modelsUsingFile(current, file)
+				if err != nil {
+					return nil, fmt.Errorf("cannot verify model usage; both copies kept: %w", err)
+				}
+				for _, id := range users {
+					currentIDs[id] = true
+				}
+			}
+			if len(currentIDs) != len(ids) {
+				return nil, errors.New("asset registrations changed during move; both copies kept")
+			}
+			for _, id := range ids {
+				if !currentIDs[id] {
+					return nil, errors.New("asset registrations changed during move; both copies kept")
+				}
+			}
 		}
 		if len(ids) > 0 {
 			var err error
-			if backup, err = m.repointModel(ctx, t, actor, src.path, newPath, ids, verify); err != nil {
+			mapping := make(map[string]string, len(src.files))
+			for _, id := range ids {
+				model := current.Models[id]
+				for i, old := range src.files {
+					if referencesFile(model.Cmd, old) {
+						mapping[old] = dests[i]
+					}
+				}
+				for _, folder := range modelAssetFolders(model.Cmd, current.ModelManager.Dirs) {
+					if within(src.root, folder) == nil {
+						rel, _ := filepath.Rel(src.root, folder)
+						mapping[folder] = filepath.Join(filepath.Clean(to.Path), rel)
+					}
+				}
+			}
+			if len(mapping) == 0 {
+				undo()
+				return nil, errors.New("no model asset arguments could be updated")
+			}
+			if backup, err = m.repointModel(ctx, t, actor, mapping, ids, verify); err != nil {
 				if backup == "" {
 					undo()
 					return nil, err
@@ -467,7 +660,7 @@ func (m *Manager) setMovePhase(task *Task, phase string) error {
 
 // repointModel changes complete path arguments in registered model commands
 // to newPath once the server is idle.
-func (m *Manager) repointModel(ctx context.Context, t *Task, actor, oldPath, newPath string, ids []string, verify func() error) (string, error) {
+func (m *Manager) repointModel(ctx context.Context, t *Task, actor string, paths map[string]string, ids []string, verify func() error) (string, error) {
 	releaseConfig, err := m.waitIdle(ctx, t)
 	if err != nil {
 		return "", err
@@ -475,8 +668,14 @@ func (m *Manager) repointModel(ctx context.Context, t *Task, actor, oldPath, new
 	defer releaseConfig()
 	moved := func(cfg config.Config) error {
 		for _, id := range ids {
-			if mc, ok := cfg.Models[id]; !ok || !referencesFile(mc.Cmd, newPath) || referencesFile(mc.Cmd, oldPath) {
-				return fmt.Errorf("model %s does not use the new path after the change", id)
+			mc, ok := cfg.Models[id]
+			if !ok {
+				return fmt.Errorf("model %s disappeared during move", id)
+			}
+			for oldPath, newPath := range paths {
+				if !referencesFile(mc.Cmd, newPath) || referencesFile(mc.Cmd, oldPath) {
+					return fmt.Errorf("model %s does not use every new asset path after the move", id)
+				}
 			}
 		}
 		return nil
@@ -498,15 +697,18 @@ func (m *Manager) repointModel(ctx context.Context, t *Task, actor, oldPath, new
 				if cmd == nil || cmd.Kind != yaml.ScalarNode {
 					return nil, errors.New("model command is not editable")
 				}
-				// Rewrite the argument as written: relative or linked spellings too.
-				var alts []string
-				for _, p := range append(fileArgs(cmd.Value, oldPath), oldPath) {
-					alts = append(alts, regexp.QuoteMeta(launchPath(p)), regexp.QuoteMeta("\""+p+"\""), regexp.QuoteMeta("'"+p+"'"), regexp.QuoteMeta(p))
-				}
-				re := regexp.MustCompile("(^|[[:space:]=,])(?:" + strings.Join(alts, "|") + ")($|[[:space:],])")
-				updated := re.ReplaceAllString(cmd.Value, "${1}"+strings.ReplaceAll(launchPath(newPath), "$", "$$")+"${2}")
-				if updated == cmd.Value {
-					return nil, errors.New("model path is not a literal command argument")
+				updated := cmd.Value
+				for oldPath, newPath := range paths {
+					var alts []string
+					for _, p := range append(fileArgs(updated, oldPath), oldPath) {
+						alts = append(alts, regexp.QuoteMeta(launchPath(p)), regexp.QuoteMeta("\""+p+"\""), regexp.QuoteMeta("'"+p+"'"), regexp.QuoteMeta(p))
+					}
+					re := regexp.MustCompile("(^|[[:space:]=,])(?:" + strings.Join(alts, "|") + ")($|[[:space:],])")
+					next := re.ReplaceAllString(updated, "${1}"+strings.ReplaceAll(launchPath(newPath), "$", "$$")+"${2}")
+					if next == updated {
+						return nil, fmt.Errorf("model %s does not have a literal argument for %s", id, oldPath)
+					}
+					updated = next
 				}
 				req.commands[id] = updated
 			}
@@ -515,7 +717,7 @@ func (m *Manager) repointModel(ctx context.Context, t *Task, actor, oldPath, new
 		check: moved,
 		// The reload must load the moved commands, not only drop the old path.
 		done:   func(cfg config.Config) bool { return moved(cfg) == nil },
-		detail: map[string]any{"from": oldPath, "to": newPath, "models": ids},
+		detail: map[string]any{"paths": paths, "models": ids},
 	})
 }
 

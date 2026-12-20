@@ -346,7 +346,7 @@ func (m *Manager) cleanupInterruptedMoves(cfg config.Config) {
 			m.queue.updateID(task.ID, func(t *Task) { t.Error = "interrupted; destination cannot be opened, copies kept for review" })
 			continue
 		}
-		source, sourceErr := resolveLocal(cfg.ModelManager, task.MoveSourceDir, task.MovePath)
+		source, sourceErr := resolveMoveSource(cfg.ModelManager, task.MoveSourceDir, task.MovePath, task.MoveSourcePaths)
 		if sourceErr != nil || source.unchanged() != nil {
 			_ = root.Close()
 			m.queue.updateID(task.ID, func(t *Task) { t.Error = "interrupted; source completeness is unknown, destination kept for review" })
@@ -419,7 +419,7 @@ func (m *Manager) finishInterruptedMove(id, actor string) error {
 		return errors.New("move is not ready to finish")
 	}
 	cfg, _ := m.state()
-	source, err := resolveLocal(cfg.ModelManager, task.MoveSourceDir, task.MovePath)
+	source, err := resolveMoveSource(cfg.ModelManager, task.MoveSourceDir, task.MovePath, task.MoveSourcePaths)
 	if err != nil || source.unchanged() != nil {
 		return errors.New("move source changed; both copies kept")
 	}
@@ -444,7 +444,8 @@ func (m *Manager) finishInterruptedMove(id, actor string) error {
 		if err != nil || !fi.Mode().IsRegular() || i >= len(source.originals) || fi.Size() != source.originals[i].Size() {
 			return fmt.Errorf("destination file is incomplete: %s", filepath.Base(path))
 		}
-		if len(registeredBy(cfg, path)) > 0 {
+		users, usageErr := modelsUsingFile(cfg, path)
+		if usageErr == nil && len(users) > 0 {
 			destinationUsed = true
 		}
 	}
@@ -458,7 +459,8 @@ func (m *Manager) finishInterruptedMove(id, actor string) error {
 		}
 		used := false
 		for _, rel := range task.MoveInstalledPaths {
-			used = used || len(registeredBy(diskCfg, filepath.Join(root, rel))) > 0
+			users, err := modelsUsingFile(diskCfg, filepath.Join(root, rel))
+			used = used || err == nil && len(users) > 0
 		}
 		if !used {
 			return errors.New("on-disk config no longer uses the move destination")
@@ -491,7 +493,7 @@ func (m *Manager) finishInterruptedMove(id, actor string) error {
 
 func (m *Manager) verifyMoveDestination(task Task) error {
 	cfg, _ := m.state()
-	source, err := resolveLocal(cfg.ModelManager, task.MoveSourceDir, task.MovePath)
+	source, err := resolveMoveSource(cfg.ModelManager, task.MoveSourceDir, task.MovePath, task.MoveSourcePaths)
 	if err != nil || source.unchanged() != nil || len(task.MoveInstalledPaths) != len(source.files) {
 		return errors.New("move source or destination is incomplete; both copies kept")
 	}
@@ -513,7 +515,8 @@ func (m *Manager) verifyMoveDestination(task Task) error {
 		if err != nil || !fi.Mode().IsRegular() || i >= len(source.originals) || fi.Size() != source.originals[i].Size() {
 			return fmt.Errorf("destination file is incomplete: %s", filepath.Base(path))
 		}
-		used = used || len(registeredBy(cfg, path)) > 0
+		users, usageErr := modelsUsingFile(cfg, path)
+		used = used || usageErr == nil && len(users) > 0
 	}
 	if m.configPath != "" || m.configDir != "" {
 		diskCfg, err := config.LoadConfigSources(m.configPath, m.configDir)
@@ -522,7 +525,8 @@ func (m *Manager) verifyMoveDestination(task Task) error {
 		}
 		diskUsed := false
 		for _, rel := range task.MoveInstalledPaths {
-			diskUsed = diskUsed || len(registeredBy(diskCfg, filepath.Join(root, rel))) > 0
+			users, usageErr := modelsUsingFile(diskCfg, filepath.Join(root, rel))
+			diskUsed = diskUsed || usageErr == nil && len(users) > 0
 		}
 		used = used && diskUsed
 	}
@@ -793,7 +797,15 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, errors.New("move task is not retryable"))
 			return
 		}
-		body, _ := json.Marshal(localRequest{Dir: task.MoveSourceDir, Path: task.MovePath, To: task.MoveTargetDir})
+		var paths []string
+		if dir, found := findDir(mm, task.MoveSourceDir); found {
+			if root, err := filepath.EvalSymlinks(dir.Path); err == nil {
+				for _, rel := range task.MoveSourcePaths {
+					paths = append(paths, filepath.Join(root, rel))
+				}
+			}
+		}
+		body, _ := json.Marshal(localRequest{Dir: task.MoveSourceDir, Path: task.MovePath, To: task.MoveTargetDir, Paths: paths})
 		retry := r.Clone(r.Context())
 		retry.Body = io.NopCloser(bytes.NewReader(body))
 		m.handleMove(w, retry, actor)

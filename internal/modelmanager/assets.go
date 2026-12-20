@@ -118,3 +118,22 @@ func filesInUse(cfg config.Config) (map[fileIdentity][]string, []string) {
 	sort.Strings(unverified)
 	return used, unverified
 }
+
+func modelsUsingFile(cfg config.Config, path string) ([]string, error) {
+	info, err := os.Stat(path)
+	if err != nil { return nil, err }
+	used, uncertain := filesInUse(cfg)
+	if len(uncertain) > 0 { return nil, fmt.Errorf("cannot verify model files: %s", uncertain[0]) }
+	return used[identityOf(path, info)], nil
+}
+
+func ensureNoAssetSymlinks(folders []string) error {
+	for _, folder := range folders {
+		if err := filepath.WalkDir(folder, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil { return walkErr }
+			if entry.Type()&os.ModeSymlink != 0 { return fmt.Errorf("asset folder contains a symbolic link: %s", path) }
+			return nil
+		}); err != nil { return err }
+	}
+	return nil
+}

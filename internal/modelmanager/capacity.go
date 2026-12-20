@@ -298,6 +298,46 @@ func modelAssetFiles(command string, dirs []config.ModelManagerDir) ([]string, i
 	return paths, total
 }
 
+func modelAssetFolders(command string, dirs []config.ModelManagerDir) []string {
+	args, err := config.SanitizeCommand(command)
+	if err != nil {
+		return nil
+	}
+	var folders []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if key, value, ok := strings.Cut(arg, "="); ok && key == "--models" {
+			folders = append(folders, value)
+		}
+		if arg == "--models" && i+1 < len(args) {
+			i++
+			folders = append(folders, args[i])
+		}
+	}
+	var out []string
+	for _, folder := range folders {
+		for _, dir := range dirs {
+			if dir.Kind != "assets" {
+				continue
+			}
+			root, err := filepath.EvalSymlinks(dir.Path)
+			if err != nil {
+				continue
+			}
+			path := folder
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(root, path)
+			}
+			resolved, err := filepath.EvalSymlinks(path)
+			if err == nil && within(root, resolved) == nil {
+				out = append(out, resolved)
+				break
+			}
+		}
+	}
+	return out
+}
+
 func (m *Manager) handleRoutingGet(w http.ResponseWriter, cfg config.Config, suggest bool) {
 	raw, err := m.readConfig()
 	if err != nil {

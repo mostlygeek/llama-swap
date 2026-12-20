@@ -47,6 +47,7 @@ type Task struct {
 	MoveSourceDir       string          `json:"moveSourceDir,omitempty"`
 	MoveTargetDir       string          `json:"moveTargetDir,omitempty"`
 	MovePath            string          `json:"movePath,omitempty"`
+	MoveSourcePaths     []string        `json:"moveSourcePaths,omitempty"`
 	MovePartPaths       []string        `json:"movePartPaths,omitempty"`
 	MoveInstalledPaths  []string        `json:"moveInstalledPaths,omitempty"`
 	MovePhase           string          `json:"movePhase,omitempty"`

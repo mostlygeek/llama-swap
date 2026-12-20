@@ -1393,6 +1393,99 @@ modelManager:
 	}
 }
 
+func TestModelManager_MoveAssetSetUpdatesAllPathsInOneConfigChange(t *testing.T) {
+	source, target, cfgDir := t.TempDir(), t.TempDir(), t.TempDir()
+	vae, textEncoder := filepath.Join(source, "vae.safetensors"), filepath.Join(source, "nested", "text.safetensors")
+	if err := os.MkdirAll(filepath.Dir(textEncoder), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vae, []byte("vae"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(textEncoder, []byte("encoder"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
+	raw := fmt.Sprintf(`models:
+  image:
+    cmd: "/bin/true --port ${PORT} --models %s"
+  shared:
+    cmd: "/bin/true --port ${PORT} --vae %s"
+modelManager:
+  enabled: true
+  apiKeys: [secret]
+  dirs:
+    - {id: assets, path: %s, kind: assets}
+    - {id: target, path: %s, kind: assets}
+`, source, vae, source, target)
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rt := &fakeRuntime{}
+	var m *Manager
+	m = New(cfgPath, "", func() {
+		if cfg, err := config.LoadConfig(cfgPath); err == nil {
+			m.Attach(cfg, rt)
+		}
+	})
+	defer m.queue.closePersistence()
+	cfg, err := config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Attach(cfg, rt)
+	w := call(m, http.MethodPost, "/api/manager/local/move", "secret", localRequest{Dir: "assets", Path: vae, To: "target", Paths: []string{vae, textEncoder}}, nil)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "shared") {
+		t.Fatalf("shared asset move = %d %s", w.Code, w.Body)
+	}
+	updated, err := removeModels([]byte(raw), []string{"shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, updated, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Attach(cfg, rt)
+	w = call(m, http.MethodPost, "/api/manager/local/move", "secret", localRequest{Dir: "assets", Path: vae, To: "target", Paths: []string{vae, textEncoder}}, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("move: %d %s", w.Code, w.Body)
+	}
+	var task Task
+	_ = json.Unmarshal(w.Body.Bytes(), &task)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		list := m.queue.list()
+		if len(list) > 0 && list[0].State == TaskDone {
+			break
+		}
+		if len(list) > 0 && list[0].State == TaskFailed {
+			t.Fatalf("move failed: %+v", list[0])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if tasks := m.queue.list(); len(tasks) == 0 || tasks[0].State != TaskDone {
+		t.Fatalf("move did not finish: %+v", tasks)
+	}
+	newText := filepath.Join(target, "nested", "text.safetensors")
+	model, err := config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(model.Models["image"].Cmd, "--models "+target) || strings.Contains(model.Models["image"].Cmd, source) {
+		t.Fatalf("asset command not fully repointed: %s", model.Models["image"].Cmd)
+	}
+	if _, err := os.Stat(vae); !os.IsNotExist(err) {
+		t.Fatal("source VAE remains after successful move")
+	}
+	if _, err := os.Stat(newText); err != nil {
+		t.Fatalf("text encoder not moved: %v", err)
+	}
+}
+
 func (m *Manager) cfgForTest() config.Config { c, _ := m.state(); return c }
 
 // --- settings, detected memory, local disks -----------------------------------
