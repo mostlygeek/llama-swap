@@ -53,7 +53,7 @@
                     <span class="text-muted-foreground">{copy.gpu || copy.uuid}</span>
                     <span>{copy.loaded ? "Loaded" : "Idle"}</span>
                     {#if !copy.gpu}<span class="text-destructive">Configured GPU UUID is not detected</span>
-                    {:else if !copy.fits}<span class="text-destructive">Estimated copy exceeds GPU capacity</span>{/if}
+                    {:else if !copy.fits}<span class="text-destructive">Reserved pool capacity exceeds detected GPU VRAM</span>{/if}
                   </div>
                 {/each}
               </div>

@@ -35,7 +35,7 @@
     {file.registered.join(", ")} will point to the new path. The config is updated when the server is idle, then llama-swap
     reloads.
   </p>
-  {#each gpuSets as set (set.id)}<p>The public selector {set.id} and every GPU copy will continue to point to the moved GGUF.</p>{/each}
+  {#each gpuSets as set (set.id)}<p>Registrations that use this file will point to the moved GGUF. Other registrations and selector targets remain unchanged.</p>{/each}
 {/if}
 <Dialog.Footer>
   <Button variant="outline" disabled={m.loading} onclick={() => m.close()}>Cancel</Button>

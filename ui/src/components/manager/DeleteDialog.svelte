@@ -18,7 +18,7 @@
     Also removes <strong>{file.registered.join(", ")}</strong> from the config (backup kept). This runs as a task once no
     model is loaded.
   </p>
-  {#each gpuSets as set (set.id)}<p>The public selector <strong>{set.id}</strong> and all of its copies are removed with these registrations.</p>{/each}
+  {#each gpuSets as set (set.id)}<p>Only registrations that use this file are removed. The public selector <strong>{set.id}</strong> remains when it still has other targets.</p>{/each}
 {/if}
 <strong class="text-destructive">This cannot be undone.</strong>
 <Dialog.Footer>

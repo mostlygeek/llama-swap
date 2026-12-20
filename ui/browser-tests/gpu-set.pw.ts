@@ -10,7 +10,7 @@ test("GPU sets expand to show each card, load state, and capacity warning", asyn
   await expect(page.getByText("GPU 0 · Tesla P40")).toBeVisible();
   await expect(page.getByText("q35-g1")).toBeVisible();
   await expect(page.getByText("Loaded", { exact: true })).toBeVisible();
-  await expect(page.getByText("Estimated copy exceeds GPU capacity")).toBeVisible();
+  await expect(page.getByText("Reserved pool capacity exceeds detected GPU VRAM")).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("gpu-set.png"), fullPage: true });
 });
 
@@ -30,5 +30,5 @@ test("GPU conversion previews a diff before applying its fingerprint", async ({ 
   await expect(page.getByText("+selector q35")).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("gpu-convert-preview.png"), fullPage: true });
   await page.getByRole("button", { name: "Apply conversion" }).click();
-  expect(stages).toEqual(["preview", "apply"]);
+  await expect.poll(() => stages).toEqual(["preview", "apply"]);
 });

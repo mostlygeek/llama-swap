@@ -37,7 +37,7 @@
                 </a>
                 <Button variant="outline" size="sm" disabled={m.loading} onclick={() => m.edit(id)}>Edit</Button>
               {/each}
-              {#each gpuSets as set (set.id)}<p class="text-xs text-muted-foreground">Part of GPU set {set.id}; moving or deleting this file updates its selector and copies together.</p>{/each}
+              {#each gpuSets as set (set.id)}<p class="text-xs text-muted-foreground">Part of GPU set {set.id}; moving or deleting this file updates only registrations that reference it. The selector keeps any other targets.</p>{/each}
             </div>
             <div class="flex flex-wrap items-center gap-2">
               {#if !registered}
