@@ -265,7 +265,8 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	if float64(free-src.size) < float64(total)*mm.FreeMarginPercent/100 {
+	margin := int64(float64(total) * mm.FreeMarginPercent / 100)
+	if free-src.size < margin {
 		writeErr(w, http.StatusInsufficientStorage, fmt.Errorf("not enough space in %s", to.ID))
 		return
 	}
@@ -276,7 +277,7 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 	}
 
 	title := fmt.Sprintf("%s · %s → %s", filepath.Base(src.path), src.dir.ID, to.ID)
-	t, err := m.queue.addFor(src.path, "move", title, actor, func(ctx context.Context, t *Task) (any, error) {
+	t, err := m.queue.addDisk(src.path, toRoot, free, margin, src.size, "move", title, actor, func(ctx context.Context, t *Task) (any, error) {
 		current, _ := m.state()
 		target, ok := findDir(current.ModelManager, to.ID)
 		if !ok || target.Path != to.Path {

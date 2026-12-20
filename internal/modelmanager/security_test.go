@@ -992,6 +992,24 @@ func TestTaskQueueSerializesDiskTasksWhileConfigTaskWaits(t *testing.T) {
 	close(configRelease)
 }
 
+func TestTaskQueueReservesSpaceForQueuedDiskWrites(t *testing.T) {
+	q := newTaskQueue(nil)
+	release := make(chan struct{})
+	if _, err := q.addDisk("", "/disk-a", 100, 0, 60, "download", "first", "test", func(context.Context, *Task) (any, error) {
+		<-release
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.addDisk("", "/disk-a", 100, 0, 50, "download", "second", "test", func(context.Context, *Task) (any, error) { return nil, nil }); !errors.Is(err, errDiskSpace) {
+		t.Fatalf("accepted disk write exceeding free space after reservations: %v", err)
+	}
+	if _, err := q.addDisk("", "/disk-b", 100, 0, 50, "download", "other disk", "test", func(context.Context, *Task) (any, error) { return nil, nil }); err != nil {
+		t.Fatalf("reservation leaked across disks: %v", err)
+	}
+	close(release)
+}
+
 // The config is written only if -config still resolves to the file that was
 // read and that file is unchanged, checked right before the replace.
 func TestModelManager_SameConfigAtWrite(t *testing.T) {

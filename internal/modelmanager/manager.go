@@ -557,7 +557,7 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 	}
 
 	title := fmt.Sprintf("%s · %s → %s", info.Repo, req.Quant, dir.ID)
-	t, err := m.queue.add("download", title, actor, func(ctx context.Context, t *Task) (any, error) {
+	t, err := m.queue.addDisk("", dir.Path, free, margin, need, "download", title, actor, func(ctx context.Context, t *Task) (any, error) {
 		current, _ := m.state()
 		disk, ok := findDir(current.ModelManager, dir.ID)
 		if !ok || disk.Path != dir.Path {

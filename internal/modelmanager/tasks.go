@@ -31,23 +31,25 @@ const (
 // Task is one queued unit of work. One disk task runs at a time; configuration
 // tasks are also serialized and can wait for server idleness.
 type Task struct {
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"` // download
-	Title      string    `json:"title"`
-	Path       string    `json:"path,omitempty"` // the local file a move or delete works on
-	Actor      string    `json:"actor"`
-	Committing bool      `json:"committing,omitempty"`
-	State      TaskState `json:"state"`
-	Error      string    `json:"error,omitempty"`
-	BytesDone  int64     `json:"bytesDone"`
-	BytesTotal int64     `json:"bytesTotal"`
-	Speed      float64   `json:"bytesPerSec"`
-	Message    string    `json:"message"`
-	Warning    string    `json:"warning,omitempty"` // kept when the task ends, unlike Message
-	Result     any       `json:"result,omitempty"`
-	Created    time.Time `json:"created"`
-	Started    time.Time `json:"started,omitzero"`
-	Finished   time.Time `json:"finished,omitzero"`
+	ID            string    `json:"id"`
+	Kind          string    `json:"kind"` // download
+	Title         string    `json:"title"`
+	Path          string    `json:"path,omitempty"` // the local file a move or delete works on
+	DiskPath      string    `json:"-"`
+	ReservedBytes int64     `json:"-"`
+	Actor         string    `json:"actor"`
+	Committing    bool      `json:"committing,omitempty"`
+	State         TaskState `json:"state"`
+	Error         string    `json:"error,omitempty"`
+	BytesDone     int64     `json:"bytesDone"`
+	BytesTotal    int64     `json:"bytesTotal"`
+	Speed         float64   `json:"bytesPerSec"`
+	Message       string    `json:"message"`
+	Warning       string    `json:"warning,omitempty"` // kept when the task ends, unlike Message
+	Result        any       `json:"result,omitempty"`
+	Created       time.Time `json:"created"`
+	Started       time.Time `json:"started,omitzero"`
+	Finished      time.Time `json:"finished,omitzero"`
 
 	run    func(ctx context.Context, t *Task) (any, error)
 	cancel context.CancelFunc
@@ -76,6 +78,7 @@ const maxPending = 32
 var (
 	errQueueFull = errors.New("too many pending tasks; retry when some finish")
 	errBusy      = errors.New("a task already works on this file")
+	errDiskSpace = errors.New("not enough unreserved disk space")
 )
 
 func (q *taskQueue) add(kind, title, actor string, run func(ctx context.Context, t *Task) (any, error)) (Task, error) {
@@ -87,6 +90,25 @@ func (q *taskQueue) add(kind, title, actor string, run func(ctx context.Context,
 func (q *taskQueue) addFor(path, kind, title, actor string, run func(ctx context.Context, t *Task) (any, error)) (Task, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.addLocked(path, "", 0, kind, title, actor, run)
+}
+
+func (q *taskQueue) addDisk(filePath, diskPath string, free, margin, bytes int64, kind, title, actor string, run func(context.Context, *Task) (any, error)) (Task, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var reserved int64
+	for _, task := range q.tasks {
+		if task.DiskPath == diskPath && (task.State == TaskQueued || task.State == TaskRunning) {
+			reserved += task.ReservedBytes
+		}
+	}
+	if bytes < 0 || free-reserved-bytes < margin {
+		return Task{}, errDiskSpace
+	}
+	return q.addLocked(filePath, diskPath, bytes, kind, title, actor, run)
+}
+
+func (q *taskQueue) addLocked(path, diskPath string, reserve int64, kind, title, actor string, run func(context.Context, *Task) (any, error)) (Task, error) {
 	pending := 0
 	for _, t := range q.tasks {
 		if t.State == TaskQueued || t.State == TaskRunning {
@@ -100,7 +122,7 @@ func (q *taskQueue) addFor(path, kind, title, actor string, run func(ctx context
 		return Task{}, errQueueFull
 	}
 	q.next++
-	t := &Task{ID: strconv.Itoa(q.next), Kind: kind, Title: title, Path: path, Actor: actor, State: TaskQueued, Created: time.Now(), run: run}
+	t := &Task{ID: strconv.Itoa(q.next), Kind: kind, Title: title, Path: path, DiskPath: diskPath, ReservedBytes: reserve, Actor: actor, State: TaskQueued, Created: time.Now(), run: run}
 	q.tasks[t.ID] = t
 	q.order = append(q.order, t.ID)
 	if len(q.order) > 100 { // keep the list short; finished tasks only
@@ -121,6 +143,10 @@ func (q *taskQueue) addFor(path, kind, title, actor string, run func(ctx context
 
 // writeQueueErr answers a task the queue did not take.
 func writeQueueErr(w http.ResponseWriter, t Task, err error) {
+	if errors.Is(err, errDiskSpace) {
+		writeErr(w, http.StatusInsufficientStorage, err)
+		return
+	}
 	if errors.Is(err, errBusy) {
 		writeErr(w, http.StatusConflict, fmt.Errorf("%s is busy: %s", filepath.Base(t.Path), t.Title))
 		return
