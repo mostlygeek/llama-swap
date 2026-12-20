@@ -68,6 +68,9 @@ type Manager struct {
 	cacheMu sync.Mutex
 	headers map[string]*ggufHeader
 
+	storageHashMu sync.Mutex
+	storageHashes map[string]storageHashResult
+
 	hardware *hw.HardwareSnapshot
 	startup  Startup
 	memTotal uint64 // bytes the OS reports as total memory
@@ -728,6 +731,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/storage/leftovers":
 		snapshot := m.storageSnapshot(r.Context(), cfg)
 		writeJSON(w, http.StatusOK, map[string]any{"items": snapshot.items})
+	case r.Method == http.MethodPost && path == "/storage/duplicates":
+		m.handleStorageDuplicateScan(w, r, actor)
 	case r.Method == http.MethodPost && path == "/orphans/delete":
 		var req struct {
 			Path string `json:"path"`

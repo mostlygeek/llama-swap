@@ -88,7 +88,40 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	if w := call(m, http.MethodGet, "/api/manager/storage", "", nil, nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated storage = %d", w.Code)
 	}
-	w := call(m, http.MethodGet, "/api/manager/storage/leftovers", "secret", nil, nil)
+	w := call(m, http.MethodGet, "/api/manager/storage", "secret", nil, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("storage before duplicate scan: %d %s", w.Code, w.Body)
+	}
+	m.storageHashMu.Lock()
+	if len(m.storageHashes) != 0 {
+		m.storageHashMu.Unlock()
+		t.Fatal("GET /storage read model content for duplicate checks")
+	}
+	m.storageHashMu.Unlock()
+	w = call(m, http.MethodPost, "/api/manager/storage/duplicates", "secret", struct{}{}, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("duplicate scan: %d %s", w.Code, w.Body)
+	}
+	var scan Task
+	if err := json.Unmarshal(w.Body.Bytes(), &scan); err != nil {
+		t.Fatal(err)
+	}
+	if scan.Kind != "storage-scan" {
+		t.Fatalf("duplicate scan task kind = %q", scan.Kind)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		current, ok := m.queue.get(scan.ID)
+		if ok && (current.State == TaskDone || current.State == TaskFailed || current.State == TaskCancelled) {
+			scan = current
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if scan.State != TaskDone {
+		t.Fatalf("duplicate scan task = %+v", scan)
+	}
+	w = call(m, http.MethodGet, "/api/manager/storage/leftovers", "secret", nil, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("leftovers: %d %s", w.Code, w.Body)
 	}
@@ -129,9 +162,37 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 		t.Fatal("recent, configured, paused-download, or process-open file was listed as a leftover")
 	}
 	duplicate, ok := findStorageItem(response.Items, "duplicate", duplicateB)
-	if !ok || duplicate.DuplicateOf != duplicateA || duplicate.Reason == "" {
+	if !ok || duplicate.DuplicateOf != duplicateA {
 		t.Fatalf("duplicate explanation = %+v, found=%v", duplicate, ok)
 	}
+	m.storageHashMu.Lock()
+	cachedCount := len(m.storageHashes)
+	m.storageHashMu.Unlock()
+	w = call(m, http.MethodPost, "/api/manager/storage/duplicates", "secret", struct{}{}, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("cached duplicate scan: %d %s", w.Code, w.Body)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &scan); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		current, ok := m.queue.get(scan.ID)
+		if ok && (current.State == TaskDone || current.State == TaskFailed) {
+			scan = current
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if scan.State != TaskDone || scan.BytesDone != 0 || scan.BytesTotal != 0 {
+		t.Fatalf("cached scan reread model data: %+v", scan)
+	}
+	m.storageHashMu.Lock()
+	if len(m.storageHashes) != cachedCount {
+		m.storageHashMu.Unlock()
+		t.Fatalf("cache entries changed from %d to %d", cachedCount, len(m.storageHashes))
+	}
+	m.storageHashMu.Unlock()
 
 	w = call(m, http.MethodGet, "/api/manager/storage", "secret", nil, nil)
 	if w.Code != http.StatusOK {
@@ -170,4 +231,72 @@ func findStorageItem(items []StorageItem, kind, path string) (StorageItem, bool)
 		}
 	}
 	return StorageItem{}, false
+}
+
+func TestModelManager_StorageDuplicateScanIsRateLimitedAndCancellable(t *testing.T) {
+	disk := t.TempDir()
+	for _, name := range []string{"first.gguf", "second.gguf"} {
+		path := filepath.Join(disk, name)
+		file, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Truncate(3 << 20); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		if _, err := file.WriteAt([]byte("same-edge"), 0); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		if _, err := file.WriteAt([]byte("same-edge"), (3<<20)-9); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Config{}
+	cfg.ModelManager.Enabled = true
+	cfg.ModelManager.APIKeys = []string{"secret"}
+	cfg.ModelManager.DownloadLimitMBps = 0.1
+	cfg.ModelManager.Dirs = []config.ModelManagerDir{{ID: "models", Path: disk}}
+	m := New("", "", nil)
+	defer m.queue.closePersistence()
+	m.Attach(cfg, &fakeRuntime{})
+	w := call(m, http.MethodPost, "/api/manager/storage/duplicates", "secret", struct{}{}, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("start scan: %d %s", w.Code, w.Body)
+	}
+	var scan Task
+	if err := json.Unmarshal(w.Body.Bytes(), &scan); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		current, ok := m.queue.get(scan.ID)
+		if ok && current.State == TaskRunning && current.BytesDone > 0 {
+			scan = current
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if scan.State != TaskRunning || scan.BytesTotal == 0 || scan.BytesDone == 0 {
+		t.Fatalf("scan did not report progress: %+v", scan)
+	}
+	w = call(m, http.MethodPost, "/api/manager/tasks/"+scan.ID+"/cancel", "secret", struct{}{}, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("cancel scan: %d %s", w.Code, w.Body)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		current, ok := m.queue.get(scan.ID)
+		if ok && current.State == TaskCancelled {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	current, _ := m.queue.get(scan.ID)
+	t.Fatalf("scan did not cancel: %+v", current)
 }

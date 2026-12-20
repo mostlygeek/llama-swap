@@ -68,7 +68,7 @@ export type Task = {
   id: string;
   title: string;
   committing?: boolean;
-  kind: "move" | "download" | "delete" | "settings" | "routing" | "edit";
+  kind: "move" | "download" | "delete" | "storage-scan" | "settings" | "routing" | "edit";
   path?: string;
   diskPath?: string;
   reservedBytes?: number;

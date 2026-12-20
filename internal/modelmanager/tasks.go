@@ -581,7 +581,9 @@ func (q *taskQueue) loop() {
 	}
 }
 
-func diskTask(kind string) bool { return kind == "download" || kind == "move" || kind == "delete" }
+func diskTask(kind string) bool {
+	return kind == "download" || kind == "move" || kind == "delete" || kind == "storage-scan"
+}
 
 func (q *taskQueue) dispatch() {
 	q.mu.Lock()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -52,6 +53,19 @@ type storageFile struct {
 type storageSnapshot struct {
 	files []storageFile
 	items []StorageItem
+}
+
+type storageHashResult struct {
+	Sample string
+	SHA256 string
+}
+
+type StorageDuplicate struct {
+	Path        string `json:"path"`
+	DuplicateOf string `json:"duplicateOf"`
+	Size        int64  `json:"size"`
+	Identity    string `json:"identity"`
+	InUse       bool   `json:"inUse"`
 }
 
 func filesystemID(info os.FileInfo, fallback string) string {
@@ -250,53 +264,7 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 		}
 	}
 
-	// Report exact duplicates only after matching file sizes and hashes. The
-	// hash pass is limited to model and model-asset formats.
-	bySize := map[int64][]storageFile{}
-	for _, file := range files {
-		if modelStorageFile(file.path) {
-			bySize[file.info.Size()] = append(bySize[file.info.Size()], file)
-		}
-	}
-	for _, sameSize := range bySize {
-		if len(sameSize) < 2 {
-			continue
-		}
-		hashes := map[string][]storageFile{}
-		for _, file := range sameSize {
-			if ctx.Err() != nil {
-				return items
-			}
-			hash, err := hashStorageFile(ctx, file.path)
-			if err == nil {
-				hashes[hash] = append(hashes[hash], file)
-			}
-		}
-		for _, duplicates := range hashes {
-			if len(duplicates) < 2 {
-				continue
-			}
-			sort.Slice(duplicates, func(i, j int) bool { return duplicates[i].path < duplicates[j].path })
-			primary := duplicates[0]
-			for _, file := range duplicates {
-				if usedID[file.id] {
-					primary = file
-					break
-				}
-			}
-			for _, file := range duplicates {
-				if file.id != primary.id && !usedID[file.id] {
-					inUse := usedID[primary.id]
-					reason := "Contenido idéntico a otro fichero; referencia: " + primary.path + "."
-					if inUse {
-						reason = "Contenido idéntico a un fichero que está en uso: " + primary.path + "."
-					}
-					add(file, "duplicate", reason, primary.path)
-					items[len(items)-1].DuplicateInUse = inUse
-				}
-			}
-		}
-	}
+	m.addCachedStorageDuplicates(files, usedID, &items, add)
 
 	// Empty download hierarchy directories are only recognized at owner/repo
 	// depth. Unrecognized directories remain outside the candidate list.
@@ -386,13 +354,156 @@ func modelStorageFile(path string) bool {
 	}
 }
 
-func hashStorageFile(ctx context.Context, path string) (string, error) {
+func (m *Manager) cachedStorageHash(file storageFile) (storageHashResult, bool) {
+	m.storageHashMu.Lock()
+	defer m.storageHashMu.Unlock()
+	result, ok := m.storageHashes[storageIdentity(file)]
+	return result, ok
+}
+
+func (m *Manager) cacheStorageHash(file storageFile, result storageHashResult) {
+	m.storageHashMu.Lock()
+	defer m.storageHashMu.Unlock()
+	if m.storageHashes == nil || len(m.storageHashes) > 50000 {
+		m.storageHashes = map[string]storageHashResult{}
+	}
+	m.storageHashes[storageIdentity(file)] = result
+}
+
+func (m *Manager) addCachedStorageDuplicates(files []storageFile, used map[fileIdentity]bool, items *[]StorageItem, add func(storageFile, string, string, string)) {
+	bySize := map[int64][]storageFile{}
+	for _, file := range files {
+		if modelStorageFile(file.path) {
+			bySize[file.info.Size()] = append(bySize[file.info.Size()], file)
+		}
+	}
+	for _, sameSize := range bySize {
+		byHash := map[string][]storageFile{}
+		for _, file := range sameSize {
+			if result, ok := m.cachedStorageHash(file); ok && result.SHA256 != "" {
+				byHash[result.SHA256] = append(byHash[result.SHA256], file)
+			}
+		}
+		for _, duplicates := range byHash {
+			if len(duplicates) < 2 {
+				continue
+			}
+			sort.Slice(duplicates, func(i, j int) bool { return duplicates[i].path < duplicates[j].path })
+			primary := duplicates[0]
+			for _, file := range duplicates {
+				if used[file.id] {
+					primary = file
+					break
+				}
+			}
+			for _, file := range duplicates {
+				if file.id == primary.id || used[file.id] {
+					continue
+				}
+				inUse := used[primary.id]
+				add(file, "duplicate", "", primary.path)
+				if len(*items) > 0 {
+					(*items)[len(*items)-1].DuplicateInUse = inUse
+				}
+			}
+		}
+	}
+}
+
+type storageHashRate struct {
+	manager *Manager
+	task    *Task
+	limit   float64
+	started time.Time
+	done    int64
+}
+
+func (r *storageHashRate) addTotal(n int64) {
+	r.manager.queue.update(r.task, func(task *Task) { task.BytesTotal += n })
+}
+
+func (r *storageHashRate) consume(ctx context.Context, n int64) error {
+	r.done += n
+	now := time.Now()
+	elapsed := now.Sub(r.started).Seconds()
+	r.manager.queue.update(r.task, func(task *Task) {
+		task.BytesDone = r.done
+		if elapsed > 0 {
+			task.Speed = float64(r.done) / elapsed
+		}
+	})
+	if r.limit <= 0 {
+		return nil
+	}
+	want := time.Duration(float64(r.done) / (r.limit * 1_000_000) * float64(time.Second))
+	if wait := want - time.Since(r.started); wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return ctx.Err()
+}
+
+func sampleStorageFile(ctx context.Context, path string, rate *storageHashRate) (string, error) {
+	before, err := storageFileAt(path)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	const sampleSize = int64(1 << 20)
+	firstSize := min(before.info.Size(), sampleSize)
+	lastOffset, lastSize := int64(0), int64(0)
+	if before.info.Size() > sampleSize {
+		lastOffset = max(before.info.Size()-sampleSize, 0)
+		lastSize = min(sampleSize, before.info.Size()-lastOffset)
+	}
+	h := sha256.New()
+	for _, span := range [][2]int64{{0, firstSize}, {lastOffset, lastSize}} {
+		if span[1] == 0 {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		buf := make([]byte, span[1])
+		n, err := f.ReadAt(buf, span[0])
+		if err != nil && err != io.EOF || int64(n) != span[1] {
+			if err != nil {
+				return "", err
+			}
+			return "", io.ErrUnexpectedEOF
+		}
+		_, _ = h.Write(buf)
+		if err := rate.consume(ctx, int64(n)); err != nil {
+			return "", err
+		}
+	}
+	after, err := storageFileAt(path)
+	if err != nil || storageIdentity(before) != storageIdentity(after) {
+		return "", fmt.Errorf("file changed during duplicate scan: %s", filepath.Base(path))
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func hashStorageFile(ctx context.Context, path string, rate *storageHashRate) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
 	hash := sha256.New()
+	before, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
 	buf := make([]byte, 256<<10)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -403,6 +514,9 @@ func hashStorageFile(ctx context.Context, path string) (string, error) {
 			if _, err := hash.Write(buf[:n]); err != nil {
 				return "", err
 			}
+			if err := rate.consume(ctx, int64(n)); err != nil {
+				return "", err
+			}
 		}
 		if readErr == io.EOF {
 			break
@@ -411,7 +525,132 @@ func hashStorageFile(ctx context.Context, path string) (string, error) {
 			return "", readErr
 		}
 	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		return "", fmt.Errorf("file changed during duplicate scan: %s", filepath.Base(path))
+	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func (m *Manager) scanStorageDuplicates(ctx context.Context, task *Task, cfg config.Config, files []storageFile) ([]StorageDuplicate, error) {
+	bySize := map[int64][]storageFile{}
+	for _, file := range files {
+		if modelStorageFile(file.path) {
+			bySize[file.info.Size()] = append(bySize[file.info.Size()], file)
+		}
+	}
+	rate := &storageHashRate{manager: m, task: task, limit: cfg.ModelManager.DownloadLimitMBps, started: time.Now()}
+	for _, group := range bySize {
+		if len(group) < 2 {
+			continue
+		}
+		for _, file := range group {
+			if _, ok := m.cachedStorageHash(file); !ok {
+				sampleBytes := min(file.info.Size(), 1<<20)
+				if file.info.Size() > 1<<20 {
+					sampleBytes += min(int64(1<<20), file.info.Size()-int64(1<<20))
+				}
+				rate.addTotal(sampleBytes)
+			}
+		}
+	}
+	sampleGroups := map[string][]storageFile{}
+	sampleByID := map[fileIdentity]string{}
+	for _, group := range bySize {
+		if len(group) < 2 {
+			continue
+		}
+		for _, file := range group {
+			result, ok := m.cachedStorageHash(file)
+			if !ok {
+				sample, err := sampleStorageFile(ctx, file.path, rate)
+				if err != nil {
+					continue
+				}
+				result.Sample = sample
+				m.cacheStorageHash(file, result)
+			}
+			sampleByID[file.id] = result.Sample
+			key := strconv.FormatInt(file.info.Size(), 10) + ":" + result.Sample
+			sampleGroups[key] = append(sampleGroups[key], file)
+		}
+	}
+	hashGroups := map[string][]storageFile{}
+	for _, group := range bySize {
+		for _, file := range group {
+			if cached, ok := m.cachedStorageHash(file); ok && cached.SHA256 != "" {
+				hashGroups[strconv.FormatInt(file.info.Size(), 10)+":"+cached.SHA256] = append(hashGroups[strconv.FormatInt(file.info.Size(), 10)+":"+cached.SHA256], file)
+			}
+		}
+	}
+	for _, candidates := range sampleGroups {
+		if len(candidates) < 2 {
+			continue
+		}
+		for _, file := range candidates {
+			cached, ok := m.cachedStorageHash(file)
+			if ok && cached.SHA256 != "" {
+				continue
+			}
+			rate.addTotal(file.info.Size())
+			hash, err := hashStorageFile(ctx, file.path, rate)
+			if err != nil {
+				continue
+			}
+			cached.Sample = sampleByID[file.id]
+			cached.SHA256 = hash
+			m.cacheStorageHash(file, cached)
+			hashGroups[strconv.FormatInt(file.info.Size(), 10)+":"+hash] = append(hashGroups[strconv.FormatInt(file.info.Size(), 10)+":"+hash], file)
+		}
+	}
+	used, _ := filesInUse(cfg)
+	for id := range m.activeTaskFileIDs(cfg) {
+		used[id] = nil
+	}
+	duplicates := []StorageDuplicate{}
+	for _, group := range hashGroups {
+		if len(group) < 2 {
+			continue
+		}
+		sort.Slice(group, func(i, j int) bool { return group[i].path < group[j].path })
+		primary := group[0]
+		for _, file := range group {
+			if _, ok := used[file.id]; ok {
+				primary = file
+				break
+			}
+		}
+		for _, file := range group {
+			if file.id == primary.id {
+				continue
+			}
+			_, inUse := used[file.id]
+			duplicates = append(duplicates, StorageDuplicate{Path: file.path, DuplicateOf: primary.path, Size: file.info.Size(), Identity: storageIdentity(file), InUse: inUse})
+		}
+	}
+	sort.Slice(duplicates, func(i, j int) bool { return duplicates[i].Path < duplicates[j].Path })
+	return duplicates, ctx.Err()
+}
+
+func (m *Manager) handleStorageDuplicateScan(w http.ResponseWriter, _ *http.Request, actor string) {
+	if m.queue.active("storage-scan") {
+		writeErr(w, http.StatusConflict, fmt.Errorf("a duplicate scan is already queued or running"))
+		return
+	}
+	task, err := m.queue.add("storage-scan", "Find exact duplicate model files", actor, func(ctx context.Context, task *Task) (any, error) {
+		if err := m.queue.acquireDisk(ctx, task); err != nil {
+			return nil, err
+		}
+		cfg, _ := m.state()
+		snapshot := m.storageSnapshot(ctx, cfg)
+		duplicates, err := m.scanStorageDuplicates(ctx, task, cfg, snapshot.files)
+		return map[string]any{"duplicates": duplicates}, err
+	})
+	if err != nil {
+		writeQueueErr(w, task, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, task)
 }
 
 func (m *Manager) storageInventory(ctx context.Context, cfg config.Config) []StorageDevice {
