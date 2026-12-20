@@ -64,3 +64,33 @@ func TestRegister_SelectedGPUCreatesOneModel(t *testing.T) {
 		t.Fatal("automatic GPU-set registration still accepted")
 	}
 }
+
+func TestCapacityPoolScale_UsesExplicitUnitWhenTotalIsAmbiguous(t *testing.T) {
+	device := detectedGPU{UUID: "GPU-test", VRAMMiB: 24 << 10}
+	cfg := config.Config{}
+	cfg.Routing.Router.Use = "capacity"
+	cfg.Routing.Router.Settings.Capacity = &config.CapacityConfig{Pools: map[string]int64{"pool": 24}}
+
+	scale, err := capacityPoolScale(cfg, "pool", device.UUID, []detectedGPU{device}, "GiB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scale != 1024 || cfg.Routing.Router.Settings.Capacity.Pools["pool"] != 24 {
+		t.Fatalf("scale=%d pool total=%d", scale, cfg.Routing.Router.Settings.Capacity.Pools["pool"])
+	}
+	if err := validateGPUCapacityFits("q", device.UUID, "pool", 12<<10, device.VRAMMiB, 24, scale); err != nil {
+		t.Fatalf("model that fits the explicit GiB pool was rejected: %v", err)
+	}
+}
+
+func TestCapacityPoolScale_KeepsInferenceForMatchingTotal(t *testing.T) {
+	device := detectedGPU{UUID: "GPU-test", VRAMMiB: 24 << 10}
+	cfg := config.Config{}
+	cfg.Routing.Router.Use = "capacity"
+	cfg.Routing.Router.Settings.Capacity = &config.CapacityConfig{Pools: map[string]int64{"pool": 24 << 10}}
+
+	scale, err := capacityPoolScale(cfg, "pool", device.UUID, []detectedGPU{device}, "GiB")
+	if err != nil || scale != 1 {
+		t.Fatalf("inferred scale=%d error=%v", scale, err)
+	}
+}

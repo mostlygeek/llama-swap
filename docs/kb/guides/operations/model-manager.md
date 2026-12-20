@@ -115,8 +115,9 @@ In **Local**, choose **Register**, review the template and settings, then
 backup and reloads llama-swap. Use a main file supplied with `-config`.
 When detected GPU choices are available, you can pin this registration to one
 card. If its capacity pool is known from an existing model, the manager selects
-it; otherwise choose the pool explicitly. Pool totals in MiB or GiB are kept
-in their configured units, with GiB reservations rounded upward.
+it; otherwise choose the pool explicitly. If a pool total does not match the
+detected GPU size, choose whether the total is in MiB or GiB. Pool totals are
+kept unchanged, with GiB reservations rounded upward.
 If the configuration changed, refresh and preview again. A 504 means the
 configuration was saved but the reload was not confirmed; the error names
 the backup.

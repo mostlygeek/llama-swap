@@ -13,8 +13,10 @@ test("registration keeps an explicitly selected GPU", async ({ page }) => {
   await page.locator("select").first().selectOption("GPU-1");
   await expect(page.getByLabel("Capacity pool for GPU 1")).toHaveValue("gpu1");
   await page.getByLabel("Capacity pool for GPU 1").selectOption("gpu1");
+  await page.getByLabel("Capacity pool unit if the total is ambiguous").selectOption("GiB");
   await page.getByRole("button", { name: "Validate and preview" }).click();
   await expect(page.getByRole("heading", { name: "GPU assignment preview" })).toBeVisible();
   expect(body?.gpu).toBe("GPU-1");
   expect(body?.gpuPools).toEqual({"GPU-1":"gpu1"});
+  expect(body?.gpuPoolUnits).toEqual({"GPU-1":"GiB"});
 });

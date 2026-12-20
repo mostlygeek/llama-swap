@@ -68,6 +68,13 @@
               {#each Object.keys(m.status.capacityPools ?? {}) as pool}<option value={pool}>{pool}</option>{/each}
             </select>
           </label>
+          <label class="grid gap-1.5">Capacity pool unit if the total is ambiguous
+            <select class="h-9 rounded-md border border-input bg-background px-3" value={m.gpuPoolUnits[gpu.uuid] ?? ""} onchange={(event) => m.gpuPoolUnits[gpu.uuid] = event.currentTarget.value}>
+              <option value="">Infer from GPU memory</option>
+              <option value="MiB">MiB</option>
+              <option value="GiB">GiB</option>
+            </select>
+          </label>
         {/if}
       {/each}
     {/if}

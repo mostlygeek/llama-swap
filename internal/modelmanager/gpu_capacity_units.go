@@ -9,7 +9,7 @@ import (
 
 const gpuGiBMiB = int64(1024)
 
-func capacityPoolScale(cfg config.Config, pool, uuid string, devices []detectedGPU) (int64, error) {
+func capacityPoolScale(cfg config.Config, pool, uuid string, devices []detectedGPU, explicitUnit string) (int64, error) {
 	if cfg.Routing.Router.Settings.Capacity == nil {
 		return 0, fmt.Errorf("capacity router has no pools; set pool %q capacity explicitly", pool)
 	}
@@ -37,7 +37,16 @@ func capacityPoolScale(cfg config.Config, pool, uuid string, devices []detectedG
 	case gibError <= tolerance:
 		return gpuGiBMiB, nil
 	default:
-		return 0, fmt.Errorf("capacity pool %q total %d matches neither GPU %q VRAM in MiB (%d) nor GiB (%d); set the pool capacity explicitly", pool, total, uuid, vram, gibTotal)
+		switch explicitUnit {
+		case "MiB":
+			return 1, nil
+		case "GiB":
+			return gpuGiBMiB, nil
+		case "":
+			return 0, fmt.Errorf("capacity pool %q total %d matches neither GPU %q VRAM in MiB (%d) nor GiB (%d); choose the pool unit explicitly", pool, total, uuid, vram, gibTotal)
+		default:
+			return 0, fmt.Errorf("capacity pool %q unit %q is invalid; choose MiB or GiB", pool, explicitUnit)
+		}
 	}
 }
 

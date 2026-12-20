@@ -58,7 +58,7 @@ func (m *Manager) planGPUModels(cfg config.Config, req RegisterRequest, model st
 		capacity := usage
 		poolScale := int64(1)
 		if pool != "" {
-			poolScale, err = capacityPoolScale(cfg, pool, device.UUID, m.detected().GPUs)
+			poolScale, err = capacityPoolScale(cfg, pool, device.UUID, m.detected().GPUs, req.GPUPoolUnits[device.UUID])
 			if err != nil {
 				return nil, err
 			}

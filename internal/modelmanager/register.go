@@ -22,19 +22,20 @@ import (
 )
 
 type RegisterRequest struct {
-	Policy   string            `json:"policy"`
-	Reserve  int               `json:"reserve"`
-	Name     string            `json:"name"`
-	Template string            `json:"template"`
-	Dir      string            `json:"dir"`
-	Repo     string            `json:"repo"`
-	File     string            `json:"file"`   // first shard, path inside the repo
-	MMProj   string            `json:"mmproj"` // optional, path inside the repo
-	Ctx      int               `json:"ctx"`
-	KVType   string            `json:"kvType"`
-	Extra    []string          `json:"extra"`
-	GPU      string            `json:"gpu,omitempty"`      // empty/single, one UUID, or "auto"
-	GPUPools map[string]string `json:"gpuPools,omitempty"` // UUID -> capacity pool
+	Policy       string            `json:"policy"`
+	Reserve      int               `json:"reserve"`
+	Name         string            `json:"name"`
+	Template     string            `json:"template"`
+	Dir          string            `json:"dir"`
+	Repo         string            `json:"repo"`
+	File         string            `json:"file"`   // first shard, path inside the repo
+	MMProj       string            `json:"mmproj"` // optional, path inside the repo
+	Ctx          int               `json:"ctx"`
+	KVType       string            `json:"kvType"`
+	Extra        []string          `json:"extra"`
+	GPU          string            `json:"gpu,omitempty"`          // empty/single, one UUID, or "auto"
+	GPUPools     map[string]string `json:"gpuPools,omitempty"`     // UUID -> capacity pool
+	GPUPoolUnits map[string]string `json:"gpuPoolUnits,omitempty"` // UUID -> explicit MiB or GiB when the pool total is ambiguous
 	// ConfigSHA is the sha256 of the config file the preview was made from;
 	// apply refuses if the file changed since.
 	ConfigSHA string `json:"configSha"`

@@ -513,6 +513,13 @@ func setRouting(raw []byte, req routingRequest) ([]byte, error) {
 		return nil, errors.New("config is not a single YAML mapping")
 	}
 	root := doc.Content[0]
+	if _, collision := req.Pools["evictCost"]; collision {
+		return nil, errors.New("capacity pool name evictCost conflicts with the model eviction-cost field")
+	}
+	pools := child(child(child(child(child(root, "routing"), "router"), "settings"), "capacity"), "pools")
+	if child(pools, "evictCost") != nil && len(req.Models) > 0 {
+		return nil, errors.New("capacity pool name evictCost conflicts with the model eviction-cost field")
+	}
 	lines := strings.SplitAfter(string(raw), "\n")
 	ranges := topRanges(root, lines)
 

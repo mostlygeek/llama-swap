@@ -1363,3 +1363,14 @@ func TestModelManager_TTLOnlyKeepsLegacyGroups(t *testing.T) {
 		t.Fatalf("groups moved on a ttl-only save:\n%s", out)
 	}
 }
+
+func TestModelManager_SetRoutingRejectsEvictCostPoolCollision(t *testing.T) {
+	raw := []byte("models:\n  q:\n    cmd: llama-server ${PORT}\n    capacities: {vram: 100}\n    evict_cost: 4\nrouting:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        pools: {vram: 24000}\n")
+	_, err := setRouting(raw, routingRequest{
+		Pools:  map[string]int64{"evictCost": 24000},
+		Models: map[string]map[string]int64{"q": {"evictCost": 12000}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "evictCost") {
+		t.Fatalf("pool collision error=%v", err)
+	}
+}

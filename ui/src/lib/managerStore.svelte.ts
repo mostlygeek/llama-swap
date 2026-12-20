@@ -68,6 +68,7 @@ export class ManagerStore extends ManagerSession {
   kv = $state("q8_0");
   gpu = $state("");
   gpuPools = $state<Record<string,string>>({});
+  gpuPoolUnits = $state<Record<string,string>>({});
   policy = $state<Placement["policy"]>("gpu");
   reserve = $state(5);
   placement = $derived({ policy: this.policy, reserve: this.policy === "manual" ? 0 : this.reserve });
@@ -137,7 +138,11 @@ export class ManagerStore extends ManagerSession {
   private body = $derived({
     ...this.registration,
     ...this.placement,
-    ...(this.gpu ? { gpu: this.gpu, gpuPools: this.gpuPools } : {}),
+    ...(this.gpu ? {
+      gpu: this.gpu,
+      gpuPools: this.gpuPools[this.gpu] ? { [this.gpu]: this.gpuPools[this.gpu] } : {},
+      gpuPoolUnits: this.gpuPoolUnits[this.gpu] ? { [this.gpu]: this.gpuPoolUnits[this.gpu] } : {},
+    } : {}),
     name: this.name,
     template: this.template,
     ctx: this.ctx,
@@ -279,6 +284,7 @@ export class ManagerStore extends ManagerSession {
     this.projector = this.reasoning = "";
     this.gpu = "";
     this.gpuPools = {};
+    this.gpuPoolUnits = {};
   }
   close() {
     this.action = this.selected = this.plan = this.checkedContext = undefined;
