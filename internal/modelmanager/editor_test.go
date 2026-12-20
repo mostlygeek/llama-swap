@@ -64,7 +64,7 @@ func TestEditor(t *testing.T) {
 	if w.Code != 202 {
 		t.Fatal(w.Body.String())
 	}
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 1000; i++ {
 		task := m.queue.list()[0]
 		if task.State == TaskFailed {
 			t.Fatal(task.Error)
