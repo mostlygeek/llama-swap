@@ -284,8 +284,9 @@ func estimate(parts []*ggufHeader, mmprojBytes int64, ctx int, kvType string, vr
 		e.Reasons = append(e.Reasons, fmt.Sprintf("%s stays on the CPU; -ot \"%s=CUDA0\" moves it to the GPU (VRAM %.1f GiB)",
 			strings.Join(inputNames, ", "), strings.Join(inputNames, "|"), e.VRAMGiB+float64(inputCPU)/gib))
 	}
-	if e.TrainCtx > 0 && int64(ctx) > e.TrainCtx {
-		e.Reasons = append(e.Reasons, fmt.Sprintf("context %d is larger than the training context (%d)", ctx, e.TrainCtx))
+	perRequestCtx := (int64(ctx) + int64(pl.seqs) - 1) / int64(pl.seqs)
+	if e.TrainCtx > 0 && perRequestCtx > e.TrainCtx {
+		e.Reasons = append(e.Reasons, fmt.Sprintf("context %d per request is larger than the training context (%d)", perRequestCtx, e.TrainCtx))
 	}
 	if layers == 0 || kLen == 0 {
 		e.Reasons = append(e.Reasons, "incomplete attention metadata: KV cache not estimated")
