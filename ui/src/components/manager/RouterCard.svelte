@@ -19,6 +19,9 @@
     if (pane && card) pane.scrollBy({ top: card.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12 });
   }
   const mib = (n: number) => n.toLocaleString() + " MiB";
+  const recommendedSingle = (estimate: number, margin: number) => Math.ceil(estimate + Math.max(margin, estimate * 0.05));
+  const declarationMismatch = (declared: number | undefined, estimate: number) =>
+    declared != null && estimate > 0 && Math.abs(declared - estimate) / estimate > 0.15;
   const from = (r: { estimated: boolean; estimate: string; fallback: boolean; vram: number }, pool: number) =>
     r.estimated ? "Estimate · " + r.estimate : r.fallback && r.vram === pool ? "Whole pool reserved" : "Manual reservation";
 </script>
@@ -76,7 +79,18 @@
               <thead class="text-muted-foreground"><tr><th class="py-1">Model</th><th>singleMiB</th><th>Estimate</th></tr></thead>
               <tbody class="divide-y">
                 {#each d.rows as row (row.id)}
-                  <tr><td class="py-2 font-mono">{row.id}</td><td>{row.placementSingleMiB ? mib(row.placementSingleMiB) : "Not set"}</td><td>{row.estimated ? mib(row.vram) : "Unavailable"}</td></tr>
+                  <tr>
+                    <td class="py-2 font-mono">{row.id}
+                      {#if row.estimated && declarationMismatch(row.placementSingleMiB, row.vram)}
+                        {@const margin = Math.max(0, ...d.placement.gpus.map((gpu) => gpu.marginMiB))}
+                        <div role="status" class="mt-1 max-w-lg whitespace-normal rounded border border-amber-500/40 bg-amber-500/5 p-2 font-sans text-amber-800 dark:text-amber-200">
+                          Declared memory differs from the estimate by more than 15%. Review the model’s placement.singleMiB; suggested value is at least {mib(recommendedSingle(row.vram, margin))} (estimate plus safety margin).
+                        </div>
+                      {/if}
+                    </td>
+                    <td>{row.placementSingleMiB ? mib(row.placementSingleMiB) : "Not set"}</td>
+                    <td>{row.estimated ? mib(row.vram) : "Unavailable"}</td>
+                  </tr>
                 {:else}<tr><td colspan="4" class="py-2 text-muted-foreground">No models configured.</td></tr>{/each}
               </tbody>
             </table>
