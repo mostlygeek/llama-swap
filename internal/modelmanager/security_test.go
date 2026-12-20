@@ -313,6 +313,52 @@ func TestInterruptedMoveCleanupDropsUnreferencedCopiesAcrossPhases(t *testing.T)
 	}
 }
 
+func TestRetryNormalGGUFMoveUsesRetryEndpoint(t *testing.T) {
+	sourceDir, targetDir := t.TempDir(), t.TempDir()
+	source := filepath.Join(sourceDir, "model.gguf")
+	if err := os.WriteFile(source, []byte("weights"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := New("", "", nil)
+	defer m.queue.closePersistence()
+	cfg := config.Config{}
+	cfg.ModelManager.Enabled = true
+	cfg.ModelManager.APIKeys = []string{"secret"}
+	cfg.ModelManager.Dirs = []config.ModelManagerDir{{ID: "source", Path: sourceDir}, {ID: "target", Path: targetDir}}
+	m.queue.mu.Lock()
+	m.queue.tasks["retry-normal"] = &Task{ID: "retry-normal", Kind: "move", State: TaskInterrupted, MoveSourceDir: "source", MoveTargetDir: "target", MovePath: source, MoveSourcePaths: []string{"model.gguf"}}
+	m.queue.order = []string{"retry-normal"}
+	m.queue.mu.Unlock()
+	m.Attach(cfg, &fakeRuntime{})
+
+	w := call(m, http.MethodPost, "/api/manager/tasks/retry-normal/retry", "secret", struct{}{}, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("retry endpoint: %d %s", w.Code, w.Body)
+	}
+	var task Task
+	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, current := range m.queue.list() {
+			if current.ID == task.ID {
+				task = current
+			}
+		}
+		if task.State == TaskDone || task.State == TaskFailed {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if task.State != TaskDone {
+		t.Fatalf("retry task ended %s: %s", task.State, task.Error)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "model.gguf")); err != nil {
+		t.Fatalf("retried move did not install GGUF: %v", err)
+	}
+}
+
 func TestDownloadRetryHasGlobalTwentyAttemptLimit(t *testing.T) {
 	data := bytes.Repeat([]byte("x"), 100)
 	sum := sha256.Sum256(data)

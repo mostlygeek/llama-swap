@@ -821,9 +821,11 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var paths []string
 		if dir, found := findDir(mm, task.MoveSourceDir); found {
-			if root, err := filepath.EvalSymlinks(dir.Path); err == nil {
-				for _, rel := range task.MoveSourcePaths {
-					paths = append(paths, filepath.Join(root, rel))
+			if dir.Kind == "assets" {
+				if root, err := filepath.EvalSymlinks(dir.Path); err == nil {
+					for _, rel := range task.MoveSourcePaths {
+						paths = append(paths, filepath.Join(root, rel))
+					}
 				}
 			}
 		}
