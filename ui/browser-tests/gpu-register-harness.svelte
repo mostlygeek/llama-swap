@@ -6,13 +6,12 @@
   const firstGpu = {index:0,uuid:"GPU-0",name:"Tesla P40",vramMiB:24576};
   const secondGpu = {index:1,uuid:"GPU-1",name:"Tesla P40",vramMiB:24576};
   const oneGpu = new URLSearchParams(location.search).has("one");
-  const nonCapacity = new URLSearchParams(location.search).has("group");
   manager.status = {
     registered: [], dirs: [{id:"ssd",label:"NVMe",path:"/models",freeBytes:100000,totalBytes:200000}],
     templates: [{name:"p40",group:"large",defaultCtx:8192,maxCtx:32768,kvTypes:["q8_0"]}], allowedFlags:[],
     vramGiB:24,ramGiB:64,running:[],busy:false,freeMarginPercent:0,
     gpus:oneGpu?[firstGpu]:[firstGpu,secondGpu],
-    capacityPools:{gpu0:24576,gpu1:24576},gpuPoolAssignments:{},fitSelectorAvailable:!nonCapacity,fitSelectorReason:nonCapacity?"GPU sets require router capacity (currently group)":"",
+    capacityPools:{gpu0:24576,gpu1:24576},gpuPoolAssignments:{"GPU-0":"gpu0","GPU-1":"gpu1"},
   };
   manager.defaults("p40");
   manager.name="q35";

@@ -257,8 +257,6 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleMove(w, r, actor)
 	case r.Method == http.MethodPost && (path == "/register/preview" || path == "/register/apply"):
 		m.handleRegister(w, r, actor, path == "/register/apply")
-	case r.Method == http.MethodPost && path == "/gpu-set/convert":
-		m.handleGPUSetConvert(w, r, actor, cfg)
 	default:
 		writeErr(w, http.StatusNotFound, errors.New("not found"))
 	}
@@ -299,7 +297,6 @@ func (m *Manager) handleStatus(w http.ResponseWriter, cfg config.Config) {
 	}
 	vram, ram, vramSrc, ramSrc := m.limits(mm)
 	detectedHW := m.detected()
-	fitAvailable, fitReason := fitSelectorAvailability(cfg)
 	var capacityPools map[string]int64
 	if cfg.Routing.Router.Settings.Capacity != nil {
 		capacityPools = cfg.Routing.Router.Settings.Capacity.Pools
@@ -310,26 +307,20 @@ func (m *Manager) handleStatus(w http.ResponseWriter, cfg config.Config) {
 			poolAssignments[gpu.UUID] = pool
 		}
 	}
-	sets, children := gpuSetsStatus(cfg, running, detectedHW.GPUs)
-	registered := make([]string, 0, len(cfg.Models)+len(sets))
-	for id := range cfg.Models {
-		if !children[id] {
-			registered = append(registered, id)
-		}
+	registered := slices.Sorted(maps.Keys(cfg.Models))
+	selectors := make([]map[string]any, 0, len(cfg.Selectors))
+	for id, selector := range cfg.Selectors {
+		selectors = append(selectors, map[string]any{"id": id, "targets": selector.Targets})
 	}
-	for _, set := range sets {
-		registered = append(registered, set.ID)
-	}
-	slices.Sort(registered)
+	slices.SortFunc(selectors, func(a, b map[string]any) int { return strings.Compare(a["id"].(string), b["id"].(string)) })
 	writeJSON(w, http.StatusOK, map[string]any{
 		"registered": registered,
 		"dirs":       dirInfos(mm), "templates": tpls, "allowedFlags": mm.AllowedFlags,
 		"vramGiB": vram, "ramGiB": ram, "vramSource": vramSrc, "ramSource": ramSrc, "running": running, "busy": m.queue.busy(),
 		"hfToken": m.hfToken() != "", "freeMarginPercent": mm.FreeMarginPercent,
-		"gpus": detectedHW.GPUs, "fitSelectorAvailable": fitAvailable, "fitSelectorReason": fitReason,
+		"gpus": detectedHW.GPUs, "selectors": selectors,
 		"capacityPools":      capacityPools,
 		"gpuPoolAssignments": poolAssignments,
-		"gpuSets":            sets,
 	})
 }
 

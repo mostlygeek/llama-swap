@@ -20,9 +20,7 @@ export type Status = {
   gpus?: { index: number; uuid: string; name: string; vramMiB: number }[];
   capacityPools?: Record<string, number>;
   gpuPoolAssignments?: Record<string, string>;
-  fitSelectorAvailable?: boolean;
-  fitSelectorReason?: string;
-  gpuSets?: { id: string; targets: string[]; copies: { id: string; uuid: string; gpu?: string; loaded: boolean; fits: boolean }[] }[];
+  selectors?: { id: string; targets: string[] }[];
 };
 export type Hit = { id: string; downloads: number; likes: number; lastModified: string };
 export type Quant = { name: string; files: string[]; size: number; mmproj: boolean };

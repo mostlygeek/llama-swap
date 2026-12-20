@@ -5,7 +5,7 @@
   import { useManager } from "$lib/managerStore.svelte";
   const m = useManager();
   let { file }: { file: Local } = $props();
-  const gpuSets = $derived(m.status?.gpuSets?.filter((set) => set.targets.some((id) => file.registered?.includes(id))) ?? []);
+  const selectorSets = $derived(m.status?.selectors?.filter((set) => set.targets.some((id) => file.registered?.includes(id))) ?? []);
 </script>
 
 <Dialog.Header>
@@ -18,7 +18,7 @@
     Also removes <strong>{file.registered.join(", ")}</strong> from the config (backup kept). This runs as a task once no
     model is loaded.
   </p>
-  {#each gpuSets as set (set.id)}<p>Only registrations that use this file are removed. The public selector <strong>{set.id}</strong> remains when it still has other targets.</p>{/each}
+  {#each selectorSets as set (set.id)}<p>Only registrations that use this file are removed. Selector <strong>{set.id}</strong> keeps its other targets.</p>{/each}
 {/if}
 <strong class="text-destructive">This cannot be undone.</strong>
 <Dialog.Footer>

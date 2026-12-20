@@ -249,8 +249,8 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 		set(field.key, field.tag, value)
 	}
 	mode, modeSet := changes[placementPrefix+"policy.mode"]
-	newGPUs, gpuSet := changes[placementPrefix+"policy.gpus"]
-	if modeSet || gpuSet {
+	newGPUs, gpuListSet := changes[placementPrefix+"policy.gpus"]
+	if modeSet || gpuListSet {
 		policyNode := child(node, "policy")
 		if !modeSet {
 			mode = "auto"
@@ -261,7 +261,7 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 		gpus := []string(nil)
 		if mode == "auto" {
 			gpus = nil
-		} else if gpuSet {
+		} else if gpuListSet {
 			if newGPUs != "" {
 				gpus = strings.Split(newGPUs, ",")
 			}

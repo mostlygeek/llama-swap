@@ -102,7 +102,6 @@ func validateExtra(extra, allowed []string) error {
 }
 
 func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*RegisterPlan, error) {
-	originalRaw := bytes.Clone(raw)
 	mm := cfg.ModelManager
 	tpl, ok := mm.Templates[req.Template]
 	if !ok {
@@ -110,6 +109,9 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 	}
 	if !modelNameRe.MatchString(req.Name) {
 		return nil, errors.New("model name: lowercase letters, digits, '.', '_' or '-', 2-64 chars")
+	}
+	if req.GPU == "auto" {
+		return nil, errors.New("automatic GPU registration is not supported")
 	}
 	if _, exists := cfg.Models[req.Name]; exists {
 		return nil, fmt.Errorf("model %q already exists", req.Name)
@@ -185,43 +187,18 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 		args = append(args, flags...)
 	}
 	p := &RegisterPlan{Estimate: preview, Name: req.Name, Group: tpl.Group, Cmd: strings.Join(args, " "), TTL: tpl.TTL, ConfigSHA: sha(raw)}
-	from := req.Repo
-	if from == "" {
-		from = "a local file"
-	}
-	note := func(date string) string { return fmt.Sprintf("added by the model manager %s from %s", date, from) }
-	if req.GPU == "auto" || req.GPU != "" && req.GPU != "single" {
+	if req.GPU != "" && req.GPU != "single" {
 		p.GPUModels, err = m.planGPUModels(cfg, req, model, ctx, kv, projSize, p.Cmd)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if req.GPU == "auto" {
-		p.newRaw = raw
-		for _, gm := range p.GPUModels {
-			copyPlan := *p
-			copyPlan.Name = gm.ID
-			copyPlan.GPUUUID = gm.UUID
-			usage, err := capacityPoolUnits(gm.CapacityMiB, gm.PoolScale)
-			if err != nil {
-				return nil, err
-			}
-			copyPlan.Capacities = map[string]int64{gm.Pool: usage}
-			copyPlan.EvictCost = 0
-			copyPlan.Unlisted = true
-			var diff string
-			p.newRaw, diff, err = insertModel(p.newRaw, &copyPlan, note(time.Now().Format("2006-01-02")))
-			if err != nil {
-				return nil, err
-			}
-			p.Diff += diff
-		}
-		p.newRaw, err = insertFitSelector(p.newRaw, req.Name, gpuTargetIDs(p.GPUModels))
-		if err != nil {
-			return nil, err
-		}
-		p.Diff += "\n+selectors:\n+  " + req.Name + ": {strategy: fit, targets: [" + strings.Join(gpuTargetIDs(p.GPUModels), ", ") + "]}\n"
-	} else if len(p.GPUModels) == 1 {
+	from := req.Repo
+	if from == "" {
+		from = "a local file"
+	}
+	note := func(date string) string { return fmt.Sprintf("added by the model manager %s from %s", date, from) }
+	if len(p.GPUModels) == 1 {
 		p.GPUUUID = p.GPUModels[0].UUID
 		if p.GPUModels[0].Pool != "" {
 			usage, err := capacityPoolUnits(p.GPUModels[0].CapacityMiB, p.GPUModels[0].PoolScale)
@@ -237,30 +214,8 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 	if err != nil {
 		return nil, err
 	}
-	if len(p.GPUModels) > 0 {
-		p.Diff = configDiff(originalRaw, p.newRaw)
-	}
 	// The hash leaves out the date, so a preview stays valid past midnight.
-	var stable []byte
-	if req.GPU == "auto" {
-		stable = raw
-		for _, gm := range p.GPUModels {
-			copyPlan := *p
-			copyPlan.Name, copyPlan.GPUUUID = gm.ID, gm.UUID
-			usage, conversionErr := capacityPoolUnits(gm.CapacityMiB, gm.PoolScale)
-			if conversionErr != nil {
-				return nil, conversionErr
-			}
-			copyPlan.Capacities, copyPlan.EvictCost, copyPlan.Unlisted = map[string]int64{gm.Pool: usage}, 0, true
-			stable, _, err = insertModel(stable, &copyPlan, note("DATE"))
-			if err != nil {
-				return nil, err
-			}
-		}
-		stable, err = insertFitSelector(stable, req.Name, gpuTargetIDs(p.GPUModels))
-	} else {
-		stable, _, err = insertModel(raw, p, note("DATE"))
-	}
+	stable, _, err := insertModel(raw, p, note("DATE"))
 	if err != nil {
 		return nil, err
 	}
@@ -269,19 +224,7 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 }
 
 func registerPlanPresent(cfg, expected config.Config, p *RegisterPlan, req RegisterRequest) bool {
-	if req.GPU != "auto" {
-		return reflect.DeepEqual(cfg.Models[p.Name], expected.Models[p.Name])
-	}
-	selector, ok := cfg.Selectors[p.Name]
-	if !ok || selector.Strategy != config.SelectorStrategyFit || !slices.Equal(selector.Targets, gpuTargetIDs(p.GPUModels)) {
-		return false
-	}
-	for _, model := range p.GPUModels {
-		if !reflect.DeepEqual(cfg.Models[model.ID], expected.Models[model.ID]) {
-			return false
-		}
-	}
-	return true
+	return reflect.DeepEqual(cfg.Models[p.Name], expected.Models[p.Name])
 }
 
 func quote(s string) string {

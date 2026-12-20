@@ -17,8 +17,8 @@
 {#if m.plan}
   {#if m.plan.estimate}<EstimateCard estimate={m.plan.estimate} />{/if}
   {#if m.plan.gpuModels?.length}
-    <section class="space-y-2 rounded-md border p-3" aria-label="GPU copies preview">
-      <h3 class="font-medium">GPU set preview</h3>
+    <section class="space-y-2 rounded-md border p-3" aria-label="GPU assignment preview">
+      <h3 class="font-medium">GPU assignment preview</h3>
       {#each m.plan.gpuModels as copy (copy.id)}
         <p class="text-sm">{copy.id} · {copy.uuid} · {copy.pool || "fixed GPU"} · {copy.capacityMiB ? (copy.capacityMiB / 1024).toFixed(1) + " GiB" : ""}</p>
         {#if !copy.fits}<p class="text-sm text-destructive">This copy is estimated to exceed this GPU's VRAM.</p>{/if}
@@ -58,12 +58,10 @@
         <select class="h-9 rounded-md border border-input bg-background px-3" bind:value={m.gpu}>
           <option value="">Default (single model)</option>
           {#each m.status.gpus as gpu (gpu.uuid)}<option value={gpu.uuid}>GPU {gpu.index} · {gpu.name} · {(gpu.vramMiB / 1024).toFixed(1)} GiB</option>{/each}
-          <option value="auto" disabled={!m.status.fitSelectorAvailable}>Automatic · selector fit</option>
         </select>
       </label>
-      {#if m.gpu === "auto" && m.status.gpus.length === 1}<p class="text-sm text-muted-foreground">Only one GPU with a stable UUID was detected.</p>{/if}
-      {#each m.status.gpus.filter((gpu) => m.gpu === "auto" || m.gpu === gpu.uuid) as gpu (gpu.uuid)}
-        {#if m.gpu === "auto" || Object.keys(m.status.capacityPools ?? {}).length}
+      {#each m.status.gpus.filter((gpu) => m.gpu === gpu.uuid) as gpu (gpu.uuid)}
+        {#if Object.keys(m.status.capacityPools ?? {}).length}
           <label class="grid gap-1.5">Capacity pool for GPU {gpu.index}
             <select class="h-9 rounded-md border border-input bg-background px-3" value={m.gpuPools[gpu.uuid] ?? m.status.gpuPoolAssignments?.[gpu.uuid] ?? ""} onchange={(event) => m.gpuPools[gpu.uuid] = event.currentTarget.value}>
               <option value="">Choose a pool</option>
@@ -72,7 +70,6 @@
           </label>
         {/if}
       {/each}
-      {#if !m.status.fitSelectorAvailable}<p class="text-sm text-muted-foreground">Automatic GPU sets require router capacity. {m.status.fitSelectorReason}</p>{/if}
     {/if}
 
     <EstimateSettings local />

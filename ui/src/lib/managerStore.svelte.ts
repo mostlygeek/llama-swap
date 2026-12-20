@@ -24,7 +24,6 @@ import {
 
 type Action = "register" | "move" | "delete";
 type Plan = { estimate?: Estimate; diff: string; configSha: string; planSha: string; gpuModels?: { id: string; uuid: string; pool: string; capacityMiB: number; fits: boolean }[] };
-type GPUConversionPreview = { diff: string; configSha: string; planSha: string };
 
 const [getManager, setManager] = createContext<ManagerStore>();
 export const useManager = getManager;
@@ -59,12 +58,6 @@ export class ManagerStore extends ManagerSession {
   applyEdit(changes: Record<string, string>, preview: string, confirmDivergent: boolean) {
     const { id, base } = this.editor!;
     return this.queue("edit/apply", { id, base, changes, preview, confirmDivergent });
-  }
-  previewGPUSet(id: string, mode: "auto" | "fixed", gpuPools: Record<string,string> = {}, reviewed: (plan: GPUConversionPreview) => void) {
-    return this.run(async () => { reviewed(await this.api<GPUConversionPreview>("gpu-set/convert", { id, mode, stage: "preview", ...(mode === "auto" ? { gpuPools } : {}) })); });
-  }
-  convertGPUSet(id: string, mode: "auto" | "fixed", review: GPUConversionPreview, gpuPools: Record<string,string> = {}) {
-    return this.queue("gpu-set/convert", { id, mode, stage: "apply", configSha: review.configSha, planSha: review.planSha, ...(mode === "auto" ? { gpuPools } : {}) });
   }
   tab = $state("search");
   dir = $state("");

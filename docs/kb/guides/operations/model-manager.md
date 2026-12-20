@@ -113,6 +113,10 @@ repository changed since its files were listed: refresh it and select again.
 In **Local**, choose **Register**, review the template and settings, then
 **Validate and preview**. **Apply registration** creates a configuration
 backup and reloads llama-swap. Use a main file supplied with `-config`.
+When detected GPU choices are available, you can pin this registration to one
+card. If its capacity pool is known from an existing model, the manager selects
+it; otherwise choose the pool explicitly. Pool totals in MiB or GiB are kept
+in their configured units, with GiB reservations rounded upward.
 If the configuration changed, refresh and preview again. A 504 means the
 configuration was saved but the reload was not confirmed; the error names
 the backup.
@@ -127,7 +131,9 @@ model shows how many parts are missing. Resume the download before managing it.
 Every row has a **Delete** button. It permanently removes all parts after
 confirmation. For a registered file it runs as a task: once no model is
 loaded it removes the models that use the file from `models` and their
-groups (backup kept), reloads, then deletes the file. There is no undo.
+groups (backup kept), reloads, then deletes the file. Selector targets for
+those model IDs are removed; other targets stay registered, and an empty
+selector is removed. There is no undo.
 
 ## Edit a registered model
 
@@ -290,49 +296,3 @@ with (`-config`, `-config-dir`, `-listen`, `-tls-cert-file`,
 `LLAMA_SWAP_*` variables of the Docker image. They are not part of
 `config.yaml`: change them in the systemd unit or container environment and
 restart llama-swap.
-
-## Automatic GPU sets
-
-On a `capacity` router, **Local → Register → GPU → Automatic** registers one
-hidden local model for each detected GPU with a stable UUID, then creates a
-public `fit` selector using the requested ID. Clients continue to send that
-public ID. The copies point to the same GGUF path; the manager does not copy
-model files. Each copy records its GPU UUID and estimated VRAM use in the
-selected capacity pool. Planning returns an error before destination plans are
-available if an estimate exceeds any selected GPU's detected VRAM. Reduce the
-memory requirement or change the GPU selection before retrying.
-
-The manager maps a GPU to a pool only when existing model configuration makes
-that relation unambiguous. Otherwise choose a pool for each card in the form;
-the manager never assigns pools by GPU order. Automatic registration is not
-available unless the active router is `capacity`. With one detected card the
-manager explains that the resulting selector has only one target.
-
-In **Registered**, expand the public model row to inspect each card and its
-loaded state. **Edit set** applies shared context, launch flags, TTL and
-eviction-cost changes to all copies. If values differ, the form identifies
-them and requires an explicit confirmation before applying the reviewed
-changes. **Convert to fixed GPU** keeps the first copy and removes the other
-copies and set selectors. A normal registration can be converted to an
-automatic set; select a pool for each detected card when the mapping is not
-known. Conversion now shows a configuration diff first; Apply uses the exact
-configuration and plan fingerprint shown in that preview.
-
-Capacity pool values are unitless in YAML. When registering or converting a
-GPU set, the manager compares each selected pool total with that card's
-reported VRAM and recognizes totals expressed in MiB or GiB. It preserves the
-configured pool total and existing reservation values in their configured
-units. New copy estimates are stored in the selected pool's unit, rounding GiB
-reservations upward so they are not understated. If neither unit matches
-closely, the manager asks for the pool capacity to be corrected instead of
-guessing. A converted model with one measured pool keeps that reservation
-across copies; a model split across multiple pools must be consolidated first.
-Conversion is refused when the preserved reservation does not fit every
-selected GPU or pool. Non-CUDA environment variables and their comments stay
-with the copies and the fixed model after conversion back.
-
-Moving the GGUF updates every registration that points to it, so all copies
-continue to share the destination file. Deleting a registered GGUF removes
-its model entries and any fit selectors whose targets were removed; a
-partially shared fit selector keeps only its remaining valid targets. The
-manager validates the resulting configuration before writing it.
