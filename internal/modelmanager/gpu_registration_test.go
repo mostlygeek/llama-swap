@@ -182,13 +182,24 @@ func TestRegister_PlacementAutomaticWritesSingleEntryAndContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := New("", "", nil)
-	req := RegisterRequest{Name: "q35moe", Template: "p40", Dir: "models", Repo: "org/repo", File: "m.gguf", CtxAuto: true, KVType: "q8_0", Policy: "manual", GPU: "GPU-11111111-1111-1111-1111-111111111111"}
+	req := RegisterRequest{Name: "q35moe", Template: "p40", Dir: "models", Repo: "org/repo", File: "m.gguf", CtxAuto: true, KVType: "q8_0", Policy: "manual"}
 	plan, err := m.plan(cfg, raw, req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if plan.Ctx != 32768 || plan.CtxPerSlot != 16384 || plan.Sequences != 2 || plan.PlacementSingleMiB <= 0 {
 		t.Fatalf("automatic plan context=%d perSlot=%d slots=%d singleMiB=%d", plan.Ctx, plan.CtxPerSlot, plan.Sequences, plan.PlacementSingleMiB)
+	}
+	for _, set := range []RegisterRequest{
+		{GPU: "GPU-11111111-1111-1111-1111-111111111111"},
+		{GPUPools: map[string]string{"GPU-11111111-1111-1111-1111-111111111111": "vram"}},
+		{GPUPoolUnits: map[string]string{"GPU-11111111-1111-1111-1111-111111111111": "MiB"}},
+	} {
+		set.Name, set.Template, set.Dir, set.Repo, set.File = req.Name, req.Template, req.Dir, req.Repo, req.File
+		set.CtxAuto, set.KVType, set.Policy, set.Reserve = req.CtxAuto, req.KVType, req.Policy, req.Reserve
+		if _, err := m.plan(cfg, raw, set); err == nil || !strings.Contains(err.Error(), "Automatic Fulcro placement") {
+			t.Fatalf("ignored placement-incompatible request fields: request=%+v err=%v", set, err)
+		}
 	}
 	if strings.Contains(plan.Cmd, "CUDA_VISIBLE_DEVICES") || strings.Contains(string(plan.newRaw), "members:") || !strings.Contains(string(plan.newRaw), "singleMiB:") {
 		t.Fatalf("placement registration should be one unpinned model with singleMiB:\n%s", plan.newRaw)

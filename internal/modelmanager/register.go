@@ -288,10 +288,8 @@ func validateExtra(extra, allowed []string) error {
 func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*RegisterPlan, error) {
 	mm := cfg.ModelManager
 	placementActive := cfg.Routing.Router.Use == "capacity" && cfg.Routing.Router.Settings.Capacity != nil && cfg.Routing.Router.Settings.Capacity.Placement != nil
-	if placementActive {
-		req.GPU = ""
-		req.GPUPools = nil
-		req.GPUPoolUnits = nil
+	if placementActive && (req.GPU != "" || len(req.GPUPools) > 0 || len(req.GPUPoolUnits) > 0) {
+		return nil, errors.New("GPU and pool selections are not used in Automatic Fulcro placement; clear these selections before planning")
 	}
 	tpl, ok := mm.Templates[req.Template]
 	if !ok {
