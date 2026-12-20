@@ -1591,6 +1591,73 @@ modelManager:
 	}
 }
 
+func TestModelManager_DeleteGGUFUsedByTwoEntries(t *testing.T) {
+	disk, cfgDir := t.TempDir(), t.TempDir()
+	model := filepath.Join(disk, "model.gguf")
+	if err := os.WriteFile(model, []byte("weights"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
+	raw := fmt.Sprintf(`models:
+  normal:
+    cmd: "/bin/true --port ${PORT} --model %s"
+  reasoning:
+    cmd: "/bin/true --port ${PORT} --model %s --reasoning"
+modelManager:
+  enabled: true
+  apiKeys: [secret]
+  dirs:
+    - {id: models, path: %s}
+`, model, model, disk)
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rt := &fakeRuntime{}
+	var m *Manager
+	m = New(cfgPath, "", func() {
+		if cfg, err := config.LoadConfig(cfgPath); err == nil {
+			m.Attach(cfg, rt)
+		}
+	})
+	defer m.queue.closePersistence()
+	cfg, err := config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Attach(cfg, rt)
+	w := call(m, http.MethodPost, "/api/manager/local/delete", "secret", localRequest{Dir: "models", Path: model}, nil)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "normal, reasoning") {
+		t.Fatalf("delete without unregister = %d %s", w.Code, w.Body)
+	}
+	w = call(m, http.MethodPost, "/api/manager/local/delete", "secret", localRequest{Dir: "models", Path: model, Unregister: true}, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("delete with unregister = %d %s", w.Code, w.Body)
+	}
+	var task Task
+	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		current, ok := m.queue.get(task.ID)
+		if ok && (current.State == TaskDone || current.State == TaskFailed) {
+			task = current
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if task.State != TaskDone {
+		t.Fatalf("delete task = %+v", task)
+	}
+	if _, err := os.Stat(model); !os.IsNotExist(err) {
+		t.Fatalf("GGUF remains: %v", err)
+	}
+	cfg, err = config.LoadConfig(cfgPath)
+	if err != nil || len(cfg.Models) != 0 {
+		t.Fatalf("registered entries remain: models=%v err=%v", cfg.Models, err)
+	}
+}
+
 func (m *Manager) cfgForTest() config.Config { c, _ := m.state(); return c }
 
 // --- settings, detected memory, local disks -----------------------------------

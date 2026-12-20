@@ -182,7 +182,7 @@ func modelsUsingLocalModel(cfg config.Config, lm *localModel) ([]string, error) 
 			return nil, err
 		}
 		ids := used[identityOf(file, info)]
-		if len(ids) > 1 {
+		if lm.dir.Kind == "assets" && len(ids) > 1 {
 			return nil, fmt.Errorf("asset is shared by models %s", strings.Join(ids, ", "))
 		}
 		for _, id := range ids {
