@@ -32,6 +32,7 @@
   let impactTargets = $state<Record<string, string[]>>({});
   let requestTargets = $state<Record<string, string>>({});
   let policySelections = $state<Record<string, string>>({});
+  let showAllPolicies = $state(false);
   let epoch = 0;
 
   const gib = (value: number | null | undefined) => value == null
@@ -45,6 +46,15 @@
   const instanceState = (instance: { draining: boolean; state: string; active: number }) =>
     instance.draining ? "DRAINING" : instance.state === "loading" ? "LOADING" : instance.active > 0 ? "ACTIVE" : instance.state.toUpperCase();
   let activeRequests = $derived(status?.requests.filter((request) => request.state === "active" || request.state === "pending") ?? []);
+  let visiblePolicies = $derived((status?.models ?? []).filter((model) => showAllPolicies || status?.instances.some((instance) => instance.model === model.model)));
+  const requestExplanation = (reason: string | undefined) => {
+    reason ??= "";
+    const value = reason.toLowerCase();
+    if (value.includes("capacity") || value.includes("gpu")) return "Waiting for enough GPU memory to become available.";
+    if (value.includes("load") || value.includes("starting")) return "Waiting for the selected model to finish loading.";
+    if (value.includes("drain") || value.includes("request")) return "Waiting for active requests on a model being moved to finish.";
+    return reason || "Waiting for a GPU placement decision.";
+  };
 
   async function load() {
     const request = ++epoch;
@@ -252,8 +262,32 @@
       <section class="space-y-4" aria-labelledby="placement-controls-title">
         <div><h3 id="placement-controls-title" class="text-lg font-semibold">Manual GPU placement</h3><p class="text-sm text-muted-foreground">Policy changes take effect at runtime. To keep them after restart, save the placement defaults in Model Manager. Desired policy is separate from the GPUs currently serving each model.</p></div>
 
+        {#if view === "models" && status.gpus.length}
+          <section aria-label="GPU model status" class="grid gap-2 sm:grid-cols-2">
+            {#each status.gpus as gpu, index (gpu.uuid)}
+              {@const residents = status.instances.filter((instance) => instance.gpus.includes(gpu.uuid))}
+              <article class="rounded-lg border p-3 text-sm">
+                <h4 class="font-semibold">GPU {index} · {shortGPU(gpu.uuid)}</h4>
+                <p class="text-muted-foreground">{gpu.usedBytes != null ? gib(gpu.usedBytes) : "Usage unavailable"} used{gpu.capacityBytes != null ? ` of ${gib(gpu.capacityBytes)}` : ""}</p>
+                {#if residents.length}
+                  <ul class="mt-1 space-y-1">{#each residents as instance (`${instance.model}:${instance.id}`)}<li class="break-all">{instance.model} · {instanceState(instance)} · {instance.active} active</li>{/each}</ul>
+                {:else}<p class="text-muted-foreground">No model resident</p>{/if}
+              </article>
+            {/each}
+          </section>
+          {#if activeRequests.some((request) => request.state === "pending")}
+            <section aria-label="GPU request queue" class="rounded-lg border p-3 text-sm">
+              <h4 class="font-semibold">Waiting requests</h4>
+              <ul class="mt-1 space-y-1">{#each activeRequests.filter((request) => request.state === "pending") as request (request.id)}<li><span class="font-medium">{request.model}</span>: {requestExplanation(request.reason)}</li>{/each}</ul>
+            </section>
+          {/if}
+        {/if}
+
         <details open class="rounded-lg border">
           <summary class="cursor-pointer px-4 py-3 font-semibold">Model policies ({status.models.length})</summary>
+          {#if view === "models" && status.models.some((model) => !status?.instances.some((instance) => instance.model === model.model))}
+            <label class="mx-4 mb-2 flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={showAllPolicies} />Show models without a resident instance</label>
+          {/if}
           {#if status.models.length === 0}
             <p class="px-4 pb-4 text-sm text-muted-foreground">No configured local models are available for placement control.</p>
           {:else}
@@ -261,7 +295,7 @@
               <div role="row" class="hidden grid-cols-[minmax(8rem,1fr)_minmax(12rem,1.3fr)_minmax(12rem,1.3fr)_auto] gap-3 bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground sm:grid">
                 <div role="columnheader">Model</div><div role="columnheader">Desired policy</div><div role="columnheader">Effective placement</div><div role="columnheader">Move</div>
               </div>
-              {#each status.models as model (model.model)}
+              {#each visiblePolicies as model (model.model)}
                 {@const live = status.instances.filter((instance) => instance.model === model.model)}
                 {@const impact = impacts[model.model]}
                 <div role="row" class="grid gap-3 px-4 py-3 sm:grid-cols-[minmax(8rem,1fr)_minmax(12rem,1.3fr)_minmax(12rem,1.3fr)_auto] sm:items-center">
