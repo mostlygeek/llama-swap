@@ -28,7 +28,7 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	incomplete := filepath.Join(disk, "incomplete-00001-of-00002.gguf")
 	temp := filepath.Join(disk, ".manager-candidate-stale.tmp")
 	empty := filepath.Join(disk, "owner", "repo")
-	duplicateA, duplicateB := filepath.Join(disk, "copy-a.safetensors"), filepath.Join(disk, "copy-b.safetensors")
+	duplicateA, duplicateB := filepath.Join(disk, "copy-a.gguf"), filepath.Join(disk, "copy-b.gguf")
 	for _, file := range []string{used, unused, listedUnused, partial, pausedDest, pausedPartial, failedDest, incomplete, temp, duplicateA, duplicateB} {
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
 			t.Fatal(err)
@@ -140,7 +140,7 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 			}
 		}
 	}
-	for _, kind := range []string{"partial_download", "incomplete_model", "config_backup", "manager_temp", "unused_model", "duplicate"} {
+	for _, kind := range []string{"partial_download", "incomplete_model", "config_backup", "manager_temp", "unused_model"} {
 		if !kinds[kind] {
 			t.Errorf("inventory lacks kind %q: %+v", kind, kinds)
 		}
@@ -161,9 +161,18 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	}) {
 		t.Fatal("recent, configured, paused-download, or process-open file was listed as a leftover")
 	}
-	duplicate, ok := findStorageItem(response.Items, "duplicate", duplicateB)
+	duplicate, ok := findStorageItem(response.Items, "unused_model", duplicateB)
 	if !ok || duplicate.DuplicateOf != duplicateA {
 		t.Fatalf("duplicate explanation = %+v, found=%v", duplicate, ok)
+	}
+	duplicateRows := 0
+	for _, item := range response.Items {
+		if item.Path == duplicateB {
+			duplicateRows++
+		}
+	}
+	if duplicateRows != 1 {
+		t.Fatalf("duplicate file appears in %d inventory rows", duplicateRows)
 	}
 	m.storageHashMu.Lock()
 	cachedCount := len(m.storageHashes)
