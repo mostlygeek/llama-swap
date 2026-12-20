@@ -277,7 +277,8 @@ export class ManagerStore extends ManagerSession {
   }
   cancel(id: string) {
     return this.run(async () => {
-      await this.api("tasks/" + encodeURIComponent(id) + "/cancel", {});
+      const discard = window.confirm("Cancel and delete the downloaded partial files? Choose Cancel in the next prompt to keep them.") && window.confirm("Confirm deletion of the partial download files?");
+      await this.api("tasks/" + encodeURIComponent(id) + "/cancel", { discard });
       await this.refresh();
     });
   }

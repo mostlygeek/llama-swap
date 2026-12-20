@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,28 +35,30 @@ const (
 // Task is one queued unit of work. One disk task runs at a time; configuration
 // tasks are also serialized and can wait for server idleness.
 type Task struct {
-	ID            string          `json:"id"`
-	Kind          string          `json:"kind"` // download
-	Title         string          `json:"title"`
-	Path          string          `json:"path,omitempty"` // the local file a move or delete works on
-	DiskPath      string          `json:"-"`
-	ReservedBytes int64           `json:"-"`
-	Resume        *DownloadResume `json:"resume,omitempty"`
-	Paused        bool            `json:"-"`
-	diskSlotHeld  bool
-	Actor         string    `json:"actor"`
-	Committing    bool      `json:"committing,omitempty"`
-	State         TaskState `json:"state"`
-	Error         string    `json:"error,omitempty"`
-	BytesDone     int64     `json:"bytesDone"`
-	BytesTotal    int64     `json:"bytesTotal"`
-	Speed         float64   `json:"bytesPerSec"`
-	Message       string    `json:"message"`
-	Warning       string    `json:"warning,omitempty"` // kept when the task ends, unlike Message
-	Result        any       `json:"result,omitempty"`
-	Created       time.Time `json:"created"`
-	Started       time.Time `json:"started,omitzero"`
-	Finished      time.Time `json:"finished,omitzero"`
+	ID             string          `json:"id"`
+	Kind           string          `json:"kind"` // download
+	Title          string          `json:"title"`
+	Path           string          `json:"path,omitempty"` // the local file a move or delete works on
+	DiskPath       string          `json:"diskPath,omitempty"`
+	ReservedBytes  int64           `json:"reservedBytes,omitempty"`
+	Resume         *DownloadResume `json:"resume,omitempty"`
+	Paused         bool            `json:"-"`
+	DiscardPartial bool            `json:"-"`
+	lastPersist    time.Time
+	diskSlotHeld   bool
+	Actor          string    `json:"actor"`
+	Committing     bool      `json:"committing,omitempty"`
+	State          TaskState `json:"state"`
+	Error          string    `json:"error,omitempty"`
+	BytesDone      int64     `json:"bytesDone"`
+	BytesTotal     int64     `json:"bytesTotal"`
+	Speed          float64   `json:"bytesPerSec"`
+	Message        string    `json:"message"`
+	Warning        string    `json:"warning,omitempty"` // kept when the task ends, unlike Message
+	Result         any       `json:"result,omitempty"`
+	Created        time.Time `json:"created"`
+	Started        time.Time `json:"started,omitzero"`
+	Finished       time.Time `json:"finished,omitzero"`
 
 	run    func(ctx context.Context, t *Task) (any, error)
 	cancel context.CancelFunc
@@ -63,11 +67,20 @@ type Task struct {
 // DownloadResume contains only public model coordinates. Authentication is
 // resolved again from the current manager configuration when resumed.
 type DownloadResume struct {
-	Repo   string `json:"repo"`
-	SHA    string `json:"sha"`
-	Quant  string `json:"quant"`
-	MMProj string `json:"mmproj,omitempty"`
-	Dir    string `json:"dir"`
+	Repo   string         `json:"repo"`
+	SHA    string         `json:"sha"`
+	Quant  string         `json:"quant"`
+	MMProj string         `json:"mmproj,omitempty"`
+	Dir    string         `json:"dir"`
+	Files  []DownloadPart `json:"files"`
+}
+
+type DownloadPart struct {
+	File   string `json:"file"`
+	Dest   string `json:"dest"`
+	URL    string `json:"url"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 type taskQueue struct {
@@ -81,12 +94,90 @@ type taskQueue struct {
 	configRunning bool
 	diskChanged   chan struct{}
 	diskWaiters   []*Task
+	storagePath   string
 }
 
 func newTaskQueue(notify func(Task)) *taskQueue {
-	q := &taskQueue{tasks: map[string]*Task{}, wake: make(chan struct{}, 1), diskChanged: make(chan struct{}, 1), notify: notify}
+	return newTaskQueueAt("", notify)
+}
+
+func newTaskQueueAt(path string, notify func(Task)) *taskQueue {
+	q := &taskQueue{tasks: map[string]*Task{}, wake: make(chan struct{}, 1), diskChanged: make(chan struct{}, 1), notify: notify, storagePath: path}
+	q.load()
 	go q.loop()
 	return q
+}
+
+func (q *taskQueue) load() {
+	if q.storagePath == "" {
+		return
+	}
+	b, err := os.ReadFile(q.storagePath)
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		return
+	}
+	var saved struct {
+		Next  int    `json:"next"`
+		Tasks []Task `json:"tasks"`
+	}
+	if json.Unmarshal(b, &saved) != nil {
+		return
+	}
+	q.next = saved.Next
+	for i := range saved.Tasks {
+		task := saved.Tasks[i]
+		if task.State == TaskRunning || task.State == TaskQueued {
+			task.State, task.Error = TaskInterrupted, "interrupted by server restart"
+			task.Finished = time.Now()
+		}
+		task.run, task.cancel, task.diskSlotHeld = nil, nil, false
+		q.tasks[task.ID] = &task
+		q.order = append(q.order, task.ID)
+	}
+}
+
+func (q *taskQueue) persistLocked() {
+	if q.storagePath == "" {
+		return
+	}
+	tasks := make([]Task, 0, len(q.order))
+	for _, id := range q.order {
+		if task := q.tasks[id]; task != nil {
+			tasks = append(tasks, *task)
+		}
+	}
+	b, err := json.Marshal(struct {
+		Next  int    `json:"next"`
+		Tasks []Task `json:"tasks"`
+	}{q.next, tasks})
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(q.storagePath), 0o700); err != nil {
+		return
+	}
+	f, err := os.CreateTemp(filepath.Dir(q.storagePath), ".manager-tasks-*.tmp")
+	if err != nil {
+		return
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if f.Chmod(0o600) != nil {
+		f.Close()
+		return
+	}
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(name, q.storagePath)
+	}
 }
 
 // maxPending bounds queued and running tasks; finished ones are history.
@@ -115,7 +206,7 @@ func (q *taskQueue) addDisk(filePath, diskPath string, free, margin, bytes int64
 	defer q.mu.Unlock()
 	var reserved int64
 	for _, task := range q.tasks {
-		if task.DiskPath == diskPath && (task.State == TaskQueued || task.State == TaskRunning) {
+		if task.DiskPath == diskPath && reservesDiskSpace(*task) {
 			reserved += task.ReservedBytes
 		}
 	}
@@ -123,6 +214,26 @@ func (q *taskQueue) addDisk(filePath, diskPath string, free, margin, bytes int64
 		return Task{}, errDiskSpace
 	}
 	return q.addLocked(filePath, diskPath, bytes, kind, title, actor, run)
+}
+
+func reservesDiskSpace(task Task) bool {
+	return task.ReservedBytes > 0 && (task.State == TaskQueued || task.State == TaskRunning || task.State == TaskPaused || task.State == TaskInterrupted || task.State == TaskCancelled || task.State == TaskFailed)
+}
+
+func (q *taskQueue) canResumeDisk(id string, free, margin int64) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	task, ok := q.tasks[id]
+	if !ok || task.Resume == nil || task.DiskPath == "" {
+		return false
+	}
+	var reserved int64
+	for otherID, other := range q.tasks {
+		if otherID != id && other.DiskPath == task.DiskPath && reservesDiskSpace(*other) {
+			reserved += other.ReservedBytes
+		}
+	}
+	return free-reserved-task.ReservedBytes >= margin
 }
 
 func (q *taskQueue) addLocked(path, diskPath string, reserve int64, kind, title, actor string, run func(context.Context, *Task) (any, error)) (Task, error) {
@@ -155,6 +266,7 @@ func (q *taskQueue) addLocked(path, diskPath string, reserve int64, kind, title,
 	case q.wake <- struct{}{}:
 	default:
 	}
+	q.persistLocked()
 	return *t, nil
 }
 
@@ -183,6 +295,16 @@ func (q *taskQueue) list() []Task {
 	return out
 }
 
+func (q *taskQueue) get(id string) (Task, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t, ok := q.tasks[id]
+	if !ok {
+		return Task{}, false
+	}
+	return *t, true
+}
+
 func (q *taskQueue) busy() bool { return q.active("") }
 
 // active reports a queued or running task of kind ("" for any).
@@ -198,6 +320,10 @@ func (q *taskQueue) active(kind string) bool {
 }
 
 func (q *taskQueue) cancel(id string) bool {
+	return q.cancelWithOption(id, false)
+}
+
+func (q *taskQueue) cancelWithOption(id string, discard bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	t, ok := q.tasks[id]
@@ -206,8 +332,11 @@ func (q *taskQueue) cancel(id string) bool {
 	}
 	switch t.State {
 	case TaskQueued:
+		t.DiscardPartial = discard
 		t.State, t.Finished = TaskCancelled, time.Now()
-		t.run = nil
+		if t.Resume == nil {
+			t.run = nil
+		}
 		q.signalDisk()
 		q.signalDisk()
 		select {
@@ -218,10 +347,12 @@ func (q *taskQueue) cancel(id string) bool {
 		if t.Committing {
 			return false
 		}
+		t.DiscardPartial = discard
 		t.cancel()
 	default:
 		return false
 	}
+	q.persistLocked()
 	return true
 }
 
@@ -244,6 +375,7 @@ func (q *taskQueue) pause(id string) bool {
 	default:
 		return false
 	}
+	q.persistLocked()
 	return true
 }
 
@@ -252,7 +384,7 @@ func (q *taskQueue) resume(id string) bool {
 	defer q.mu.Unlock()
 	t, ok := q.tasks[id]
 	if !ok || t.Kind != "download" || t.Resume == nil || t.run == nil ||
-		(t.State != TaskPaused && t.State != TaskCancelled && t.State != TaskFailed) {
+		(t.State != TaskPaused && t.State != TaskCancelled && t.State != TaskFailed && t.State != TaskInterrupted) {
 		return false
 	}
 	t.State, t.Error, t.Message = TaskQueued, "", ""
@@ -260,6 +392,19 @@ func (q *taskQueue) resume(id string) bool {
 	t.BytesDone, t.Speed = 0, 0
 	t.Paused = false
 	q.signalDispatch()
+	q.persistLocked()
+	return true
+}
+
+func (q *taskQueue) attachResume(id, diskPath string, reserve int64, run func(context.Context, *Task) (any, error)) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t, ok := q.tasks[id]
+	if !ok || t.Resume == nil || t.State == TaskRunning || t.State == TaskDone {
+		return false
+	}
+	t.DiskPath, t.ReservedBytes, t.run = diskPath, reserve, run
+	q.persistLocked()
 	return true
 }
 
@@ -277,7 +422,22 @@ func (q *taskQueue) commit(ctx context.Context, t *Task) error {
 func (q *taskQueue) update(t *Task, f func(t *Task)) {
 	q.mu.Lock()
 	f(t)
+	if t.lastPersist.IsZero() || time.Since(t.lastPersist) >= time.Second {
+		q.persistLocked()
+		t.lastPersist = time.Now()
+	}
 	q.mu.Unlock()
+}
+
+func (q *taskQueue) updateID(id string, f func(*Task)) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t, ok := q.tasks[id]
+	if ok {
+		f(t)
+		q.persistLocked()
+	}
+	return ok
 }
 
 func (q *taskQueue) loop() {
@@ -306,6 +466,7 @@ func (q *taskQueue) dispatch() {
 		}
 		go q.runTask(ctx, cancel, t)
 	}
+	q.persistLocked()
 }
 
 func (q *taskQueue) runTask(ctx context.Context, cancel context.CancelFunc, t *Task) {
@@ -345,6 +506,7 @@ func (q *taskQueue) runTask(ctx context.Context, cancel context.CancelFunc, t *T
 		q.configRunning = false
 	}
 	snapshot := *t
+	q.persistLocked()
 	q.mu.Unlock()
 	if q.notify != nil {
 		q.notify(snapshot)
@@ -432,7 +594,31 @@ func (w installedWarning) Error() string {
 }
 
 func downloadFile(ctx context.Context, c *hfClient, url, dest string, size int64, sum string, progress func(n int64)) error {
-	return downloadUnder(ctx, c, url, filepath.Dir(dest), dest, size, sum, progress, nil)
+	return downloadWithRetry(ctx, c, url, filepath.Dir(dest), dest, size, sum, progress, nil)
+}
+
+func downloadWithRetry(ctx context.Context, c *hfClient, url, base, dest string, size int64, sum string, progress func(int64), commit func() error) error {
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		err = downloadUnder(ctx, c, url, base, dest, size, sum, progress, commit)
+		if err == nil || errors.Is(err, context.Canceled) {
+			return err
+		}
+		if strings.Contains(err.Error(), "sha256") || strings.Contains(err.Error(), "Content-Range") || strings.Contains(err.Error(), "expected") || strings.Contains(err.Error(), "exceeds") {
+			return err
+		}
+		if attempt == 3 {
+			break
+		}
+		timer := time.NewTimer(time.Second << attempt)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return fmt.Errorf("download failed after 4 attempts: %w", err)
 }
 
 // commit, when set, replaces the last cancellation check before installing.

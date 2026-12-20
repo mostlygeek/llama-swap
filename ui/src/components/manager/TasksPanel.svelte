@@ -18,7 +18,7 @@
           {/if}
           <Button size="sm" variant="outline" disabled={m.loading} onclick={() => m.cancel(task.id)}>Cancel</Button>
         {/if}
-        {#if task.kind === "download" && (task.state === "paused" || task.state === "cancelled" || task.state === "failed")}
+        {#if task.kind === "download" && (task.state === "paused" || task.state === "cancelled" || task.state === "failed" || task.state === "interrupted")}
           <Button size="sm" variant="outline" disabled={m.loading} onclick={() => m.resume(task.id)}>Resume</Button>
         {/if}
       </div>

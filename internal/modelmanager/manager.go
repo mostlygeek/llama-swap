@@ -70,12 +70,114 @@ type Manager struct {
 	memTotal uint64 // bytes the OS reports as total memory
 }
 
+type revisionChangedError struct{ latest string }
+
+func (e revisionChangedError) Error() string {
+	return "repository revision changed; choose whether to resume the pinned revision or use the latest revision"
+}
+
+func (m *Manager) restoreDownloadTask(ctx context.Context, task Task, dir config.ModelManagerDir, latest bool) error {
+	resume := task.Resume
+	if resume == nil || len(resume.Files) == 0 {
+		return errors.New("saved download has no file metadata")
+	}
+	info, err := m.hf.repoInfo(ctx, resume.Repo)
+	if err != nil {
+		return err
+	}
+	if info.SHA != resume.SHA {
+		if !latest {
+			return revisionChangedError{latest: info.SHA}
+		}
+		var files []string
+		if resume.Quant != "" {
+			q, ok := findQuant(info, resume.Quant)
+			if !ok {
+				return errors.New("selected quant is no longer available")
+			}
+			files = append(files, q.Files...)
+		}
+		if resume.MMProj != "" {
+			p, err := findProjector(info, resume.MMProj)
+			if err != nil {
+				return err
+			}
+			files = append(files, p.Files...)
+		}
+		if len(files) == 0 {
+			return errors.New("saved download has no selected files")
+		}
+		var parts []DownloadPart
+		for _, file := range files {
+			dest, err := targetPath(dir, resume.Repo, file)
+			if err != nil {
+				return err
+			}
+			parts = append(parts, DownloadPart{File: file, Dest: dest, URL: m.hf.fileURL(info.Repo, info.SHA, file), Size: info.Sizes[file], SHA256: info.SHA256[file]})
+		}
+		resume.SHA, resume.Files = info.SHA, parts
+		m.queue.updateID(task.ID, func(saved *Task) { saved.Resume = resume })
+	}
+	root, err := filepath.EvalSymlinks(dir.Path)
+	if err != nil {
+		return err
+	}
+	var items []downloadItem
+	var reserve int64
+	for _, part := range resume.Files {
+		dest, pathErr := targetPath(dir, resume.Repo, part.File)
+		if pathErr != nil || dest != part.Dest {
+			return errOutside
+		}
+		it := downloadItem{file: part.File, dest: dest, url: part.URL, size: part.Size}
+		it.have, err = downloadedBytes(dest, it.url, it.size)
+		if err != nil {
+			return err
+		}
+		reserve += max(it.size-it.have, 0)
+		items = append(items, it)
+	}
+	diskID, err := diskIdentity(dir.Path)
+	if err != nil {
+		return err
+	}
+	returnIf := m.queue.attachResume(task.ID, diskID, reserve, func(runCtx context.Context, t *Task) (any, error) {
+		var done int64
+		for i := range items {
+			it := items[i]
+			if err := downloadWithRetry(runCtx, m.hf, it.url, root, it.dest, it.size, resume.Files[i].SHA256, func(n int64) {
+				m.queue.update(t, func(t *Task) { t.BytesDone = done + n; t.BytesTotal = totalDownloadSize(items) })
+			}, nil); err != nil {
+				return nil, err
+			}
+			done += it.size
+		}
+		return map[string]any{"files": len(items)}, nil
+	})
+	if !returnIf {
+		return errors.New("download task changed while preparing resume")
+	}
+	return nil
+}
+
+func totalDownloadSize(items []downloadItem) int64 {
+	var total int64
+	for _, item := range items {
+		total += item.size
+	}
+	return total
+}
+
 // New creates the manager shared by every Server a config reload creates.
 // reload must re-read the config file, like SIGHUP does.
 func New(configPath, configDir string, reload func()) *Manager {
 	m := &Manager{configPath: configPath, configDir: configDir, reload: reload, headers: map[string]*ggufHeader{}, configTaskSem: make(chan struct{}, 1)}
 	m.hf = &hfClient{base: "https://huggingface.co", token: m.hfToken, http: &http.Client{Timeout: 0}}
-	m.queue = newTaskQueue(func(t Task) {
+	queuePath := ""
+	if configPath != "" {
+		queuePath = configPath + ".manager-tasks.json"
+	}
+	m.queue = newTaskQueueAt(queuePath, func(t Task) {
 		m.audit(t.Actor, t.Kind, map[string]any{"task": t.Title, "state": t.State, "error": t.Error, "result": t.Result})
 	})
 	return m
@@ -255,10 +357,18 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, m.queue.list())
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/cancel"):
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/cancel")
-		if !m.queue.cancel(id) {
+		var cancelRequest struct {
+			Discard bool `json:"discard"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&cancelRequest)
+		}
+		task, _ := m.queue.get(id)
+		if !m.queue.cancelWithOption(id, cancelRequest.Discard) {
 			writeErr(w, http.StatusNotFound, errors.New("no cancellable task with that id"))
 			return
 		}
+		if cancelRequest.Discard { m.discardDownloadParts(cfg, task) }
 		m.audit(actor, "cancel", map[string]any{"task": id})
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/pause"):
@@ -270,6 +380,45 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/resume"):
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/resume")
+		var resumeRequest struct {
+			Revision string `json:"revision"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&resumeRequest)
+		}
+		task, ok := m.queue.get(id)
+		if !ok || task.Resume == nil {
+			writeErr(w, http.StatusConflict, errors.New("task has no resumable download metadata"))
+			return
+		}
+		cfg, _ := m.state()
+		dir, found := findDir(cfg.ModelManager, task.Resume.Dir)
+		if !found {
+			writeErr(w, http.StatusConflict, errors.New("download destination is no longer configured"))
+			return
+		}
+		free, total, spaceErr := diskSpace(dir.Path)
+		if spaceErr != nil {
+			writeErr(w, http.StatusInternalServerError, spaceErr)
+			return
+		}
+		margin := int64(float64(total) * cfg.ModelManager.FreeMarginPercent / 100)
+		if task.run == nil {
+			if err := m.restoreDownloadTask(r.Context(), task, dir, resumeRequest.Revision == "latest"); err != nil {
+				var changed revisionChangedError
+				if errors.As(err, &changed) {
+					writeJSON(w, http.StatusConflict, map[string]string{"code": "repo_revision_changed", "message": err.Error(), "latestSHA": changed.latest})
+				} else {
+					writeErr(w, http.StatusConflict, err)
+				}
+				return
+			}
+			task, _ = m.queue.get(id)
+		}
+		if !m.queue.canResumeDisk(id, free, margin) {
+			writeErr(w, http.StatusInsufficientStorage, errDiskSpace)
+			return
+		}
 		if !m.queue.resume(id) {
 			writeErr(w, http.StatusConflict, errors.New("task cannot be resumed in this server session"))
 			return
@@ -287,6 +436,18 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleRegisterInspect(w, r, cfg)
 	default:
 		writeErr(w, http.StatusNotFound, errors.New("not found"))
+	}
+}
+
+func (m *Manager) discardDownloadParts(cfg config.Config, task Task) {
+	if task.Resume == nil { return }
+	dir, ok := findDir(cfg.ModelManager, task.Resume.Dir); if !ok { return }
+	rootPath, err := filepath.EvalSymlinks(dir.Path); if err != nil { return }
+	root, err := os.OpenRoot(rootPath); if err != nil { return }; defer root.Close()
+	for _, part := range task.Resume.Files {
+		want, err := targetPath(dir, task.Resume.Repo, part.File); if err != nil || want != part.Dest { continue }
+		partial := partialPath(part.Dest, part.URL)
+		rel, err := filepath.Rel(rootPath, partial); if err == nil && filepath.IsLocal(rel) { _ = root.Remove(rel) }
 	}
 }
 
@@ -534,11 +695,7 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 		return
 	}
 
-	type item struct {
-		file, dest, url string
-		size, have      int64
-	}
-	var items []item
+	var items []downloadItem
 	var need, total int64
 	for _, f := range files {
 		dest, err := targetPath(dir, info.Repo, f)
@@ -546,7 +703,7 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		it := item{file: f, dest: dest, url: m.hf.fileURL(info.Repo, info.SHA, f), size: info.Sizes[f]}
+		it := downloadItem{file: f, dest: dest, url: m.hf.fileURL(info.Repo, info.SHA, f), size: info.Sizes[f]}
 		it.have, err = downloadedBytes(dest, it.url, it.size)
 		if err != nil {
 			writeErr(w, 400, err)
@@ -580,7 +737,7 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 	}
 	t, err := m.queue.addDisk("", diskID, free, margin, need, "download", title, actor, func(ctx context.Context, t *Task) (any, error) {
 		m.queue.update(t, func(t *Task) {
-			t.Resume = &DownloadResume{Repo: req.Repo, SHA: info.SHA, Quant: req.Quant, MMProj: req.MMProj, Dir: req.Dir}
+			t.Resume = &DownloadResume{Repo: req.Repo, SHA: info.SHA, Quant: req.Quant, MMProj: req.MMProj, Dir: req.Dir, Files: downloadResumeParts(items, info.SHA256)}
 		})
 		current, _ := m.state()
 		disk, ok := findDir(current.ModelManager, dir.ID)
@@ -620,9 +777,16 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 			if i == len(items)-1 {
 				commit = func() error { return m.queue.commit(ctx, t) }
 			}
-			err := downloadUnder(ctx, m.hf, it.url, baseDir, it.dest, it.size, info.SHA256[it.file], func(n int64) {
+			var largest int64
+			err := downloadWithRetry(ctx, m.hf, it.url, baseDir, it.dest, it.size, info.SHA256[it.file], func(n int64) {
 				now := time.Now()
 				m.queue.update(t, func(t *Task) {
+					if n == 0 && largest > 0 {
+						t.Warning = "Server does not support Range; restarting this file from zero"
+					}
+					if n > largest {
+						largest = n
+					}
 					t.BytesDone = base + n
 					t.ReservedBytes = max(it.size-n, 0)
 					for _, later := range items[i+1:] {
@@ -652,8 +816,24 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 		writeQueueErr(w, t, err)
 		return
 	}
+	m.queue.updateID(t.ID, func(task *Task) {
+		task.Resume = &DownloadResume{Repo: req.Repo, SHA: info.SHA, Quant: req.Quant, MMProj: req.MMProj, Dir: req.Dir, Files: downloadResumeParts(items, info.SHA256)}
+	})
 	m.audit(actor, "download-queued", map[string]any{"repo": info.Repo, "sha": info.SHA, "quant": req.Quant, "mmproj": req.MMProj, "dir": dir.ID})
 	writeJSON(w, http.StatusAccepted, t)
+}
+
+type downloadItem struct {
+	file, dest, url string
+	size, have      int64
+}
+
+func downloadResumeParts(items []downloadItem, sums map[string]string) []DownloadPart {
+	parts := make([]DownloadPart, len(items))
+	for i, item := range items {
+		parts[i] = DownloadPart{File: item.file, Dest: item.dest, URL: item.url, Size: item.size, SHA256: sums[item.file]}
+	}
+	return parts
 }
 
 // idle reports why the GPU host is not idle, or "" when it is.

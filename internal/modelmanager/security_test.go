@@ -47,6 +47,35 @@ func TestModelManager_InspectionBounds(t *testing.T) {
 	}
 }
 
+func TestTaskQueue_PersistsInterruptedDownloadWithoutSecrets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	q := newTaskQueueAt(path, nil)
+	q.mu.Lock()
+	q.next = 4
+	task := &Task{ID: "4", Kind: "download", Title: "org/model", State: TaskRunning, BytesDone: 17, BytesTotal: 100, ReservedBytes: 83, DiskPath: "/models", Resume: &DownloadResume{Repo: "org/model", SHA: "abc", Dir: "ssd", Files: []DownloadPart{{File: "x.gguf", Dest: "/models/x.gguf", URL: "https://huggingface.co/org/model/resolve/abc/x.gguf", Size: 100}}}}
+	q.tasks[task.ID] = task
+	q.order = []string{task.ID}
+	q.persistLocked()
+	q.mu.Unlock()
+
+	restored := newTaskQueueAt(path, nil)
+	got := restored.list()
+	if len(got) != 1 || got[0].State != TaskInterrupted || got[0].BytesDone != 17 || got[0].Resume == nil || got[0].Resume.SHA != "abc" {
+		t.Fatalf("restored task = %+v", got)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "Authorization") || strings.Contains(string(b), "secret-token") {
+		t.Fatalf("persisted task contains credentials: %s", b)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("task file mode=%v err=%v", info.Mode().Perm(), err)
+	}
+}
+
 func TestModelManager_DownloadGuards(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "model.gguf")
