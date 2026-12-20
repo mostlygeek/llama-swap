@@ -33,11 +33,12 @@ This is a read-only snapshot and does not reserve capacity.
 
 Modes are `auto` (no GPUs), `prefer` (one UUID, soft preference), `force` (one
 UUID, strict), and `split` (two or more UUIDs matching the model's configured
-`splitMiB` vector). Updating the live policy does not move a resident. It
-returns `moved:false`. To persist the policy in configuration, use the model
-manager editor's `placement.policy.mode` and `placement.policy.gpus` fields;
-then PUT the same policy to apply it to the current scheduler without restarting
-processes.
+`splitMiB` vector). Updating the live policy does not move a resident. A
+successful response returns `model` and `policy`, with `mode` and `gpus` inside
+`policy`. To persist the policy in configuration, make the server idle, save
+the model manager editor's `placement.policy.mode` and `placement.policy.gpus`
+fields, and wait for the configuration reload. The editor applies the saved
+policy to the current scheduler; no follow-up PUT is needed.
 
 ## Preview and move
 
@@ -98,10 +99,13 @@ The credential must hold an `allowHeaderFlag` grant whose pattern matches the
 header flag; a pattern such as `*` also matches. Refused headers are stripped
 by auth middleware and return 403 in placement mode,
 rather than silently falling back to automatic placement. A single empty
-context-token value means no override. Both control headers are removed before
-any local upstream or peer call. Authorized malformed or duplicate values
-return 400. The override applies only to this request and does not change model
-policy. `auto` and `prefer` do not move a resident. An unavailable strict
+context-token value means no override. A nonempty context override must be a
+positive decimal integer and the model must set a positive
+`placement.maxContextTokens`; values above that limit are rejected. Both
+control headers are removed before any local upstream or peer call. Authorized
+malformed or duplicate values return 400. The override applies only to this
+request and does not change model policy. `auto` and `prefer` do not move a
+resident. An unavailable strict
 `force` or `split` destination may move an incompatible idle copy after the
 scheduler proves the destination plan is viable; active requests drain first.
 If the current replica policy admits a compatible replica at the destination,

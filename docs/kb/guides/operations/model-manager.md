@@ -298,8 +298,9 @@ hidden local model for each detected GPU with a stable UUID, then creates a
 public `fit` selector using the requested ID. Clients continue to send that
 public ID. The copies point to the same GGUF path; the manager does not copy
 model files. Each copy records its GPU UUID and estimated VRAM use in the
-selected capacity pool. The preview lists every destination and warns when an
-estimate exceeds a card's detected VRAM.
+selected capacity pool. Planning returns an error before destination plans are
+available if an estimate exceeds any selected GPU's detected VRAM. Reduce the
+memory requirement or change the GPU selection before retrying.
 
 The manager maps a GPU to a pool only when existing model configuration makes
 that relation unambiguous. Otherwise choose a pool for each card in the form;
@@ -319,14 +320,16 @@ configuration and plan fingerprint shown in that preview.
 
 Capacity pool values are unitless in YAML. When registering or converting a
 GPU set, the manager compares each selected pool total with that card's
-reported VRAM and recognizes totals expressed in MiB or GiB. GiB pools and
-existing model reservations in those pools are normalized to MiB together.
-If neither unit matches closely, the manager asks for the pool capacity to be
-corrected instead of guessing. A converted model with one measured pool keeps
-that reservation across copies; a model split across multiple pools must be
-consolidated first. Conversion is refused when the preserved reservation does
-not fit every selected GPU or pool. Non-CUDA environment variables and their
-comments stay with the copies and the fixed model after conversion back.
+reported VRAM and recognizes totals expressed in MiB or GiB. It preserves the
+configured pool total and existing reservation values in their configured
+units. New copy estimates are stored in the selected pool's unit, rounding GiB
+reservations upward so they are not understated. If neither unit matches
+closely, the manager asks for the pool capacity to be corrected instead of
+guessing. A converted model with one measured pool keeps that reservation
+across copies; a model split across multiple pools must be consolidated first.
+Conversion is refused when the preserved reservation does not fit every
+selected GPU or pool. Non-CUDA environment variables and their comments stay
+with the copies and the fixed model after conversion back.
 
 Moving the GGUF updates every registration that points to it, so all copies
 continue to share the destination file. Deleting a registered GGUF removes

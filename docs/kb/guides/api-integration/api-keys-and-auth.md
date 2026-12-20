@@ -332,12 +332,13 @@ allows every flag. `apiKeys` and `allow` give it.
 | `x-llama-swap-context-tokens` | per-request context override; requires a credential and `allowHeaderFlag: context-tokens` |
 
 The `gpu` and `context-tokens` grants are independent. Each override requires
-an authenticated credential with the exact matching `allowHeaderFlag` grant;
-an `allow` hook by itself does not grant either override. If the placement
-router receives either header without its exact grant, it returns 403 instead
-of silently serving with a different placement. A single empty context-token
-header means no override. Placement control headers are consumed locally and
-never forwarded to a peer or inference upstream.
+an authenticated credential and a matching `allowHeaderFlag` grant; a pattern
+such as `*` matches both. An `allow` hook by itself does not grant either
+override. If the placement router receives either header without a matching
+grant, it returns 403 instead of silently serving with a different placement.
+A single empty context-token header means no override. Placement control
+headers are consumed locally and never forwarded to a peer or inference
+upstream.
 
 To skip captures without the client sending a header, grant `skipCapture`
 instead. `apiKeys` and `allow` don't give it, so they keep capturing unless

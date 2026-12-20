@@ -318,7 +318,7 @@ apiKeys:
 # - grants use the authFile syntax; allowHeaderFlag: <flag> lets a request
 #   send x-llama-swap-<flag>, e.g. no-capture, gpu, or context-tokens;
 #   gpu and context-tokens are separate placement permissions and require
-#   a real credential as well as their exact allowHeaderFlag grant
+#   a real credential as well as a matching allowHeaderFlag grant
 #   skipCapture stores no captures for the request, header or not
 # - kept commented because this example sets apiKeys above
 #

@@ -36,9 +36,12 @@ does not drain a replica, and protected models remain protected.
 
 `replicaTTLSeconds` optionally overrides the model's idle TTL for the secondary
 copy. If unset or zero, the replica inherits the model TTL. TTL unloads never
-stop an active inference. A failed replica load is settled once and its callers
-return to the primary queue. If the primary disappears, a compatible ready copy
-serves as an ordinary model instance: it remains eligible for normal LRU
+stop an active inference. A failed replica load is settled once. Callers return
+to the primary queue only after the failed replica's stop is confirmed and the
+request remains eligible for retry. If process exit is unconfirmed, its memory
+remains accounted and callers receive an error instead of returning to the
+queue. If the primary disappears, a compatible ready copy serves as an ordinary
+model instance: it remains eligible for normal LRU
 eviction (unless the model is protected) and uses the model TTL by default.
 
 Example:
