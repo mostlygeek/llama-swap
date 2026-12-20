@@ -10,7 +10,9 @@
 
 <RoutingPartCard {m} part="models" title="Models and groups" confirm="Groups and idle unload times are written to the config.">
   {#if m.routingDraft}
-    <SettingsGroups bind:draft={m.routingDraft} active={m.routingDraft.use === "group"} />
+    {#if m.routingDraft.use !== "capacity"}
+      <SettingsGroups bind:draft={m.routingDraft} active={m.routingDraft.use === "group"} />
+    {/if}
     <div class="min-w-0 space-y-2">
       <h5 class="font-medium">Models</h5>
       <div class="overflow-x-auto">
@@ -18,7 +20,7 @@
           <thead class="text-muted-foreground">
             <tr>
               <th class="py-1 font-normal">Model</th>
-              <th class="px-1 font-normal sm:px-2">Group</th>
+              {#if m.routingDraft.use !== "capacity"}<th class="px-1 font-normal sm:px-2">Group</th>{/if}
               <th class="px-1 font-normal sm:px-2" title="Seconds without requests before the model is unloaded; 0 = never"
                 >Idle (s)</th
               >
@@ -28,7 +30,7 @@
             {#each m.routingDraft.rows as row (row.id)}
               <tr>
                 <td class="py-1 font-mono break-all">{row.id}</td>
-                <td class="px-1 sm:px-2">
+                {#if m.routingDraft.use !== "capacity"}<td class="px-1 sm:px-2">
                   <select
                     class="h-7 max-w-28 rounded-md border border-input bg-background px-1.5 text-xs sm:max-w-none"
                     aria-label={"Group of " + row.id}
@@ -37,7 +39,7 @@
                     <option value="">No group</option>
                     {#each m.routingDraft.groups as g (g.name)}<option value={g.name}>{g.name}</option>{/each}
                   </select>
-                </td>
+                </td>{/if}
                 <td class="px-1 sm:px-2">
                   <Input
                     class="h-7 w-20 text-xs sm:w-32"

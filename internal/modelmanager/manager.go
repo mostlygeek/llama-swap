@@ -229,7 +229,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleEstimate(w, r, mm)
 	case r.Method == http.MethodGet && path == "/local":
 		writeJSON(w, http.StatusOK, scanLocal(cfg))
-	case r.Method == http.MethodGet && path == "/edit", r.Method == http.MethodPost && (path == "/edit/preview" || path == "/edit/apply"):
+	case r.Method == http.MethodGet && path == "/edit", r.Method == http.MethodPost && (path == "/edit/preview" || path == "/edit/apply" || path == "/edit/context"):
 		m.handleEdit(w, r, actor, cfg, path)
 	case r.Method == http.MethodGet && path == "/routing":
 		m.handleRoutingGet(w, cfg, r.URL.Query().Get("suggest") == "gpu")
@@ -255,8 +255,10 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleDelete(w, r, actor)
 	case r.Method == http.MethodPost && path == "/local/move":
 		m.handleMove(w, r, actor)
-	case r.Method == http.MethodPost && (path == "/register/preview" || path == "/register/apply"):
+	case r.Method == http.MethodPost && (path == "/register/preview" || path == "/register/apply" || path == "/register/context"):
 		m.handleRegister(w, r, actor, path == "/register/apply")
+	case r.Method == http.MethodPost && path == "/register/inspect":
+		m.handleRegisterInspect(w, r, cfg)
 	default:
 		writeErr(w, http.StatusNotFound, errors.New("not found"))
 	}
@@ -321,6 +323,8 @@ func (m *Manager) handleStatus(w http.ResponseWriter, cfg config.Config) {
 		"gpus": detectedHW.GPUs, "selectors": selectors,
 		"capacityPools":      capacityPools,
 		"gpuPoolAssignments": poolAssignments,
+		"placementActive":    cfg.Routing.Router.Use == "capacity" && cfg.Routing.Router.Settings.Capacity != nil && cfg.Routing.Router.Settings.Capacity.Placement != nil,
+		"routerUse":          cfg.Routing.Router.Use,
 	})
 }
 

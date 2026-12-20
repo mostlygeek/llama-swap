@@ -20,6 +20,8 @@ export type Status = {
   gpus?: { index: number; uuid: string; name: string; vramMiB: number }[];
   capacityPools?: Record<string, number>;
   gpuPoolAssignments?: Record<string, string>;
+  placementActive?: boolean;
+  routerUse?: string;
   selectors?: { id: string; targets: string[] }[];
 };
 export type Hit = { id: string; downloads: number; likes: number; lastModified: string };

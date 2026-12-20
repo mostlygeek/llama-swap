@@ -185,7 +185,7 @@ func (m *Manager) capacities(cfg config.Config, raw []byte, suggest bool, vram, 
 		c.CPUMiB = toMiB(e.CPUGiB + e.KVCPUGiB)
 		c.LazyMiB = toMiB(e.LazyGiB)
 		if suggest && e.CPUGiB > 0 {
-			next, flags, err := m.moveInputs(e, parts, proj, c.Ctx, kv, vram, ram, mc.Cmd, "gpu", 5)
+			next, flags, err := m.moveInputs(e, parts, proj, c.Ctx, kv, vram, ram, mc.Cmd, "gpu", 5, false)
 			if err == nil && len(flags) > 0 && next.Fit != "no" {
 				c.SuggestedFlags = flags
 				c.SuggestedVRAM = toMiB(next.VRAMGiB)

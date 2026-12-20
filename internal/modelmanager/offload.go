@@ -6,22 +6,45 @@ import (
 	"strings"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/hw"
 )
 
 // Destination names come from a trusted launch template, never a request or GGUF metadata.
 var deviceName = regexp.MustCompile("^(CUDA|ROCm|Vulkan|SYCL)[0-9]+$")
 
-func (m *Manager) offloadTarget(cmd string, limit float64) (string, float64) {
+func (m *Manager) offloadTarget(cmd string, limit float64, allowSameTypeMultiGPU bool) (string, float64) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.hardware == nil || len(m.hardware.Accelerators) != 1 {
+	if m.hardware == nil || len(m.hardware.Accelerators) == 0 {
 		return "", 0
 	}
-	a := m.hardware.Accelerators[0]
+	var eligible []hw.Accelerator
+	for _, a := range m.hardware.Accelerators {
+		if a.Kind == "gpu" && a.Memory.Kind == "dedicated" && a.Memory.CapacityBytes != nil {
+			eligible = append(eligible, a)
+		}
+	}
+	if len(eligible) != 1 {
+		if !allowSameTypeMultiGPU || len(eligible) < 2 {
+			return "", 0
+		}
+		first := eligible[0]
+		if first.Vendor == nil || first.Model == nil || *first.Vendor == "" || *first.Model == "" {
+			return "", 0
+		}
+		for _, a := range eligible[1:] {
+			if a.Vendor == nil || a.Model == nil || !strings.EqualFold(*first.Vendor, *a.Vendor) || !strings.EqualFold(*first.Model, *a.Model) {
+				return "", 0
+			}
+		}
+	}
+	a := eligible[0]
 	if a.Kind != "gpu" || a.Memory.Kind != "dedicated" || a.Memory.CapacityBytes == nil {
 		return "", 0
 	}
-	limit = min(limit, float64(*a.Memory.CapacityBytes)/gib)
+	for _, item := range eligible {
+		limit = min(limit, float64(*item.Memory.CapacityBytes)/gib)
+	}
 	args, err := config.SanitizeCommand(cmd)
 	if err != nil {
 		return "", 0
@@ -69,6 +92,10 @@ func supportsInput(device string, t ggufTensor) bool {
 
 // Re-estimate the exact flags used by registration. Empty policy preserves legacy API behavior.
 func (m *Manager) proposePlacement(parts []*ggufHeader, proj int64, ctx int, kv string, vram, ram float64, cmd, policy string, reserve int) (*Estimate, []string, error) {
+	return m.proposePlacementForConfig(config.Config{}, parts, proj, ctx, kv, vram, ram, cmd, policy, reserve)
+}
+
+func (m *Manager) proposePlacementForConfig(cfg config.Config, parts []*ggufHeader, proj int64, ctx int, kv string, vram, ram float64, cmd, policy string, reserve int) (*Estimate, []string, error) {
 	if policy != "" && policy != "manual" && policy != "gpu" && policy != "balanced" {
 		return nil, nil, fmt.Errorf("unknown placement policy")
 	}
@@ -79,11 +106,32 @@ func (m *Manager) proposePlacement(parts []*ggufHeader, proj int64, ctx int, kv 
 	if err != nil || policy == "" || policy == "manual" {
 		return base, nil, err
 	}
-	return m.moveInputs(base, parts, proj, ctx, kv, vram, ram, cmd, policy, reserve)
+	allowMulti := cfg.Routing.Router.Use == "capacity" && cfg.Routing.Router.Settings.Capacity != nil && cfg.Routing.Router.Settings.Capacity.Placement != nil && samePlacementGPUType(cfg, m.detected().GPUs)
+	return m.moveInputs(base, parts, proj, ctx, kv, vram, ram, cmd, policy, reserve, allowMulti)
 }
 
-func (m *Manager) moveInputs(base *Estimate, parts []*ggufHeader, proj int64, ctx int, kv string, vram, ram float64, cmd, policy string, reserve int) (*Estimate, []string, error) {
-	device, limit := m.offloadTarget(cmd, vram)
+func samePlacementGPUType(cfg config.Config, detectedGPUs []detectedGPU) bool {
+	placement := cfg.Routing.Router.Settings.Capacity.Placement
+	if placement == nil || len(placement.GPUs) < 2 || len(detectedGPUs) != len(placement.GPUs) {
+		return false
+	}
+	for _, configured := range placement.GPUs {
+		found := false
+		for _, detected := range detectedGPUs {
+			if normalizedGPUUUID(configured.UUID) == normalizedGPUUUID(detected.UUID) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) moveInputs(base *Estimate, parts []*ggufHeader, proj int64, ctx int, kv string, vram, ram float64, cmd, policy string, reserve int, allowMulti bool) (*Estimate, []string, error) {
+	device, limit := m.offloadTarget(cmd, vram, allowMulti)
 	pl := parsePlacement(cmd)
 	if device == "" || limit <= 0 || pl.ngl == 0 || len(pl.overrides) > 0 || base.Layers == 0 || base.KVGiB == 0 {
 		base.Reasons = append(base.Reasons, "Kept template placement: automatic placement needs one known dedicated GPU, GPU layers, complete metadata, no draft model and no manual overrides.")

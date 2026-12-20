@@ -3,11 +3,16 @@
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import { useManager } from "$lib/managerStore.svelte";
-  import RegistrationContext from "./RegistrationContext.svelte";
   import EstimateCard from "./EstimateCard.svelte";
   import EstimateSettings from "./EstimateSettings.svelte";
   const m = useManager();
   let busy = $derived(!!m.status?.running?.length || !!m.running.length);
+  $effect(() => {
+    if (m.action === "register" && m.contextAutomatic && m.registration && m.tpl) {
+      m.template; m.kv; m.projector; m.policy; m.reserve; m.gpu;
+      void m.calculateContext();
+    }
+  });
 </script>
 
 <Dialog.Header>
@@ -53,7 +58,12 @@
     <fieldset disabled={m.loading} class="grid min-w-0 gap-4">
     <label class="grid gap-1.5">Model name<Input required minlength={2} maxlength={64} bind:value={m.name} /></label>
 
-    {#if m.status?.gpus?.length}
+    {#if m.status?.placementActive}
+      <div class="grid gap-1.5">
+        <strong>GPU</strong>
+        <span>Automática (Fulcro) · una entrada compartida entre las tarjetas configuradas.</span>
+      </div>
+    {:else if m.status?.gpus?.length}
       <label class="grid gap-1.5">GPU
         <select class="h-9 rounded-md border border-input bg-background px-3" bind:value={m.gpu}>
           <option value="">Default (single model)</option>
@@ -61,7 +71,7 @@
         </select>
       </label>
       {#each m.status.gpus.filter((gpu) => m.gpu === gpu.uuid) as gpu (gpu.uuid)}
-        {#if Object.keys(m.status.capacityPools ?? {}).length}
+        {#if Object.keys(m.status.capacityPools ?? {}).length > 1 && !m.status.gpuPoolAssignments?.[gpu.uuid]}
           <label class="grid gap-1.5">Capacity pool for GPU {gpu.index}
             <select class="h-9 rounded-md border border-input bg-background px-3" value={m.gpuPools[gpu.uuid] ?? m.status.gpuPoolAssignments?.[gpu.uuid] ?? ""} onchange={(event) => m.gpuPools[gpu.uuid] = event.currentTarget.value}>
               <option value="">Choose a pool</option>
@@ -79,16 +89,50 @@
       {/each}
     {/if}
 
-    <EstimateSettings local />
-    <RegistrationContext />
-    {#if m.status?.allowedFlags?.includes("--reasoning")}
-      <label class="grid gap-1.5">
-        Reasoning
-        <select class="h-9 rounded-md border border-input bg-background px-3" bind:value={m.reasoning}>
-          <option value="">Default</option><option value="on">On</option><option value="off">Off</option>
-        </select>
-      </label>
-    {/if}
+    <section class="grid gap-2 rounded-md border p-3" aria-label="Automatic context">
+      <div class="flex items-center justify-between gap-2">
+        <label for="registration-context" class="font-medium">Context</label>
+        <Button type="button" size="sm" variant="outline" onclick={() => {
+          if (m.contextAutomatic) {
+            m.contextAutomatic = false;
+            if (m.ctx < 512) m.ctx = m.tpl?.defaultCtx ?? 8192;
+          } else {
+            m.contextAutomatic = true;
+            m.ctx = 0;
+            void m.calculateContext();
+          }
+        }}>
+          {m.contextAutomatic ? "Set manually" : "Calculate automatically"}
+        </Button>
+      </div>
+      {#if m.contextAutomatic}
+        <p aria-live="polite">Automatic · {m.autoContextPending ? "calculating…" : m.ctx ? m.ctx.toLocaleString() : "calculating…"} tokens
+          {#if m.contextPerSlot > 0 && m.contextPerSlot !== m.ctx} · {m.contextPerSlot.toLocaleString()} per slot{/if}
+        </p>
+        {#if m.contextEstimate}
+          <p>{m.contextEstimate.fit === "no" ? "No cabe en una tarjeta" : m.contextEstimate.fit === "tight" ? "Cabe justo" : "Cabe en una tarjeta"} · {m.contextEstimate.vramGiB.toFixed(1)} GiB VRAM</p>
+        {/if}
+        {#if m.contextError}<p role="alert" class="text-destructive">{m.contextError.includes("No cabe en una tarjeta") ? "No cabe en una tarjeta" : m.contextError}</p>{/if}
+      {:else}
+        <Input id="registration-context" type="number" min="512" max={m.tpl?.maxCtx} bind:value={m.ctx} />
+      {/if}
+    </section>
+    <details class="rounded-md border p-3">
+      <summary class="cursor-pointer font-medium">Advanced settings</summary>
+      <div class="mt-3 grid gap-4">
+        <EstimateSettings local />
+        {#if m.modelInfo?.repo}<p class="text-xs">Model source: {m.modelInfo.repo}</p>{/if}
+        {#if m.modelInfo?.reasoning}
+          <label class="grid gap-1.5">
+            Reasoning
+            <select class="h-9 rounded-md border border-input bg-background px-3" bind:value={m.reasoning}>
+              <option value="">Use template default</option><option value="on">On</option><option value="off">Off</option>
+            </select>
+            <span>Template default: {m.modelInfo.reasoningDefault}. Choose On or Off to override it.</span>
+          </label>
+        {/if}
+      </div>
+    </details>
     </fieldset>
     <Button type="submit" disabled={m.loading || m.invalid}>Validate and preview</Button>
   </form>

@@ -74,6 +74,12 @@
             <legend class="pr-3 font-semibold">{title}</legend>
             {#each keys as key}
               {#if key in form.values}
+                {#if key === "context"}
+                  <div class="flex items-end gap-2">
+                    <label class="grid min-w-0 flex-1 gap-1 text-xs">{fieldLabel(key)}<Input bind:value={draft[key]} placeholder="Default" /></label>
+                    <Button type="button" variant="outline" disabled={m.loading} onclick={() => m.calculateEditContext(changes, (context) => draft[key] = String(context))}>Calculate</Button>
+                  </div>
+                {:else}
                 <label class={["grid min-w-0 gap-1 text-xs", key === "projector" && "sm:col-span-2"]}>
                   {fieldLabel(key)}
                   {#if form.choices[key]}
@@ -89,6 +95,7 @@
                     <Input bind:value={draft[key]} placeholder="Default" />
                   {/if}
                 </label>
+                {/if}
               {/if}
             {/each}
             {#if title === "Routing and limits"}

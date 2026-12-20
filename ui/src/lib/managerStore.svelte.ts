@@ -23,7 +23,8 @@ import {
 } from "./manager";
 
 type Action = "register" | "move" | "delete";
-type Plan = { estimate?: Estimate; diff: string; configSha: string; planSha: string; gpuModels?: { id: string; uuid: string; pool: string; capacityMiB: number; fits: boolean }[] };
+type Plan = { estimate?: Estimate; diff: string; configSha: string; planSha: string; ctx: number; ctxPerSlot: number; sequences: number; placementSingleMiB?: number; gpuModels?: { id: string; uuid: string; pool: string; capacityMiB: number; fits: boolean }[] };
+type LocalModelInfo = { contextLength: number; reasoning: boolean; reasoningDefault: string; projectors: string[]; repo: string };
 
 const [getManager, setManager] = createContext<ManagerStore>();
 export const useManager = getManager;
@@ -55,6 +56,13 @@ export class ManagerStore extends ManagerSession {
       reviewed(await this.api<EditReview>("edit/preview", { id, base, changes, confirmDivergent }));
     });
   }
+  calculateEditContext(changes: Record<string, string>, updated: (context: number) => void) {
+    const { id, base } = this.editor!;
+    return this.run(async () => {
+      const result = await this.api<{ context: number }>("edit/context", { id, base, changes });
+      updated(result.context);
+    });
+  }
   applyEdit(changes: Record<string, string>, preview: string, confirmDivergent: boolean) {
     const { id, base } = this.editor!;
     return this.queue("edit/apply", { id, base, changes, preview, confirmDivergent });
@@ -65,6 +73,12 @@ export class ManagerStore extends ManagerSession {
   template = $state("");
   tpl = $derived(this.templates.find((t) => t.name === this.template));
   ctx = $state(8192);
+  contextAutomatic = $state(true);
+  autoContextPending = $state(false);
+  contextError = $state("");
+  contextEstimate = $state<Estimate>();
+  contextPerSlot = $state(0);
+  private contextRequest = 0;
   kv = $state("q8_0");
   gpu = $state("");
   gpuPools = $state<Record<string,string>>({});
@@ -77,9 +91,8 @@ export class ManagerStore extends ManagerSession {
       !Number.isInteger(this.placement.reserve) ||
       this.placement.reserve < 0 ||
       this.placement.reserve > 100 ||
-      !Number.isInteger(this.ctx) ||
-      this.ctx < 512 ||
-      this.ctx > this.tpl.maxCtx ||
+      (!this.contextAutomatic && (!Number.isInteger(this.ctx) || this.ctx < 512 || this.ctx > this.tpl.maxCtx)) ||
+      (this.contextAutomatic && (this.ctx < 8192 || this.autoContextPending)) ||
       !this.tpl.kvTypes.includes(this.kv),
   );
 
@@ -99,20 +112,12 @@ export class ManagerStore extends ManagerSession {
   target = $state("");
   name = $state("");
   reasoning = $state("");
+  modelInfo = $state<LocalModelInfo>();
+  compatibleProjectors = $state<string[]>([]);
   projector = $state("");
   plan = $state<Plan>();
   registration = $derived(this.selected && localFile(this.selected, this.disks));
-  localProjectors = $derived(
-    this.files
-      .filter((f) => f.mmproj && f.dir === this.selected?.dir)
-      .flatMap((f) => {
-        const p = localFile(f, this.disks);
-        const same = (a: string, b?: string) => a.replace(/[^/]*$/, "") === b?.replace(/[^/]*$/, "");
-        return p && p.repo === this.registration?.repo && (p.repo || same(p.file, this.registration?.file))
-          ? [p.file]
-          : [];
-      }),
-  );
+  localProjectors = $derived(this.modelInfo ? this.compatibleProjectors : []);
   registrationKey = $derived(
     this.registration?.repo
       ? estimateQuery(
@@ -145,7 +150,8 @@ export class ManagerStore extends ManagerSession {
     } : {}),
     name: this.name,
     template: this.template,
-    ctx: this.ctx,
+    ctx: this.contextAutomatic ? 0 : this.ctx,
+    ctxAuto: this.contextAutomatic,
     kvType: this.kv,
     mmproj: this.projector,
     extra: this.reasoning ? ["--reasoning", this.reasoning] : [],
@@ -188,7 +194,7 @@ export class ManagerStore extends ManagerSession {
   defaults(id: string) {
     this.template = id;
     const tpl = this.templates.find((t) => t.name === id);
-    this.ctx = tpl?.defaultCtx ?? 8192;
+    if (!this.contextAutomatic) this.ctx = tpl?.defaultCtx ?? 8192;
     this.kv = tpl?.kvTypes[0] ?? "q8_0";
   }
 
@@ -282,9 +288,30 @@ export class ManagerStore extends ManagerSession {
     this.target = target;
     this.name = suggestedName(file.path);
     this.projector = this.reasoning = "";
+    this.modelInfo = undefined;
+    this.compatibleProjectors = [];
+    this.contextAutomatic = true;
+    this.ctx = 0;
+    this.contextEstimate = undefined;
+    this.contextPerSlot = 0;
+    this.contextError = "";
     this.gpu = "";
     this.gpuPools = {};
     this.gpuPoolUnits = {};
+    if (action === "register") void this.inspectRegistration();
+  }
+  inspectRegistration() {
+    const target = this.registration;
+    if (!target || this.action !== "register") return;
+    const snapshot = JSON.stringify(target);
+    return this.run(async () => {
+      const info = await this.api<LocalModelInfo>("register/inspect", target);
+      if (snapshot !== JSON.stringify(this.registration)) return;
+      this.modelInfo = info;
+      this.compatibleProjectors = info.projectors;
+      this.projector = info.projectors[0] ?? "";
+      this.reasoning = "";
+    });
   }
   close() {
     this.action = this.selected = this.plan = this.checkedContext = undefined;
@@ -293,7 +320,35 @@ export class ManagerStore extends ManagerSession {
   preview() {
     return this.run(async () => {
       this.plan = await this.api<Plan>("register/preview", this.body);
+      this.ctx = this.plan.ctx;
+      this.contextEstimate = this.plan.estimate;
+      this.contextPerSlot = this.plan.ctxPerSlot;
     });
+  }
+  calculateContext() {
+    if (!this.contextAutomatic || !this.registration || !this.tpl ||
+      !this.tpl.kvTypes.includes(this.kv) || !Number.isInteger(this.reserve) || this.reserve < 0 || this.reserve > 100) return;
+    const snapshot = JSON.stringify({ ...this.body, name: "" });
+    const request = ++this.contextRequest;
+    this.contextError = "";
+    this.autoContextPending = true;
+    return (async () => {
+      try {
+      const plan = await this.api<Plan>("register/context", this.body);
+      if (request === this.contextRequest && this.contextAutomatic && snapshot === JSON.stringify({ ...this.body, name: "" })) {
+        this.ctx = plan.ctx;
+        this.contextEstimate = plan.estimate;
+        this.contextPerSlot = plan.ctxPerSlot;
+      }
+      } catch (e) {
+        if (request === this.contextRequest) {
+          this.contextError = e instanceof Error ? e.message : "Could not calculate context.";
+          this.fail(e);
+        }
+      } finally {
+        if (request === this.contextRequest) this.autoContextPending = false;
+      }
+    })();
   }
   apply() {
     return this.run(async () => {

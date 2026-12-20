@@ -2,21 +2,55 @@ import { expect, test } from "@playwright/test";
 
 test("registration keeps an explicitly selected GPU", async ({ page }) => {
   let body: Record<string, unknown> | undefined;
+  await page.route("**/api/manager/register/context", async (route) => {
+    await route.fulfill({ json: { name: "q35", ctx: 32768, ctxPerSlot: 32768, sequences: 1, estimate: { fit: "ok", vramGiB: 12, ramGiB: 1 } } });
+  });
   await page.route("**/api/manager/register/preview", async (route) => {
     body = route.request().postDataJSON();
     await route.fulfill({ json: {
-      name: "q35", diff: "+model q35 on GPU-1", configSha: "cfg", planSha: "plan",
+      name: "q35", diff: "+model q35 on GPU-1", configSha: "cfg", planSha: "plan", ctx:32768, ctxPerSlot:32768, sequences:1,
       gpuModels: [{id:"q35",uuid:"GPU-1",pool:"gpu1",capacityMiB:12000,fits:true}],
     }});
   });
   await page.goto("/browser-tests/gpu-register.html");
   await page.locator("select").first().selectOption("GPU-1");
-  await expect(page.getByLabel("Capacity pool for GPU 1")).toHaveValue("gpu1");
-  await page.getByLabel("Capacity pool for GPU 1").selectOption("gpu1");
-  await page.getByLabel("Capacity pool unit if the total is ambiguous").selectOption("GiB");
+  await expect(page.getByLabel("Capacity pool for GPU 1")).toHaveCount(0);
   await page.getByRole("button", { name: "Validate and preview" }).click();
   await expect(page.getByRole("heading", { name: "GPU assignment preview" })).toBeVisible();
   expect(body?.gpu).toBe("GPU-1");
-  expect(body?.gpuPools).toEqual({"GPU-1":"gpu1"});
-  expect(body?.gpuPoolUnits).toEqual({"GPU-1":"GiB"});
+  expect(body?.gpuPools).toEqual({});
+});
+
+test("registration asks for a pool only when the GPU mapping is ambiguous", async ({ page }) => {
+  await page.route("**/api/manager/register/context", async (route) => {
+    await route.fulfill({ json: { name: "q35", ctx: 32768, ctxPerSlot: 32768, sequences: 1 } });
+  });
+  await page.goto("/browser-tests/gpu-register.html?ambiguous");
+  await page.locator("select").first().selectOption("GPU-1");
+  await expect(page.getByLabel("Capacity pool for GPU 1")).toBeVisible();
+});
+
+test("placement registration offers one unpinned Fulcro entry", async ({ page }) => {
+  await page.route("**/api/manager/register/context", async (route) => {
+    await route.fulfill({ json: { name: "q35", ctx: 32768, ctxPerSlot: 32768, sequences: 1 } });
+  });
+  await page.goto("/browser-tests/gpu-register.html?placement");
+  await expect(page.getByText(/Automática \(Fulcro\)/)).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "GPU" })).toHaveCount(0);
+});
+
+test("advanced settings are folded and KV changes recalculate automatic context", async ({ page }) => {
+  const kvValues: string[] = [];
+  await page.route("**/api/manager/register/context", async (route) => {
+    kvValues.push(route.request().postDataJSON().kvType);
+    await route.fulfill({ json: { name: "q35", ctx: 32768, ctxPerSlot: 32768, sequences: 1 } });
+  });
+  await page.goto("/browser-tests/gpu-register.html?one");
+  await expect(page.getByText("Advanced settings")).toBeVisible();
+  await expect(page.getByLabel("KV cache")).toBeHidden();
+  await page.getByText("Advanced settings").click();
+  await expect(page.getByLabel("KV cache")).toBeVisible();
+  await page.getByLabel("KV cache").selectOption("f16");
+  await expect.poll(() => kvValues.some((value) => value === "f16")).toBe(true);
+  await expect(page.getByLabel("Vision projector")).toHaveCount(0);
 });

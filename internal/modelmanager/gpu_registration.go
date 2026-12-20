@@ -96,5 +96,10 @@ func inferPoolForGPU(cfg config.Config, uuid string) string {
 			found = pool
 		}
 	}
+	if found == "" && cfg.Routing.Router.Settings.Capacity != nil && len(cfg.Routing.Router.Settings.Capacity.Pools) == 1 {
+		for pool := range cfg.Routing.Router.Settings.Capacity.Pools {
+			return pool
+		}
+	}
 	return found
 }

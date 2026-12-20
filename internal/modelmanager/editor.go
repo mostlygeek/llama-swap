@@ -31,12 +31,117 @@ type editForm struct {
 	Divergent []string            `json:"divergent,omitempty"`
 }
 
+func (m *Manager) editContext(w http.ResponseWriter, r *http.Request, cfg config.Config) {
+	var req struct {
+		ID      string            `json:"id"`
+		Base    string            `json:"base"`
+		Changes map[string]string `json:"changes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+		writeErr(w, http.StatusBadRequest, errUnsafeEdit)
+		return
+	}
+	raw, err := m.readConfig()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("cannot read configuration"))
+		return
+	}
+	if req.Base != sha(raw) {
+		writeErr(w, http.StatusConflict, staleEdit)
+		return
+	}
+	modelCfg, ok := cfg.Models[req.ID]
+	if !ok {
+		writeErr(w, http.StatusBadRequest, errUnsafeEdit)
+		return
+	}
+	if len(req.Changes) > 0 {
+		var doc yaml.Node
+		if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) != 1 {
+			writeErr(w, http.StatusBadRequest, errUnsafeEdit)
+			return
+		}
+		n := child(child(doc.Content[0], "models"), req.ID)
+		groups := fileGroupSpecs(raw)
+		templates := editTemplates(doc.Content[0], cfg.ModelManager)
+		form := newEditForm(req.ID, raw, n, cfg, groups, templates, true)
+		launchChanges := map[string]string{}
+		for key, value := range req.Changes {
+			if key == "template" || key == "context" || key == "cacheK" || key == "cacheV" || key == "projector" {
+				launchChanges[key] = value
+			}
+		}
+		if len(launchChanges) > 0 {
+			next, patchErr := form.patch(raw, n, cfg, groups, templates, launchChanges)
+			if patchErr != nil {
+				writeErr(w, http.StatusBadRequest, errUnsafeEdit)
+				return
+			}
+			candidate, loadErr := m.loadCandidate(m.configPath, next)
+			if loadErr != nil {
+				writeErr(w, http.StatusBadRequest, errUnsafeEdit)
+				return
+			}
+			modelCfg = candidate.Models[req.ID]
+		}
+	}
+	args, err := config.SanitizeCommand(modelCfg.Cmd)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, errUnsafeEdit)
+		return
+	}
+	model, projector, _, kv := launchArgs(modelCfg.Cmd)
+	if model == "" || !strings.HasSuffix(strings.ToLower(model), ".gguf") {
+		writeErr(w, http.StatusBadRequest, errors.New("automatic context requires a local GGUF model"))
+		return
+	}
+	k, kok := editValue(args, editFlags["cacheK"])
+	v, vok := editValue(args, editFlags["cacheV"])
+	if kok && vok && k != "" && v != "" && k != v {
+		writeErr(w, http.StatusBadRequest, errors.New("automatic context cannot estimate mixed K/V cache precisions"))
+		return
+	}
+	if vok && v != "" {
+		kv = v
+	}
+	parts, _, err := localHeaders(model)
+	if err != nil || len(parts) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("cannot inspect the model GGUF"))
+		return
+	}
+	var projSize int64
+	if projector != "" {
+		if info, statErr := os.Stat(projector); statErr == nil {
+			projSize = info.Size()
+		}
+	}
+	templateMax := 262144
+	bestPrefix := -1
+	for _, tpl := range cfg.ModelManager.Templates {
+		prefix := strings.Join(strings.Fields(tpl.Cmd), " ")
+		if len(prefix) > bestPrefix && strings.HasPrefix(strings.TrimSpace(modelCfg.Cmd), prefix+" ") && tpl.MaxCtx > 0 {
+			templateMax = tpl.MaxCtx
+			bestPrefix = len(prefix)
+		}
+	}
+	ctx, err := m.chooseContext(cfg, cfg.ModelManager, "", templateMax, parts, projSize, kv, modelCfg.Cmd, "gpu", 5)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"context": ctx})
+}
+
 var errStaleEdit = errors.New("configuration changed since the edit was opened")
 var errUnsafeEdit = errors.New("edit contains an unsupported or unsafe change")
 var staleEdit = errStaleEdit
 var unsafeEdit = errUnsafeEdit
 
 func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor string, cfg config.Config, path string) {
+	if path == "/edit/context" {
+		m.editContext(w, r, cfg)
+		return
+	}
 	raw, err := m.readConfig()
 	if err != nil {
 		writeErr(w, 500, errors.New("cannot read configuration"))

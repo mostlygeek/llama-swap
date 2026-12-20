@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,6 +33,7 @@ type RegisterRequest struct {
 	File         string            `json:"file"`   // first shard, path inside the repo
 	MMProj       string            `json:"mmproj"` // optional, path inside the repo
 	Ctx          int               `json:"ctx"`
+	CtxAuto      bool              `json:"ctxAuto,omitempty"`
 	KVType       string            `json:"kvType"`
 	Extra        []string          `json:"extra"`
 	GPU          string            `json:"gpu,omitempty"`          // empty/single, one UUID, or "auto"
@@ -45,20 +48,24 @@ type RegisterRequest struct {
 }
 
 type RegisterPlan struct {
-	Estimate   *Estimate        `json:"estimate,omitempty"`
-	Name       string           `json:"name"`
-	Group      string           `json:"group"`
-	Cmd        string           `json:"cmd"`
-	TTL        int              `json:"ttl"`
-	GPUModels  []GPUModelPlan   `json:"gpuModels,omitempty"`
-	GPUUUID    string           `json:"-"`
-	Capacities map[string]int64 `json:"-"`
-	EvictCost  int64            `json:"-"`
-	Unlisted   bool             `json:"-"`
-	Diff       string           `json:"diff"`
-	ConfigSHA  string           `json:"configSha"`
-	PlanSHA    string           `json:"planSha"` // the config the plan would write
-	newRaw     []byte
+	Estimate           *Estimate        `json:"estimate,omitempty"`
+	Name               string           `json:"name"`
+	Group              string           `json:"group"`
+	Cmd                string           `json:"cmd"`
+	TTL                int              `json:"ttl"`
+	Ctx                int              `json:"ctx"`
+	CtxPerSlot         int              `json:"ctxPerSlot"`
+	Sequences          int              `json:"sequences"`
+	PlacementSingleMiB int64            `json:"placementSingleMiB,omitempty"`
+	GPUModels          []GPUModelPlan   `json:"gpuModels,omitempty"`
+	GPUUUID            string           `json:"-"`
+	Capacities         map[string]int64 `json:"-"`
+	EvictCost          int64            `json:"-"`
+	Unlisted           bool             `json:"-"`
+	Diff               string           `json:"diff"`
+	ConfigSHA          string           `json:"configSha"`
+	PlanSHA            string           `json:"planSha"` // the config the plan would write
+	newRaw             []byte
 }
 
 type GPUModelPlan struct {
@@ -68,6 +75,97 @@ type GPUModelPlan struct {
 	CapacityMiB int64  `json:"capacityMiB"`
 	Fits        bool   `json:"fits"`
 	PoolScale   int64  `json:"-"`
+}
+
+type registerInspectRequest struct {
+	Dir  string `json:"dir"`
+	Repo string `json:"repo"`
+	File string `json:"file"`
+}
+
+func (m *Manager) handleRegisterInspect(w http.ResponseWriter, r *http.Request, cfg config.Config) {
+	var req registerInspectRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	dir, ok := findDir(cfg.ModelManager, req.Dir)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, errors.New("unknown model directory"))
+		return
+	}
+	model, err := localTargetPath(dir, req.Repo, req.File)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	h, err := localHeader(model)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("cannot inspect GGUF: %w", err))
+		return
+	}
+	metaString := func(keys ...string) string {
+		for _, key := range keys {
+			switch value := h.Meta[key].(type) {
+			case string:
+				if strings.TrimSpace(value) != "" { return strings.TrimSpace(value) }
+			case []string:
+				if len(value) > 0 && strings.TrimSpace(value[0]) != "" { return strings.TrimSpace(value[0]) }
+			case []any:
+				if len(value) > 0 { if text, ok := value[0].(string); ok && strings.TrimSpace(text) != "" { return strings.TrimSpace(text) } }
+			}
+		}
+		return ""
+	}
+	chat := strings.ToLower(metaString("tokenizer.chat_template"))
+	reasoning := strings.Contains(chat, "enable_thinking") || strings.Contains(chat, "<think>")
+	reasoningDefault := "template default"
+	if strings.Contains(chat, "enable_thinking = true") || strings.Contains(chat, "enable_thinking=true") {
+		reasoningDefault = "on"
+	} else if strings.Contains(chat, "enable_thinking = false") || strings.Contains(chat, "enable_thinking=false") {
+		reasoningDefault = "off"
+	}
+	visionModel := strings.Contains(strings.ToLower(h.Arch), "vl") || strings.Contains(strings.ToLower(h.Arch), "vision")
+	for key := range h.Meta {
+		visionModel = visionModel || strings.HasPrefix(strings.ToLower(key), "clip.") || strings.Contains(strings.ToLower(key), ".vision.")
+	}
+	var projectors []string
+	if visionModel {
+		entries, readErr := os.ReadDir(filepath.Dir(model))
+		if readErr == nil {
+			root := dir.Path
+			if req.Repo != "" {
+				root = filepath.Join(root, filepath.FromSlash(req.Repo))
+			}
+			for _, entry := range entries {
+				if entry.IsDir() || !strings.Contains(strings.ToLower(entry.Name()), "mmproj") || !strings.HasSuffix(strings.ToLower(entry.Name()), ".gguf") {
+					continue
+				}
+				candidate := filepath.Join(filepath.Dir(model), entry.Name())
+				projector, readErr := localHeader(candidate)
+				if readErr != nil {
+					continue
+				}
+				compatible := strings.Contains(strings.ToLower(projector.Arch), "clip")
+				for key := range projector.Meta {
+					compatible = compatible || strings.HasPrefix(strings.ToLower(key), "clip.")
+				}
+				if compatible {
+					rel, relErr := filepath.Rel(root, candidate)
+					if relErr == nil {
+						projectors = append(projectors, filepath.ToSlash(rel))
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(projectors)
+	reply(w, map[string]any{
+		"contextLength": metaInt(h.Meta, h.Arch+".context_length"),
+		"reasoning":     reasoning, "reasoningDefault": reasoningDefault,
+		"projectors": projectors,
+		"repo":       metaString("general.repo_url", "general.base_model", "general.license.link"),
+	}, nil)
 }
 
 var (
@@ -104,6 +202,12 @@ func validateExtra(extra, allowed []string) error {
 
 func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*RegisterPlan, error) {
 	mm := cfg.ModelManager
+	placementActive := cfg.Routing.Router.Use == "capacity" && cfg.Routing.Router.Settings.Capacity != nil && cfg.Routing.Router.Settings.Capacity.Placement != nil
+	if placementActive {
+		req.GPU = ""
+		req.GPUPools = nil
+		req.GPUPoolUnits = nil
+	}
 	tpl, ok := mm.Templates[req.Template]
 	if !ok {
 		return nil, fmt.Errorf("unknown template %q", req.Template)
@@ -123,14 +227,14 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 	if real, found := cfg.RealModelName(req.Name); found && real != "" {
 		return nil, fmt.Errorf("%q is already used by model %q", req.Name, real)
 	}
-	if !slices.Contains(fileGroups(raw), tpl.Group) {
+	if cfg.Routing.Router.Use != "capacity" && !slices.Contains(fileGroups(raw), tpl.Group) {
 		return nil, fmt.Errorf("template group %q does not exist in config", tpl.Group)
 	}
 	ctx := req.Ctx
-	if ctx == 0 {
+	if ctx == 0 && !req.CtxAuto {
 		ctx = tpl.DefaultCtx
 	}
-	if ctx < 512 || ctx > tpl.MaxCtx {
+	if !req.CtxAuto && (ctx < 512 || ctx > tpl.MaxCtx) {
 		return nil, fmt.Errorf("context must be between 512 and %d", tpl.MaxCtx)
 	}
 	kv := req.KVType
@@ -158,7 +262,7 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 	if strings.HasPrefix(strings.TrimSpace(prefix[strings.LastIndex(prefix, "\n")+1:]), "#") {
 		prefix += "\n"
 	}
-	args := []string{prefix, "--model", launchPath(model), "-c", strconv.Itoa(ctx), "-ctk", kv, "-ctv", kv}
+	var projPath string
 	var projSize int64
 	if req.MMProj != "" {
 		proj, err := localTargetPath(dir, req.Repo, req.MMProj)
@@ -169,25 +273,64 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 		if err != nil || !fi.Mode().IsRegular() {
 			return nil, fmt.Errorf("mmproj not downloaded: %s", filepath.Base(proj))
 		}
+		projPath = proj
 		projSize = fi.Size()
-		args = append(args, "--mmproj", launchPath(proj))
+	}
+	needsEstimate := req.CtxAuto || req.Policy != "" && req.Policy != "manual" || placementActive
+	var parts []*ggufHeader
+	if needsEstimate {
+		parts, _, err = localHeaders(model)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read GGUF for registration: %w", err)
+		}
+	}
+	if req.CtxAuto {
+		ctx, err = m.chooseContext(cfg, mm, req.GPU, tpl.MaxCtx, parts, projSize, kv, tpl.Cmd+"\n"+strings.Join(req.Extra, " "), req.Policy, req.Reserve)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if ctx < 512 || ctx > tpl.MaxCtx {
+		return nil, fmt.Errorf("context must be between 512 and %d", tpl.MaxCtx)
+	}
+	args := []string{prefix, "--model", launchPath(model), "-c", strconv.Itoa(ctx), "-ctk", kv, "-ctv", kv}
+	if projPath != "" {
+		args = append(args, "--mmproj", launchPath(projPath))
 	}
 	args = append(args, req.Extra...)
 	var preview *Estimate
 	if req.Policy != "" && req.Policy != "manual" {
-		parts, _, err := localHeaders(model)
-		if err != nil {
-			return nil, fmt.Errorf("cannot read GGUF for automatic placement: %w", err)
-		}
 		vram, ram, _, _ := m.limits(mm)
+		vram = placementVRAMBudget(cfg, req.GPU, vram)
 		var flags []string
-		preview, flags, err = m.proposePlacement(parts, projSize, ctx, kv, vram, ram, tpl.Cmd+"\n"+strings.Join(req.Extra, " "), req.Policy, req.Reserve)
+		preview, flags, err = m.proposePlacementForConfig(cfg, parts, projSize, ctx, kv, vram, ram, tpl.Cmd+"\n"+strings.Join(req.Extra, " "), req.Policy, req.Reserve)
 		if err != nil {
 			return nil, err
 		}
 		args = append(args, flags...)
 	}
-	p := &RegisterPlan{Estimate: preview, Name: req.Name, Group: tpl.Group, Cmd: strings.Join(args, " "), TTL: tpl.TTL, ConfigSHA: sha(raw)}
+	p := &RegisterPlan{Estimate: preview, Name: req.Name, Group: tpl.Group, Cmd: strings.Join(args, " "), TTL: tpl.TTL, Ctx: ctx, ConfigSHA: sha(raw)}
+	p.Sequences = max(1, parsePlacement(p.Cmd).seqs)
+	p.CtxPerSlot = (ctx + p.Sequences - 1) / p.Sequences
+	if cp := cfg.Routing.Router.Settings.Capacity; cfg.Routing.Router.Use == "capacity" && cp != nil && cp.Placement != nil {
+		vram, ram, _, _ := m.limits(mm)
+		vram = placementVRAMBudget(cfg, req.GPU, vram)
+		if preview == nil {
+			preview, err = estimate(parts, projSize, ctx, kv, vram, ram, tpl.Cmd+"\n"+strings.Join(req.Extra, " "))
+			if err != nil {
+				return nil, err
+			}
+			p.Estimate = preview
+		}
+		margin := 100 + mm.FreeMarginPercent
+		if margin < 100 {
+			margin = 100
+		}
+		p.PlacementSingleMiB = int64(math.Ceil(preview.VRAMGiB * 1024 * float64(margin) / 100))
+		if p.PlacementSingleMiB <= 0 {
+			return nil, errors.New("cannot calculate placement.singleMiB without a GPU memory estimate")
+		}
+	}
 	if req.GPU != "" && req.GPU != "single" {
 		p.GPUModels, err = m.planGPUModels(cfg, req, model, ctx, kv, projSize, p.Cmd)
 		if err != nil {
@@ -222,6 +365,67 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 	}
 	p.PlanSHA = sha(stable)
 	return p, nil
+}
+
+func (m *Manager) chooseContext(cfg config.Config, mm config.ModelManagerConfig, selectedGPU string, templateMax int, parts []*ggufHeader, projSize int64, kv, cmd, policy string, reserve int) (int, error) {
+	maxCtx := templateMax
+	if len(parts) > 0 {
+		if trained := metaInt(parts[0].Meta, parts[0].Arch+".context_length"); trained > 0 && trained < int64(maxCtx) {
+			maxCtx = int(trained)
+		}
+	}
+	vram, ram, _, _ := m.limits(mm)
+	budget := placementVRAMBudget(cfg, selectedGPU, vram)
+	if cfg.Routing.Router.Use != "capacity" || cfg.Routing.Router.Settings.Capacity == nil || cfg.Routing.Router.Settings.Capacity.Placement == nil {
+		for _, gpu := range m.detected().GPUs {
+			if selectedGPU != "" && selectedGPU != "single" && normalizedGPUUUID(selectedGPU) != normalizedGPUUUID(gpu.UUID) {
+				continue
+			}
+			if gpu.VRAMMiB > 0 && (budget <= 0 || float64(gpu.VRAMMiB)/1024 < budget) {
+				budget = float64(gpu.VRAMMiB) / 1024
+			}
+		}
+	}
+	if budget <= 0 {
+		return 0, errors.New("No cabe en una tarjeta: GPU memory is unavailable")
+	}
+	budget *= float64(100-mm.FreeMarginPercent) / 100
+	if mm.FreeMarginPercent < 0 || mm.FreeMarginPercent >= 100 {
+		return 0, errors.New("invalid modelManager.freeMarginPercent")
+	}
+	var best int
+	for ctx := 8192; ctx <= 262144 && ctx <= maxCtx; ctx *= 2 {
+		e, _, err := m.proposePlacementForConfig(cfg, parts, projSize, ctx, kv, budget, ram, cmd, policy, reserve)
+		if err != nil {
+			return 0, err
+		}
+		if e != nil && e.Fit != "no" && e.VRAMGiB <= budget {
+			best = ctx
+		}
+	}
+	if best == 0 {
+		return 0, errors.New("No cabe en una tarjeta con el contexto mínimo de 8.192 tokens")
+	}
+	return best, nil
+}
+
+func placementVRAMBudget(cfg config.Config, selectedGPU string, fallback float64) float64 {
+	cp := cfg.Routing.Router.Settings.Capacity
+	if cfg.Routing.Router.Use != "capacity" || cp == nil || cp.Placement == nil {
+		return fallback
+	}
+	budget := 0.0
+	for _, gpu := range cp.Placement.GPUs {
+		if selectedGPU != "" && selectedGPU != "single" && normalizedGPUUUID(selectedGPU) != normalizedGPUUUID(gpu.UUID) {
+			continue
+		}
+		usable := gpu.CapacityMiB - gpu.MarginMiB - gpu.ExternalMiB
+		if usable > 0 && (budget == 0 || float64(usable)/1024 < budget) {
+			budget = float64(usable) / 1024
+		}
+	}
+	if budget == 0 { return fallback }
+	return budget
 }
 
 func registerPlanPresent(cfg, expected config.Config, p *RegisterPlan, req RegisterRequest) bool {
@@ -260,9 +464,14 @@ func insertModel(raw []byte, p *RegisterPlan, note string) ([]byte, string, erro
 		return nil, "", errors.New("config is not a single YAML document")
 	}
 	root := doc.Content[0]
-	members := child(child(groupsNode(root), p.Group), "members")
+	capacityRouter := child(child(child(root, "routing"), "router"), "use")
+	noGroups := capacityRouter != nil && capacityRouter.Value == "capacity"
+	var members *yaml.Node
+	if !noGroups {
+		members = child(child(groupsNode(root), p.Group), "members")
+	}
 	models := child(root, "models")
-	if members == nil || members.ShortTag() != "!!null" && (members.Kind != yaml.SequenceNode || len(members.Content) > 0 && members.Style&yaml.FlowStyle != 0) {
+	if !noGroups && (members == nil || members.ShortTag() != "!!null" && (members.Kind != yaml.SequenceNode || len(members.Content) > 0 && members.Style&yaml.FlowStyle != 0)) {
 		return nil, "", fmt.Errorf("groups.%s.members must be a block list or []", p.Group)
 	}
 	if models == nil || models.ShortTag() != "!!null" && (models.Kind != yaml.MappingNode || len(models.Content) > 0 && models.Style&yaml.FlowStyle != 0) {
@@ -306,20 +515,24 @@ func insertModel(raw []byte, p *RegisterPlan, note string) ([]byte, string, erro
 			modelLine--
 		}
 	}
-	if len(members.Content) > 0 {
-		memberLine = members.Content[0].Line
-		gi = indentOf(memberLine)
-	} else {
-		memberLine, gi, err = expand(members, "members", "[]")
-		if err != nil {
-			return nil, "", err
+	if !noGroups {
+		if len(members.Content) > 0 {
+			memberLine = members.Content[0].Line
+			gi = indentOf(memberLine)
+		} else {
+			memberLine, gi, err = expand(members, "members", "[]")
+			if err != nil {
+				return nil, "", err
+			}
 		}
 	}
-	memberText := gi + "- " + quote(p.Name) + "\n"
 	modelText := mi + "# " + note + "\n" +
 		mi + quote(p.Name) + ":\n" +
 		mi + "  cmd: " + quote(p.Cmd) + "\n" +
 		mi + "  ttl: " + strconv.Itoa(p.TTL) + "\n"
+	if p.PlacementSingleMiB > 0 {
+		modelText += mi + "  placement:\n" + mi + "    singleMiB: " + strconv.FormatInt(p.PlacementSingleMiB, 10) + "\n"
+	}
 	if p.GPUUUID != "" {
 		modelText += mi + "  env: [" + quote("CUDA_VISIBLE_DEVICES="+p.GPUUUID) + "]\n"
 	}
@@ -339,7 +552,10 @@ func insertModel(raw []byte, p *RegisterPlan, note string) ([]byte, string, erro
 	}
 	modelText += "\n"
 
-	inserts := map[int]string{memberLine: memberText}
+	inserts := map[int]string{}
+	if !noGroups {
+		inserts[memberLine] = gi + "- " + quote(p.Name) + "\n"
+	}
 	inserts[modelLine] += modelText
 	var out strings.Builder
 	var diff strings.Builder
@@ -367,16 +583,21 @@ func insertModel(raw []byte, p *RegisterPlan, note string) ([]byte, string, erro
 	if err := yaml.Unmarshal(newRaw, &after); err != nil {
 		return nil, "", fmt.Errorf("generated YAML does not parse: %w", err)
 	}
-	g, ok := groupMap(before)[p.Group].(map[string]any)
-	if !ok {
-		return nil, "", errors.New("invalid group")
+	if !noGroups {
+		g, ok := groupMap(before)[p.Group].(map[string]any)
+		if !ok {
+			return nil, "", errors.New("invalid group")
+		}
+		prev, _ := g["members"].([]any)
+		g["members"] = append([]any{p.Name}, prev...)
 	}
-	prev, _ := g["members"].([]any)
-	g["members"] = append([]any{p.Name}, prev...)
 	if before["models"] == nil {
 		before["models"] = map[string]any{}
 	}
 	wantModel := map[string]any{"cmd": p.Cmd, "ttl": p.TTL}
+	if p.PlacementSingleMiB > 0 {
+		wantModel["placement"] = map[string]any{"singleMiB": int(p.PlacementSingleMiB)}
+	}
 	if p.GPUUUID != "" {
 		wantModel["env"] = []any{"CUDA_VISIBLE_DEVICES=" + p.GPUUUID}
 	}

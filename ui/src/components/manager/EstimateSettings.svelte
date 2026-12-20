@@ -10,7 +10,7 @@
   <label>
     Template
     <select value={m.template} onchange={(e) => m.defaults(e.currentTarget.value)}>
-      {#each m.templates as t}<option value={t.name}>{t.name} · {t.group}</option>{/each}
+      {#each m.templates as t}<option value={t.name}>{t.name}{m.status?.routerUse === "capacity" ? "" : " · " + t.group}</option>{/each}
     </select>
     <span>Sets how llama-server starts. Flags such as -ngl, -ot and --load-mode decide GPU and CPU placement.</span>
   </label>
@@ -27,6 +27,7 @@
     </select>
     <span>Cache precision. q8_0 uses about half the memory of f16.</span>
   </label>
+  {#if local ? m.localProjectors.length > 0 : !!m.repo?.quants?.some((q) => q.mmproj)}
   <label>
     Vision projector
     <select
@@ -47,6 +48,7 @@
     </select>
     <span>Optional mmproj file for image input.</span>
   </label>
+  {/if}
   <label>
     Input tensor placement
     <select bind:value={m.policy}>
