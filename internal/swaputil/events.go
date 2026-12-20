@@ -13,6 +13,11 @@ const ProcessLoadingEventID = 0x0A
 const InferencePausedEventID = 0x0B
 const UpstreamDetectedEventID = 0x0C
 const PeerCatalogChangedEventID = 0x0D
+const PlacementChangedEventID = 0x0E
+
+type PlacementChangedEvent struct{ Model string }
+
+func (PlacementChangedEvent) Type() uint32 { return PlacementChangedEventID }
 
 // ProcessStateChangeEvent is emitted whenever a process transitions between
 // lifecycle states. States are carried as strings so this package stays a leaf
@@ -76,17 +81,19 @@ func (e InFlightRequestsEvent) Type() uint32 {
 }
 
 type InflightRequestEntry struct {
-	ID          string            `json:"id"`
-	Timestamp   time.Time         `json:"timestamp"`
-	Model       string            `json:"model"`
-	ReqPath     string            `json:"req_path"`
-	Method      string            `json:"method"`
-	ReqHeaders  map[string]string `json:"req_headers"`
-	RemoteIP    string            `json:"remote_ip"`
-	RespHeaders map[string]string `json:"resp_headers"`
-	RespBytes   int64             `json:"resp_bytes"`
-	ElapsedMs   int64             `json:"elapsed_ms"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	ID             string            `json:"id"`
+	Timestamp      time.Time         `json:"timestamp"`
+	Model          string            `json:"model"`
+	RequestedModel string            `json:"requested_model,omitempty"`
+	GPUs           []string          `json:"gpus,omitempty"`
+	ReqPath        string            `json:"req_path"`
+	Method         string            `json:"method"`
+	ReqHeaders     map[string]string `json:"req_headers"`
+	RemoteIP       string            `json:"remote_ip"`
+	RespHeaders    map[string]string `json:"resp_headers"`
+	RespBytes      int64             `json:"resp_bytes"`
+	ElapsedMs      int64             `json:"elapsed_ms"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
 type ProfileChangedEvent struct {

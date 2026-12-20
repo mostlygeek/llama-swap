@@ -5,6 +5,7 @@
   import { useManager } from "$lib/managerStore.svelte";
   const m = useManager();
   let { file }: { file: Local } = $props();
+  const selectorSets = $derived(m.status?.selectors?.filter((set) => set.targets.some((id) => file.registered?.includes(id))) ?? []);
 </script>
 
 <Dialog.Header>
@@ -17,6 +18,7 @@
     Also removes <strong>{file.registered.join(", ")}</strong> from the config (backup kept). This runs as a task once no
     model is loaded.
   </p>
+  {#each selectorSets as set (set.id)}<p>Only registrations that use this file are removed. Selector <strong>{set.id}</strong> keeps its other targets.</p>{/each}
 {/if}
 <strong class="text-destructive">This cannot be undone.</strong>
 <Dialog.Footer>

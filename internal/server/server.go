@@ -43,6 +43,8 @@ type Server struct {
 	authHooks []auth.Hook
 	// grantHooks is built from cfg.Grants alongside authHooks.
 	grantHooks []auth.GrantHook
+	// uiSessions is the UI's browser session, from ui.session.
+	uiSessions *uiSessions
 
 	logs *logmon.Group
 
@@ -101,6 +103,9 @@ type Server struct {
 	shutdownCtx    context.Context
 	shutdownFn     context.CancelFunc
 	shuttingDown   atomic.Bool
+	preloadMu      sync.Mutex
+	preloadStarted bool
+	preloadWg      sync.WaitGroup
 	tailcatAddress atomic.Pointer[string]
 }
 
@@ -289,9 +294,17 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 
 	switch cfg.Routing.Router.Use {
 	case "capacity":
-		local, err = router.NewCapacity(cfg, logs)
+		// a nil *perf.Controller must stay a nil interface
+		var metrics router.MetricSnapshot
+		if perfCtl != nil {
+			metrics = perfCtl
+		}
+		local, err = router.NewCapacityWithMetrics(cfg, logs, metrics)
 		if err != nil {
 			return nil, fmt.Errorf("creating capacity router: %w", err)
+		}
+		if capacity, ok := local.(*router.Capacity); ok {
+			capacity.StartGPUInventoryMonitor()
 		}
 	case "matrix":
 		local, err = router.NewMatrix(cfg, logs)
@@ -324,6 +337,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		cfg:           cfg,
 		authHooks:     authHooks,
 		grantHooks:    grantHooks,
+		uiSessions:    newUISessions(cfg.UI.Session),
 		logs:          logs,
 		inflight:      newInflightTracker(),
 		metrics:       newMetricsMonitor(logs.ProxyLogs, cfg.MetricsMaxInMemory, cfg.CaptureBuffer, st),
@@ -365,7 +379,6 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 	s.tools = tools
 
 	s.routes()
-	s.startPreload()
 	return s, nil
 }
 
@@ -401,6 +414,15 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, modelID string) {
 	s.routeVia(w, r, modelID, s.serveLocal)
 }
 
+// stripPlacementOverridesUnlessDisabled leaves control headers for the local
+// capacity router to validate and consume. Other routers retain legacy stripping.
+func (s *Server) stripPlacementOverridesUnlessDisabled(r *http.Request) {
+	if s.cfg.Routing.Router.Use == "capacity" && s.cfg.Routing.Router.Settings.Capacity != nil && s.cfg.Routing.Router.Settings.Capacity.Placement != nil {
+		return
+	}
+	router.StripPlacementGPUOverride(r)
+}
+
 // routePassthrough is route for /upstream, /comfyui and /audiocpp, which
 // reach the local router through serveLocalPassthrough.
 func (s *Server) routePassthrough(w http.ResponseWriter, r *http.Request, modelID string) {
@@ -432,6 +454,8 @@ func (s *Server) routeVia(w http.ResponseWriter, r *http.Request, modelID string
 		serveLocal(w, r)
 	case peer:
 		s.logs.ProxyLogs.Debugf("dispatch: using peer for model: %s", granted)
+		r.Header.Del(auth.HeaderFlagPrefix + auth.FlagGPU)
+		r.Header.Del(auth.HeaderFlagPrefix + auth.FlagContextTokens)
 		s.peer.ServeHTTP(w, r)
 	default:
 		swaputil.SendError(w, r, router.ErrNoRouterFound)
@@ -495,7 +519,7 @@ func (s *Server) routes() {
 	modelChain := chain.New(modelMWs...)
 
 	mux := http.NewServeMux()
-	rt := newRouteTable(mux, CreateAuthMiddleware(s.authHooks, s.grantHooks, s.logs.ProxyLogs), s.logs.ProxyLogs)
+	rt := newRouteTable(mux, CreateAuthMiddleware(s.authHooks, s.grantHooks, s.uiSessions, s.logs.ProxyLogs), s.logs.ProxyLogs)
 	dispatch := http.HandlerFunc(s.localPeerHandler)
 
 	for _, path := range modelPostJSONRoutes {
@@ -532,7 +556,7 @@ func (s *Server) routes() {
 		redirectRelative(w, "ui/", http.StatusPermanentRedirect)
 	})
 	rt.publicFunc("GET /ui/", s.handleUI)
-	rt.handleGuarded(uiSessionPath, grant.Operator, newUISessionHandler)
+	rt.handleGuarded(uiSessionPath, grant.Operator, s.uiSessions.handler)
 	rt.publicFunc("GET /favicon.ico", s.handleFavicon)
 
 	rt.handleFunc("GET /logs", grant.Operator, s.handleLogs)
@@ -583,6 +607,14 @@ func (s *Server) routes() {
 	rt.handleFunc("GET /api/performance", grant.Operator, s.handleAPIPerformance)
 	rt.handleFunc("GET /api/version", grant.Operator, s.handleAPIVersion)
 	rt.handleFunc("GET /api/hardware", grant.Operator, s.handleAPIHardware)
+	if s.cfg.Routing.Router.Use == "capacity" && s.cfg.Routing.Router.Settings.Capacity != nil && s.cfg.Routing.Router.Settings.Capacity.Placement != nil {
+		rt.handleFunc("GET /api/placement", grant.Operator, s.handleAPIPlacementStatus)
+		rt.handleFunc("PUT /api/placement/policy", grant.Operator, s.handleAPIPlacementPolicy)
+		rt.handleFunc("POST /api/placement/move/preview", grant.Operator, s.handleAPIPlacementMovePreview)
+		rt.handleFunc("POST /api/placement/move", grant.Operator, s.handleAPIPlacementMove)
+		rt.handleFunc("DELETE /api/placement/move", grant.Operator, s.handleAPICancelPlacementMove)
+		rt.handleFunc("POST /api/placement/requests/{id}", grant.Operator, s.handleAPIPlacementReassign)
+	}
 	rt.handleFunc("GET /api/tailcat", grant.Operator, s.handleAPITailcat)
 	rt.handleFunc("GET /api/peers", grant.Operator, s.handleAPIPeers)
 	rt.handleFunc("POST /api/peers/{peer}/refresh", grant.Operator, s.handleAPIRefreshPeer)
@@ -744,6 +776,10 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 		return nil
 	}
 	s.shutdownFn()
+	// Synchronize with any concurrent StartPreload call so preloadWg.Add(1)
+	// happens-before preloadWg.Wait() below.
+	s.preloadMu.Lock()
+	s.preloadMu.Unlock()
 	if s.capcompatCancel != nil {
 		s.capcompatCancel()
 	}
@@ -775,6 +811,7 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 	}
 
 	wg.Wait()
+	s.preloadWg.Wait()
 
 	// Stop the capture prune goroutine before the caller closes the store.
 	// A request still finishing can store a capture after this; its prune

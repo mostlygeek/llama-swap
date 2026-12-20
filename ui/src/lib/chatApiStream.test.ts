@@ -35,6 +35,15 @@ async function collect(options?: ChatOptions): Promise<StreamChunk[]> {
 }
 
 describe("streamChatCompletion", () => {
+  it("scopes the GPU override to an explicit chat request", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okStream());
+    vi.stubGlobal("fetch", fetchMock);
+    await collect({ gpuOverride: "force:GPU-123" });
+    await collect();
+    expect((fetchMock.mock.calls[0][1] as RequestInit).headers).toMatchObject({ "X-Llama-Swap-GPU": "force:GPU-123" });
+    expect((fetchMock.mock.calls[1][1] as RequestInit).headers).not.toHaveProperty("X-Llama-Swap-GPU");
+  });
+
   it("asks for per-chunk timings and streams the reply", async () => {
     const fetchMock = vi.fn().mockResolvedValue(okStream());
     vi.stubGlobal("fetch", fetchMock);
@@ -43,6 +52,27 @@ describe("streamChatCompletion", () => {
 
     expect(bodyOf(fetchMock.mock.calls[0]).timings_per_token).toBe(true);
     expect(chunks[0]).toMatchObject({ content: "ok" });
+  });
+
+  it("reports a model startup failure after the loading stream has sent HTTP 200", async () => {
+    const failure = {
+      src: "llama-swap",
+      error: { message: "upstream command exited prematurely", type: "server_error", param: null, code: "internal_error" },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        sseResponse([
+          'data: {"choices":[{"delta":{"reasoning_content":"Loading model"}}]}',
+          "",
+          `data: ${JSON.stringify(failure)}`,
+          "",
+          "data: [DONE]",
+        ])
+      )
+    );
+
+    await expect(collect()).rejects.toThrow(failure.error.message);
   });
 
   it("reads chat completion SSE data fields without a space after the colon", async () => {

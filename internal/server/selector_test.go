@@ -536,6 +536,49 @@ func TestServer_SelectorStrategyFit(t *testing.T) {
 	}
 }
 
+func TestServer_SelectorFitChoosesGPUCopyAndKeepsRequestedSelector(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+models:
+  q35-g0:
+    cmd: echo ${PORT}
+    env: [CUDA_VISIBLE_DEVICES=GPU-0]
+    capacities: {vram: 8}
+  q35-g1:
+    cmd: echo ${PORT}
+    env: [CUDA_VISIBLE_DEVICES=GPU-1]
+    capacities: {vram: 8}
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        pools: {vram: 8}
+selectors:
+  q35:
+    strategy: fit
+    targets: [q35-g0, q35-g1]
+`))
+	require.NoError(t, err)
+	local := newStubRouter([]string{"q35-g0", "q35-g1"}, "")
+	local.evictions = map[string]router.Eviction{
+		"q35-g0": {Models: []string{"busy"}, Cost: 4},
+		"q35-g1": {},
+	}
+	var gotModel string
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		data, _ := swaputil.ReadContext(r.Context())
+		gotModel = data.ModelID
+		swaputil.ReportInflightGPUs(r.Context(), []string{"GPU-1"})
+		w.WriteHeader(http.StatusOK)
+	}
+	s := selectorTestServer(t, cfg, local)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, chatRequest("q35"))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "q35-g1", gotModel)
+	assert.Equal(t, []string{"CUDA_VISIBLE_DEVICES=GPU-1"}, cfg.Models[gotModel].Env)
+}
+
 func TestServer_SelectorMiddleware_FitRewritesModel(t *testing.T) {
 	cfg := fitTestConfig(t, false)
 	local := newStubRouter([]string{"big", "medium", "small"}, "")

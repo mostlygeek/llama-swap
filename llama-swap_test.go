@@ -2,12 +2,18 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,6 +21,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/server"
+	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
+	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
 func TestConfigureTailcatListener_RequiresModels(t *testing.T) {
@@ -76,6 +87,78 @@ models:
 	assert.Equal(t, 1, code)
 	assert.NotEmpty(t, buf.String())
 	assert.Contains(t, buf.String(), "failed")
+}
+
+func TestRunValidate_AcceptsFullGPUPlacementCommand(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        placement:
+          gpus:
+            - uuid: GPU-11111111-1111-1111-1111-111111111111
+              capacityMiB: 24000
+              marginMiB: 1000
+models:
+  model1:
+    cmd: llama-server --ngl 99
+    proxy: http://localhost:8080
+    placement:
+      singleMiB: 20000
+`), 0644))
+
+	var buf strings.Builder
+	code := runValidate(configPath, "", &buf)
+	assert.Equal(t, 0, code, buf.String())
+}
+
+func TestRunValidate_PlacementCommandFixture17Styles(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yml")
+	commands := []string{
+		"llama-server -ngl 99", "llama-server --gpu-layers 99", "llama-server --n-gpu-layers 99",
+		"llama-server -ngl=all", "llama-server --gpu-layers=auto", "llama-server --n-gpu-layers=all",
+		"llama-server -ot '^token_embd[.]weight$=CUDA0'",
+		"llama-server -ot '^token_embd[.]weight$=CUDA0,^token_types[.]weight$=CUDA0'",
+		"llama-server -ngl 99 --spec-type draft-mtp",
+		"llama-server -ngl 99 -c 393216", "llama-server --gpu-layers 120 -c 65536",
+		"llama-server --n-gpu-layers auto --spec-type=draft-mtp",
+		"llama-server -ngl 99 -ot '^token_embd[.]weight$=CUDA1'",
+		"llama-server --gpu-layers all --ctx-size 32768",
+		"llama-server --split-mode layer -np 2 -c 393216 -ctk q8_0 -ctv q8_0 --spec-type draft-mtp",
+		"sd-server --model /models/a.safetensors", "sd-server --model /models/b.safetensors",
+		"env FOO=bar ace-server --model /models/a.gguf",
+	}
+	var b strings.Builder
+	b.WriteString("routing:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        placement:\n          gpus:\n")
+	for _, uuid := range []string{"GPU-11111111-1111-1111-1111-111111111111", "GPU-22222222-2222-2222-2222-222222222222"} {
+		b.WriteString("            - uuid: " + uuid + "\n              capacityMiB: 24000\n              marginMiB: 1000\n")
+	}
+	b.WriteString("models:\n")
+	for i, cmd := range commands {
+		if i == 14 {
+			fmt.Fprintf(&b, "  model%d:\n    cmd: %q\n    proxy: http://localhost:%d\n    placement:\n      splitMiB:\n        GPU-11111111-1111-1111-1111-111111111111: 12000\n        GPU-22222222-2222-2222-2222-222222222222: 12000\n", i, cmd, 8000+i)
+		} else {
+			fmt.Fprintf(&b, "  model%d:\n    cmd: %q\n    proxy: http://localhost:%d\n    placement:\n      singleMiB: 1000\n", i, cmd, 8000+i)
+		}
+	}
+	require.NoError(t, os.WriteFile(configPath, []byte(b.String()), 0644))
+	var out strings.Builder
+	assert.Equal(t, 0, runValidate(configPath, "", &out), out.String())
+}
+
+func TestRunValidate_RejectsInvalidPlacementReplicaCommand(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yml")
+	content := "routing:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        placement:\n          gpus:\n            - uuid: GPU-11111111-1111-1111-1111-111111111111\n              capacityMiB: 24000\n              marginMiB: 1000\n            - uuid: GPU-22222222-2222-2222-2222-222222222222\n              capacityMiB: 24000\n              marginMiB: 1000\nmodels:\n  model1:\n    cmd: llama-server --port 5800 --port 5801\n    proxy: http://localhost:5800\n    placement:\n      singleMiB: 20000\n      maxReplicas: 2\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0644))
+	var buf strings.Builder
+	assert.Equal(t, 1, runValidate(configPath, "", &buf))
+	assert.Contains(t, buf.String(), "replica")
 }
 
 func TestRunValidate_ConfigDir(t *testing.T) {
@@ -220,4 +303,165 @@ func TestListenURL(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, listenURL(tt.scheme, tt.addr), "addr %q", tt.addr)
 	}
+}
+
+type fakeReloadServer struct {
+	onShutdown func()
+	onPreload  func()
+}
+
+func (f *fakeReloadServer) Shutdown(_ time.Duration) error {
+	if f.onShutdown != nil {
+		f.onShutdown()
+	}
+	return nil
+}
+
+func (f *fakeReloadServer) StartPreload() {
+	if f.onPreload != nil {
+		f.onPreload()
+	}
+}
+
+type fakeCloser struct {
+	onClose func()
+}
+
+func (f *fakeCloser) Close() error {
+	if f.onClose != nil {
+		f.onClose()
+	}
+	return nil
+}
+
+func TestFinalizeReload_ShutsDownOldBeforePreloadingNew(t *testing.T) {
+	var mu sync.Mutex
+	var steps []string
+	record := func(step string) {
+		mu.Lock()
+		steps = append(steps, step)
+		mu.Unlock()
+	}
+
+	oldSrv := &fakeReloadServer{
+		onShutdown: func() {
+			record("old.shutdown.start")
+			time.Sleep(30 * time.Millisecond)
+			record("old.shutdown.end")
+		},
+	}
+	oldStore := &fakeCloser{
+		onClose: func() { record("old.store.close") },
+	}
+	newSrv := &fakeReloadServer{
+		onPreload: func() { record("new.preload.start") },
+	}
+
+	finalizeReload(oldSrv, newSrv, oldStore, time.Second, nil, func() { record("manager.retired") })
+
+	assert.Equal(t, []string{
+		"old.shutdown.start",
+		"old.shutdown.end",
+		"manager.retired",
+		"old.store.close",
+		"new.preload.start",
+	}, steps)
+}
+
+// TestFinalizeReload_SlowStoppingUpstreamHelper is invoked as a subprocess by
+// TestFinalizeReload_PreloadWaitsForSlowStoppingUpstreamPort to mimic a model
+// server that holds its TCP port briefly after receiving SIGTERM.
+func TestFinalizeReload_SlowStoppingUpstreamHelper(t *testing.T) {
+	port := os.Getenv("LLAMA_SWAP_TEST_SLOW_PORT")
+	if port == "" {
+		return
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen failed: %v\n", err)
+		os.Exit(1)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-sigCh
+		time.Sleep(300 * time.Millisecond)
+		_ = ln.Close()
+		os.Exit(0)
+	}()
+
+	_ = srv.Serve(ln)
+	os.Exit(0)
+}
+
+// TestFinalizeReload_PreloadWaitsForSlowStoppingUpstreamPort reproduces #1495:
+// a preloaded model whose old process takes a moment to release its port must
+// still preload cleanly on the replacement server after reload.
+func TestFinalizeReload_PreloadWaitsForSlowStoppingUpstreamPort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("relies on SIGTERM grace delay before port release")
+	}
+
+	// Reserve a free loopback port, then close it so the upstream can bind it.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := ln.Addr().(*net.TCPAddr).Port
+	require.NoError(t, ln.Close())
+
+	testBin, err := os.Executable()
+	require.NoError(t, err)
+
+	cmdStr := fmt.Sprintf("%q -test.run=^TestFinalizeReload_SlowStoppingUpstreamHelper$", testBin)
+	yamlCfg := fmt.Sprintf(`
+hooks:
+  on_startup:
+    preload: [web]
+models:
+  web:
+    cmd: %q
+    env:
+      - LLAMA_SWAP_TEST_SLOW_PORT=%s
+    proxy: http://127.0.0.1:%d
+    checkEndpoint: /
+`, cmdStr, strconv.Itoa(port), port)
+
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(yamlCfg))
+	require.NoError(t, err)
+
+	st, err := sqlite.New("", "")
+	require.NoError(t, err)
+	defer st.Close()
+
+	logs := logmon.NewGroup(io.Discard, true, true, true)
+	preloaded := make(chan swaputil.ModelPreloadedEvent, 4)
+	cancel := event.On(func(e swaputil.ModelPreloadedEvent) { preloaded <- e })
+	defer cancel()
+
+	waitPreload := func(label string) {
+		t.Helper()
+		select {
+		case e := <-preloaded:
+			require.Equal(t, "web", e.ModelName, label)
+			require.True(t, e.Success, "%s: expected preload success", label)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: timed out waiting for preload event", label)
+		}
+	}
+
+	oldSrv, err := server.New(cfg, logs, nil, st, server.BuildInfo{}, nil, nil, nil, nil)
+	require.NoError(t, err)
+	defer oldSrv.Shutdown(5 * time.Second)
+	oldSrv.StartPreload()
+	waitPreload("initial startup")
+
+	newSrv, err := server.New(cfg, logs, nil, st, server.BuildInfo{}, nil, nil, nil, nil)
+	require.NoError(t, err)
+	defer newSrv.Shutdown(5 * time.Second)
+
+	finalizeReload(oldSrv, newSrv, nil, 5*time.Second, logs.ProxyLogs, nil)
+	waitPreload("post-reload")
 }

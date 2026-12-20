@@ -22,17 +22,20 @@ import (
 )
 
 type RegisterRequest struct {
-	Policy   string   `json:"policy"`
-	Reserve  int      `json:"reserve"`
-	Name     string   `json:"name"`
-	Template string   `json:"template"`
-	Dir      string   `json:"dir"`
-	Repo     string   `json:"repo"`
-	File     string   `json:"file"`   // first shard, path inside the repo
-	MMProj   string   `json:"mmproj"` // optional, path inside the repo
-	Ctx      int      `json:"ctx"`
-	KVType   string   `json:"kvType"`
-	Extra    []string `json:"extra"`
+	Policy       string            `json:"policy"`
+	Reserve      int               `json:"reserve"`
+	Name         string            `json:"name"`
+	Template     string            `json:"template"`
+	Dir          string            `json:"dir"`
+	Repo         string            `json:"repo"`
+	File         string            `json:"file"`   // first shard, path inside the repo
+	MMProj       string            `json:"mmproj"` // optional, path inside the repo
+	Ctx          int               `json:"ctx"`
+	KVType       string            `json:"kvType"`
+	Extra        []string          `json:"extra"`
+	GPU          string            `json:"gpu,omitempty"`          // empty/single, one UUID, or "auto"
+	GPUPools     map[string]string `json:"gpuPools,omitempty"`     // UUID -> capacity pool
+	GPUPoolUnits map[string]string `json:"gpuPoolUnits,omitempty"` // UUID -> explicit MiB or GiB when the pool total is ambiguous
 	// ConfigSHA is the sha256 of the config file the preview was made from;
 	// apply refuses if the file changed since.
 	ConfigSHA string `json:"configSha"`
@@ -42,15 +45,29 @@ type RegisterRequest struct {
 }
 
 type RegisterPlan struct {
-	Estimate  *Estimate `json:"estimate,omitempty"`
-	Name      string    `json:"name"`
-	Group     string    `json:"group"`
-	Cmd       string    `json:"cmd"`
-	TTL       int       `json:"ttl"`
-	Diff      string    `json:"diff"`
-	ConfigSHA string    `json:"configSha"`
-	PlanSHA   string    `json:"planSha"` // the config the plan would write
-	newRaw    []byte
+	Estimate   *Estimate        `json:"estimate,omitempty"`
+	Name       string           `json:"name"`
+	Group      string           `json:"group"`
+	Cmd        string           `json:"cmd"`
+	TTL        int              `json:"ttl"`
+	GPUModels  []GPUModelPlan   `json:"gpuModels,omitempty"`
+	GPUUUID    string           `json:"-"`
+	Capacities map[string]int64 `json:"-"`
+	EvictCost  int64            `json:"-"`
+	Unlisted   bool             `json:"-"`
+	Diff       string           `json:"diff"`
+	ConfigSHA  string           `json:"configSha"`
+	PlanSHA    string           `json:"planSha"` // the config the plan would write
+	newRaw     []byte
+}
+
+type GPUModelPlan struct {
+	ID          string `json:"id"`
+	UUID        string `json:"uuid"`
+	Pool        string `json:"pool"`
+	CapacityMiB int64  `json:"capacityMiB"`
+	Fits        bool   `json:"fits"`
+	PoolScale   int64  `json:"-"`
 }
 
 var (
@@ -94,8 +111,14 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 	if !modelNameRe.MatchString(req.Name) {
 		return nil, errors.New("model name: lowercase letters, digits, '.', '_' or '-', 2-64 chars")
 	}
+	if req.GPU == "auto" {
+		return nil, errors.New("automatic GPU registration is not supported")
+	}
 	if _, exists := cfg.Models[req.Name]; exists {
 		return nil, fmt.Errorf("model %q already exists", req.Name)
+	}
+	if _, exists := cfg.Selectors[req.Name]; exists {
+		return nil, fmt.Errorf("name %q is already used by a selector", req.Name)
 	}
 	if real, found := cfg.RealModelName(req.Name); found && real != "" {
 		return nil, fmt.Errorf("%q is already used by model %q", req.Name, real)
@@ -165,12 +188,30 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 		args = append(args, flags...)
 	}
 	p := &RegisterPlan{Estimate: preview, Name: req.Name, Group: tpl.Group, Cmd: strings.Join(args, " "), TTL: tpl.TTL, ConfigSHA: sha(raw)}
+	if req.GPU != "" && req.GPU != "single" {
+		p.GPUModels, err = m.planGPUModels(cfg, req, model, ctx, kv, projSize, p.Cmd)
+		if err != nil {
+			return nil, err
+		}
+	}
 	from := req.Repo
 	if from == "" {
 		from = "a local file"
 	}
 	note := func(date string) string { return fmt.Sprintf("added by the model manager %s from %s", date, from) }
-	p.newRaw, p.Diff, err = insertModel(raw, p, note(time.Now().Format("2006-01-02")))
+	if len(p.GPUModels) == 1 {
+		p.GPUUUID = p.GPUModels[0].UUID
+		if p.GPUModels[0].Pool != "" {
+			usage, err := capacityPoolUnits(p.GPUModels[0].CapacityMiB, p.GPUModels[0].PoolScale)
+			if err != nil {
+				return nil, err
+			}
+			p.Capacities = map[string]int64{p.GPUModels[0].Pool: usage}
+		}
+		p.newRaw, p.Diff, err = insertModel(raw, p, note(time.Now().Format("2006-01-02")))
+	} else {
+		p.newRaw, p.Diff, err = insertModel(raw, p, note(time.Now().Format("2006-01-02")))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -181,6 +222,10 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 	}
 	p.PlanSHA = sha(stable)
 	return p, nil
+}
+
+func registerPlanPresent(cfg, expected config.Config, p *RegisterPlan, req RegisterRequest) bool {
+	return reflect.DeepEqual(cfg.Models[p.Name], expected.Models[p.Name])
 }
 
 func quote(s string) string {
@@ -274,7 +319,25 @@ func insertModel(raw []byte, p *RegisterPlan, note string) ([]byte, string, erro
 	modelText := mi + "# " + note + "\n" +
 		mi + quote(p.Name) + ":\n" +
 		mi + "  cmd: " + quote(p.Cmd) + "\n" +
-		mi + "  ttl: " + strconv.Itoa(p.TTL) + "\n\n"
+		mi + "  ttl: " + strconv.Itoa(p.TTL) + "\n"
+	if p.GPUUUID != "" {
+		modelText += mi + "  env: [" + quote("CUDA_VISIBLE_DEVICES="+p.GPUUUID) + "]\n"
+	}
+	if len(p.Capacities) > 0 {
+		var vals []string
+		for pool, usage := range p.Capacities {
+			vals = append(vals, quote(pool)+": "+strconv.FormatInt(usage, 10))
+		}
+		slices.Sort(vals)
+		modelText += mi + "  capacities: {" + strings.Join(vals, ", ") + "}\n"
+	}
+	if p.EvictCost != 0 {
+		modelText += mi + "  evict_cost: " + strconv.FormatInt(p.EvictCost, 10) + "\n"
+	}
+	if p.Unlisted {
+		modelText += mi + "  unlisted: true\n"
+	}
+	modelText += "\n"
 
 	inserts := map[int]string{memberLine: memberText}
 	inserts[modelLine] += modelText
@@ -313,7 +376,24 @@ func insertModel(raw []byte, p *RegisterPlan, note string) ([]byte, string, erro
 	if before["models"] == nil {
 		before["models"] = map[string]any{}
 	}
-	before["models"].(map[string]any)[p.Name] = map[string]any{"cmd": p.Cmd, "ttl": p.TTL}
+	wantModel := map[string]any{"cmd": p.Cmd, "ttl": p.TTL}
+	if p.GPUUUID != "" {
+		wantModel["env"] = []any{"CUDA_VISIBLE_DEVICES=" + p.GPUUUID}
+	}
+	if len(p.Capacities) > 0 {
+		caps := map[string]any{}
+		for pool, usage := range p.Capacities {
+			caps[pool] = int(usage)
+		}
+		wantModel["capacities"] = caps
+	}
+	if p.EvictCost != 0 {
+		wantModel["evict_cost"] = p.EvictCost
+	}
+	if p.Unlisted {
+		wantModel["unlisted"] = true
+	}
+	before["models"].(map[string]any)[p.Name] = wantModel
 	if !reflect.DeepEqual(before, after) {
 		return nil, "", errors.New("generated YAML changes more than the new model: refusing")
 	}

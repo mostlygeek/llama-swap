@@ -4,7 +4,7 @@ summary: Advertise images, tools, reasoning levels and context length in /v1/mod
 category: guides
 tags: [capabilities, voices, speech, models, tools, reasoning, vision, context, autodetect, embeddings, reranker, llama-server, vllm, halogen, playground, decisions]
 config_keys: [models.*.capabilities, models.*.capabilities.disableAuto, models.*.capabilities.voices, models.*.capabilities.embeddings, models.*.capabilities.reranker, models.*.capabilities.reasoning, models.*.capabilities.reasoning_efforts, models.*.metadata, store.path]
-updated: 2026-11-10
+updated: 2026-12-17
 ---
 
 # Model capabilities and model listings
@@ -309,6 +309,7 @@ first, under "Matching Capabilities":
 | Speech | `in` has `text`, `out` has `audio` |
 | Transcription | `in` has `audio`, `out` has `text` |
 | Rerank | `reranker: true` |
+| Embeddings | `embeddings: true` |
 | Help's Docs agent | `tools: true` |
 
 Discovery fills most of this in on its own once a model has been loaded, so a

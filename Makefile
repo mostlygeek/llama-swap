@@ -33,7 +33,7 @@ endif
 LDFLAGS = -X main.commit=${GIT_HASH} -X main.version=${GIT_VERSION} -X main.date=${BUILD_DATE}
 
 # Default target: build llama-swap for the platform running make
-native: ui src
+native: $(BUILD_DIR) ui src
 	@echo "Building $(APP_NAME) for $(GOOS)-$(GOARCH)..."
 	GOOS=$(GOOS) GOARCH=$(GOARCH) go build -tags embed_ui,embed_src -ldflags="$(LDFLAGS)" -o $(BUILD_DIR)/$(APP_NAME)-$(GOOS)-$(GOARCH)$(EXE)
 
@@ -134,23 +134,23 @@ src:
 # One target per GOOS/GOARCH pair. CGO is off so these cross compile on any
 # host, same as the release builds in .goreleaser.yaml. Intel Mac binaries are
 # not built here; GoReleaser publishes them.
-darwin-arm64: ui src
+darwin-arm64: $(BUILD_DIR) ui src
 	@echo "Building Darwin ARM64 binary..."
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags embed_ui,embed_src -ldflags="$(LDFLAGS)" -o $(BUILD_DIR)/$(APP_NAME)-darwin-arm64
 
-linux-amd64: ui src
+linux-amd64: $(BUILD_DIR) ui src
 	@echo "Building Linux AMD64 binary..."
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embed_ui,embed_src -ldflags="$(LDFLAGS)" -o $(BUILD_DIR)/$(APP_NAME)-linux-amd64
 
-linux-arm64: ui src
+linux-arm64: $(BUILD_DIR) ui src
 	@echo "Building Linux ARM64 binary..."
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags embed_ui,embed_src -ldflags="$(LDFLAGS)" -o $(BUILD_DIR)/$(APP_NAME)-linux-arm64
 
-windows-amd64: ui src
+windows-amd64: $(BUILD_DIR) ui src
 	@echo "Building Windows AMD64 binary..."
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_ui,embed_src -ldflags="$(LDFLAGS)" -o $(BUILD_DIR)/$(APP_NAME)-windows-amd64.exe
 
-freebsd-amd64: ui src
+freebsd-amd64: $(BUILD_DIR) ui src
 	@echo "Building FreeBSD AMD64 binary..."
 	CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -tags embed_ui,embed_src -ldflags="$(LDFLAGS)" -o $(BUILD_DIR)/$(APP_NAME)-freebsd-amd64
 
@@ -161,12 +161,12 @@ windows: windows-amd64
 freebsd: freebsd-amd64
 
 # for testing with real external processes
-simple-responder:
+simple-responder: $(BUILD_DIR)
 	@echo "Building simple responder"
 	GOOS=darwin GOARCH=arm64 go build -o $(BUILD_DIR)/simple-responder_darwin_arm64 cmd/simple-responder/simple-responder.go
 	GOOS=linux GOARCH=amd64 go build -o $(BUILD_DIR)/simple-responder_linux_amd64 cmd/simple-responder/simple-responder.go
 
-simple-responder-windows:
+simple-responder-windows: $(BUILD_DIR)
 	@echo "Building simple responder for windows"
 	GOOS=windows GOARCH=amd64 go build -o $(BUILD_DIR)/simple-responder.exe cmd/simple-responder/simple-responder.go
 

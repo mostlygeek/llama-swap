@@ -87,6 +87,26 @@ ui:
   activity:
     session_id: ["X-Session-ID", "X-Litellm-Session-Id"]
 
+  # session: the browser session the web UI signs in to
+  # - optional; durations are strings like 90m or 168h
+  # - ttl: how long a session lasts without being used, default 168h (7 days)
+  #   - loading the UI, clicking or typing in it renews it, at most once a
+  #     minute; requests the UI makes in the background do not
+  #   - 0s turns the idle timeout off; otherwise at least 5m
+  # - maxLifetime: the longest a session lasts from sign-in, renewals
+  #   included, default 720h (30 days); 0s removes the cap; otherwise at
+  #   least 5m, and not shorter than ttl
+  # - secret: seals the session cookie, at least 32 characters; set but
+  #   empty is an error
+  #   - set it to keep sessions across restarts, and to share a sign-in
+  #     between instances with the same secret and keys
+  #   - leave it out for a random key per start, which signs everyone out
+  #     on a restart
+  # session:
+  #   ttl: 168h
+  #   maxLifetime: 720h
+  #   secret: "${env.LLAMA_SWAP_UI_SECRET}"
+
 # performance: configuration for system monitoring statistics
 # - timing values are duration strings like 1s, 1h30m, 90m, 2h10s, etc.
 performance:
@@ -296,7 +316,9 @@ apiKeys:
 #     header(name, values...) with &, | and (); each rule has its own grants
 #     and the hook's grants stay empty
 # - grants use the authFile syntax; allowHeaderFlag: <flag> lets a request
-#   send x-llama-swap-<flag>, e.g. x-llama-swap-no-capture: true;
+#   send x-llama-swap-<flag>, e.g. no-capture, gpu, or context-tokens;
+#   gpu and context-tokens are separate placement permissions and require
+#   a real credential as well as a matching allowHeaderFlag grant
 #   skipCapture stores no captures for the request, header or not
 # - kept commented because this example sets apiKeys above
 #
@@ -311,6 +333,8 @@ apiKeys:
 #         - when: "sourceIP(10.0.0.0/8) & keyName(ci-*)"
 #           grants:
 #             - allowHeaderFlag: no-capture
+#             - allowHeaderFlag: gpu
+#             - allowHeaderFlag: context-tokens
 
 # security: settings that control who may talk to llama-swap
 # - optional, omit the whole block to allow any origin (the legacy default)
@@ -875,6 +899,17 @@ routing:
       #     gpu0: 24000
       #     gpu1: 24000
 
+      # placement: per-GPU budgets; only used with router.use: capacity.
+      # - evictionPolicy: lru (default) or demand
+      # - demand decays arrival counts with a fixed 120 s time constant and
+      #   avoids evicting a popular free model for 60 s when a lower-demand
+      #   busy/loading model is resident on the same candidate GPU.
+      # placement:
+      #   evictionPolicy: demand
+      #   gpus:
+      #     - uuid: GPU-11111111-1111-1111-1111-111111111111
+      #       capacityMiB: 24000
+
       # groups: a dictionary of named groups
       # - optional, default: empty dictionary
       # - lets you keep some models loaded while others swap out
@@ -1021,6 +1056,10 @@ routing:
     use: fifo
     settings:
       fifo:
+        # serialLoads: let at most one model load run at a time (default false)
+        # - applies to both FIFO fit selectors and capacity placement
+        # - ready models continue serving; placement models up to 2048 MiB bypass the queue
+        # serialLoads: true
         # priority: a dictionary of model ID or alias -> priority
         # - an alias applies to the model it resolves to; list each model once
         # - optional, default: empty dictionary

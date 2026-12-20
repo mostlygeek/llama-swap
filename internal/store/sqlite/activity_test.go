@@ -60,6 +60,45 @@ func TestStore_ActivityTaskRouteRoundTrip(t *testing.T) {
 	}
 }
 
+func TestStore_ActivityGPURoundTripAndLegacyRows(t *testing.T) {
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	migrations, err := fs.Sub(migrationFS, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := goose.NewProvider(goose.DialectSQLite3, st.db.write, migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 9); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.write.ExecContext(ctx, `INSERT INTO activity (ts_created, model_id, req_path) VALUES (10, 'old', '/v1/chat/completions')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Activity().Insert(ctx, store.ActivityLogEntry{Model: "split", GPUs: []string{"GPU-0", "GPU-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.Activity().List(ctx, store.ActivityQuery{Limit: 10, Page: 1, Sort: "id", Order: "asc"})
+	if err != nil || len(page.Data) != 2 {
+		t.Fatalf("list = %+v, %v", page, err)
+	}
+	if len(page.Data[0].GPUs) != 0 {
+		t.Fatalf("legacy row GPUs = %v, want empty", page.Data[0].GPUs)
+	}
+	if !slices.Equal(page.Data[1].GPUs, []string{"GPU-0", "GPU-1"}) {
+		t.Fatalf("stored GPUs = %v", page.Data[1].GPUs)
+	}
+}
+
 // TestStore_ActivityTaskBackfill checks migration 00004 labels rows recorded
 // before the task column existed, and that columns added by later migrations
 // leave reasoning tokens and every timing counter unknown (-1).

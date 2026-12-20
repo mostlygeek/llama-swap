@@ -17,3 +17,10 @@ export const playgroundSessionID = createPlaygroundSessionID();
 export const playgroundSessionHeaders = {
   "X-Session-ID": playgroundSessionID,
 } as const;
+
+export function playgroundRequestHeaders(gpuOverride = ""): Record<string, string> {
+  return {
+    ...playgroundSessionHeaders,
+    ...(gpuOverride ? { "X-Llama-Swap-GPU": gpuOverride } : {}),
+  };
+}

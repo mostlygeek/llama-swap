@@ -297,6 +297,7 @@ func (r *Peer) closeTransports(timeout time.Duration) error {
 }
 
 func (r *Peer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	StripPlacementGPUOverride(req)
 	if r.shuttingDown.Load() {
 		swaputil.SendError(w, req, fmt.Errorf("peer proxy is shutting down"))
 		return

@@ -3,8 +3,8 @@ title: Manage GGUF models
 summary: Estimate GPU and host memory from a launch template, download, register and edit GGUF models, move them between disks, or delete unused files.
 category: guides
 tags: [model-manager, gguf, hugging-face, downloads, memory, storage]
-config_keys: [modelManager.enabled, modelManager.apiKeys, modelManager.dirs, modelManager.templates, modelManager.freeMarginPercent, routing.router.use, routing.router.settings.groups, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost]
-updated: 2026-12-14
+config_keys: [modelManager.enabled, modelManager.apiKeys, modelManager.dirs, modelManager.templates, modelManager.freeMarginPercent, routing.router.use, routing.router.settings.groups, routing.router.settings.capacity.pools, routing.router.settings.capacity.placement, models.*.capacities, models.*.evict_cost, models.*.placement.maxReplicas, models.*.placement.maxContextTokens]
+updated: 2026-12-19
 ---
 
 # Manage GGUF models
@@ -113,6 +113,11 @@ repository changed since its files were listed: refresh it and select again.
 In **Local**, choose **Register**, review the template and settings, then
 **Validate and preview**. **Apply registration** creates a configuration
 backup and reloads llama-swap. Use a main file supplied with `-config`.
+When detected GPU choices are available, you can pin this registration to one
+card. If its capacity pool is known from an existing model, the manager selects
+it; otherwise choose the pool explicitly. If a pool total does not match the
+detected GPU size, choose whether the total is in MiB or GiB. Pool totals are
+kept unchanged, with GiB reservations rounded upward.
 If the configuration changed, refresh and preview again. A 504 means the
 configuration was saved but the reload was not confirmed; the error names
 the backup.
@@ -127,7 +132,9 @@ model shows how many parts are missing. Resume the download before managing it.
 Every row has a **Delete** button. It permanently removes all parts after
 confirmation. For a registered file it runs as a task: once no model is
 loaded it removes the models that use the file from `models` and their
-groups (backup kept), reloads, then deletes the file. There is no undo.
+groups (backup kept), reloads, then deletes the file. Selector targets for
+those model IDs are removed; other targets stay registered, and an empty
+selector is removed. There is no undo.
 
 ## Edit a registered model
 
@@ -197,6 +204,66 @@ Two cards under **Settings**, signed in with the same key, each with its own
   alone, only when they have none. RAM becomes a pool when some model leaves
   weights or KV cache on the CPU, and stays one while the file has a RAM
   pool or a model with a RAM reservation.
+
+Capacity can also use explicit per-GPU memory budgets instead of shared
+resource pools. These values are operator-provided; llama-swap does not
+measure free VRAM for admission. In a config that defines the `server-p40`
+macro, a placement router can be set up like this:
+
+```yaml
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        placement:
+          gpus:
+            - {uuid: GPU-11111111-1111-1111-1111-111111111111, capacityMiB: 24576, marginMiB: 1024}
+            - {uuid: GPU-22222222-2222-2222-2222-222222222222, capacityMiB: 24576, marginMiB: 1024}
+models:
+  qwen:
+    cmd: '${server-p40} -m /models/qwen.gguf'
+    placement:
+      singleMiB: 18000
+      maxReplicas: 2
+      maxContextTokens: 65536
+```
+
+`singleMiB` must cover the whole single-GPU process at the largest context you
+allow, including its KV cache. `maxReplicas: 2` opts into at most one extra
+single-GPU copy when a second GPU has enough budget; it does not duplicate a
+split model. Leave it at 0 or 1 to disable replicas. Concurrent requests
+otherwise share the same resident up to its configured concurrency limit and
+wait in the bounded placement queue when it is full.
+
+To serialize inference for a GPU-bound model in llama-swap, set
+`models.<id>.concurrencyLimit: 1`. This limit applies to that logical model
+across all clients; llama-swap does not identify which OpenClaw chat produced a
+request. With `maxReplicas: 0` or `1`, one request runs at a time, and the
+others wait up to `maxQueuedRequestsPerModel` (default 10); excess requests are
+rejected with HTTP 429. With `maxReplicas: 2`, a single-GPU model can serve one
+request per process when a second GPU is truly available. A split model remains
+one process across its GPUs and is still limited to one active request when its
+`concurrencyLimit` is 1.
+
+`maxContextTokens` enables the `X-Llama-Swap-Context-Tokens` request header up
+to that limit. The request needs a real credential and the separate
+`allowHeaderFlag: context-tokens` grant; `allowHeaderFlag: gpu` does not permit
+context changes. The header is removed before forwarding to the inference
+server. A request without this header uses the model's configured context; if a
+previous override left a different context resident, llama-swap waits for its
+requests to finish, checks the configured-context plan against GPU budgets,
+then stops and reloads the copy. An explicit context override follows the same
+transition. If no feasible plan exists, it keeps the existing resident. For
+strict `force` or `split` GPU targets set by a request or model policy, an idle
+incompatible copy can be reloaded on the requested GPUs after the destination
+plan is proven viable. Active requests finish first. `auto` and `prefer` do not
+move a copy. When `maxReplicas: 2` and replica admission allows it, a
+destination replica is loaded before any source copy is relocated. Policy
+changes alone do not move resident models; the next request needing the new
+strict target does. This
+budget check cannot prove the model's real KV-cache use, so verify long-context
+memory on the target hardware before enabling the override.
 
 Saving the first time moves top-level `groups` under
 `routing.router.settings`, comments included; they stay there, so switching

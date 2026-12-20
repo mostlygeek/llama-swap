@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,8 +14,25 @@ const HeaderFlagPrefix = "x-llama-swap-"
 // grant.AllowHeaderFlag for the name.
 const (
 	// FlagNoCapture set to true keeps the request out of the capture store.
-	FlagNoCapture = "no-capture"
+	FlagNoCapture     = "no-capture"
+	FlagGPU           = "gpu"
+	FlagContextTokens = "context-tokens"
 )
+
+type refusedHeaderFlagsKey struct{}
+
+type refusedHeaderFlags struct{ names map[string]struct{} }
+
+// HeaderFlagRefused reports whether auth middleware stripped this ungranted
+// flag. Placement uses it to reject the request instead of silently routing it.
+func HeaderFlagRefused(r *http.Request, name string) bool {
+	refused, _ := r.Context().Value(refusedHeaderFlagsKey{}).(*refusedHeaderFlags)
+	if refused == nil {
+		return false
+	}
+	_, ok := refused.names[strings.ToLower(name)]
+	return ok
+}
 
 // HeaderFlag returns the value of r's x-llama-swap-<name> header when r sent
 // it and holds the allowHeaderFlag grant for name. Without the grant the
@@ -48,11 +66,23 @@ var notHeaderFlags = map[string]bool{"ui": true}
 // headers, and a peer may trust the key it was sent with more than this
 // server trusted the client. Granted flags stay.
 func StripUngrantedHeaderFlags(r *http.Request) {
+	var refused *refusedHeaderFlags
 	for key := range r.Header {
 		lower := strings.ToLower(key)
 		name, ok := strings.CutPrefix(lower, HeaderFlagPrefix)
 		if !ok || notHeaderFlags[name] || canSendHeaderFlag(r, name) {
 			continue
+		}
+		values := r.Header.Values(key)
+		if name != FlagContextTokens || len(values) != 1 || values[0] != "" {
+			if refused == nil {
+				refused, _ = r.Context().Value(refusedHeaderFlagsKey{}).(*refusedHeaderFlags)
+				if refused == nil {
+					refused = &refusedHeaderFlags{names: make(map[string]struct{})}
+					*r = *r.WithContext(context.WithValue(r.Context(), refusedHeaderFlagsKey{}, refused))
+				}
+			}
+			refused.names[name] = struct{}{}
 		}
 		delete(r.Header, key)
 	}

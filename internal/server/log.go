@@ -2,7 +2,6 @@ package server
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -83,16 +82,13 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, skipHistory := r.URL.Query()["no-history"]
-	if !skipHistory {
-		if history := logger.GetHistory(); len(history) != 0 {
-			w.Write(history)
-			flusher.Flush()
-		}
+	var history []byte
+	if _, skipHistory := r.URL.Query()["no-history"]; !skipHistory {
+		history = logger.GetHistory()
 	}
 
 	sendChan := make(chan []byte, 10)
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := uiSessionStreamContext(r)
 	defer cancel()
 	cancelSub := logger.OnLogData(func(data []byte) {
 		select {
@@ -103,9 +99,16 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 	})
 	defer cancelSub()
 
+	// Send the history and the headers only once subscribed, history or
+	// not, so a client that sees the stream open gets every line after.
+	if len(history) != 0 {
+		w.Write(history)
+	}
+	flusher.Flush()
+
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-s.shutdownCtx.Done():
 			return

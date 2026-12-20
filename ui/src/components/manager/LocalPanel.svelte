@@ -22,6 +22,7 @@
       {#each registered ? m.models.filter((f) => f.registered?.length) : m.pending as f}
         {@const targets = m.disks.filter((d) => d.id !== f.dir)}
         {@const why = localBlocks(f, m.disks, m.templates.length, m.running)}
+        {@const selectorSets = m.status?.selectors?.filter((set) => set.targets.some((id) => f.registered?.includes(id))) ?? []}
         <div class="space-y-2 p-3">
           <div class="flex flex-wrap items-center gap-3">
             <div class="min-w-44 flex-1 wrap-anywhere">
@@ -36,6 +37,7 @@
                 </a>
                 <Button variant="outline" size="sm" disabled={m.loading} onclick={() => m.edit(id)}>Edit</Button>
               {/each}
+              {#each selectorSets as set (set.id)}<p class="text-xs text-muted-foreground">Target of selector {set.id}; moving or deleting this file updates only registrations that reference it. The selector keeps any other targets.</p>{/each}
             </div>
             <div class="flex flex-wrap items-center gap-2">
               {#if !registered}

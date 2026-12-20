@@ -36,6 +36,7 @@
   import { Tabs, TabsList, TabsTrigger, TabsContent } from "$lib/components/ui/tabs/index.js";
   import { PowerOff, Loader2, ExternalLink, Boxes, Pause, Play, ChevronDown, ChevronRight, SlidersHorizontal, RefreshCw } from "@lucide/svelte";
   import { modelServerPath, groupModelsByPeer, peerLocalModelID } from "../lib/modelUtils";
+  import ManualPlacementPanel from "../components/ManualPlacementPanel.svelte";
 
   let unloadingAll = $state(false);
   let togglingPause = $state(false);
@@ -596,6 +597,7 @@
     </TabsList>
 
     <TabsContent value="local" class="mt-2 flex flex-col gap-3 sm:gap-4">
+      <ManualPlacementPanel view="models" />
       {#if $groupByClass}
         {#if localClassGroups.length === 0}
           {@render modelSection("local", "Local models", localModels)}

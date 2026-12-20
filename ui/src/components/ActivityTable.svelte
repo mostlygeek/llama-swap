@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ActivityLogEntry, InflightRequestEntry, ReqRespCapture } from "../lib/types";
-  import { cancelInflightRequest, deleteCapture, getCapture, uiConfig } from "../stores/api";
+  import { cancelInflightRequest, deleteCapture, getCapture, gpuDevices, uiConfig } from "../stores/api";
   import { persistentStore } from "../stores/persistent";
   import { flip } from "svelte/animate";
   import { tick } from "svelte";
@@ -50,7 +50,7 @@
   import { buildActivityMarkdown, formatDrafted, formatPerRound } from "../lib/activityExport";
   import { elementToPngBlob } from "../lib/tableImage";
   import { formatDuration, formatSpeed, formatRelativeTime } from "../lib/format";
-  import { formatBytes, liveElapsedMs, requestHeader, sessionID } from "../lib/inflight";
+  import { formatBytes, inflightGPUDisplay, inflightModelLabel, liveElapsedMs, requestHeader, sessionID } from "../lib/inflight";
   import { mergeColumnVisibility } from "../lib/columnPrefs";
 
   interface Props {
@@ -120,6 +120,7 @@
     ];
     if (withSource) cols.push({ id: "src", label: "Source/Caller", defaultVisible: true });
     if (withModel) cols.push({ id: "model", label: "Model", defaultVisible: true });
+    cols.push({ id: "gpu", label: "GPU", defaultVisible: true });
     cols.push(
       { id: "task", label: "Task", defaultVisible: true },
       { id: "req_path", label: "Path", defaultVisible: false },
@@ -206,6 +207,7 @@
     ];
     if (withModel) cols.push({ id: "model", label: "Model", defaultVisible: true });
     cols.push(
+      { id: "gpu", label: "GPU", defaultVisible: true },
       { id: "request", label: "Request", defaultVisible: true },
       { id: "identity", label: "Address", defaultVisible: true },
       { id: "user_agent", label: "User Agent", defaultVisible: true },
@@ -439,6 +441,16 @@
           renderComponent(ModelLink, { model: row.original.model }),
       });
     }
+
+    cols.push({
+      id: "gpu",
+      accessorKey: "gpus",
+      header: "GPU",
+      cell: ({ row }) => {
+        const gpu = inflightGPUDisplay(row.original.gpus, $gpuDevices);
+        return renderComponent(MiddleEllipsis, { value: gpu.label, title: gpu.title, tailLength: 0, className: "font-mono text-xs tabular-nums" });
+      },
+    });
 
     cols.push(
       {
@@ -923,7 +935,11 @@
                       {formatInflightElapsed(request, inflightNowMs)}
                     </span>
                   {:else if columnId === "model"}
-                    <MiddleEllipsis value={request.model} tailLength={10} className="max-w-[14rem]" />
+                    {@const modelLabel = inflightModelLabel(request.model, request.requested_model)}
+                    <span class="whitespace-nowrap" title={modelLabel}>{modelLabel}</span>
+                  {:else if columnId === "gpu"}
+                    {@const gpu = inflightGPUDisplay(request.gpus, $gpuDevices)}
+                    <span class="font-mono text-xs tabular-nums" title={gpu.title}>{gpu.label}</span>
                   {:else if columnId === "request"}
                     {@const requestLabel = `${request.method || "-"} ${request.req_path || "-"}`}
                     <MiddleEllipsis value={requestLabel} tailLength={14} className="max-w-[20rem] font-mono text-xs" />

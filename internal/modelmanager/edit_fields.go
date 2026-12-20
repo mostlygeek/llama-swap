@@ -37,9 +37,9 @@ func editTemplates(root *yaml.Node, mm config.ModelManagerConfig) map[string]str
 }
 
 func newEditForm(id string, raw []byte, n *yaml.Node, cfg config.Config, groups map[string]groupSpec, templates map[string]string, listProjectors bool) editForm {
-	v := map[string]string{"ttl": "-1", "name": "", "description": "", "unlisted": "false", "concurrencyLimit": "0"}
+	v := map[string]string{"ttl": "-1", "name": "", "description": "", "unlisted": "false", "concurrencyLimit": "0", "evictCost": "0"}
 	choices := map[string][]string{"unlisted": {"false", "true"}}
-	f := editForm{id, sha(raw), v, choices}
+	f := editForm{id, sha(raw), v, choices, nil}
 	for k := range v {
 		if a := child(n, k); a != nil {
 			if a.Kind != yaml.ScalarNode || strings.Contains(a.Value, "${") {
@@ -49,6 +49,7 @@ func newEditForm(id string, raw []byte, n *yaml.Node, cfg config.Config, groups 
 			}
 		}
 	}
+	v["evictCost"] = strconv.FormatInt(cfg.Models[id].EvictCost, 10)
 	var aliases []string
 	if a := child(n, "aliases"); a == nil || a.Decode(&aliases) == nil {
 		if !slices.ContainsFunc(aliases, func(s string) bool { return !editAlias.MatchString(s) }) {
@@ -77,6 +78,7 @@ func newEditForm(id string, raw []byte, n *yaml.Node, cfg config.Config, groups 
 			}
 		}
 	}
+	addPlacementFields(&f, id, n, cfg)
 	model, _, _, _ := launchArgs(cfg.Models[id].Cmd)
 	c := child(n, "cmd")
 	if model == "" || c == nil || c.Kind != yaml.ScalarNode || strings.ContainsAny(c.Value, "'\"\\#") {
@@ -148,6 +150,7 @@ func inlineJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[string]groupSpec, templates, changes map[string]string) ([]byte, error) {
 	fields := map[string]string{}
 	req := routingRequest{fields: map[string]map[string]string{f.ID: fields}}
+	placementChanges := map[string]string{}
 	cmd := ""
 	if c := child(n, "cmd"); c != nil {
 		cmd = strings.TrimSpace(c.Value)
@@ -156,7 +159,7 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 	tpl := f.Values["template"]
 	if name, ok := changes["template"]; ok {
 		if !slices.Contains(f.Choices["template"], name) {
-			return nil, unsafeEdit
+			return nil, errUnsafeEdit
 		}
 		cmd = templates[name] + strings.TrimPrefix(cmd, templates[tpl])
 		tpl = name
@@ -165,10 +168,17 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 		value := changes[k]
 		old, ok := f.Values[k]
 		if !ok || old == value || len(value) > 1024 || strings.ContainsAny(value, "$\r\n\x00") {
-			return nil, unsafeEdit
+			return nil, errUnsafeEdit
 		}
 		if options, ok := f.Choices[k]; ok && !slices.Contains(options, value) {
-			return nil, unsafeEdit
+			return nil, errUnsafeEdit
+		}
+		if strings.HasPrefix(k, placementPrefix) {
+			if err := placementChange(cfg, k, value); err != nil {
+				return nil, err
+			}
+			placementChanges[k] = value
+			continue
 		}
 		switch k {
 		case "name", "description":
@@ -177,7 +187,7 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 			fields[k] = value
 		case "concurrencyLimit":
 			if !inRange(value, 0, 65535) {
-				return nil, unsafeEdit
+				return nil, errUnsafeEdit
 			}
 			fields[k] = value
 		case "ttl":
@@ -186,6 +196,12 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 			}
 			req.TTLs = map[string]int{}
 			req.TTLs[f.ID], _ = strconv.Atoi(value)
+		case "evictCost":
+			if !inRange(value, 0, 1<<31-1) {
+				return nil, unsafeEdit
+			}
+			cost, _ := strconv.ParseInt(value, 10, 64)
+			req.Models = map[string]map[string]int64{f.ID: {"evictCost": cost}}
 		case "aliases":
 			list := []string{}
 			if value != "" {
@@ -202,12 +218,12 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 		case "threads":
 			var env []string
 			if a := child(n, "env"); a != nil && a.Decode(&env) != nil {
-				return nil, unsafeEdit
+				return nil, errUnsafeEdit
 			}
 			env = slices.DeleteFunc(env, func(s string) bool { return strings.HasPrefix(s, "OMP_NUM_THREADS=") })
 			if value != "" {
 				if !inRange(value, 1, 4096) {
-					return nil, unsafeEdit
+					return nil, errUnsafeEdit
 				}
 				env = append(env, "OMP_NUM_THREADS="+value)
 			}
@@ -221,14 +237,14 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 				groups[name] = g
 			}
 			if groupsError(groups, cfg) != nil {
-				return nil, unsafeEdit
+				return nil, errUnsafeEdit
 			}
 			req.Groups = groups
 		case "template":
 		default:
 			names := editFlags[k]
 			if len(names) == 0 {
-				return nil, unsafeEdit
+				return nil, errUnsafeEdit
 			}
 			if k == "layers" && !inRange(value, 0, 9999) {
 				return nil, errors.New("GPU layers must be between 0 and 9999")
@@ -240,7 +256,7 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 				if a := child(n, "capabilities"); child(a, "context") != nil {
 					var caps map[string]any
 					if a.Decode(&caps) != nil || caps == nil {
-						return nil, unsafeEdit
+						return nil, errUnsafeEdit
 					}
 					caps["context"], _ = strconv.Atoi(value)
 					fields["capabilities"] = inlineJSON(caps)
@@ -252,7 +268,7 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 			} else {
 				i := slices.IndexFunc(tokens, func(s string) bool { return slices.Contains(names, s) })
 				if i < 0 || i+1 >= len(tokens) || tokens[i+1] != old {
-					return nil, unsafeEdit
+					return nil, errUnsafeEdit
 				}
 				if value == "" {
 					tokens = slices.Delete(tokens, i, i+2)
@@ -284,9 +300,16 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 		}
 		fields["cmd"] = quote(cmd)
 	}
+	if len(placementChanges) > 0 {
+		edited, err := editPlacement(raw, f.ID, cfg, placementChanges)
+		if err != nil {
+			return nil, err
+		}
+		raw = edited
+	}
 	next, err := setRouting(raw, req)
 	if err != nil || req.Groups != nil && !groupsMatch(req.Groups, fileGroupSpecs(next)) {
-		return nil, unsafeEdit
+		return nil, errUnsafeEdit
 	}
 	return next, nil
 }

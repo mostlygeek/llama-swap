@@ -53,6 +53,8 @@ func extractorFor(u hint.Upstream) usageExtractor {
 		return llamaServerExtractor{}
 	case hint.Gufo:
 		return gufoExtractor{}
+	case hint.Crucible:
+		return crucibleExtractor{}
 	case hint.VLLM:
 		return vllmExtractor{}
 	case hint.TabbyAPI:

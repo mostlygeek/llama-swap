@@ -1,5 +1,5 @@
 import type { AudioTranscriptionResponse } from "./types";
-import { playgroundSessionHeaders } from "./playgroundSession";
+import { playgroundRequestHeaders } from "./playgroundSession";
 import { apiFetch } from "./uiAuth";
 
 export async function transcribeAudio(
@@ -13,7 +13,7 @@ export async function transcribeAudio(
 
   const response = await apiFetch("/v1/audio/transcriptions", {
     method: "POST",
-    headers: playgroundSessionHeaders,
+    headers: playgroundRequestHeaders(),
     body: formData,
     signal,
   });

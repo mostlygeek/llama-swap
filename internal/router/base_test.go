@@ -936,3 +936,90 @@ func TestBaseRouter_SetsLocalHint(t *testing.T) {
 		t.Errorf("hint = %+v, want local vllm", *h)
 	}
 }
+
+func TestBaseRouter_RunControlWaitsForDispatchedCallbackAfterCancel(t *testing.T) {
+	a := newFakeProcess("a")
+	b := newTestBase(t, map[string]process.Process{"a": a}, &stubPlanner{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		result <- b.runControl(ctx, func() {
+			close(started)
+			<-release
+		})
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-result:
+		close(release)
+		t.Fatalf("runControl returned %v before its dispatched callback finished", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("runControl returned nil after its context was canceled")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("runControl did not return after its callback finished")
+	}
+}
+
+func TestPlacementInstanceGPUsUsesConcreteReplica(t *testing.T) {
+	instances := []scheduler.ManualInstanceStatus{
+		{ID: "q35", GPUs: []string{"GPU-primary"}},
+		{ID: scheduler.ReplicaKey("q35"), GPUs: []string{"GPU-replica-0", "GPU-replica-1"}},
+	}
+	if got := placementInstanceGPUs(instances, scheduler.ReplicaKey("q35")); !slices.Equal(got, []string{"GPU-replica-0", "GPU-replica-1"}) {
+		t.Fatalf("replica GPUs = %v", got)
+	}
+	if got := placementInstanceGPUs(instances, "missing"); len(got) != 0 {
+		t.Fatalf("unknown instance GPUs = %v, want none", got)
+	}
+}
+
+func TestPlacementInstanceGPUsDistinguishesReplicaCards(t *testing.T) {
+	instances := []scheduler.ManualInstanceStatus{
+		{ID: "q35", GPUs: []string{"GPU-primary"}},
+		{ID: scheduler.ReplicaKey("q35"), GPUs: []string{"GPU-replica"}},
+	}
+	if got := placementInstanceGPUs(instances, "q35"); !slices.Equal(got, []string{"GPU-primary"}) {
+		t.Fatalf("primary GPUs = %v", got)
+	}
+	if got := placementInstanceGPUs(instances, scheduler.ReplicaKey("q35")); !slices.Equal(got, []string{"GPU-replica"}) {
+		t.Fatalf("replica GPUs = %v", got)
+	}
+}
+
+func TestBaseRouterInflightGPUsFromCUDAEnvironment(t *testing.T) {
+	t.Setenv("CUDA_VISIBLE_DEVICES", "9")
+	b := &baseRouter{config: config.Config{Models: map[string]config.ModelConfig{
+		"uuid-model":  {Env: []string{"CUDA_VISIBLE_DEVICES=GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}},
+		"split-model": {Env: []string{"CUDA_VISIBLE_DEVICES=GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,GPU-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}},
+		"index-model": {Env: []string{"CUDA_VISIBLE_DEVICES=1"}},
+		"inherit":     {},
+		"unset":       {Env: []string{"CUDA_VISIBLE_DEVICES="}},
+	}}}
+	for _, tc := range []struct {
+		model string
+		want  []string
+	}{
+		{"uuid-model", []string{"GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}},
+		{"split-model", []string{"GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "GPU-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}},
+		{"index-model", nil},
+		{"inherit", nil},
+		{"unset", nil},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			if got := b.inflightGPUIDs(context.Background(), tc.model); !slices.Equal(got, tc.want) {
+				t.Fatalf("inflightGPUIDs = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

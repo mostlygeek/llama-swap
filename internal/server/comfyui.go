@@ -59,6 +59,7 @@ func comfyUIIgnoresPath(path string) bool {
 // handleComfyUI proxies requests under /comfyui/ to the fixed local
 // ComfyUI model. Its compatibility settings are applied while loading config.
 func (s *Server) handleComfyUI(w http.ResponseWriter, r *http.Request) {
+	s.stripPlacementOverridesUnlessDisabled(r)
 	if _, ok := s.cfg.Models[config.ComfyUIModelID]; !ok || !s.local.Handles(config.ComfyUIModelID) {
 		swaputil.SendResponse(w, r, http.StatusNotFound, "local model "+config.ComfyUIModelID+" not found")
 		return

@@ -18,7 +18,11 @@ import (
 // TestServer_RouteAccess pins which grant each route needs. A new route must
 // be added here, which makes choosing its grant part of reviewing it.
 func TestServer_RouteAccess(t *testing.T) {
-	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	cfg := config.Config{Routing: config.RoutingConfig{Router: config.RouterConfig{
+		Use:      "capacity",
+		Settings: config.RouterSettings{Capacity: &config.CapacityConfig{Placement: &config.PlacementConfig{}}},
+	}}}
+	s := newTestServerWithConfig(cfg, newStubRouter(nil, ""), newStubRouter(nil, ""))
 	t.Cleanup(func() { s.store.Close() })
 
 	const (
@@ -69,6 +73,12 @@ func TestServer_RouteAccess(t *testing.T) {
 		"GET /api/performance":               operator,
 		"GET /api/version":                   operator,
 		"GET /api/hardware":                  operator,
+		"GET /api/placement":                 operator,
+		"PUT /api/placement/policy":          operator,
+		"POST /api/placement/move/preview":   operator,
+		"POST /api/placement/move":           operator,
+		"DELETE /api/placement/move":         operator,
+		"POST /api/placement/requests/{id}":  operator,
 		"GET /api/tailcat":                   operator,
 		"GET /api/peers":                     operator,
 		"POST /api/peers/{peer}/refresh":     operator,

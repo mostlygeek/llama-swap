@@ -283,6 +283,9 @@ type ModelConfig struct {
 	Capacities map[string]int64 `yaml:"capacities"`
 	EvictCost  int64            `yaml:"evict_cost"`
 
+	// Placement declares per-GPU MiB budgets for the placement capacity router.
+	Placement *ModelPlacement `yaml:"placement,omitempty"`
+
 	// #179 for /v1/models
 	Name        string `yaml:"name"`
 	Description string `yaml:"description"`
@@ -370,6 +373,9 @@ func (m *ModelConfig) UnmarshalYAML(node *yaml.Node) error {
 		}
 		if key == "evict_cost" && value.Tag != "!!int" {
 			return fmt.Errorf("evict_cost must be an integer")
+		}
+		if key == "placement" && value.Kind != yaml.MappingNode {
+			return fmt.Errorf("placement must be a mapping")
 		}
 	}
 	if err := node.Decode(&defaults); err != nil {

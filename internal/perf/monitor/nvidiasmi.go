@@ -180,10 +180,15 @@ func ParseNvidiaSmiLine(line string, busIDs map[string]string) (index int, metri
 		return 0, nil, false
 	}
 
+	vendorUUID := fields[2]
+	if perf.IsNotAvailable(vendorUUID) {
+		vendorUUID = ""
+	}
 	device := perf.Device{
-		ID:    perf.GPUDeviceID(config.MonitorNvidiaSmi, busIDs[fields[2]], fields[2], index),
-		Index: index,
-		Name:  fields[1],
+		ID:         perf.GPUDeviceID(config.MonitorNvidiaSmi, busIDs[fields[2]], fields[2], index),
+		Index:      index,
+		Name:       fields[1],
+		VendorUUID: vendorUUID,
 	}
 	g := newGPUMetrics(device)
 

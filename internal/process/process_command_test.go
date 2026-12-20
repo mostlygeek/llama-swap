@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -920,5 +921,62 @@ func TestProcessCommand_ConcurrentRunStop(t *testing.T) {
 				p.Stop(testStopTimeout) //nolint: errcheck
 			}
 		}
+	}
+}
+
+func TestProcessCommand_ResolveAbortGrace(t *testing.T) {
+	cases := []struct {
+		name          string
+		unloadTimeout int
+		stopTimeout   time.Duration // negative means unset (e.g. health-check timeout)
+		want          time.Duration
+	}{
+		{
+			name:          "explicit stop timeout shorter than default",
+			unloadTimeout: 30,
+			stopTimeout:   200 * time.Millisecond,
+			want:          200 * time.Millisecond,
+		},
+		{
+			name:          "explicit stop timeout longer than default",
+			unloadTimeout: 10,
+			stopTimeout:   30 * time.Second,
+			want:          30 * time.Second,
+		},
+		{
+			name:          "explicit zero stop timeout",
+			unloadTimeout: 30,
+			stopTimeout:   0,
+			want:          0,
+		},
+		{
+			name:          "fallback uses unloadTimeout when larger than default",
+			unloadTimeout: 25,
+			stopTimeout:   -1,
+			want:          25 * time.Second,
+		},
+		{
+			name:          "fallback floors at default when unloadTimeout is smaller",
+			unloadTimeout: 2,
+			stopTimeout:   -1,
+			want:          defaultAbortGraceTimeout,
+		},
+		{
+			name:          "fallback uses default when unloadTimeout is unset",
+			unloadTimeout: 0,
+			stopTimeout:   -1,
+			want:          defaultAbortGraceTimeout,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &ProcessCommand{config: config.ModelConfig{UnloadTimeout: tc.unloadTimeout}}
+			var abortGrace atomic.Int64
+			abortGrace.Store(int64(tc.stopTimeout))
+			if got := p.resolveAbortGrace(&abortGrace); got != tc.want {
+				t.Errorf("resolveAbortGrace() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

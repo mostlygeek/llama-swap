@@ -54,6 +54,7 @@ Three packages are involved:
 | `hipfireProber` | `owned_by` `hipfire` | `/v1/models` (no context length reported) |
 | `tensorFoldProber` | `owned_by` `tensorfold` | `/v1/models` (context optional) |
 | `fastFlowLMProber` | `owned_by` `FastFlowLM` | `/v1/models` (context length when reported) |
+| `crucibleProber` | `owned_by` `crucible` | `/v1/models` (context and explicit vision support) |
 | `defaultProber` | any entry with a context length | `/v1/models` only |
 
 Pick the smallest change that works:
@@ -100,8 +101,8 @@ Building blocks in `usage.go`:
 - `apiUsage.toUsage(start)` builds a `Usage` with rates and draft counts set
   to -1 and the duration set to wall time.
 - Server extras are small `apply*` functions: `applyTimings`
-  (llama-server style `timings`), `applyVLLMMetrics`, `applyTabbyAPIRates`,
-  `applyOMLXRates`, `applyTensorFold`, `applyKyojinDrafts`,
+  (llama-server style `timings`), `applyCrucibleTimings`, `applyVLLMMetrics`,
+  `applyTabbyAPIRates`, `applyOMLXRates`, `applyTensorFold`, `applyKyojinDrafts`,
   `applyGufoTimings`, `applyRadianceTotal`, `applyHipfireTimings`.
 - `autoExtractor` applies every `apply*` it finds. It serves `Unknown` and
   llama-swap peers. When you add an `apply*`, add it to auto too, ordered so
@@ -134,8 +135,8 @@ real answer.
 | `PromptPerSecond` | Uncached prompt tokens per second of prefill | vLLM's `time_to_first_token_ms` starts at scheduling and excludes queue time |
 | `TokensPerSecond` | Output tokens per second of decode, prefill excluded | vLLM's own `tokens_per_second` includes TTFT; use `mean_itl_ms` |
 | `DraftTokens` / `DraftAccTokens` | Speculative tokens drafted / accepted | Require both counters; kyojin reports accepted + rejected; TensorFold keeps them in a top-level `speculative` object beside `tensorfold` on native servers, inside the block on older ones |
-| `DraftRounds` | Speculative decoding rounds | llama.cpp-style forks report `draft_rounds` in `timings` (Gufo has its own extractor; it also copies the counters into its usage block, `draft_tokens` / `draft_tokens_accepted` plus a nested `gufo.draft_rounds`, which only fill in when `timings` is absent. Vanilla llama-server does not report rounds, so `applyTimings` keeps it unknown); TensorFold reports `rounds` in its `speculative` object or block |
-| `PromptMs` / `DecodeMs` | Server-reported prefill / decode phase durations | Optional: filled whenever the upstream reports `timings.prompt_ms` / `predicted_ms` — vanilla llama-server, Gufo, Halogen, Kyojin and Radiance all do (shared `applyTimings` maps them; gufo's `gufo.prefill_ms` / `gufo.decode_ms` are exact copies and need no mapping); vLLM has no equivalent pair (TTFT includes queue time), so its rows keep these unknown |
+| `DraftRounds` | Speculative decoding rounds | Crucible and Gufo report `draft_rounds` in `timings`; Gufo also copies the counters into its usage block (`draft_tokens` / `draft_tokens_accepted` plus nested `gufo.draft_rounds`), used when `timings` is absent. Vanilla llama-server does not report rounds. TensorFold reports `rounds` in its `speculative` object or block |
+| `PromptMs` / `DecodeMs` | Server-reported prefill / decode phase durations | Optional: filled whenever the upstream reports `timings.prompt_ms` / `predicted_ms` — vanilla llama-server, Crucible, Gufo, Halogen, Kyojin and Radiance all do (shared `applyTimings` maps them; gufo's `gufo.prefill_ms` / `gufo.decode_ms` are exact copies and need no mapping); vLLM has no equivalent pair (TTFT includes queue time), so its rows keep these unknown |
 | `QueueMs` / `CacheRestoreMs` | Server-side queue wait / KV-cache restore before prefill | Currently mapped only for Gufo: `queue_ms` exists solely in the usage block's `gufo` object, `cache_restore_ms` in the `timings` block with a `gufo` copy. Captures show the two waits overlap (time-to-first-token tracks the larger, not the sum) — do not treat them as additive. llama-server reports neither |
 | `DurationMs` | Whole request time | Use a server total only when longer than wall time |
 

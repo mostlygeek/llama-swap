@@ -111,6 +111,17 @@ type Effects interface {
 	StopProcesses(timeout time.Duration, ids []string)
 }
 
+// PlacementEffects is the optional extension of Effects used only when FIFO is
+// explicitly opted into placement mode via EnablePlacement. Legacy routers do
+// not implement it and keep the original StartSwap lifecycle. StartPlacement
+// launches a process for a plan and returns a cancellation barrier with the
+// same contract as StartSwap: calling it cancels the load and blocks until the
+// goroutine has exited, without requiring OnSwapDone to run.
+type PlacementEffects interface {
+	Effects
+	StartPlacement(modelID string, generation uint64, plan Decision) func()
+}
+
 // New returns a Scheduler selected by conf.Routing.Scheduler.Use, configured
 // from conf and bound to the given planner and effects. Currently only "fifo"
 // (the default) is supported.
@@ -129,11 +140,34 @@ func New(conf config.Config, name string, logger *logmon.Monitor, planner Swappe
 
 // HandlerReq is one in-flight ServeHTTP request waiting for a routing decision.
 type HandlerReq struct {
-	Model      string
-	Ctx        context.Context
-	Admit      chan error
-	Respond    chan HandlerResp
-	PositionCh chan int
+	Model string
+	Ctx   context.Context
+	// RequestID and Revision identify a queued request to operator controls.
+	RequestID string
+	Revision  uint64
+	Sequence  uint64
+	Client    string
+	// Inference marks endpoints that produce inference results. Non-inference
+	// model routes still occupy scheduler slots but do not train replica timing.
+	Inference bool
+	// PlacementMode/GPUUUIDs are an authorized, per-request routing override.
+	PlacementMode string
+	GPUUUIDs      []string
+	// ContextTokens is the authorized context override for this request, or
+	// zero when it uses the model's configured context. Placement planning
+	// folds it into the requested process signature.
+	ContextTokens int
+	// The following are scheduler-owned placement retry metadata.
+	placementRetries     uint8
+	placementExcludedGPU string
+	Admit                chan error
+	Respond              chan HandlerResp
+	PositionCh           chan int
+}
+
+type PlacementPolicy struct {
+	Mode string
+	GPUs []string
 }
 
 // HandlerResp is the routing decision returned to a HandlerReq's caller: either
@@ -152,5 +186,7 @@ type SwapDone struct {
 
 // ServeDoneEvent is reported when a tracked ServeHTTP handler returns.
 type ServeDoneEvent struct {
-	ModelID string
+	ModelID   string
+	RequestID string
+	Inference bool
 }

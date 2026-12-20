@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
@@ -26,6 +28,11 @@ type unloadReq struct {
 	targets []string
 	timeout time.Duration
 	respond chan struct{}
+}
+
+type gpuStartCircuit struct {
+	failures int
+	until    time.Time
 }
 
 // baseRouter owns the channels, run-loop, and process machinery shared by every
@@ -59,15 +66,30 @@ type baseRouter struct {
 	shutdownCh  chan shutdownReq
 	unloadCh    chan unloadReq
 	evictionsCh chan evictionsReq
+	controlCh   chan func()
 	swapDoneCh  chan scheduler.SwapDone
 	serveDoneCh chan scheduler.ServeDoneEvent
 
-	runDone chan struct{}
+	runDone         chan struct{}
+	requestSequence atomic.Uint64
 
 	// startGate, when set, is called before every swap. A non-nil error
 	// refuses the swap: nothing is stopped or started and the swap's waiters
 	// get the error. See SetStartGate.
 	startGate atomic.Pointer[func() error]
+
+	// placementGPUs is the immutable GPU snapshot, in configured UUID order,
+	// that StartPlacement uses to turn a decision vector into per-GPU byte
+	// budgets. NewCapacity sets it once before the run loop starts.
+	placementGPUs    []scheduler.GPU
+	gpuMonitor       atomic.Pointer[gpuInventoryMonitor]
+	placementMu      sync.Mutex
+	gpuStartCircuits map[string]map[string]gpuStartCircuit
+
+	// logicalByProcess maps private replica process keys back to their
+	// canonical model ID. It is written once before the run loop starts and
+	// only read afterwards, so no lock is needed.
+	logicalByProcess map[string]string
 
 	// testProcessed, when non-nil, receives one event after each handlerReq
 	// or swapDone has been fully processed by run(). Tests use it to wait
@@ -87,22 +109,24 @@ func newBaseRouter(
 	shutdownCtx, shutdownFn := context.WithCancel(context.Background())
 	procCtx, procCancel := context.WithCancel(context.Background())
 	b := &baseRouter{
-		name:        name,
-		config:      conf,
-		processes:   processes,
-		logger:      logger,
-		shutdownCtx: shutdownCtx,
-		shutdownFn:  shutdownFn,
-		procCtx:     procCtx,
-		procCancel:  procCancel,
-		handlerCh:   make(chan scheduler.HandlerReq),
-		cancelCh:    make(chan scheduler.HandlerReq),
-		shutdownCh:  make(chan shutdownReq),
-		unloadCh:    make(chan unloadReq),
-		evictionsCh: make(chan evictionsReq),
-		swapDoneCh:  make(chan scheduler.SwapDone),
-		serveDoneCh: make(chan scheduler.ServeDoneEvent),
-		runDone:     make(chan struct{}),
+		name:             name,
+		config:           conf,
+		processes:        processes,
+		logger:           logger,
+		shutdownCtx:      shutdownCtx,
+		shutdownFn:       shutdownFn,
+		procCtx:          procCtx,
+		procCancel:       procCancel,
+		handlerCh:        make(chan scheduler.HandlerReq),
+		cancelCh:         make(chan scheduler.HandlerReq),
+		shutdownCh:       make(chan shutdownReq),
+		unloadCh:         make(chan unloadReq),
+		evictionsCh:      make(chan evictionsReq),
+		controlCh:        make(chan func()),
+		swapDoneCh:       make(chan scheduler.SwapDone),
+		serveDoneCh:      make(chan scheduler.ServeDoneEvent),
+		runDone:          make(chan struct{}),
+		gpuStartCircuits: make(map[string]map[string]gpuStartCircuit),
 	}
 	sched, err := scheduler.New(conf, name, logger, planner, b)
 	if err != nil {
@@ -120,6 +144,46 @@ func (b *baseRouter) notifyProcessed() {
 
 func (b *baseRouter) run() {
 	defer close(b.runDone)
+
+	// Placement mode needs exactly one stoppable timer. It is armed only when
+	// the scheduler reports a pending queue deadline or TTL, so legacy routers
+	// never allocate one. Every event recomputes the delay from fresh state.
+	timerScheduler, timerEnabled := b.schedule.(scheduler.PlacementTimer)
+	var placementTimer *time.Timer
+	var placementTimerCh <-chan time.Time
+	stopPlacementTimer := func() {
+		if placementTimer == nil {
+			return
+		}
+		if !placementTimer.Stop() {
+			select {
+			case <-placementTimer.C:
+			default:
+			}
+		}
+		placementTimerCh = nil
+	}
+	defer stopPlacementTimer()
+	resetPlacementTimer := func() {
+		stopPlacementTimer()
+		if !timerEnabled {
+			return
+		}
+		delay, ok := timerScheduler.NextPlacementDelay()
+		if !ok {
+			return
+		}
+		if delay < 0 {
+			delay = 0
+		}
+		if placementTimer == nil {
+			placementTimer = time.NewTimer(delay)
+		} else {
+			placementTimer.Reset(delay)
+		}
+		placementTimerCh = placementTimer.C
+	}
+	resetPlacementTimer()
 
 	for {
 		select {
@@ -143,13 +207,21 @@ func (b *baseRouter) run() {
 		case req := <-b.evictionsCh:
 			req.respond <- b.schedule.Evictions(req.targets)
 
+		case control := <-b.controlCh:
+			control()
+
 		case ev := <-b.swapDoneCh:
 			b.schedule.OnSwapDone(ev)
 			b.notifyProcessed()
 
 		case ev := <-b.serveDoneCh:
 			b.schedule.OnServeDone(ev)
+
+		case <-placementTimerCh:
+			placementTimerCh = nil
+			timerScheduler.OnPlacementTimer()
 		}
+		resetPlacementTimer()
 	}
 }
 
@@ -234,7 +306,7 @@ func (b *baseRouter) GrantError(req scheduler.HandlerReq, err error) {
 // the router would never again be willing to evict this model.
 func (b *baseRouter) GrantServe(req scheduler.HandlerReq, modelID string) bool {
 	p := b.processes[modelID]
-	return b.grant(req, scheduler.HandlerResp{HandleFunc: b.trackedServe(modelID, p)})
+	return b.grant(req, scheduler.HandlerResp{HandleFunc: b.trackedServe(modelID, req.RequestID, req.Inference, p)})
 }
 
 // StopProcesses implements scheduler.Effects, stopping the named processes in
@@ -267,17 +339,80 @@ func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
 // The select on shutdownCtx.Done() is a release valve: if the router is
 // already shutting down, nobody is reading serveDoneCh, so we drop the
 // notification rather than blocking the HTTP goroutine forever.
-func (b *baseRouter) trackedServe(modelID string, p process.Process) http.HandlerFunc {
+func (b *baseRouter) trackedServe(modelID, requestID string, inference bool, p process.Process) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if placementMode(b.config) {
+			w.Header().Set("X-Llama-Swap-Instance", modelID)
+		}
 		setLocalHint(r, p)
+		swaputil.ReportInflightGPUs(r.Context(), b.inflightGPUIDs(r.Context(), modelID))
 		defer func() {
 			select {
-			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID}:
+			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID, RequestID: requestID, Inference: inference}:
 			case <-b.shutdownCtx.Done():
 			}
 		}()
 		p.ServeHTTP(w, r)
 	}
+}
+
+func (b *baseRouter) inflightGPUIDs(ctx context.Context, physicalID string) []string {
+	if placementMode(b.config) {
+		status, err := b.PlacementStatus(ctx)
+		if err != nil {
+			return nil
+		}
+		return placementInstanceGPUs(status.Instances, physicalID)
+	}
+	modelID := b.logicalModelID(physicalID)
+	model, ok := b.config.Models[modelID]
+	if !ok {
+		model, ok = b.config.Models[physicalID]
+	}
+	if !ok {
+		return nil
+	}
+	devices := cudaVisibleDevices(model.Env, "", false)
+	uuids := devices[:0]
+	for _, device := range devices {
+		if strings.HasPrefix(strings.ToUpper(device), "GPU-") {
+			uuids = append(uuids, device)
+		}
+	}
+	return uuids
+}
+
+func cudaVisibleDevices(modelEnv []string, inherited string, inheritedSet bool) []string {
+	value, found := "", false
+	for _, entry := range modelEnv {
+		key, item, ok := strings.Cut(entry, "=")
+		if ok && key == "CUDA_VISIBLE_DEVICES" {
+			value, found = item, true
+		}
+	}
+	if !found && inheritedSet {
+		value, found = inherited, true
+	}
+	if !found || strings.TrimSpace(value) == "" {
+		return nil
+	}
+	devices := strings.Split(value, ",")
+	out := make([]string, 0, len(devices))
+	for _, device := range devices {
+		if device = strings.TrimSpace(device); device != "" {
+			out = append(out, device)
+		}
+	}
+	return out
+}
+
+func placementInstanceGPUs(instances []scheduler.ManualInstanceStatus, physicalID string) []string {
+	for _, instance := range instances {
+		if instance.ID == physicalID {
+			return append([]string(nil), instance.GPUs...)
+		}
+	}
+	return nil
 }
 
 // setLocalHint tells the metrics middleware, through the request's hint,
@@ -400,15 +535,30 @@ func (b *baseRouter) healthCheckTimeout() time.Duration {
 // model value is rewritten to the global default on parse), so no zero handling
 // is needed here.
 func (b *baseRouter) unloadTimeout(modelID string) time.Duration {
-	if mc, ok := b.config.Models[modelID]; ok {
+	if mc, ok := b.config.Models[b.logicalModelID(modelID)]; ok {
 		return time.Duration(mc.UnloadTimeout) * time.Second
 	}
 	return time.Duration(b.config.UnloadTimeout) * time.Second
 }
 
+// Handles reports whether model has a process on this router. Private replica
+// keys are never requestable, even though their processes exist. Legacy routers
+// have no replica keys and keep the original processes-map behavior.
 func (b *baseRouter) Handles(model string) bool {
+	if _, private := b.logicalByProcess[model]; private {
+		return false
+	}
 	_, ok := b.processes[model]
 	return ok
+}
+
+// logicalModelID maps a private replica process key to its canonical model ID.
+// Every other ID, including canonical ones, is returned unchanged.
+func (b *baseRouter) logicalModelID(processID string) string {
+	if logical, ok := b.logicalByProcess[processID]; ok {
+		return logical
+	}
+	return processID
 }
 
 func (b *baseRouter) ProcessLogger(modelID string) (*logmon.Monitor, bool) {
@@ -418,9 +568,10 @@ func (b *baseRouter) ProcessLogger(modelID string) (*logmon.Monitor, bool) {
 	return nil, false
 }
 
-// RunningModels returns the current state of every process that is not stopped
-// or shut down. The processes map keys are fixed at construction and State()
-// is a snapshot, so this is safe to call without the run loop.
+// RunningModels returns the current state of every logical model that is not
+// stopped or shut down. Replica processes are folded into their canonical ID.
+// The processes map keys are fixed at construction and State() is a snapshot,
+// so this is safe to call without the run loop.
 func (b *baseRouter) RunningModels() map[string]process.ProcessState {
 	running := make(map[string]process.ProcessState)
 	for id, st := range b.RunningStatus() {
@@ -429,16 +580,59 @@ func (b *baseRouter) RunningModels() map[string]process.ProcessState {
 	return running
 }
 
-// RunningStatus returns the status snapshot of every process that is not
-// stopped or shut down.
+// RunningStatus returns one logical status per model that has at least one
+// process not stopped or shut down. When several copies run, the most usable
+// state wins and the canonical copy wins ties, so callers never see a private
+// replica key.
 func (b *baseRouter) RunningStatus() map[string]process.Status {
+	ids := make([]string, 0, len(b.processes))
+	for id := range b.processes {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
 	running := make(map[string]process.Status)
-	for id, p := range b.processes {
-		st := p.Status()
+	for _, id := range ids {
+		st := b.processes[id].Status()
 		if st.State == process.StateStopped || st.State == process.StateShutdown {
 			continue
 		}
-		running[id] = st
+		logical := b.logicalModelID(id)
+		if existing, ok := running[logical]; ok && statusRank(existing.State) <= statusRank(st.State) {
+			continue
+		}
+		running[logical] = st
+	}
+	return running
+}
+
+// statusRank orders process states by how useful they are to a client: a ready
+// copy beats one that is still starting, which beats one that is stopping.
+func statusRank(state process.ProcessState) int {
+	switch state {
+	case process.StateReady:
+		return 0
+	case process.StateStarting:
+		return 1
+	case process.StateStopping:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// PlacementRunningModels returns physical process states keyed by the exact
+// process IDs the placement scheduler uses: canonical model IDs plus private
+// replica keys. It is the reconciliation view for R3; RunningModels and
+// RunningStatus stay logical for clients and the rest of the server.
+func (b *baseRouter) PlacementRunningModels() map[string]process.ProcessState {
+	running := make(map[string]process.ProcessState)
+	for id, p := range b.processes {
+		state := p.State()
+		if state == process.StateStopped || state == process.StateShutdown {
+			continue
+		}
+		running[id] = state
 	}
 	return running
 }
@@ -538,6 +732,131 @@ func (b *baseRouter) Evictions(ctx context.Context, targets ...string) (map[stri
 	}
 }
 
+func (b *baseRouter) runControl(ctx context.Context, fn func()) error {
+	if b.shuttingDown.Load() {
+		return fmt.Errorf("%s is shutting down", b.name)
+	}
+	done := make(chan struct{})
+	select {
+	case b.controlCh <- func() { fn(); close(done) }:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-b.runDone:
+		return fmt.Errorf("%s is shutting down", b.name)
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		<-done
+		return ctx.Err()
+	}
+}
+
+func (b *baseRouter) PlacementStatus(ctx context.Context) (status scheduler.ManualPlacementStatus, err error) {
+	var resultErr error
+	err = b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface {
+			PlacementStatus() (scheduler.ManualPlacementStatus, error)
+		})
+		if !ok {
+			resultErr = fmt.Errorf("manual placement is not enabled")
+			return
+		}
+		status, resultErr = controller.PlacementStatus()
+	})
+	if err == nil {
+		err = resultErr
+	}
+	return
+}
+
+func (b *baseRouter) UpdatePlacementPolicy(ctx context.Context, model string, policy scheduler.PlacementPolicy) error {
+	var resultErr error
+	runErr := b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface {
+			UpdatePlacementPolicy(string, scheduler.PlacementPolicy) error
+		})
+		if !ok {
+			resultErr = fmt.Errorf("manual placement is not enabled")
+			return
+		}
+		resultErr = controller.UpdatePlacementPolicy(model, policy)
+	})
+	if runErr != nil {
+		return runErr
+	}
+	return resultErr
+}
+
+func (b *baseRouter) ReassignPlacementRequest(ctx context.Context, id string, revision uint64, model, mode string, gpus []string) (status scheduler.ManualRequestStatus, err error) {
+	var resultErr error
+	err = b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface {
+			ReassignPlacementRequest(string, uint64, string, string, []string) (scheduler.ManualRequestStatus, error)
+		})
+		if !ok {
+			resultErr = fmt.Errorf("manual placement is not enabled")
+			return
+		}
+		status, resultErr = controller.ReassignPlacementRequest(id, revision, model, mode, gpus)
+	})
+	if err == nil {
+		err = resultErr
+	}
+	return
+}
+
+func (b *baseRouter) PreviewPlacementMove(ctx context.Context, model string, target []string) (impact map[string]any, err error) {
+	var resultErr error
+	err = b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface {
+			PreviewPlacementMove(string, []string) (map[string]any, error)
+		})
+		if !ok {
+			resultErr = fmt.Errorf("manual placement is not enabled")
+			return
+		}
+		impact, resultErr = controller.PreviewPlacementMove(model, target)
+	})
+	if err == nil {
+		err = resultErr
+	}
+	return
+}
+
+func (b *baseRouter) ApplyPlacementMove(ctx context.Context, model string, target []string) error {
+	var resultErr error
+	runErr := b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface{ ApplyPlacementMove(string, []string) error })
+		if !ok {
+			resultErr = fmt.Errorf("manual placement is not enabled")
+			return
+		}
+		resultErr = controller.ApplyPlacementMove(model, target)
+	})
+	if runErr != nil {
+		return runErr
+	}
+	return resultErr
+}
+
+func (b *baseRouter) CancelPlacementMove(ctx context.Context, model string) error {
+	var resultErr error
+	runErr := b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface{ CancelPlacementMove(string) error })
+		if !ok {
+			resultErr = scheduler.ErrManualPlacementDisabled
+			return
+		}
+		resultErr = controller.CancelPlacementMove(model)
+	})
+	if runErr != nil {
+		return runErr
+	}
+	return resultErr
+}
+
 func (b *baseRouter) Shutdown(timeout time.Duration) error {
 	if !b.shuttingDown.CompareAndSwap(false, true) {
 		return fmt.Errorf("%s shutdown already in progress", b.name)
@@ -556,11 +875,43 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		swaputil.SendError(w, req, fmt.Errorf("%s is shutting down", b.name))
 		return
 	}
+	if placementMode(b.config) {
+		for _, flag := range []string{auth.FlagGPU, auth.FlagContextTokens} {
+			if auth.HeaderFlagRefused(req, flag) {
+				swaputil.SendResponse(w, req, http.StatusForbidden,
+					fmt.Sprintf("forbidden: x-llama-swap-%s requires a credential with allowHeaderFlag: %s", flag, flag))
+				return
+			}
+		}
+	}
+	placementModeOverride, gpuUUIDs, overrideStatus, overrideErr := placementGPUOverride(req, placementMode(b.config))
+	if overrideErr != nil {
+		swaputil.SendResponse(w, req, overrideStatus, overrideErr.Error())
+		return
+	}
 
 	data, err := swaputil.FetchContext(req, b.config)
 	if err != nil {
 		swaputil.SendError(w, req, err)
 		return
+	}
+
+	// The context override header is a placement control. Consume it on every
+	// placement request, even when the model disables overrides, so it can
+	// never leak to an upstream. Only a credential with the context-tokens
+	// flag grant may set it; the
+	// accepted count travels to the scheduler in HandlerReq and becomes part
+	// of the process signature, so a request can only share a process planned
+	// for the same context.
+	contextTokens := 0
+	if placementMode(b.config) {
+		maxTokens := placementContextLimit(b.config.Models, data.ModelID)
+		tokens, status, err := placementContextRefusal(req, maxTokens)
+		if err != nil {
+			swaputil.SendResponse(w, req, status, err.Error())
+			return
+		}
+		contextTokens = tokens
 	}
 
 	// Ignored websocket connections are deliberately kept outside the
@@ -584,9 +935,18 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	requestSequence := b.requestSequence.Add(1)
 	hr := scheduler.HandlerReq{
-		Model: data.ModelID,
-		Ctx:   req.Context(),
+		Model:         data.ModelID,
+		Ctx:           req.Context(),
+		ContextTokens: contextTokens,
+		RequestID:     fmt.Sprintf("r-%016x", requestSequence),
+		Revision:      1,
+		Sequence:      requestSequence,
+		Inference:     placementMode(b.config) && placementInferenceRequest(req),
+		Client:        req.UserAgent(),
+		PlacementMode: placementModeOverride,
+		GPUUUIDs:      gpuUUIDs,
 		// Unbuffered: a successful send on Respond proves the waiter is
 		// alive and consuming. grant() relies on this to avoid handing a
 		// handleFunc to a cancelled waiter and leaking the inFlight count.

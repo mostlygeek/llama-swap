@@ -6,8 +6,9 @@
 # llama-swap repository -- that file is reference material and is not meant to
 # be run.
 #
-# The image also ships whisper-server, sd-server, audiocpp_server and
-# ik-llama-server. Add them as further entries under models: when you need them.
+# The image also ships whisper-server, sd-server and audiocpp_server. Add them
+# as further entries under models when you need them. ik-llama-server is
+# temporarily disabled in this image; its build recipe is kept for later.
 
 models:
   # https://huggingface.co/unsloth/gemma-4-12b-it-GGUF

@@ -30,6 +30,7 @@ func handleAudioCppRedirect(w http.ResponseWriter, r *http.Request) {
 // handleAudioCpp proxies requests under /audiocpp/ to the fixed local
 // audio.cpp model.
 func (s *Server) handleAudioCpp(w http.ResponseWriter, r *http.Request) {
+	s.stripPlacementOverridesUnlessDisabled(r)
 	if _, ok := s.cfg.Models[config.AudioCppModelID]; !ok || !s.local.Handles(config.AudioCppModelID) {
 		swaputil.SendResponse(w, r, http.StatusNotFound, "local model "+config.AudioCppModelID+" not found")
 		return

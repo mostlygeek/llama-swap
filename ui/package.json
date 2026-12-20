@@ -22,6 +22,7 @@
     "@tsconfig/svelte": "^5.0.4",
     "@types/hast": "^3.0.4",
     "@types/node": "^25.1.0",
+    "@types/three": "^0.187.0",
     "bits-ui": "^2.18.1",
     "clsx": "^2.1.1",
     "fake-indexeddb": "^6.2.8",
@@ -52,6 +53,7 @@
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.2",
     "svelte-spa-router": "^4.0.1",
+    "three": "^0.187.0",
     "unified": "^11.0.5",
     "unist-util-visit": "^5.1.0"
   }

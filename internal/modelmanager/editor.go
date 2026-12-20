@@ -17,20 +17,24 @@ import (
 )
 
 type editRequest struct {
-	ID      string            `json:"id"`
-	Base    string            `json:"base"`
-	Changes map[string]string `json:"changes"`
-	Preview string            `json:"preview"`
+	ID               string            `json:"id"`
+	Base             string            `json:"base"`
+	Changes          map[string]string `json:"changes"`
+	Preview          string            `json:"preview"`
+	ConfirmDivergent bool              `json:"confirmDivergent,omitempty"`
 }
 type editForm struct {
-	ID      string              `json:"id"`
-	Base    string              `json:"base"`
-	Values  map[string]string   `json:"values"`
-	Choices map[string][]string `json:"choices"`
+	ID        string              `json:"id"`
+	Base      string              `json:"base"`
+	Values    map[string]string   `json:"values"`
+	Choices   map[string][]string `json:"choices"`
+	Divergent []string            `json:"divergent,omitempty"`
 }
 
-var staleEdit = errors.New("configuration changed; reopen the editor and review again")
-var unsafeEdit = errors.New("unsupported or invalid model change; check the selected values and configuration")
+var errStaleEdit = errors.New("configuration changed since the edit was opened")
+var errUnsafeEdit = errors.New("edit contains an unsupported or unsafe change")
+var staleEdit = errStaleEdit
+var unsafeEdit = errUnsafeEdit
 
 func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor string, cfg config.Config, path string) {
 	raw, err := m.readConfig()
@@ -53,25 +57,28 @@ func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor strin
 			return
 		}
 	}
+	modelIDs := []string{req.ID}
 	mc, ok := cfg.Models[req.ID]
 	var doc yaml.Node
 	if !ok || yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) != 1 {
 		writeErr(w, 400, unsafeEdit)
 		return
 	}
-	n := child(child(doc.Content[0], "models"), req.ID)
+	n := child(child(doc.Content[0], "models"), modelIDs[0])
 	if n == nil || n.Kind != yaml.MappingNode || n.Style&yaml.FlowStyle != 0 || n.Anchor != "" || child(n, "<<") != nil {
 		writeErr(w, 400, errors.New("only models written as blocks in the main configuration can be edited"))
 		return
 	}
 	groups := fileGroupSpecs(raw)
 	templates := editTemplates(doc.Content[0], cfg.ModelManager)
-	form := newEditForm(req.ID, raw, n, cfg, groups, templates, path == "/edit" || req.Changes["projector"] != "")
+	form := newEditForm(modelIDs[0], raw, n, cfg, groups, templates, path == "/edit" || req.Changes["projector"] != "")
+	form.ID = req.ID
 	if path == "/edit" {
 		writeJSON(w, 200, form)
 		return
 	}
-	next, err := form.patch(raw, n, cfg, groups, templates, req.Changes)
+	var next []byte
+	next, err = form.patch(raw, n, cfg, groups, templates, req.Changes)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
@@ -87,26 +94,33 @@ func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor strin
 		return
 	}
 	for id, other := range cfg.Models {
-		if id != req.ID && !reflect.DeepEqual(other, wanted.Models[id]) {
+		if !slices.Contains(modelIDs, id) && !reflect.DeepEqual(other, wanted.Models[id]) {
 			writeErr(w, 409, staleEdit)
 			return
 		}
 	}
-	target := wanted.Models[req.ID]
-	if reflect.DeepEqual(mc, target) && reflect.DeepEqual(cfg.Routing, wanted.Routing) {
+	targets := make([]config.ModelConfig, len(modelIDs))
+	changed := false
+	for i, id := range modelIDs {
+		targets[i] = wanted.Models[id]
+		if !reflect.DeepEqual(cfg.Models[id], targets[i]) {
+			changed = true
+		}
+		if !validLaunchEdit(cfg.Models[id], targets[i], req.Changes) {
+			writeErr(w, 400, unsafeEdit)
+			return
+		}
+	}
+	if !changed && reflect.DeepEqual(cfg.Routing, wanted.Routing) {
 		writeErr(w, 400, errors.New("no effective changes"))
 		return
 	}
-	if !validLaunchEdit(mc, target, req.Changes) {
-		writeErr(w, 400, unsafeEdit)
-		return
-	}
 	// Bind the reviewed result to the resolved model as well as the YAML.
-	digest := sha([]byte(sha(next) + inlineJSON(req.Changes) + inlineJSON(target)))
+	digest := sha([]byte(sha(next) + inlineJSON(req.Changes) + inlineJSON(targets)))
 	if path == "/edit/preview" {
 		result := map[string]any{"preview": digest}
-		if mc.Cmd != target.Cmd {
-			result["memory"] = m.editMemory(target.Cmd, cfg.ModelManager)
+		if mc.Cmd != targets[0].Cmd {
+			result["memory"] = m.editMemory(targets[0].Cmd, cfg.ModelManager)
 		}
 		writeJSON(w, 200, result)
 		return
@@ -119,7 +133,7 @@ func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor strin
 		if err := m.waitIdle(ctx, t); err != nil {
 			return nil, err
 		}
-		backup, err := m.changeConfig(actor, configChange{ctx: ctx, task: t, action: "edit", detail: map[string]any{"model": req.ID, "fields": slices.Sorted(maps.Keys(req.Changes))},
+		backup, err := m.changeConfig(actor, configChange{ctx: ctx, task: t, action: "edit", detail: map[string]any{"model": req.ID, "models": modelIDs, "fields": slices.Sorted(maps.Keys(req.Changes))},
 			edit: func(current []byte) ([]byte, error) {
 				if sha(current) != req.Base {
 					return nil, staleEdit
@@ -127,13 +141,23 @@ func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor strin
 				return next, ctx.Err()
 			},
 			check: func(c config.Config) error {
-				if !reflect.DeepEqual(c.Models[req.ID], target) || !reflect.DeepEqual(c.Routing, wanted.Routing) {
+				for i, id := range modelIDs {
+					if !reflect.DeepEqual(c.Models[id], targets[i]) {
+						return staleEdit
+					}
+				}
+				if !reflect.DeepEqual(c.Routing, wanted.Routing) {
 					return staleEdit
 				}
 				return ctx.Err()
 			},
 			done: func(c config.Config) bool {
-				return reflect.DeepEqual(c.Models[req.ID], target) && reflect.DeepEqual(c.Routing, wanted.Routing)
+				for i, id := range modelIDs {
+					if !reflect.DeepEqual(c.Models[id], targets[i]) {
+						return false
+					}
+				}
+				return reflect.DeepEqual(c.Routing, wanted.Routing)
 			}})
 		return map[string]string{"backup": backup}, err
 	})

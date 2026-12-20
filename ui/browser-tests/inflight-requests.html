@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>In-flight GPU column</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import Harness from "./inflight-requests-harness.svelte";
+      mount(Harness, { target: document.querySelector("#app") });
+    </script>
+  </body>
+</html>

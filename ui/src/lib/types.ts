@@ -88,6 +88,7 @@ export interface ActivityLogEntry {
   timestamp: string;
   src: string;
   model: string;
+  gpus?: string[];
   task?: string;
   req_path: string;
   resp_content_type: string;
@@ -154,6 +155,8 @@ export interface InflightRequestEntry {
   id: string;
   timestamp: string;
   model: string;
+  requested_model?: string;
+  gpus?: string[];
   req_path: string;
   method: string;
   req_headers: Record<string, string>;
@@ -186,6 +189,7 @@ export interface UIConfig {
 export interface PerfDevice {
   hardwareIndex?: number;
   id: string;
+  uuid?: string;
   kind: "system" | "cpu" | "net" | "gpu" | string;
   index: number;
   name: string;
@@ -213,8 +217,60 @@ export interface PerformanceResponse {
 }
 
 export interface APIEventEnvelope {
-  type: "modelStatus" | "logData" | "activity" | "inflight" | "uiConfig" | "profileChanged" | "pauseChanged" | "perfsys" | "perfgpu";
+  type: "modelStatus" | "logData" | "activity" | "inflight" | "uiConfig" | "profileChanged" | "pauseChanged" | "placementChanged" | "perfsys" | "perfgpu";
   data: string;
+}
+
+export interface ManualModelPlacement {
+  model: string;
+  mode: "auto" | "prefer" | "force" | "split";
+  gpus: string[];
+  splitGPUs: string[];
+}
+
+export interface ManualPlacementGPU {
+  uuid: string;
+  capacityBytes: number | null;
+  usedBytes: number | null;
+  reservedBytes: number | null;
+  effectiveBytes: number | null;
+  loadPercent: number | null;
+  fresh: boolean;
+}
+
+export interface ManualPlacementInstance {
+  model: string;
+  id: string;
+  role: "primary" | "replica" | "split";
+  state: string;
+  active: number;
+  slots: number;
+  gpus: string[];
+  draining: boolean;
+}
+
+export interface ManualPlacementRequest {
+  id: string;
+  revision: number;
+  model: string;
+  client?: string;
+  state: string;
+  destination?: string;
+  reason?: string;
+}
+
+export interface ManualPlacementMove {
+  model: string;
+  gpus: string[];
+  state: "pending" | "draining" | "loading";
+}
+
+export interface ManualPlacementStatus {
+  models: ManualModelPlacement[];
+  gpus: ManualPlacementGPU[];
+  instances: ManualPlacementInstance[];
+  requests: ManualPlacementRequest[];
+  moves: ManualPlacementMove[];
 }
 
 export type ActivityWindow = "1h" | "12h" | "24h" | "7d" | "30d";

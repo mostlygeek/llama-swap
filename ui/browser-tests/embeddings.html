@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Embedding controls test</title>
+  </head>
+  <body>
+    <main class="h-dvh"></main>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import EmbeddingsInterface from "../src/components/playground/EmbeddingsInterface.svelte";
+      import { playgroundModels } from "../src/stores/api";
+      import { selectedPlaygroundTab } from "../src/stores/playground";
+      import { currentRoute } from "../src/stores/route";
+
+      currentRoute.set("/playground");
+      selectedPlaygroundTab.set("embeddings");
+      playgroundModels.set([{
+        id: "test-embedding",
+        name: "",
+        description: "",
+        peerID: "",
+        state: "ready",
+        unlisted: false,
+        playgroundType: "model",
+        capabilities: { embeddings: true },
+      }]);
+
+      mount(EmbeddingsInterface, {
+        target: document.querySelector("main"),
+      });
+    </script>
+  </body>
+</html>

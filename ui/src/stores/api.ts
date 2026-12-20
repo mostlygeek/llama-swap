@@ -24,6 +24,7 @@ import { appendActivityFilters, type ActivityFilters } from "../lib/activityFilt
 import { connectServerEvents } from "../lib/serverEvents";
 import { apiFetch } from "../lib/uiAuth";
 import { connectionState } from "./theme";
+import { placementRevision } from "./manualPlacement";
 
 // Stores
 export const models = writable<Model[]>([]);
@@ -61,6 +62,7 @@ export const uiConfig = writable<UIConfig>(defaultUIConfig());
 /** False when the config sets helpagent.disable, which hides the Help page. */
 export const helpAgentEnabled = derived(uiConfig, ($uiConfig) => !$uiConfig.helpagent?.disable);
 export const performanceEnabled = writable<boolean>(false);
+export const gpuDevices = writable<PerformanceResponse["devices"]>([]);
 export const tailcatStatus = writable<TailcatStatus>({ enabled: false, address: "", models: [] });
 export const versionInfo = writable<VersionInfo>({
   build_date: "unknown",
@@ -82,6 +84,7 @@ export function enableAPIEvents(enabled: boolean): void {
   closeAPIEvents = undefined;
   if (!enabled) {
     connectionState.set("disconnected");
+    gpuDevices.set([]);
     activityRevision.set(0);
     inFlightRequests.set(0);
     inflightRequestEntries.set([]);
@@ -101,6 +104,7 @@ export function enableAPIEvents(enabled: boolean): void {
   connectionState.set("connecting");
   closeAPIEvents = connectServerEvents("/api/events", () => {
     // Clear everything on connect to keep things in sync
+    gpuDevices.set([]);
     activityRevision.update((n) => n + 1);
     inFlightRequests.set(0);
     inflightRequestEntries.set([]);
@@ -198,6 +202,11 @@ export function handleAPIEventMessage(data: string): void {
       const state = JSON.parse(message.data) as { paused: boolean };
       pauseRevision++;
       inferencePaused.set(state.paused);
+      break;
+    }
+
+    case "placementChanged": {
+      placementRevision.update((revision) => revision + 1);
       break;
     }
   }
@@ -558,6 +567,7 @@ export async function checkPerformanceEnabled(): Promise<void> {
     }
     const data = await response.json();
     performanceEnabled.set(data.enabled);
+    gpuDevices.set((data.devices ?? []).filter((device: { kind: string }) => device.kind === "gpu"));
   } catch {
     performanceEnabled.set(false);
   }
@@ -572,7 +582,9 @@ export async function fetchPerformance(after?: number, signal?: AbortSignal): Pr
     if (!response.ok && response.status !== 503) {
       throw new Error(`HTTP error! status: ${response.status}`);
     }
-    return await response.json();
+    const data = await response.json() as PerformanceResponse;
+    gpuDevices.set((data.devices ?? []).filter((device) => device.kind === "gpu"));
+    return data;
   } catch (error) {
     console.error("Failed to fetch performance data:", error);
     return null;

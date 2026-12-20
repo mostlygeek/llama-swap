@@ -91,3 +91,14 @@ type LocalRouter interface {
 	// that needed one get that error.
 	SetStartGate(gate func() error)
 }
+
+// ManualPlacementRouter exposes operator controls only when the local router
+// has placement scheduling enabled.
+type ManualPlacementRouter interface {
+	PlacementStatus(context.Context) (scheduler.ManualPlacementStatus, error)
+	UpdatePlacementPolicy(context.Context, string, scheduler.PlacementPolicy) error
+	ReassignPlacementRequest(context.Context, string, uint64, string, string, []string) (scheduler.ManualRequestStatus, error)
+	PreviewPlacementMove(context.Context, string, []string) (map[string]any, error)
+	ApplyPlacementMove(context.Context, string, []string) error
+	CancelPlacementMove(context.Context, string) error
+}

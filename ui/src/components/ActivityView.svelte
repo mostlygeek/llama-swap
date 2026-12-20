@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { ChartNoAxesCombined, Table2 } from "@lucide/svelte";
   import type { ActivityDiagnostics, ActivityLogEntry, ActivityOverview, ActivityWindow, RecordedActivityModel } from "../lib/types";
-  import { activityRevision, getActivity, getActivityDiagnostics, getActivityOverview, inflightRequestEntries } from "../stores/api";
+  import { activityRevision, fetchPerformance, getActivity, getActivityDiagnostics, getActivityOverview, inflightRequestEntries } from "../stores/api";
   import { connectionState } from "../stores/theme";
   import { persistentStore } from "../stores/persistent";
   import {
@@ -20,6 +20,10 @@
   let { modelId }: { modelId?: string } = $props();
   const storagePrefix = untrack(() => modelId ? "model-detail" : "activity");
   const preferencePrefix = storagePrefix === "activity" ? "activity" : "model-detail-activity";
+
+  onMount(() => {
+    void fetchPerformance();
+  });
 
   const windows = [
     { label: "1h", value: "1h" },
@@ -195,7 +199,7 @@
   <Tabs.Content value="table">
     <ActivityTable
       metrics={rows}
-      inflightRequests={$inflightRequestEntries.filter((request) => !modelScope.length || modelScope.includes(request.model))}
+      inflightRequests={$inflightRequestEntries.filter((request) => !modelScope.length || modelScope.includes(request.model) || (!!request.requested_model && modelScope.includes(request.requested_model)))}
       {storagePrefix}
       showModelColumn={!modelId}
       showPagination={true}

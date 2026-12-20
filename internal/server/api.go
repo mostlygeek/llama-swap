@@ -518,6 +518,15 @@ func (d *discardResponseWriter) WriteHeader(status int) {
 	d.status = status
 }
 
+// StartPreload launches background preloading for Hooks.OnStartup.Preload so
+// configured models are warm before the first real request. Callers should
+// invoke it only once the server is ready to claim upstream ports and GPUs
+// (for example, after the previous server finishes Shutdown during a config
+// reload). Safe to call repeatedly; a no-op once Shutdown has begun.
+func (s *Server) StartPreload() {
+	s.startPreload()
+}
+
 // startPreload fires a background GET / at every model named in
 // Hooks.OnStartup.Preload so they are warm before the first real request.
 // Preload names are already resolved to real model IDs by config loading.
@@ -531,8 +540,21 @@ func (s *Server) startPreload() {
 	if len(models) == 0 {
 		return
 	}
+	s.preloadMu.Lock()
+	if s.preloadStarted || s.shuttingDown.Load() || s.shutdownCtx.Err() != nil {
+		s.preloadMu.Unlock()
+		return
+	}
+	s.preloadStarted = true
+	s.preloadWg.Add(1)
+	s.preloadMu.Unlock()
+
 	go func() {
+		defer s.preloadWg.Done()
 		for _, modelID := range models {
+			if s.shutdownCtx.Err() != nil {
+				return
+			}
 			if !s.local.Handles(modelID) {
 				s.logs.ProxyLogs.Warnf("preload: model %s is not a local model, skipping", modelID)
 				continue
@@ -553,6 +575,10 @@ func (s *Server) startPreload() {
 			// auth.Identity, so the grant check would refuse it.
 			dw := &discardResponseWriter{status: http.StatusOK}
 			s.local.ServeHTTP(dw, req)
+
+			if s.shutdownCtx.Err() != nil {
+				return
+			}
 
 			success := s.local.RunningModels()[modelID] == process.StateReady
 			if !success {
@@ -595,6 +621,7 @@ func handleUpstreamRedirect(w http.ResponseWriter, r *http.Request) {
 // handleUpstream proxies ANY request under /upstream/<model>/<path> directly to
 // the model's process, bypassing model dispatch by body/query inspection.
 func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
+	s.stripPlacementOverridesUnlessDisabled(r)
 	upstreamPath := r.PathValue("upstreamPath")
 
 	searchName, modelID, remainingPath, found := swaputil.FindModelInPath(s.cfg, "/"+upstreamPath)

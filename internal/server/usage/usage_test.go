@@ -71,6 +71,7 @@ func TestUsage_ExtractorFor(t *testing.T) {
 	}{
 		{hint.LlamaServer, llamaServerExtractor{}},
 		{hint.Gufo, gufoExtractor{}},
+		{hint.Crucible, crucibleExtractor{}},
 		{hint.VLLM, vllmExtractor{}},
 		{hint.TabbyAPI, tabbyAPIExtractor{}},
 		{hint.OMLX, omlxExtractor{}},
@@ -178,6 +179,7 @@ func TestUsage_UnknownTimingDefaults(t *testing.T) {
 	for _, upstream := range []hint.Upstream{
 		hint.LlamaServer,
 		hint.Gufo,
+		hint.Crucible,
 		hint.Halogen,
 		hint.Kyojin,
 		hint.Radiance,

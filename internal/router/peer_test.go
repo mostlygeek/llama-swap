@@ -302,8 +302,12 @@ func TestPeer_ServeHTTP_PeerModelNotFound(t *testing.T) {
 
 func TestPeer_ServeHTTP_ApiKeyInjection(t *testing.T) {
 	var receivedAuthHeader string
+	var receivedGPUHeader string
+	var receivedContextHeader string
 	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedAuthHeader = r.Header.Get("Authorization")
+		receivedGPUHeader = r.Header.Get("X-Llama-Swap-GPU")
+		receivedContextHeader = r.Header.Get("X-Llama-Swap-Context-Tokens")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer testServer.Close()
@@ -324,6 +328,8 @@ func TestPeer_ServeHTTP_ApiKeyInjection(t *testing.T) {
 	}
 
 	req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	req.Header.Set("X-Llama-Swap-GPU", "force:GPU-11111111-1111-1111-1111-111111111111")
+	req.Header.Set("X-Llama-Swap-Context-Tokens", "1024")
 	*req = *req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: "test-model", ModelID: "test-model"}))
 	w := httptest.NewRecorder()
 
@@ -331,6 +337,9 @@ func TestPeer_ServeHTTP_ApiKeyInjection(t *testing.T) {
 
 	if receivedAuthHeader != "Bearer secret-api-key" {
 		t.Errorf("expected 'Bearer secret-api-key', got %q", receivedAuthHeader)
+	}
+	if receivedGPUHeader != "" || req.Header.Get("X-Llama-Swap-GPU") != "" || receivedContextHeader != "" || req.Header.Get("X-Llama-Swap-Context-Tokens") != "" {
+		t.Errorf("placement header leaked to peer: gpu=%q/%q context=%q/%q", receivedGPUHeader, req.Header.Get("X-Llama-Swap-GPU"), receivedContextHeader, req.Header.Get("X-Llama-Swap-Context-Tokens"))
 	}
 }
 

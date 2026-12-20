@@ -78,15 +78,21 @@ const cmdWaitDelay = 10 * time.Second
 // bounds the rare case where a process is still alive when its context is cut.
 const parentCancelGraceTimeout = time.Second
 
+// defaultAbortGraceTimeout is the minimum graceful timeout used when doStart
+// tears down a child on its own (e.g. health check timeout) and no larger
+// unloadTimeout is configured.
+const defaultAbortGraceTimeout = 5 * time.Second
+
 // startReq asks the run loop to bring the process up. Run and EnsureReady share
 // this one request type — and therefore one code path — so there is only ever a
 // single way to start a process. block selects the caller's semantics: Run parks
 // its response until the process terminates, EnsureReady is answered as soon as
 // the process is ready or the start fails.
 type startReq struct {
-	timeout time.Duration
-	respond chan error
-	block   bool
+	timeout   time.Duration
+	respond   chan error
+	block     bool
+	placement *GPUPlacement
 }
 
 type stopReq struct {
@@ -208,10 +214,11 @@ func (p *ProcessCommand) run() {
 		}
 	}
 	var (
-		cmd          *exec.Cmd
-		cmdDone      <-chan struct{}
-		cmdCancel    context.CancelFunc
-		readyWaiters []waitReadyReq
+		cmd              *exec.Cmd
+		cmdDone          <-chan struct{}
+		cmdCancel        context.CancelFunc
+		readyWaiters     []waitReadyReq
+		currentPlacement *GPUPlacement
 		// runResp parks the in-flight Run caller's response channel. The
 		// interface contract is that Run blocks until the process is
 		// terminated, so we hold this until Stop, parentCtx, or an
@@ -252,6 +259,7 @@ func (p *ProcessCommand) run() {
 			// stop treating this process as ready while the (possibly slow)
 			// teardown is in progress.
 			setState(StateShutdown)
+			currentPlacement = nil
 			if cmd != nil {
 				p.handler.Store(nil)
 				p.killProcess(cmd, cmdCancel, cmdDone, parentCancelGraceTimeout)
@@ -276,6 +284,7 @@ func (p *ProcessCommand) run() {
 			cmdCancel = nil
 			p.handler.Store(nil)
 			setState(StateStopped)
+			currentPlacement = nil
 			p.proxyLogger.Warnf("<%s> upstream process exited unexpectedly", p.id)
 			// Safety net: readyWaiters is normally empty here because
 			// WaitReady is answered immediately while StateReady. Notifying
@@ -313,6 +322,12 @@ func (p *ProcessCommand) run() {
 			if !req.block {
 				switch state {
 				case StateReady:
+					if req.placement != nil {
+						if err := checkReadyPlacement(currentPlacement, req.placement); err != nil {
+							req.respond <- err
+							continue
+						}
+					}
 					req.respond <- nil
 					continue
 				case StateShutdown:
@@ -327,11 +342,14 @@ func (p *ProcessCommand) run() {
 				continue
 			}
 			setState(StateStarting)
+			currentPlacement = nil
 
 			startCtx, cancelStart := context.WithCancel(context.Background())
+			var abortGrace atomic.Int64
+			abortGrace.Store(-1)
 			resultCh := make(chan startResult, 1)
 			go func() {
-				resultCh <- p.doStart(startCtx, req.timeout)
+				resultCh <- p.doStart(startCtx, req.timeout, req.placement, &abortGrace)
 			}()
 
 			// pendingStop holds a Stop request that arrived mid-start, so we
@@ -354,6 +372,9 @@ func (p *ProcessCommand) run() {
 					// can unload it on the first one-second ticker tick.
 					p.lastUse.Store(time.Now().UnixNano())
 					setState(StateReady)
+					if req.placement != nil {
+						currentPlacement = req.placement
+					}
 					notifyWaiters(nil)
 					if req.block {
 						// Park the Run response — Run blocks until the process
@@ -367,7 +388,7 @@ func (p *ProcessCommand) run() {
 
 					// Start TTL goroutine if configured — self-terminates
 					// when state leaves StateReady.
-					if p.config.UnloadAfter > 0 {
+					if p.config.UnloadAfter > 0 && req.placement == nil {
 						ttlDuration := time.Duration(p.config.UnloadAfter) * time.Second
 						go func() {
 							ticker := time.NewTicker(time.Second)
@@ -400,6 +421,7 @@ func (p *ProcessCommand) run() {
 			// must kill ourselves. The Run caller gets ErrAbort; the Stop
 			// caller is parked in pendingStop and answered below.
 			case stop := <-p.stopCh:
+				abortGrace.Store(int64(stop.timeout))
 				cancelStart()
 				res := <-resultCh
 				if res.cmd != nil {
@@ -415,6 +437,7 @@ func (p *ProcessCommand) run() {
 			// done and never sends on stopCh, so we must handle shutdown
 			// here to avoid leaving doStart running indefinitely.
 			case <-p.parentCtx.Done():
+				abortGrace.Store(int64(parentCancelGraceTimeout))
 				cancelStart()
 				// Mark shutdown before tearing the process down: killProcess
 				// may block (e.g. taskkill on Windows is slow to spawn), and
@@ -450,6 +473,7 @@ func (p *ProcessCommand) run() {
 			// Stop is a no-op (and not an error) when already Stopped — this
 			// is what makes it idempotent for callers that don't track state.
 			setState(StateStopped)
+			currentPlacement = nil
 			if toreDown {
 				// A process we just killed is not going to become ready, so
 				// release anyone parked on that question rather than leaving
@@ -465,7 +489,19 @@ func (p *ProcessCommand) run() {
 	}
 }
 
-func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout time.Duration) startResult {
+func (p *ProcessCommand) resolveAbortGrace(abortGrace *atomic.Int64) time.Duration {
+	if abortGrace != nil {
+		if grace := time.Duration(abortGrace.Load()); grace >= 0 {
+			return grace
+		}
+	}
+	if t := time.Duration(p.config.UnloadTimeout) * time.Second; t > defaultAbortGraceTimeout {
+		return t
+	}
+	return defaultAbortGraceTimeout
+}
+
+func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout time.Duration, placement *GPUPlacement, abortGrace *atomic.Int64) startResult {
 	p.detected.Store(nil)
 	if p.config.Proxy == "" {
 		return startResult{err: fmt.Errorf("upstream proxy missing")}
@@ -474,6 +510,12 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	args, err := p.config.SanitizedCommand()
 	if err != nil {
 		return startResult{err: fmt.Errorf("unable to get sanitized command: %w", err)}
+	}
+	if placement != nil {
+		if err := validatePlacedCommand(p.config); err != nil {
+			return startResult{err: err}
+		}
+		args = buildPlacedArgs(args, placement)
 	}
 
 	proxyURL, err := url.Parse(p.config.Proxy)
@@ -543,7 +585,11 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	cmd := exec.CommandContext(cmdCtx, args[0], args[1:]...)
 	cmd.Stderr = p.processLogger
 	cmd.Stdout = p.processLogger
-	cmd.Env = append(cmd.Environ(), p.config.Env...)
+	if placement != nil {
+		cmd.Env = buildPlacedEnv(cmd.Environ(), p.config.Env, placement)
+	} else {
+		cmd.Env = append(cmd.Environ(), p.config.Env...)
+	}
 	cmd.Cancel = func() error { return p.sendStopSignal(cmd) }
 	cmd.WaitDelay = p.waitDelay
 	setProcAttributes(cmd)
@@ -577,7 +623,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	}()
 
 	abort := func(err error) startResult {
-		p.killProcess(cmd, cmdCancel, cmdDone, 5*time.Second)
+		p.killProcess(cmd, cmdCancel, cmdDone, p.resolveAbortGrace(abortGrace))
 		return startResult{err: err}
 	}
 	prematureExit := func() startResult {

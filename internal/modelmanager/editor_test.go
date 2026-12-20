@@ -108,6 +108,17 @@ func TestEditBusy(t *testing.T) {
 	if !m.queue.cancel(m.queue.list()[0].ID) {
 		t.Fatal("cannot cancel")
 	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tasks := m.queue.list()
+		if len(tasks) == 1 && (tasks[0].State == TaskCancelled || tasks[0].State == TaskFailed || tasks[0].State == TaskDone) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("cancelled edit worker did not finish before test cleanup: %+v", tasks)
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if data, _ := os.ReadFile(path); string(data) != sampleConfig {
 		t.Fatal("changed while busy")
 	}

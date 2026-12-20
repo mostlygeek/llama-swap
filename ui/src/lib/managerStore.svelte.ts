@@ -23,7 +23,7 @@ import {
 } from "./manager";
 
 type Action = "register" | "move" | "delete";
-type Plan = { estimate?: Estimate; diff: string; configSha: string; planSha: string };
+type Plan = { estimate?: Estimate; diff: string; configSha: string; planSha: string; gpuModels?: { id: string; uuid: string; pool: string; capacityMiB: number; fits: boolean }[] };
 
 const [getManager, setManager] = createContext<ManagerStore>();
 export const useManager = getManager;
@@ -49,15 +49,15 @@ export class ManagerStore extends ManagerSession {
       this.editor = await this.api<EditForm>("edit?" + new URLSearchParams({ id }));
     });
   }
-  reviewEdit(changes: Record<string, string>, reviewed: (result: EditReview) => void) {
+  reviewEdit(changes: Record<string, string>, confirmDivergent: boolean, reviewed: (result: EditReview) => void) {
     return this.run(async () => {
       const { id, base } = this.editor!;
-      reviewed(await this.api<EditReview>("edit/preview", { id, base, changes }));
+      reviewed(await this.api<EditReview>("edit/preview", { id, base, changes, confirmDivergent }));
     });
   }
-  applyEdit(changes: Record<string, string>, preview: string) {
+  applyEdit(changes: Record<string, string>, preview: string, confirmDivergent: boolean) {
     const { id, base } = this.editor!;
-    return this.queue("edit/apply", { id, base, changes, preview });
+    return this.queue("edit/apply", { id, base, changes, preview, confirmDivergent });
   }
   tab = $state("search");
   dir = $state("");
@@ -66,6 +66,9 @@ export class ManagerStore extends ManagerSession {
   tpl = $derived(this.templates.find((t) => t.name === this.template));
   ctx = $state(8192);
   kv = $state("q8_0");
+  gpu = $state("");
+  gpuPools = $state<Record<string,string>>({});
+  gpuPoolUnits = $state<Record<string,string>>({});
   policy = $state<Placement["policy"]>("gpu");
   reserve = $state(5);
   placement = $derived({ policy: this.policy, reserve: this.policy === "manual" ? 0 : this.reserve });
@@ -135,6 +138,11 @@ export class ManagerStore extends ManagerSession {
   private body = $derived({
     ...this.registration,
     ...this.placement,
+    ...(this.gpu ? {
+      gpu: this.gpu,
+      gpuPools: this.gpuPools[this.gpu] ? { [this.gpu]: this.gpuPools[this.gpu] } : {},
+      gpuPoolUnits: this.gpuPoolUnits[this.gpu] ? { [this.gpu]: this.gpuPoolUnits[this.gpu] } : {},
+    } : {}),
     name: this.name,
     template: this.template,
     ctx: this.ctx,
@@ -274,6 +282,9 @@ export class ManagerStore extends ManagerSession {
     this.target = target;
     this.name = suggestedName(file.path);
     this.projector = this.reasoning = "";
+    this.gpu = "";
+    this.gpuPools = {};
+    this.gpuPoolUnits = {};
   }
   close() {
     this.action = this.selected = this.plan = this.checkedContext = undefined;

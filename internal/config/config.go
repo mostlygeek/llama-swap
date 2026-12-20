@@ -173,6 +173,7 @@ func (s *Store) CapturesPath() string {
 
 type UIConfig struct {
 	Activity UIActivityConfig `yaml:"activity" json:"activity"`
+	Session  UISessionConfig  `yaml:"session" json:"-"`
 }
 
 type UIActivityConfig struct {
@@ -335,7 +336,8 @@ type SchedulerSettings struct {
 }
 
 type FifoConfig struct {
-	Priority map[string]int `yaml:"priority"` // model ID -> priority, default 0
+	Priority    map[string]int `yaml:"priority"` // model ID -> priority, default 0
+	SerialLoads bool           `yaml:"serialLoads"`
 }
 
 type RouterConfig struct {

@@ -57,6 +57,15 @@ describe("activity source export", () => {
   });
 });
 
+describe("activity GPU export", () => {
+  it("exports the GPUs captured for the served request", () => {
+    const row = entry({ gpus: ["GPU-a", "GPU-b"] });
+    expect(activityCellText(row, "gpu")).toBe("GPU-a + GPU-b");
+    expect(toMarkdownTable([row], [{ id: "gpu", label: "GPU" }])).toContain("| GPU-a + GPU-b |");
+    expect(activityCellText(entry(), "gpu")).toBe("-");
+  });
+});
+
 describe("summarizeActivity", () => {
   it("does not subtract unreported counters from other requests", () => {
     const known = entry();

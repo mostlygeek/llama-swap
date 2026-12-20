@@ -17,6 +17,10 @@ export type Status = {
   running: string[] | null;
   busy: boolean;
   freeMarginPercent: number;
+  gpus?: { index: number; uuid: string; name: string; vramMiB: number }[];
+  capacityPools?: Record<string, number>;
+  gpuPoolAssignments?: Record<string, string>;
+  selectors?: { id: string; targets: string[] }[];
 };
 export type Hit = { id: string; downloads: number; likes: number; lastModified: string };
 export type Quant = { name: string; files: string[]; size: number; mmproj: boolean };

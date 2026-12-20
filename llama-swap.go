@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -143,6 +145,33 @@ func listenURL(scheme, addr string) string {
 	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
+type reloadableServer interface {
+	Shutdown(timeout time.Duration) error
+	StartPreload()
+}
+
+// finalizeReload tears down the previous server (and store, when reopened)
+// before starting preloads on the replacement server so old upstream processes
+// release their ports and GPUs first.
+func finalizeReload(old, next reloadableServer, oldStore io.Closer, timeout time.Duration, proxyLog *logmon.Monitor, afterShutdown func()) {
+	if old != nil {
+		if err := old.Shutdown(timeout); err != nil && proxyLog != nil {
+			proxyLog.Warnf("error shutting down old server during reload: %v", err)
+		}
+	}
+	if afterShutdown != nil {
+		afterShutdown()
+	}
+	if oldStore != nil {
+		if err := oldStore.Close(); err != nil && proxyLog != nil {
+			proxyLog.Warnf("error closing old store during reload: %v", err)
+		}
+	}
+	if next != nil {
+		next.StartPreload()
+	}
+}
+
 // runValidate loads the configuration from the given sources and prints a
 // short human-readable result to out. It returns 0 when the config loads
 // without error and 1 otherwise. It also builds the auth hooks, as startup
@@ -158,6 +187,25 @@ func runValidate(configPath, configDir string, out io.Writer) int {
 	if _, err := auth.NewHooks(cfg.EffectiveAuth(), nil); err != nil {
 		fmt.Fprintf(out, "config validation failed: building auth hooks: %v\n", err)
 		return 1
+	}
+	capacity := cfg.Routing.Router.Settings.Capacity
+	if cfg.Routing.Router.Use == "capacity" && capacity != nil && capacity.Placement != nil {
+		for _, id := range slices.Sorted(maps.Keys(cfg.Models)) {
+			if err := process.ValidateGPUCommandForGPUs(cfg.Models[id], len(capacity.Placement.GPUs)); err != nil {
+				fmt.Fprintf(out, "config validation failed: model %q: %v\n", id, err)
+				return 1
+			}
+			model := cfg.Models[id]
+			args, _ := model.SanitizedCommand()
+			if len(args) > 0 && !process.IsLlamaServerCommand(args) && model.Placement != nil && (len(model.Placement.SplitMiB) > 0 || model.Placement.MaxReplicas > 1 || model.Placement.MaxContextTokens > 0) {
+				fmt.Fprintf(out, "config validation failed: model %q: non-llama placement supports one GPU only; splitMiB, replicas, and context overrides are unsupported\n", id)
+				return 1
+			}
+		}
+		if _, err := config.PlacementReplicaCommands(cfg.Models, cfg.StartPort); err != nil {
+			fmt.Fprintf(out, "config validation failed: %v\n", err)
+			return 1
+		}
 	}
 	fmt.Fprintf(out, "config is valid: %d model(s), %d peer(s)\n", len(cfg.Models), len(cfg.Peers))
 	return 0
@@ -374,6 +422,7 @@ func main() {
 		initialSrv.SetTailcatAddress(activeTailcat.Address())
 		proxyLog.Infof("Tailcat listening on virtual TCP port 80: %s", activeTailcat.Address())
 	}
+	initialSrv.StartPreload()
 
 	httpServer := &http.Server{
 		Addr: listenAddr,
@@ -453,15 +502,11 @@ func main() {
 		applyLogSettings(newCfg)
 		perfMon.UpdateConfig(newCfg.Performance)
 
-		if err := old.Shutdown(shutdownTimeout); err != nil {
-			proxyLog.Warnf("error shutting down old server during reload: %v", err)
-		}
-		modelManager.Retired()
+		var storeToClose io.Closer
 		if storeChanged {
-			if err := oldStore.Close(); err != nil {
-				proxyLog.Warnf("error closing old store during reload: %v", err)
-			}
+			storeToClose = oldStore
 		}
+		finalizeReload(old, newSrv, storeToClose, shutdownTimeout, proxyLog, modelManager.Retired)
 
 		// Notify UI after a short delay so it can refresh model state.
 		time.AfterFunc(3*time.Second, func() {

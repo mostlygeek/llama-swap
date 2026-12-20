@@ -49,6 +49,9 @@ type ActivityLogEntry struct {
 	Timestamp time.Time `json:"timestamp"`
 	Src       string    `json:"src"`
 	Model     string    `json:"model"`
+	// GPUs records the UUIDs of the physical GPU instance(s) that served this
+	// request. It is captured when the request is granted, not looked up later.
+	GPUs []string `json:"gpus,omitempty"`
 	// Task is the kind of inference (chat, embedding, ...); see hint.Task.
 	Task string `json:"task,omitempty"`
 	// Route is "local" or "peer"; PeerID names the peer for peer requests.

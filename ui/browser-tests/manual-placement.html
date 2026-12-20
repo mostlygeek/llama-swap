@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Manual placement controls test</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import Harness from "./manual-placement-harness.svelte";
+      mount(Harness, { target: document.querySelector("#app") });
+    </script>
+  </body>
+</html>

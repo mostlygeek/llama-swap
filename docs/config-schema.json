@@ -21,7 +21,7 @@
                         "maxProperties": 1,
                         "properties": {
                             "model": {"type": "string", "minLength": 1, "description": "Model ID pattern; * within a segment, ** across."},
-                            "allowHeaderFlag": {"type": "string", "pattern": "^[a-z0-9*-]+$", "description": "Header flag short name or pattern, e.g. no-capture for x-llama-swap-no-capture."}
+                            "allowHeaderFlag": {"type": "string", "pattern": "^[a-z0-9*-]+$", "description": "Header flag short name or pattern, e.g. no-capture, gpu, or context-tokens."}
                         },
                         "additionalProperties": false
                     }
@@ -103,6 +103,195 @@
             },
             "additionalProperties": false,
             "description": "Timeout settings for proxy connections."
+        },
+        "placementGPU": {
+            "type": "object",
+            "required": [
+                "uuid",
+                "capacityMiB"
+            ],
+            "properties": {
+                "uuid": {
+                    "type": "string",
+                    "pattern": "^GPU-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "description": "Stable GPU identity as a canonical lowercase UUID with a GPU- prefix, for example GPU-11111111-1111-1111-1111-111111111111. Positional indices are not accepted."
+                },
+                "capacityMiB": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8796093022207,
+                    "description": "Effective GPU memory budget in MiB. Must be positive and fit in int64 bytes."
+                },
+                "marginMiB": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8796093022207,
+                    "default": 0,
+                    "description": "Memory held back for allocator variance in MiB. marginMiB plus externalMiB must be less than capacityMiB."
+                },
+                "externalMiB": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8796093022207,
+                    "default": 0,
+                    "description": "Memory already used outside llama-swap on this GPU in MiB. marginMiB plus externalMiB must be less than capacityMiB."
+                }
+            },
+            "additionalProperties": false
+        },
+        "capacityPlacement": {
+            "type": "object",
+            "required": [
+                "gpus"
+            ],
+            "properties": {
+                "gpus": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "$ref": "#/definitions/placementGPU"
+                    },
+                    "description": "Ordered GPU budgets. Each UUID may appear only once."
+                },
+				"evictionPolicy": {
+					"type": "string",
+					"enum": ["lru", "demand"],
+					"default": "lru",
+					"description": "Automatic single-GPU eviction preference. demand uses decayed logical-model arrivals and protects busy/loading residents; manual placement policies are unchanged."
+				},
+		"queueTimeoutSeconds": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9223372036,
+					"default": 120,
+					"description": "Maximum seconds a request may wait for placement capacity. 0 selects the default. Must fit in time.Duration."
+				},
+				"loadMaxAgeSeconds": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 9223372036,
+					"default": 5,
+					"description": "Maximum age in seconds of a GPU load sample used for placement. 0 selects the default. Must fit in time.Duration."
+				},
+				"maxQueuedRequestsPerModel": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 10000,
+					"default": 10,
+					"description": "Maximum number of requests that may wait in the queue for a logical model, in addition to the active concurrencyLimit * maxReplicas slots. Default 10; must be nonnegative."
+				}
+            },
+            "additionalProperties": false,
+            "description": "Per-GPU MiB budgets for the placement capacity router. Mutually exclusive with pools."
+        },
+        "modelPlacement": {
+            "type": "object",
+            "properties": {
+                "policy": {
+                    "type": "object",
+                    "properties": {
+                        "mode": {"type": "string", "enum": ["auto", "prefer", "force", "split"]},
+                        "gpus": {"type": "array", "items": {"type": "string", "pattern": "^GPU-[0-9a-fA-F-]{36}$"}, "uniqueItems": true}
+                    },
+                    "required": ["mode"],
+                    "additionalProperties": false,
+                    "description": "Persistent placement preference using stable GPU UUIDs."
+                },
+                "singleMiB": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8796093022207,
+                    "default": 0,
+                    "description": "Memory in MiB required to place this model on one GPU. Must fit in int64 bytes."
+                },
+                "splitMiB": {
+                    "type": "object",
+                    "minProperties": 2,
+                    "propertyNames": {
+                        "pattern": "^GPU-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                    },
+                    "additionalProperties": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 8796093022207
+                    },
+                    "description": "Memory in MiB required on each participating GPU for a single distributed instance. Keys must be configured GPU UUIDs and at least two participants are required."
+                },
+                "protected": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Prevent automatic eviction and TTL unloading of this model."
+                },
+                "maxReplicas": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2,
+                    "default": 0,
+                    "description": "Maximum simultaneous single-GPU replicas. 0 or 1 means no voluntary replica; 2 requires singleMiB to fit on at least two configured GPUs."
+                },
+                "replicaMinSavingsSeconds": {
+                    "type": "integer", "minimum": 0, "maximum": 9223372036, "default": 0,
+                    "description": "Minimum observed ETA saving required to start a replica. Replicas wait for timing samples by default."
+                },
+                "replicaQueueThreshold": {
+                    "type": "integer", "minimum": 0, "maximum": 9223372036854775807, "default": 0,
+                    "description": "Experimental queue length at which a replica may start when timing samples are unavailable. 0 disables this fallback."
+                },
+                "replicaTTLSeconds": {
+                    "type": "integer", "minimum": 0, "maximum": 9223372036, "default": 0,
+                    "description": "Optional idle TTL override for a replica. Unset or 0 inherits the model TTL. Active requests are never interrupted."
+                },
+                "maxContextTokens": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "default": 0,
+                    "description": "Maximum context tokens an authorized request may select with X-Llama-Swap-Context-Tokens. 0 (the default) disables overrides. The operator's GPU capacityMiB budgets must cover the KV cache for this maximum; llama-swap cannot verify that assumption. Overrides require a real credential and allowHeaderFlag: context-tokens."
+                }
+            },
+            "additionalProperties": false,
+            "anyOf": [
+                {
+                    "required": [
+                        "singleMiB"
+                    ],
+                    "properties": {
+                        "singleMiB": {
+                            "minimum": 1
+                        }
+                    }
+                },
+                {
+                    "required": [
+                        "splitMiB"
+                    ]
+                }
+            ],
+            "allOf": [
+                {
+                    "if": {
+                        "required": [
+                            "maxReplicas"
+                        ],
+                        "properties": {
+                            "maxReplicas": {
+                                "const": 2
+                            }
+                        }
+                    },
+                    "then": {
+                        "required": [
+                            "singleMiB"
+                        ],
+                        "properties": {
+                            "singleMiB": {
+                                "minimum": 1
+                            }
+                        }
+                    }
+                }
+            ],
+            "description": "How a model may be placed on configured GPUs. Declare a positive singleMiB, a splitMiB plan, or both."
         },
         "groupsConfig": {
             "type": "object",
@@ -419,6 +608,30 @@
                     },
                     "additionalProperties": false,
                     "default": {}
+                },
+                "session": {
+                    "type": "object",
+                    "description": "The browser session the web UI signs in to. A session ends once unused for ttl, and at the latest maxLifetime after sign-in; using the UI renews it. Kept out of what the UI is sent.",
+                    "properties": {
+                        "ttl": {
+                            "type": "string",
+                            "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                            "default": "168h",
+                            "description": "How long a session lasts without being used. Loading the UI, clicking or typing in it renews it, at most once a minute; requests the UI makes in the background do not. 0s turns the idle timeout off; otherwise at least 5m."
+                        },
+                        "maxLifetime": {
+                            "type": "string",
+                            "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                            "default": "720h",
+                            "description": "The longest a session lasts from sign-in, renewals included. 0s removes the cap; otherwise at least 5m, and not shorter than ttl."
+                        },
+                        "secret": {
+                            "type": "string",
+                            "minLength": 32,
+                            "description": "Seals the session cookie, so sessions survive a restart and instances sharing it share a sign-in. At least 32 characters; use an env macro. Leave it out for a random key per start, which signs everyone out on a restart; set but empty is an error."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false,
@@ -1056,6 +1269,9 @@
                         "maximum": 9223372036854775807,
                         "default": 0,
                         "description": "Manual cost of evicting this model in the capacity router. Higher costs favor retention. Minimize summed cost, then eviction count, then sorted model IDs; a bounded search may return a feasible nonoptimal plan."
+                    },
+                    "placement": {
+                        "$ref": "#/definitions/modelPlacement"
                     },
                     "cmd": {
                         "type": "string",
@@ -1855,6 +2071,11 @@
                                             "additionalProperties": {
                                                 "type": "integer"
                                             }
+                                        },
+                                        "serialLoads": {
+                                            "type": "boolean",
+                                            "default": false,
+                                            "description": "Allow only one model load at a time across FIFO and placement scheduling. Ready models continue serving immediately; placement models up to 2048 MiB may load concurrently."
                                         }
                                     },
                                     "additionalProperties": false
@@ -1890,8 +2111,7 @@
                                 },
                                 "capacity": {
                                     "type": "object",
-                                    "description": "Independent resource limits in operator-chosen integer units. Model capacities use the same units as their referenced pools. No automatic measurement.",
-                                    "required": ["pools"],
+                                    "description": "Independent resource limits. Pools use operator-chosen integer units shared with model capacities; placement uses per-GPU MiB budgets instead. Pools and placement are mutually exclusive, and no automatic measurement is performed.",
                                     "properties": {
                                         "pools": {
                                             "type": "object",
@@ -1902,9 +2122,16 @@
                                                 "minimum": 1,
                                                 "maximum": 9223372036854775807
                                             }
+                                        },
+                                        "placement": {
+                                            "$ref": "#/definitions/capacityPlacement"
                                         }
                                     },
-                                    "additionalProperties": false
+                                    "additionalProperties": false,
+                                    "oneOf": [
+                                        {"required": ["pools"]},
+                                        {"required": ["placement"]}
+                                    ]
                                 }
                             },
                             "additionalProperties": false

@@ -1,5 +1,5 @@
 import type { SpeechGenerationRequest } from "./types";
-import { playgroundSessionHeaders } from "./playgroundSession";
+import { playgroundRequestHeaders } from "./playgroundSession";
 import { apiFetch } from "./uiAuth";
 
 export async function generateSpeech(
@@ -18,7 +18,7 @@ export async function generateSpeech(
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...playgroundSessionHeaders,
+      ...playgroundRequestHeaders(),
     },
     body: JSON.stringify(request),
     signal,
