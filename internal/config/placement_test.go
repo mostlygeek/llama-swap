@@ -403,7 +403,7 @@ func TestConfig_PlacementValidation(t *testing.T) {
 		{
 			"invalid GPU budget",
 			"capacityMiB: 24000",
-			"capacityMiB: 2000",
+			"capacityMiB: 1000",
 			"invalid budget",
 		},
 		{
