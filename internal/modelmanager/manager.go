@@ -363,6 +363,7 @@ func (m *Manager) cleanupInterruptedMoves(cfg config.Config) {
 			diskCfg = loaded
 		}
 		usedAtDestination := false
+		usageUnknown := false
 		completeDestination := len(task.MoveInstalledPaths) == len(source.files) && len(task.MoveInstalledPaths) > 0
 		for i, rel := range task.MoveInstalledPaths {
 			if !filepath.IsLocal(rel) {
@@ -374,9 +375,18 @@ func (m *Manager) cleanupInterruptedMoves(cfg config.Config) {
 			if err != nil || !fi.Mode().IsRegular() || i >= len(source.originals) || fi.Size() != source.originals[i].Size() {
 				completeDestination = false
 			}
-			if len(registeredBy(cfg, path)) > 0 || len(registeredBy(diskCfg, path)) > 0 {
+			users, usageErr := modelsUsingFile(cfg, path)
+			diskUsers, diskUsageErr := modelsUsingFile(diskCfg, path)
+			if usageErr != nil || diskUsageErr != nil {
+				usageUnknown = true
+			} else if len(users) > 0 || len(diskUsers) > 0 {
 				usedAtDestination = true
 			}
+		}
+		if usageUnknown {
+			_ = root.Close()
+			m.queue.updateID(task.ID, func(t *Task) { t.Error = "interrupted; model usage could not be verified, copies kept for review" })
+			continue
 		}
 		if usedAtDestination {
 			_ = root.Close()
@@ -445,7 +455,10 @@ func (m *Manager) finishInterruptedMove(id, actor string) error {
 			return fmt.Errorf("destination file is incomplete: %s", filepath.Base(path))
 		}
 		users, usageErr := modelsUsingFile(cfg, path)
-		if usageErr == nil && len(users) > 0 {
+		if usageErr != nil {
+			return usageErr
+		}
+		if len(users) > 0 {
 			destinationUsed = true
 		}
 	}
@@ -460,7 +473,10 @@ func (m *Manager) finishInterruptedMove(id, actor string) error {
 		used := false
 		for _, rel := range task.MoveInstalledPaths {
 			users, err := modelsUsingFile(diskCfg, filepath.Join(root, rel))
-			used = used || err == nil && len(users) > 0
+			if err != nil {
+				return err
+			}
+			used = used || len(users) > 0
 		}
 		if !used {
 			return errors.New("on-disk config no longer uses the move destination")
@@ -516,7 +532,10 @@ func (m *Manager) verifyMoveDestination(task Task) error {
 			return fmt.Errorf("destination file is incomplete: %s", filepath.Base(path))
 		}
 		users, usageErr := modelsUsingFile(cfg, path)
-		used = used || usageErr == nil && len(users) > 0
+		if usageErr != nil {
+			return usageErr
+		}
+		used = used || len(users) > 0
 	}
 	if m.configPath != "" || m.configDir != "" {
 		diskCfg, err := config.LoadConfigSources(m.configPath, m.configDir)
@@ -526,7 +545,10 @@ func (m *Manager) verifyMoveDestination(task Task) error {
 		diskUsed := false
 		for _, rel := range task.MoveInstalledPaths {
 			users, usageErr := modelsUsingFile(diskCfg, filepath.Join(root, rel))
-			diskUsed = diskUsed || usageErr == nil && len(users) > 0
+			if usageErr != nil {
+				return usageErr
+			}
+			diskUsed = diskUsed || len(users) > 0
 		}
 		used = used && diskUsed
 	}

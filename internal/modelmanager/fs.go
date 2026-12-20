@@ -2,10 +2,12 @@ package modelmanager
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -185,13 +187,43 @@ func scanLocal(cfg config.Config) []LocalModel {
 // registeredBy lists the model IDs whose command or env references path.
 func registeredBy(cfg config.Config, path string) []string {
 	var ids []string
+	seen := map[string]bool{}
 	for id, mc := range cfg.Models {
 		if len(matchPath(modelArgs(mc), path)) > 0 {
 			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	if info, err := os.Stat(path); err == nil {
+		used, _ := filesInUse(cfg)
+		for _, id := range used[identityOf(path, info)] {
+			if !seen[id] {
+				ids = append(ids, id)
+				seen[id] = true
+			}
 		}
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+func modelsUsingPath(cfg config.Config, path string) ([]string, error) {
+	ids := registeredBy(cfg, path)
+	used, uncertain := filesInUse(cfg)
+	if len(uncertain) > 0 {
+		return ids, fmt.Errorf("cannot verify model usage at %s", uncertain[0])
+	}
+	if info, err := os.Stat(path); err == nil {
+		for _, id := range used[identityOf(path, info)] {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return ids, err
+	}
+	sort.Strings(ids)
+	return ids, nil
 }
 
 // pathArg holds a path argument as written and as an absolute path.

@@ -205,6 +205,10 @@ func TestInterruptedMoveCleanupKeepsDestinationWhenConfigUsesIt(t *testing.T) {
 		for _, parts := range []int{1, 2} {
 			t.Run(fmt.Sprintf("%s_%d_parts", phase, parts), func(t *testing.T) {
 				sourceDir, targetDir := t.TempDir(), t.TempDir()
+				modelsDir := filepath.Join(targetDir, "weights")
+				if err := os.Mkdir(modelsDir, 0700); err != nil {
+					t.Fatal(err)
+				}
 				sourceName := "model.gguf"
 				if parts == 2 {
 					sourceName = "model-00001-of-00002.gguf"
@@ -221,10 +225,14 @@ func TestInterruptedMoveCleanupKeepsDestinationWhenConfigUsesIt(t *testing.T) {
 				}
 				installed := make([]string, parts)
 				for i := range installed {
-					installed[i] = fmt.Sprintf("moved-%d.gguf", i)
+					installed[i] = filepath.Join("weights", fmt.Sprintf("moved-%d.gguf", i))
 					if err := os.WriteFile(filepath.Join(targetDir, installed[i]), data, 0600); err != nil {
 						t.Fatal(err)
 					}
+				}
+				vaePath := filepath.Join(targetDir, "vae.bin")
+				if err := os.WriteFile(vaePath, data, 0600); err != nil {
+					t.Fatal(err)
 				}
 				m := New("", "", nil)
 				defer m.queue.closePersistence()
@@ -234,7 +242,7 @@ func TestInterruptedMoveCleanupKeepsDestinationWhenConfigUsesIt(t *testing.T) {
 				m.queue.mu.Unlock()
 				cfg := config.Config{}
 				cfg.ModelManager.Dirs = []config.ModelManagerDir{{ID: "ssd", Path: targetDir}, {ID: "hdd", Path: sourceDir}}
-				cfg.Models = map[string]config.ModelConfig{"model": {Cmd: "server --model " + filepath.Join(targetDir, installed[0])}}
+				cfg.Models = map[string]config.ModelConfig{"model": {Cmd: "server --model " + filepath.Join(targetDir, installed[0]) + " --models " + modelsDir + " --vae " + vaePath}}
 				m.Attach(cfg, &fakeRuntime{})
 				if _, err := os.Stat(filepath.Join(targetDir, installed[0])); err != nil {
 					t.Fatalf("registered destination deleted: %v", err)
@@ -263,6 +271,9 @@ func TestInterruptedMoveCleanupKeepsDestinationWhenConfigUsesIt(t *testing.T) {
 				}
 				if _, err := os.Stat(filepath.Join(targetDir, installed[0])); err != nil {
 					t.Fatalf("destination missing: %v", err)
+				}
+				if _, err := os.Stat(vaePath); err != nil {
+					t.Fatalf("VAE destination missing: %v", err)
 				}
 			})
 		}

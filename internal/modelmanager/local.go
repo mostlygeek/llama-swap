@@ -157,7 +157,11 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	ids := registeredBy(cfg, lm.path)
+	ids, usageErr := modelsUsingPath(cfg, lm.path)
+	if usageErr != nil {
+		writeErr(w, http.StatusConflict, usageErr)
+		return
+	}
 	if len(ids) == 0 {
 		if m.queue.busy() {
 			writeErr(w, http.StatusConflict, errors.New("a task is running; retry when it ends"))
@@ -201,18 +205,26 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 				if err = lm.unchanged(); err != nil {
 					return nil, err
 				}
-				if !slices.Equal(ids, registeredBy(current, lm.path)) {
+				currentIDs, err := modelsUsingPath(current, lm.path)
+				if err != nil || !slices.Equal(ids, currentIDs) {
 					return nil, errors.New("registrations changed while waiting; retry deletion")
 				}
 				return removeModels(raw, ids)
 			},
 			check: func(cfg config.Config) error {
-				if left := registeredBy(cfg, lm.path); len(left) > 0 {
+				left, err := modelsUsingPath(cfg, lm.path)
+				if err != nil {
+					return err
+				}
+				if len(left) > 0 {
 					return fmt.Errorf("still used by %s after the change", strings.Join(left, ", "))
 				}
 				return nil
 			},
-			done:   func(cfg config.Config) bool { return len(registeredBy(cfg, lm.path)) == 0 },
+			done: func(cfg config.Config) bool {
+				left, err := modelsUsingPath(cfg, lm.path)
+				return err == nil && len(left) == 0
+			},
 			detail: map[string]any{"models": ids, "path": lm.path},
 		})
 		if err != nil {
@@ -797,7 +809,11 @@ func (m *Manager) removeUnused(ctx context.Context, lm *localModel) error {
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
 	cfg, _ := m.state()
-	if len(registeredBy(cfg, lm.path)) != 0 {
+	users, err := modelsUsingPath(cfg, lm.path)
+	if err != nil {
+		return err
+	}
+	if len(users) != 0 {
 		return errors.New("model registered while task was running")
 	}
 	if m.configPath != "" || m.configDir != "" {
@@ -805,7 +821,11 @@ func (m *Manager) removeUnused(ctx context.Context, lm *localModel) error {
 		if err != nil {
 			return err
 		}
-		if len(registeredBy(onDisk, lm.path)) != 0 {
+		users, err := modelsUsingPath(onDisk, lm.path)
+		if err != nil {
+			return err
+		}
+		if len(users) != 0 {
 			return errors.New("model is still registered on disk")
 		}
 	}
