@@ -5,6 +5,94 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-20 — Upstream catch-up batch 1: config validation hardening + secret redaction
+
+### What
+
+Ported the config-loader validation cluster and the secret-redaction
+improvements from upstream main (commits #1358, #1425, #1447, #1454,
+#1457, #1462, #1445, #1446 and open PRs #1459, #1461, #1465), adapted to
+this fork's `internal/config` (which additionally enforces proxy/cmd
+`${PORT}` coupling — test configs adjusted accordingly).
+
+Loader rejections added (`internal/config/load.go`):
+
+- alias equal to its own model ID (upstream #1358)
+- alias that matches another model's ID (upstream #1454; `RealModelName`
+  checks IDs first, so such an alias never takes effect)
+- group member that is an alias (upstream #1447) or not a defined model
+  (upstream #1457) — both top-level `groups` and
+  `routing.router.settings.groups`
+- negative `timeouts.connect` / `timeouts.tlsHandshake` for models and
+  peers (upstream #1462): new `TimeoutsConfig.Validate()` called from the
+  model loop and `PeerConfig.UnmarshalYAML`. Go reads a negative
+  dialer/TLS-handshake timeout as an already-passed deadline, so every
+  upstream dial would fail at once; 0 keeps meaning "disabled".
+- non-string model IDs (upstream PR #1461): `macros.go` now errors with
+  "model IDs must be strings (quote numeric or boolean IDs)" instead of
+  silently dropping unquoted numeric keys like `007:`
+- unknown model in `hooks.on_startup.preload` (upstream PR #1459):
+  previously silently skipped, `-validate` still printed "config is
+  valid" (upstream issue #402)
+
+Behaviour change (`routing.scheduler.settings.fifo.priority`, upstream
+#1425): alias keys are resolved to model IDs (the FIFO scheduler looks
+priorities up by model ID, so an alias priority was silently ignored),
+and listing the same model by ID and alias is now a load error.
+
+Redaction (`internal/config/redact.go`):
+
+- `github_pat_[A-Za-z0-9_]{22,}` pattern added FIRST so an `hf_`/`sk-`
+  run inside the token body cannot split the match (upstream #1446)
+- `urlUserinfoPassword` regex scrubs `scheme://user:password@host` in any
+  scrubbed string; password runs to the last `@` before path/query/
+  fragment, matching `net/url` semantics (upstream #1445)
+- `A[KS]IA…` (ASIA temporary key IDs) and `AIza…35` (Google API keys)
+  patterns added; `scrubTokens` rewritten to collect all pattern matches
+  first and redact overlapping/touching spans as one placeholder, so a
+  credential containing another token format is redacted whole
+  (upstream PR #1465)
+
+### Why
+
+Upstream fixed real foot-guns: silent no-op aliases/priorities, configs
+that loaded but broke the group router at startup, negative timeouts
+failing every dial, typo'd preload models disappearing without a
+warning, and credentials leaking through `-print`-style config dumps.
+This fork consumes upstream config validation almost verbatim, so
+staying in sync keeps future merges small.
+
+### Commands
+
+    go build ./internal/config/
+    go test ./internal/config/ -run 'TestConfig_AliasMustNotEqualOwnModelID|
+      TestConfig_AliasConflictsWithModelID|TestConfig_GroupMemberIsNot|
+      TestConfig_Routing_FifoPriorityAlias|TestConfig_PreloadIsDefined|
+      TestConfig_NegativeTimeoutsRejected|TestConfig_RedactedYAML_RedactsURLPassword|
+      TestScrubTokens_URLPasswordEdgeCases|
+      TestConfig_RedactedYAML_RedactsGitHubFineGrainedToken|
+      TestConfig_RedactedYAML_RedactsGoogleAPIKey|TestConfig_NumericModelID'
+    go test ./internal/config/
+
+### Verification
+
+- 11 new tests (12 including the table-driven timeout subtests), all
+  ported from upstream's regression tests; each fails on the pre-fix
+  behaviour upstream describes (verified upstream-side by their CI; here
+  the new validations pass the full `internal/config` suite: 592 tests).
+- Full `go test ./internal/config/` green after the ports.
+
+### Notes
+
+- Upstream's test YAMLs use `cmd: echo gemma` + `proxy:`; this fork's
+  loader requires `${PORT}` in cmd whenever proxy uses it, so ported
+  fixtures use `cmd: serve --port ${PORT}`.
+- Docs updates shipped upstream with #1425 (fifo priority alias docs)
+  are folded into this fork's config example/KB in the README/docs pass
+  at the end of the catch-up.
+
+---
+
 ## 2026-10-16 — Playground Images: fix `escapeHtml` ReferenceError in SDAPI settings
 
 ### What

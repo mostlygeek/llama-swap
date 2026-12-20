@@ -200,6 +200,9 @@ func (c *PeerConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	if err := validatePeerTailcat(&defaults); err != nil {
 		return err
 	}
+	if err := defaults.Timeouts.Validate(); err != nil {
+		return err
+	}
 
 	// Validate models is not empty
 	if len(defaults.Models) == 0 {

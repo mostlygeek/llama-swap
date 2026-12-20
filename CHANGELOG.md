@@ -166,6 +166,21 @@ Long-form entries with full context live in
 
 ### Fixed
 
+- **Config validation hardening** (upstream #1358, #1425, #1447, #1454,
+  #1457, #1462; upstream PRs #1459, #1461): the loader now rejects a model
+  alias equal to its own ID, an alias that shadows another model's ID, a
+  group member that is an alias or not a defined model, a negative
+  `timeouts.connect`/`timeouts.tlsHandshake` (model or peer), a non-string
+  model ID (unquoted numeric/boolean keys like `007:`), and an unknown name
+  in `hooks.on_startup.preload`. `routing.scheduler.settings.fifo.priority`
+  now resolves alias keys to model IDs (the scheduler looks IDs up) and
+  rejects a model listed twice by ID and alias.
+- **Config secret redaction** (upstream #1445, #1446; upstream PR #1465):
+  `RedactedYAML`/`-print-*` output now scrubs passwords in URL userinfo
+  (`http://user:pass@host`), GitHub fine-grained tokens (`github_pat_…`),
+  Google API keys (`AIza…`), and AWS temporary key IDs (`ASIA…`); token
+  scrubbing merges overlapping matches so a credential containing another
+  token format (an `sk-` run inside a Google key) is redacted whole.
 - Playground → Images: opening the SDAPI **Settings** panel no longer throws
   `ReferenceError: escapeHtml is not defined` and render nothing. The panel's
   negative-prompt textarea escaped through `escapeHtml()` without importing it

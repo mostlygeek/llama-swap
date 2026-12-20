@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -24,11 +25,15 @@ var secretKeyHints = []string{
 // secret is caught even when the key holding it looks innocent. Each pattern is
 // specific enough that a model path or ordinary flag will not trip it.
 var secretValuePatterns = []*regexp.Regexp{
-	regexp.MustCompile(`hf_[A-Za-z0-9]{16,}`),          // Hugging Face
-	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),        // OpenAI and lookalikes
-	regexp.MustCompile(`gh[oprsu]_[A-Za-z0-9]{20,}`),   // GitHub tokens
-	regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), // Slack
-	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),             // AWS access key id
+	// First: its body may contain "hf_" or "sk-", which a later pattern would
+	// otherwise replace partway, leaving the start of the token visible.
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`), // GitHub fine-grained tokens
+	regexp.MustCompile(`hf_[A-Za-z0-9]{16,}`),         // Hugging Face
+	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),       // OpenAI and lookalikes
+	regexp.MustCompile(`gh[oprsu]_[A-Za-z0-9]{20,}`),  // GitHub tokens
+	regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`),// Slack
+	regexp.MustCompile(`A[KS]IA[0-9A-Z]{16}`),         // AWS access key id, long-term (AKIA) or temporary (ASIA)
+	regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`),       // Google API key, as used by Gemini
 }
 
 // cmdSecretPatterns each capture a leading group to keep and drop the value
@@ -38,6 +43,13 @@ var cmdSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(--?[a-z0-9][a-z0-9-]*(?:key|token|secret|password|auth)[a-z0-9-]*[=\s]+)(\S+)`),
 	regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*(?:bearer|basic)\s+)(\S+)`),
 }
+
+// urlUserinfoPassword matches the password in a URL's userinfo, as in
+// http://user:pass@host, keeping the scheme, user name and "@" around it.
+// The password runs to the last "@" before the path, query or fragment, as in
+// net/url, so a raw "@" inside it is hidden too; stopping at "?" and "#" keeps
+// a "host:port?q=a@b" query from being read as userinfo.
+var urlUserinfoPassword = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]*:)[^/\s?#]+@`)
 
 // envSecretName matches the NAME half of a NAME=VALUE env entry whose value
 // should be blanked.
@@ -212,10 +224,35 @@ func redactString(key, s string) string {
 }
 
 func scrubTokens(s string) string {
+	// Find every pattern's matches in the original string first and redact
+	// overlapping or touching ranges as one, so a pattern that matches inside
+	// another credential (an "sk-" run inside a Google key) cannot leave the
+	// rest of that credential visible.
+	var spans [][]int
 	for _, re := range secretValuePatterns {
-		s = re.ReplaceAllString(s, RedactedPlaceholder)
+		spans = append(spans, re.FindAllStringIndex(s, -1)...)
 	}
-	return s
+	if len(spans) > 0 {
+		slices.SortFunc(spans, func(a, b []int) int { return a[0] - b[0] })
+		var out strings.Builder
+		last, end := 0, -1
+		for _, span := range spans {
+			if end >= 0 && span[0] <= end {
+				end = max(end, span[1])
+				continue
+			}
+			if end >= 0 {
+				out.WriteString(RedactedPlaceholder)
+				last = end
+			}
+			out.WriteString(s[last:span[0]])
+			end = span[1]
+		}
+		out.WriteString(RedactedPlaceholder)
+		out.WriteString(s[end:])
+		s = out.String()
+	}
+	return urlUserinfoPassword.ReplaceAllString(s, "${1}"+RedactedPlaceholder+"@")
 }
 
 func isSecretKey(key string) bool {

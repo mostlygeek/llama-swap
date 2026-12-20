@@ -1780,10 +1780,10 @@ peers:
 const twoModels = `
 models:
   gemma:
-    cmd: echo gemma
+    cmd: serve --port ${PORT}
     proxy: http://localhost:8080
   qwen:
-    cmd: echo qwen
+    cmd: serve --port ${PORT}
     proxy: http://localhost:8081
 `
 
@@ -2160,4 +2160,197 @@ models:
 		assert.Contains(t, cfg.Models["m1"].Cmd, "--foo --bar")
 		assert.Equal(t, 4096, cfg.Models["m1"].Filters.SetParamsByMatch[0].Set["thinking_budget_tokens"])
 	})
+}
+
+func TestConfig_AliasMustNotEqualOwnModelID(t *testing.T) {
+	yml := `
+models:
+  chat:
+    cmd: serve --port ${PORT}
+    aliases: [chat]
+`
+	_, err := LoadConfigFromReader(strings.NewReader(yml))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "alias must not equal its own model ID")
+}
+
+func TestConfig_AliasConflictsWithModelID(t *testing.T) {
+	yml := `
+models:
+  local-chat:
+    cmd: serve --port ${PORT}
+    aliases: [chat]
+  chat:
+    cmd: serve --port ${PORT}
+`
+	_, err := LoadConfigFromReader(strings.NewReader(yml))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "conflicts with an existing model ID")
+}
+
+func TestConfig_GroupMemberIsNotAlias(t *testing.T) {
+	yml := `
+models:
+  gemma:
+    cmd: serve --port ${PORT}
+    aliases: [g]
+groups:
+  demo:
+    members: [g]
+`
+	_, err := LoadConfigFromReader(strings.NewReader(yml))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is an alias of gemma, use the model ID")
+}
+
+func TestConfig_GroupMemberIsNotDefinedModel(t *testing.T) {
+	yml := `
+models:
+  gemma:
+    cmd: serve --port ${PORT}
+groups:
+  demo:
+    members: [gemma, typo-model]
+`
+	_, err := LoadConfigFromReader(strings.NewReader(yml))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not a defined model")
+
+	// routing.router.settings.groups gets the same check
+	ymlRouting := `
+models:
+  gemma:
+    cmd: serve --port ${PORT}
+routing:
+  router:
+    settings:
+      groups:
+        demo:
+          members: [nope]
+`
+	_, err = LoadConfigFromReader(strings.NewReader(ymlRouting))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not a defined model")
+}
+
+func TestConfig_Routing_FifoPriorityAlias(t *testing.T) {
+	yml := `
+models:
+  gemma:
+    cmd: serve --port ${PORT}
+    aliases: [g]
+  qwen:
+    cmd: serve --port ${PORT}
+routing:
+  scheduler:
+    settings:
+      fifo:
+        priority:
+          g: 5
+`
+	cfg, err := LoadConfigFromReader(strings.NewReader(yml))
+	require.NoError(t, err)
+	// the scheduler looks up priorities by model ID, not by alias
+	assert.Equal(t, map[string]int{"gemma": 5}, cfg.Routing.Scheduler.Settings.Fifo.Priority)
+}
+
+func TestConfig_Routing_FifoPriorityAliasAndModel(t *testing.T) {
+	yml := `
+models:
+  gemma:
+    cmd: serve --port ${PORT}
+    aliases: [g]
+routing:
+  scheduler:
+    settings:
+      fifo:
+        priority:
+          g: 5
+          gemma: 1
+`
+	_, err := LoadConfigFromReader(strings.NewReader(yml))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "more than once")
+}
+
+func TestConfig_PreloadIsDefined(t *testing.T) {
+	yml := `
+models:
+  gemma:
+    cmd: serve --port ${PORT}
+hooks:
+  on_startup:
+    preload: [gemma, missing-model]
+`
+	_, err := LoadConfigFromReader(strings.NewReader(yml))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `hooks.on_startup.preload references unknown model "missing-model"`)
+}
+
+func TestConfig_NegativeTimeoutsRejected(t *testing.T) {
+	tests := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name: "model connect",
+			yaml: `
+models:
+  model1:
+    cmd: test-server --port ${PORT}
+    timeouts:
+      connect: -1
+`,
+			wantErr: "model model1: timeouts.connect must be >= 0",
+		},
+		{
+			name: "model tlsHandshake",
+			yaml: `
+models:
+  model1:
+    cmd: test-server --port ${PORT}
+    timeouts:
+      tlsHandshake: -1
+`,
+			wantErr: "model model1: timeouts.tlsHandshake must be >= 0",
+		},
+		{
+			name: "peer connect",
+			yaml: `
+models:
+  model1:
+    cmd: test-server --port ${PORT}
+peers:
+  peer1:
+    proxy: http://example.com
+    models: [model1]
+    timeouts:
+      connect: -1
+`,
+			wantErr: "timeouts.connect must be >= 0",
+		},
+		{
+			name: "peer tlsHandshake",
+			yaml: `
+models:
+  model1:
+    cmd: test-server --port ${PORT}
+peers:
+  peer1:
+    proxy: https://example.com
+    models: [model1]
+    timeouts:
+      tlsHandshake: -1
+`,
+			wantErr: "timeouts.tlsHandshake must be >= 0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadConfigFromReader(strings.NewReader(tt.yaml))
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }
