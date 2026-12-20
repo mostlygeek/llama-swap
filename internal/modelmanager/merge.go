@@ -1,6 +1,7 @@
 package modelmanager
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -114,6 +115,19 @@ func mapsCloneAny(source map[string]any) map[string]any {
 		out[key] = value
 	}
 	return out
+}
+
+func rawModelNode(raw []byte, id string) ([]byte, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.Content) != 1 {
+		return nil, errors.New("configuration is not valid YAML")
+	}
+	models := child(doc.Content[0], "models")
+	model := child(models, id)
+	if model == nil {
+		return nil, fmt.Errorf("model %q is missing", id)
+	}
+	return yaml.Marshal(model)
 }
 
 func normalizeMergeProcess(model config.ModelConfig) (config.ModelConfig, error) {
@@ -282,11 +296,13 @@ func (m *Manager) planMerge(raw []byte, cfg config.Config, req mergeRequest) (*m
 	if len(candidate.Models) != len(cfg.Models)-len(req.Others) {
 		return nil, errors.New("merge would change unrelated model registrations")
 	}
-	for id, model := range cfg.Models {
+	for id := range cfg.Models {
 		if seen[id] {
 			continue
 		}
-		if !reflect.DeepEqual(model, candidate.Models[id]) {
+		before, beforeErr := rawModelNode(raw, id)
+		after, afterErr := rawModelNode(updated, id)
+		if beforeErr != nil || afterErr != nil || !bytes.Equal(before, after) {
 			return nil, fmt.Errorf("merge would change unrelated model %q", id)
 		}
 	}

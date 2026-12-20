@@ -752,6 +752,36 @@ models:
 	}
 }
 
+func TestModelManager_MergeIgnoresExpandedAutomaticPortChangesInOtherModels(t *testing.T) {
+	raw := []byte(`models:
+  a:
+    cmd: "/bin/llama-server -m /m/shared.gguf -c 8192 --port ${PORT} --reasoning on"
+    proxy: "http://localhost:${PORT}"
+  b:
+    cmd: "/bin/llama-server -m /m/shared.gguf -c 8192 --port ${PORT} --reasoning off"
+    proxy: "http://localhost:${PORT}"
+  c:
+    cmd: "/bin/llama-server -m /m/c.gguf -c 8192 --listen-port ${PORT}"
+    proxy: "http://localhost:${PORT}"
+  d:
+    cmd: "/bin/llama-server -m /m/d.gguf -c 8192 --port ${PORT}"
+    proxy: "http://localhost:${PORT}"
+`)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(path, "", nil)
+	defer m.queue.closePersistence()
+	if _, err := m.planMerge(raw, cfg, mergeRequest{Canonical: "a", Others: []string{"b"}}); err != nil {
+		t.Fatalf("merge rejected unrelated automatic ports: %v", err)
+	}
+}
+
 // --- downloads ----------------------------------------------------------------
 
 func TestModelManager_DownloadResumesAndVerifies(t *testing.T) {
