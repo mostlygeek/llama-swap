@@ -28,6 +28,7 @@ type Action = "register" | "move" | "delete";
 type Plan = { estimate?: Estimate; diff: string; configSha: string; planSha: string; ctx: number; ctxPerSlot: number; sequences: number; placementSingleMiB?: number; gpuModels?: { id: string; uuid: string; pool: string; capacityMiB: number; fits: boolean }[] };
 type LocalModelInfo = { contextLength: number; reasoning: boolean; reasoningDefault: string; projectors: string[]; projectorDefault?: string; repo: string };
 type MergePreview = { canonical: string; aliases: string[]; removed: string[]; diff: string; configSha: string; planSha: string };
+type MergeSuggestion = { canonical: string; others: string[]; shared: string };
 
 const [getManager, setManager] = createContext<ManagerStore>();
 export const useManager = getManager;
@@ -40,6 +41,7 @@ export class ManagerStore extends ManagerSession {
   status = $state<Status>();
   tasks = $state<Task[]>([]);
   mergePreview = $state<MergePreview>();
+  mergeSuggestions = $state<MergeSuggestion[]>([]);
   private mergeRequest = $state<{ canonical: string; others: string[] }>();
   orphans = $state<OrphanPart[]>([]);
   revisionPrompt = $state<{ id: string; sha: string }>();
@@ -51,6 +53,10 @@ export class ManagerStore extends ManagerSession {
   models = $derived(this.files.filter((f) => firstShard(f.path)));
   pending = $derived(this.models.filter((f) => !f.registered?.length));
   registered = $derived(this.status?.registered ?? []);
+  async loadMergeSuggestions() {
+    try { this.mergeSuggestions = await this.api<MergeSuggestion[]>("merge/suggestions"); }
+    catch { this.mergeSuggestions = []; }
+  }
   editor = $state<EditForm>();
   edit(id: string) {
     return this.run(async () => {

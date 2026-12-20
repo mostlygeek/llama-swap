@@ -681,6 +681,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleEdit(w, r, actor, cfg, path)
 	case r.Method == http.MethodPost && (path == "/merge/preview" || path == "/merge/apply"):
 		m.handleMerge(w, r, actor, path)
+	case r.Method == http.MethodGet && path == "/merge/suggestions":
+		m.handleMergeSuggestions(w, cfg)
 	case r.Method == http.MethodGet && path == "/routing":
 		m.handleRoutingGet(w, cfg, r.URL.Query().Get("suggest") == "gpu")
 	case r.Method == http.MethodPost && path == "/routing":

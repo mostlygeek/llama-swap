@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { Pencil } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -8,6 +9,7 @@
   import * as Dialog from "$lib/components/ui/dialog";
   import Message from "./Message.svelte";
   const m = useManager();
+  onMount(() => { void m.loadMergeSuggestions(); });
   let query = $state("");
   let mergeOpen = $state(false);
   let mergeIDs = $state<string[]>([]);
@@ -20,6 +22,13 @@
     const items = filtered.map((id) => ({ ...byId.get(id), id }));
     return groupModelsByClass(items).filter((g) => g.models.length > 0);
   });
+  function prepareSuggestion(canonical: string, others: string[]) {
+    mergeCanonical = canonical;
+    mergeIDs = [canonical, ...others];
+    m.mergePreview = undefined;
+    mergeOpen = true;
+    void m.previewMerge(canonical, others);
+  }
 </script>
 
 <div class="space-y-3">
@@ -29,6 +38,14 @@
   </div>
   {#if mergeIDs.length >= 2}
     <Button size="sm" variant="outline" disabled={m.loading} onclick={() => { mergeCanonical = mergeIDs[0]; m.mergePreview = undefined; mergeOpen = true; }}>Unir registros compatibles ({mergeIDs.length})</Button>
+  {/if}
+  {#if m.mergeSuggestions.length}
+    <section class="rounded-lg border p-3" aria-label="Compatible registrations">
+      <h5 class="font-medium">Compatible registrations</h5>
+      <ul class="mt-2 space-y-2">{#each m.mergeSuggestions as suggestion (`${suggestion.canonical}:${suggestion.others.join(",")}`)}
+        <li class="flex flex-wrap items-center justify-between gap-2 text-sm"><span>{suggestion.canonical} + {suggestion.others.join(", ")} share compatible launch settings.</span><Button size="sm" variant="outline" disabled={m.loading} onclick={() => prepareSuggestion(suggestion.canonical, suggestion.others)}>Preview merge</Button></li>
+      {/each}</ul>
+    </section>
   {/if}
   {#each groups as group (group.class)}
     <section class="space-y-1">

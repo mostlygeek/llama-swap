@@ -37,6 +37,31 @@ type mergePreview struct {
 	raw       []byte
 }
 
+type mergeSuggestion struct {
+	Canonical string   `json:"canonical"`
+	Others    []string `json:"others"`
+	Shared    string   `json:"shared"`
+}
+
+func (m *Manager) handleMergeSuggestions(w http.ResponseWriter, cfg config.Config) {
+	raw, err := m.readConfig()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("cannot read configuration"))
+		return
+	}
+	ids := slices.Sorted(maps.Keys(cfg.Models))
+	suggestions := make([]mergeSuggestion, 0)
+	for i, a := range ids {
+		for _, b := range ids[i+1:] {
+			if _, err := m.planMerge(raw, cfg, mergeRequest{Canonical: a, Others: []string{b}}); err != nil {
+				continue
+			}
+			suggestions = append(suggestions, mergeSuggestion{Canonical: a, Others: []string{b}, Shared: "Compatible registrations can share one server process"})
+		}
+	}
+	writeJSON(w, http.StatusOK, suggestions)
+}
+
 func mergeReasoningCommand(command string) (normalized, mode string, err error) {
 	args, err := config.SanitizeCommand(command)
 	if err != nil {
