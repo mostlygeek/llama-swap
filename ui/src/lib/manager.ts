@@ -69,6 +69,10 @@ export type Task = {
   committing?: boolean;
   kind: "move" | "download" | "delete" | "settings" | "routing" | "edit";
   path?: string;
+  diskPath?: string;
+  reservedBytes?: number;
+  moveTargetDir?: string;
+  resume?: { dir: string };
   result?: { path: string; models?: string[] | null; backup?: string };
   state: "queued" | "running" | "done" | "failed" | "cancelled" | "paused" | "interrupted";
   bytesDone: number;

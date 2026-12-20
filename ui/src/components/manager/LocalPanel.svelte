@@ -22,6 +22,10 @@
       {#each registered ? m.models.filter((f) => f.registered?.length) : m.pending as f}
         {@const targets = m.disks.filter((d) => d.id !== f.dir)}
         {@const why = localBlocks(f, m.disks, m.templates.length, m.running)}
+        {@const sourceDisk = m.disks.find((d) => d.id === f.dir)}
+        {@const fastDisk = m.disks.find((d) => d.id !== f.dir && /nvme|ssd/i.test(d.label + " " + d.id))}
+        {@const activeReservation = fastDisk ? m.tasks.filter((t) => (t.resume?.dir === fastDisk.id || t.moveTargetDir === fastDisk.id) && ["queued", "running", "paused", "interrupted"].includes(t.state)).reduce((sum, t) => sum + (t.reservedBytes ?? 0), 0) : 0}
+        {@const shortBytes = fastDisk ? Math.max(0, f.size + fastDisk.totalBytes * m.margin / 100 + activeReservation - fastDisk.freeBytes) : 0}
         {@const selectorSets = m.status?.selectors?.filter((set) => set.targets.some((id) => f.registered?.includes(id))) ?? []}
         <div class="space-y-2 p-3">
           <div class="flex flex-wrap items-center gap-3">
@@ -31,6 +35,14 @@
                 {f.dir} · {localSize(f)}
                 {f.mmproj ? "· Vision projector" : ""}
               </p>
+              {#if registered && sourceDisk && /hdd/i.test(sourceDisk.label) && fastDisk}
+                <p class="text-xs text-muted-foreground">Stored on HDD.</p>
+                {#if shortBytes === 0}
+                  <Button size="sm" variant="outline" disabled={m.loading || !!why.move || !!fastDisk.error} onclick={() => m.open("move", f, fastDisk.id)}>Move to NVMe</Button>
+                {:else}
+                  <p class="text-xs text-amber-700">NVMe needs {localSize({ ...f, size: shortBytes })} more free for this move.</p>
+                {/if}
+              {/if}
               {#each f.registered ?? [] as id}
                 <a class="mr-2 text-xs underline-offset-4 hover:underline" href={"#/models/" + encodeURIComponent(id)}>
                   {id}
