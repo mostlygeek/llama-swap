@@ -932,6 +932,66 @@ func TestModelManager_DownloadCanRunWhileConfigTaskWaits(t *testing.T) {
 	t.Fatal("tasks did not finish")
 }
 
+func TestTaskQueueSerializesDiskTasksWhileConfigTaskWaits(t *testing.T) {
+	q := newTaskQueue(nil)
+	configStarted := make(chan struct{})
+	configRelease := make(chan struct{})
+	_, err := q.add("settings", "config", "test", func(ctx context.Context, _ *Task) (any, error) {
+		close(configStarted)
+		select {
+		case <-configRelease:
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-configStarted
+	started := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	releases := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	for i := range started {
+		i := i
+		if _, err := q.add("download", "disk", "test", func(context.Context, *Task) (any, error) {
+			close(started[i])
+			<-releases[i]
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-started[0]:
+	case <-time.After(time.Second):
+		t.Fatal("first disk task did not start")
+	}
+	select {
+	case <-started[1]:
+		t.Fatal("second disk task started concurrently")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(releases[0])
+	select {
+	case <-started[1]:
+	case <-time.After(time.Second):
+		t.Fatal("second disk task did not start after the first")
+	}
+	select {
+	case <-started[2]:
+		t.Fatal("third disk task started concurrently")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(releases[1])
+	select {
+	case <-started[2]:
+	case <-time.After(time.Second):
+		t.Fatal("third disk task did not start after the second")
+	}
+	close(releases[2])
+	close(configRelease)
+}
+
 // The config is written only if -config still resolves to the file that was
 // read and that file is unchanged, checked right before the replace.
 func TestModelManager_SameConfigAtWrite(t *testing.T) {

@@ -28,8 +28,8 @@ const (
 	TaskCancelled TaskState = "cancelled"
 )
 
-// Task is one queued unit of work. Config writes are serialized by applyMu;
-// downloads and copies can keep progressing while a config task waits for idle.
+// Task is one queued unit of work. One disk task runs at a time; configuration
+// tasks are also serialized and can wait for server idleness.
 type Task struct {
 	ID         string    `json:"id"`
 	Kind       string    `json:"kind"` // download
@@ -54,12 +54,14 @@ type Task struct {
 }
 
 type taskQueue struct {
-	mu     sync.Mutex
-	tasks  map[string]*Task
-	order  []string
-	next   int
-	wake   chan struct{}
-	notify func(t Task) // audit hook on completion
+	mu            sync.Mutex
+	tasks         map[string]*Task
+	order         []string
+	next          int
+	wake          chan struct{}
+	notify        func(t Task) // audit hook on completion
+	diskRunning   bool
+	configRunning bool
 }
 
 func newTaskQueue(notify func(Task)) *taskQueue {
@@ -163,6 +165,10 @@ func (q *taskQueue) cancel(id string) bool {
 	case TaskQueued:
 		t.State, t.Finished = TaskCancelled, time.Now()
 		t.run = nil
+		select {
+		case q.wake <- struct{}{}:
+		default:
+		}
 	case TaskRunning:
 		if t.Committing {
 			return false
@@ -193,17 +199,29 @@ func (q *taskQueue) update(t *Task, f func(t *Task)) {
 
 func (q *taskQueue) loop() {
 	for range q.wake {
-		q.mu.Lock()
-		for _, id := range q.order {
-			t := q.tasks[id]
-			if t.State != TaskQueued {
-				continue
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			t.State, t.Started, t.cancel = TaskRunning, time.Now(), cancel
-			go q.runTask(ctx, cancel, t)
+		q.dispatch()
+	}
+}
+
+func diskTask(kind string) bool { return kind == "download" || kind == "move" || kind == "delete" }
+
+func (q *taskQueue) dispatch() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, id := range q.order {
+		t := q.tasks[id]
+		if t.State != TaskQueued || diskTask(t.Kind) && q.diskRunning || !diskTask(t.Kind) && q.configRunning {
+			continue
 		}
-		q.mu.Unlock()
+		ctx, cancel := context.WithCancel(context.Background())
+		t.State, t.Started, t.cancel = TaskRunning, time.Now(), cancel
+		if diskTask(t.Kind) {
+			q.diskRunning = true
+		} else {
+			q.configRunning = true
+		}
+		go q.runTask(ctx, cancel, t)
+		break
 	}
 }
 
@@ -229,10 +247,19 @@ func (q *taskQueue) runTask(ctx context.Context, cancel context.CancelFunc, t *T
 		t.Message = ""
 		t.Committing = false
 	}
+	if diskTask(t.Kind) {
+		q.diskRunning = false
+	} else {
+		q.configRunning = false
+	}
 	snapshot := *t
 	q.mu.Unlock()
 	if q.notify != nil {
 		q.notify(snapshot)
+	}
+	select {
+	case q.wake <- struct{}{}:
+	default:
 	}
 }
 
