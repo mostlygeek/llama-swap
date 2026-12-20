@@ -74,6 +74,18 @@ Same total context, so the limit per agent drops from 196k to 98k tokens. All
 runs used `--ctx-checkpoints 1`. Each checkpoint takes about 68 MiB of host RAM;
 with the production default the process exceeded a 2.3 GB cap and was killed.
 
+Output fidelity was the same (28 of 32) with one slot, with four slots used in
+turn or in parallel, and without MTP, so slots did not change the answers.
+
+Endurance run, `-np 4 --ctx-checkpoints 1`, with a second model on the other
+P40: 3 h 10 min of the planned 4 h, cut by the watchdog when production loaded a
+model. 1676 requests, no errors, no empty answers, no data from another agent,
+contexts up to 93,691 tokens, 97% correct (99-100% from 10k tokens, 85% below).
+Process RAM averaged 2459 MB in the first hour and 2526 MB in the third.
+Available host RAM fell further, from about 2.2 GB to 1.75 GB on average
+(minimum 1.59 GB). These processes do not explain that drop, and its cause was
+not identified. No Xid, AER or OOM events.
+
 ### Recommendation
 
 1. Use four slots and limited context checkpoints for the 35B. This gives the
@@ -90,6 +102,7 @@ with the production default the process exceeded a 2.3 GB cap and was killed.
 
 - Production validation needs explicit authorization: backup, memory cap for
   the container, install with placement disabled, then the 17 models.
+- Watch available host RAM: it fell during the endurance run for an unknown reason.
 - The cause of the PCIe failure of 2026-12-19 is unknown. Logs show a fatal
   Surprise Down error on the root port 76 s before memory ran out.
 - Upstream PR #1442 was left out because it changes the order `fit` uses.
