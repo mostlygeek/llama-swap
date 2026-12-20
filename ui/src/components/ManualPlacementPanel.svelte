@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { fetchPerformance } from "../stores/api";
   import { Button } from "$lib/components/ui/button";
   import {
     applyPlacementMove,
@@ -33,6 +34,7 @@
   let requestTargets = $state<Record<string, string>>({});
   let policySelections = $state<Record<string, string>>({});
   let showAllPolicies = $state(false);
+  let gpuReadouts = $state<Record<string, { name: string; temperature?: number }>>({});
   let epoch = 0;
 
   const gib = (value: number | null | undefined) => value == null
@@ -101,8 +103,21 @@
       if (active) void load();
     });
     void load();
+    let perfActive = true;
+    const loadPerf = async () => {
+      const perf = await fetchPerformance();
+      if (!perfActive || !perf?.enabled) return;
+      const next: Record<string, { name: string; temperature?: number }> = {};
+      for (const device of perf.devices.filter((item) => item.kind === "gpu")) {
+        const series = perf.series.find((item) => item.device === device.id && item.metric === "gpu.temp");
+        next[device.uuid ?? device.id] = { name: device.name, temperature: series?.v.length ? series.v[series.v.length - 1] : undefined };
+      }
+      gpuReadouts = next;
+    };
+    if (view === "models") void loadPerf();
+    const perfTimer = view === "models" ? setInterval(() => { if (document.visibilityState === "visible") void loadPerf(); }, 5000) : undefined;
     const timer = setInterval(() => { if (document.visibilityState === "visible") void load(); }, 5000);
-    return () => { active = false; unsubscribe(); clearInterval(timer); epoch++; };
+    return () => { active = false; perfActive = false; unsubscribe(); clearInterval(timer); if (perfTimer) clearInterval(perfTimer); epoch++; };
   });
 
   function policyValue(policy: ManualModelPlacement): string {
@@ -266,11 +281,12 @@
           <section aria-label="GPU model status" class="grid gap-2 sm:grid-cols-2">
             {#each status.gpus as gpu, index (gpu.uuid)}
               {@const residents = status.instances.filter((instance) => instance.gpus.includes(gpu.uuid))}
+              {@const readout = gpuReadouts[gpu.uuid]}
               <article class="rounded-lg border p-3 text-sm">
-                <h4 class="font-semibold">GPU {index} · {shortGPU(gpu.uuid)}</h4>
+                <h4 class="font-semibold" title={gpu.uuid}>GPU {index}{#if readout} · {readout.name}{#if readout.temperature !== undefined} · {readout.temperature.toFixed(0)} °C{/if}{/if}</h4>
                 <p class="text-muted-foreground">{gpu.usedBytes != null ? gib(gpu.usedBytes) : "Usage unavailable"} used{gpu.capacityBytes != null ? ` of ${gib(gpu.capacityBytes)}` : ""}</p>
                 {#if residents.length}
-                  <ul class="mt-1 space-y-1">{#each residents as instance (`${instance.model}:${instance.id}`)}<li class="break-all">{instance.model} · {instanceState(instance)} · {instance.active} active</li>{/each}</ul>
+                  <ul class="mt-1 space-y-1">{#each residents as instance (`${instance.model}:${instance.id}`)}<li class="break-all">{instance.model} · {instance.active > 0 ? "working" : instance.state === "loading" ? "loading" : "idle"} · {instance.active} active</li>{/each}</ul>
                 {:else}<p class="text-muted-foreground">No model resident</p>{/if}
               </article>
             {/each}

@@ -46,6 +46,7 @@ type ModelManagerDir struct {
 	ID    string `yaml:"id" json:"id"`
 	Path  string `yaml:"path" json:"path"`
 	Label string `yaml:"label" json:"label"`
+	Kind  string `yaml:"kind,omitempty" json:"kind,omitempty"`
 }
 
 // ModelManagerTemplate turns a downloaded GGUF into a models entry:

@@ -1,7 +1,7 @@
 import type { Disk, Template } from "./manager";
 
 export const kvTypes = ["f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0"];
-export type Directory = Pick<Disk, "id" | "label" | "path">;
+export type Directory = Pick<Disk, "id" | "label" | "path"> & { kind?: "gguf" | "assets" };
 export type Mount = Pick<Disk, "path" | "freeBytes" | "totalBytes"> & {
   device: string;
   fstype: string;

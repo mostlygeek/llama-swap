@@ -59,6 +59,7 @@
             <th class="py-1 font-normal">ID</th>
             <th class="hidden px-2 font-normal sm:table-cell">Label</th>
             <th class="px-2 font-normal">Directory</th>
+            <th class="px-2 font-normal">Type</th>
             <th class="hidden px-2 font-normal sm:table-cell">Free</th>
             <th><span class="sr-only">Remove</span></th>
           </tr>
@@ -91,6 +92,7 @@
                     class="text-muted-foreground">—</span
                   >{/if}
               </td>
+              <td class="px-2"><select aria-label={`Directory type ${dir.id || i + 1}`} class="h-7 rounded border bg-background px-1 text-xs" bind:value={dir.kind}><option value="gguf">GGUF downloads</option><option value="assets">Model assets</option></select></td>
               <td class="w-8 text-right">
                 <Button
                   size="icon-sm"

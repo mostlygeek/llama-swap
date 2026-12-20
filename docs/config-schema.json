@@ -410,6 +410,12 @@
                             "label": {
                                 "type": "string",
                                 "description": "Name shown in the UI."
+                            },
+                            "kind": {
+                                "type": "string",
+                                "enum": ["gguf", "assets"],
+                                "default": "gguf",
+                                "description": "GGUF downloads or directories containing model assets."
                             }
                         }
                     }

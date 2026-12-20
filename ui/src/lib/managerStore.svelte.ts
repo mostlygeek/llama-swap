@@ -27,7 +27,7 @@ import {
 type Action = "register" | "move" | "delete";
 type Plan = { estimate?: Estimate; diff: string; configSha: string; planSha: string; ctx: number; ctxPerSlot: number; sequences: number; placementSingleMiB?: number; gpuModels?: { id: string; uuid: string; pool: string; capacityMiB: number; fits: boolean }[] };
 type LocalModelInfo = { contextLength: number; reasoning: boolean; reasoningDefault: string; projectors: string[]; projectorDefault?: string; repo: string };
-type MergePreview = { canonical: string; aliases: string[]; removed: string[]; diff: string; configSha: string; planSha: string };
+type MergePreview = { canonical: string; aliases: string[]; removed: string[]; diff: string; configSha: string; planSha: string; parallelSlots: number };
 type MergeSuggestion = { canonical: string; others: string[]; shared: string };
 
 const [getManager, setManager] = createContext<ManagerStore>();
@@ -287,6 +287,7 @@ export class ManagerStore extends ManagerSession {
       this.tab = "tasks";
       this.updateTasks([task, ...this.tasks.filter((t) => t.id !== task.id)]);
       await this.refresh();
+      if (path === "local/delete") await this.loadMergeSuggestions();
     });
   }
   download(quant: string) {
@@ -344,6 +345,7 @@ export class ManagerStore extends ManagerSession {
       this.tab = "tasks";
       this.updateTasks([task, ...this.tasks.filter((item) => item.id !== task.id)]);
       await this.refresh();
+      await this.loadMergeSuggestions();
     });
   }
 
@@ -432,6 +434,7 @@ export class ManagerStore extends ManagerSession {
       this.close();
       this.notice = "Model registered. Configuration backup: " + backup;
       await this.refresh();
+      await this.loadMergeSuggestions();
     });
   }
   move() {
@@ -450,6 +453,7 @@ export class ManagerStore extends ManagerSession {
       this.notice =
         "Deleted " + result.files + (result.files === 1 ? " file" : " files") + " (" + bytes(result.bytes) + ").";
       await this.refresh();
+      await this.loadMergeSuggestions();
     });
   }
 }

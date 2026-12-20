@@ -19,6 +19,7 @@ export type ModelCapacity = {
   estimated: boolean;
   note?: string;
   placementSingleMiB?: number;
+  suggestedSingleMiB?: number;
   placementSplitMiB?: Record<string, number>;
 };
 export type GroupFlags = { swap: boolean; exclusive: boolean; persistent: boolean };
@@ -53,6 +54,7 @@ export type ModelRow = {
   lazyMiB: number;
   suggestion?: { flags: string; vram: number; ram: number };
   placementSingleMiB?: number;
+  suggestedSingleMiB?: number;
   placementSplitMiB?: Record<string, number>;
 };
 
@@ -88,6 +90,7 @@ export function routingDraft(r: RoutingResponse) {
         ? { flags: m.suggestedFlags.join(" "), vram: m.suggestedVramMiB, ram: m.suggestedRamMiB }
         : undefined,
       placementSingleMiB: m.placementSingleMiB,
+      suggestedSingleMiB: m.suggestedSingleMiB,
       placementSplitMiB: m.placementSplitMiB,
       fallback: !m.estimated && m.current?.vram == null,
       estimate: m.estimated ? `${Math.round(m.ctx / 1024)}k ctx · ${m.kvType}` : m.note || "not estimated",

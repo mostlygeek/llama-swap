@@ -51,6 +51,7 @@ type modelCapacity struct {
 	Estimated          bool             `json:"estimated"`
 	ModelFiles         []string         `json:"files,omitempty"`
 	PlacementSingleMiB int64            `json:"placementSingleMiB,omitempty"`
+	SuggestedSingleMiB int64            `json:"suggestedSingleMiB,omitempty"`
 	PlacementSplitMiB  map[string]int64 `json:"placementSplitMiB,omitempty"`
 }
 
@@ -188,6 +189,7 @@ func (m *Manager) capacities(cfg config.Config, raw []byte, suggest bool, vram, 
 		}
 		c.Estimated, c.ModelFiles = true, files
 		c.VRAMMiB, c.RAMMiB = toMiB(e.VRAMGiB), toMiB(e.RAMGiB)
+		c.SuggestedSingleMiB = placementReservationMiB(e.VRAMGiB*1024, placementMarginMiB(cfg, ""))
 		c.CPUMiB = toMiB(e.CPUGiB + e.KVCPUGiB)
 		c.LazyMiB = toMiB(e.LazyGiB)
 		if suggest && e.CPUGiB > 0 {

@@ -28,13 +28,37 @@ type mergeRequest struct {
 }
 
 type mergePreview struct {
-	Canonical string   `json:"canonical"`
-	Aliases   []string `json:"aliases"`
-	Removed   []string `json:"removed"`
-	Diff      string   `json:"diff"`
-	ConfigSHA string   `json:"configSha"`
-	PlanSHA   string   `json:"planSha"`
-	raw       []byte
+	Canonical     string   `json:"canonical"`
+	Aliases       []string `json:"aliases"`
+	Removed       []string `json:"removed"`
+	Diff          string   `json:"diff"`
+	ConfigSHA     string   `json:"configSha"`
+	PlanSHA       string   `json:"planSha"`
+	ParallelSlots int      `json:"parallelSlots"`
+	raw           []byte
+}
+
+func mergeParallelSlots(command string) int {
+	args, err := config.SanitizeCommand(command)
+	if err != nil {
+		return 1
+	}
+	for i := 0; i < len(args); i++ {
+		value := ""
+		if args[i] == "-np" || args[i] == "--parallel" {
+			if i+1 < len(args) {
+				value = args[i+1]
+			}
+		} else if strings.HasPrefix(args[i], "-np=") {
+			value = strings.TrimPrefix(args[i], "-np=")
+		} else if strings.HasPrefix(args[i], "--parallel=") {
+			value = strings.TrimPrefix(args[i], "--parallel=")
+		}
+		if n, err := strconv.Atoi(value); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 1
 }
 
 type mergeSuggestion struct {
@@ -366,6 +390,7 @@ func (m *Manager) planMerge(raw []byte, cfg config.Config, req mergeRequest) (*m
 	fmt.Fprintf(&b, "Preserve request names as aliases: %s.\n", strings.Join(aliases, ", "))
 	fmt.Fprintf(&b, "Remove duplicate processes: %s.\n", strings.Join(req.Others, ", "))
 	fmt.Fprintf(&b, "Use one launch command without --reasoning: %s\n", cleanCmd)
+	fmt.Fprintf(&b, "Shared process parallel slots (-np): %d.\n", mergeParallelSlots(cleanCmd))
 	if canonical.UnloadAfter != cfg.Models[req.Others[0]].UnloadAfter || canonical.Name != cfg.Models[req.Others[0]].Name || canonical.Description != cfg.Models[req.Others[0]].Description {
 		fmt.Fprintf(&b, "Keep name, description and idle timeout from %s.\n", req.Canonical)
 	}
@@ -378,7 +403,7 @@ func (m *Manager) planMerge(raw []byte, cfg config.Config, req mergeRequest) (*m
 	for _, name := range slices.Sorted(maps.Keys(filters.SetParamsByID)) {
 		fmt.Fprintf(&b, "- %s: request parameters %s\n", name, inlineJSON(filters.SetParamsByID[name]))
 	}
-	return &mergePreview{Canonical: req.Canonical, Aliases: aliases, Removed: slices.Clone(req.Others), Diff: b.String(), ConfigSHA: sha(raw), PlanSHA: sha(updated), raw: updated}, nil
+	return &mergePreview{Canonical: req.Canonical, Aliases: aliases, Removed: slices.Clone(req.Others), Diff: b.String(), ConfigSHA: sha(raw), PlanSHA: sha(updated), ParallelSlots: mergeParallelSlots(cleanCmd), raw: updated}, nil
 }
 
 func (m *Manager) handleMerge(w http.ResponseWriter, r *http.Request, actor, path string) {
