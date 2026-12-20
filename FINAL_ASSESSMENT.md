@@ -93,8 +93,9 @@ with smaller batches (256/128), which mainly slows their prompt processing.
 
 ### Recommendation
 
-1. Use four slots and limited context checkpoints for the 35B. This gives the
-   largest measured gain and does not need this branch.
+1. Keep two slots for the 35B. Four slots were faster in these tests, but they
+   cap each request at 98k tokens, and 15% of real requests (1,811 of 11,875 in
+   21 days) are longer. Limited context checkpoints are still worth using.
 2. Speed does not justify replacing `fit`: they tie on hardware. The reasons to
    deploy this branch are GPU loss handling, manual GPU control and one entry
    per model. If deployed, use `serialLoads` with `lru`.
@@ -105,8 +106,10 @@ with smaller batches (256/128), which mainly slows their prompt processing.
 
 ### Open
 
-- Production validation needs explicit authorization: backup, memory cap for
-  the container, install with placement disabled, then the 17 models.
+- Production validation is in progress. With placement enabled and a 3.6 GB
+  container cap, 10 of the 17 models have answered through LiteLLM. Two large
+  models loaded together with default batch sizes left only 445 MB of host RAM;
+  smaller batches (`-b 1024 -ub 512`) raised that to about 2 GB.
 - Watch available host RAM: it fell during the endurance run for an unknown reason.
 - The cause of the PCIe failure of 2026-12-19 is unknown. Logs show a fatal
   Surprise Down error on the root port 76 s before memory ran out.
