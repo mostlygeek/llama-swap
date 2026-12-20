@@ -369,7 +369,7 @@ func TestEditPlacement_RejectsInvalidChanges(t *testing.T) {
 		{"placement.protected": "1"},
 		{"placement.splitMiB." + placementGPUA: "-4"},
 		{"placement.splitMiB." + placementGPUA: "1.0"},
-		{"placement.splitMiB." + placementGPUA: "22001"},
+		{"placement.splitMiB." + placementGPUA: "23001"},
 		{"placement.splitMiB." + placementGPUC: "100"},
 		{"placement.bogus": "1"},
 		{"placement.singleMiB": "15000", "placement.maxReplicas": "2"},
