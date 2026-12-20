@@ -3,8 +3,8 @@ title: Connect llama-swap with Tailcat
 summary: Privately expose inference over Tailcat and route peers through Tailcat connection tokens.
 category: guides
 tags: [tailcat, peers, remote, networking, security]
-config_keys: [tailcat, tailcat.allow, tailcat.models, tailcat.admin, tailcat.debug, peers, peers.*.proxy, peers.*.tailcatKey, peers.*.timeouts]
-updated: 2026-09-26
+config_keys: [grants, tailcat, tailcat.allow, tailcat.models, tailcat.admin, tailcat.debug, peers, peers.*.proxy, peers.*.tailcatKey, peers.*.timeouts]
+updated: 2026-12-18
 ---
 
 # Connect llama-swap with Tailcat
@@ -116,11 +116,39 @@ shown under **Tailcat connection token**. The page is available only while the
 listener is running.
 
 If llama-swap requires a key, through `apiKeys` or an `auth` chain with no
-`allow` hook, Tailcat callers must also send the normal header, for example
-`Authorization: Bearer <key>` or `x-api-key: <key>`. A chain with an `allow`
-hook accepts Tailcat requests without a key. Tailcat node authorization and
+`allow` or `anonymous` hook, Tailcat callers must also send the normal header,
+for example `Authorization: Bearer <key>` or `x-api-key: <key>`. A chain with
+an `allow` or `anonymous` hook accepts Tailcat requests without a key. Tailcat node authorization and
 HTTP API-key authentication are independent: node authorization applies either
 way.
+
+To give Tailcat clients grants by node key, use a `tailcatNode`
+[grant hook](../api-integration/api-keys-and-auth.md). It adds grants to a
+request the `auth` chain already let in. With an `anonymous` hook, Tailcat
+clients can use one model without a key, and keyless requests on the normal
+listener get nothing. Keyed requests keep their own access, and over Tailcat
+also get what `tailcatNode` adds:
+
+```yaml
+tailcat:
+  allow: ["*"]
+  models: ["*"]
+
+auth:
+  - use: authFile
+    settings:
+      path: /etc/llama-swap/auth.yaml
+  - use: anonymous          # no grants of its own
+
+grants:
+  - use: tailcatNode
+    settings:
+      nodes: ["*"]          # or nodekey:... values
+    grants: [inference, {model: small-model}]
+```
+
+`tailcat.admin` and `tailcat.models` still limit what Tailcat clients can
+reach before the grants are checked.
 
 ## Connect a client
 

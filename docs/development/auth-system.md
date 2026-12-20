@@ -110,6 +110,11 @@ end of chain     → INFO log, 401 with a Bearer challenge for the UI and browse
                    and a Basic challenge for other clients
 ```
 
+Before each hook runs, the middleware sets the Tailcat client node key on
+its fresh `Identity` (`TailcatNode()`, empty off the Tailcat listener).
+Tailcat is the transport, not a credential, so the key is there whichever
+hook allows and the `tailcatNode` grant condition can match it.
+
 Each hook gets its own `Identity`, so a credential or grant set by a hook
 that didn't allow the request is dropped and can't leak into a later hook's
 Allow.
@@ -220,7 +225,7 @@ type GrantHook interface {
 - Bags are built once in `NewGrantHooks` and shared by every request: return
   them, don't change them.
 - A condition that can't tell is false (no subject, unparsable
-  `RemoteAddr`). That is why the expression language has no `!`.
+  `RemoteAddr`, no Tailcat node). That is why the expression language has no `!`.
 - `server.New` builds `Server.grantHooks` with `auth.NewGrantHooks`. Tests
   that build a `Server` by hand and need them set it themselves.
 
@@ -298,6 +303,8 @@ Model:
   `grant.Model("mysource/qwen*")`. A wrong value type doesn't compile.
 - `auth.Has(r, q)` is true when an entry of `q`'s kind matches `q` under the
   kind's match rule. Flags match when present.
+- `anonymous` sets only its `settings.grants`, and only on a request with no
+  `Authorization` or `x-api-key` header; any such header makes it pass.
 - **No wildcard grant.** `allow` and `apiKeys` set `grant.FullAccess`
   (`grant/fullaccess.go`): `inference`, `operator`, `upstream`,
   `model: "**"` and `allowHeaderFlag: "*"`. It is a fixed list, so a new

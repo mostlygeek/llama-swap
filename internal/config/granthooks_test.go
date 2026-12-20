@@ -92,7 +92,7 @@ func indent(s string) string {
 
 func TestConfig_GrantHooksLoadErrors(t *testing.T) {
 	for _, c := range []struct{ name, yaml, want string }{
-		{"unknown hook", "grants:\n  - use: geoip\n    settings: {}\n", `unknown grant hook "geoip", valid hooks are: header, keyName, rules, sourceIP`},
+		{"unknown hook", "grants:\n  - use: geoip\n    settings: {}\n", `unknown grant hook "geoip", valid hooks are: header, keyName, rules, sourceIP, tailcatNode`},
 		{"missing use", "grants:\n  - settings: {}\n", "grant hook is missing `use`"},
 		{"missing settings", "grants:\n  - use: sourceIP\n    grants: [operator]\n", `grant hook "sourceIP" needs settings`},
 		{"unknown key", "grants:\n  - use: sourceIP\n    when: x\n", "unknown grant hook key"},
@@ -106,6 +106,9 @@ func TestConfig_GrantHooksLoadErrors(t *testing.T) {
 		{"unknown grant", "grants:\n  - use: sourceIP\n    settings: {cidrs: [10.0.0.0/8]}\n    grants: [admin]\n", "unknown grant, valid grants are"},
 		{"no names", "grants:\n  - use: keyName\n    settings: {names: []}\n    grants: [operator]\n", "settings.names: at least one name is required"},
 		{"bad name pattern", "grants:\n  - use: keyName\n    settings: {names: [\"ci-[\"]}\n    grants: [operator]\n", "settings.names[0]"},
+		{"no nodes", "grants:\n  - use: tailcatNode\n    settings: {nodes: []}\n    grants: [operator]\n", "settings.nodes: at least one node key is required"},
+		{"bad node", "grants:\n  - use: tailcatNode\n    settings: {nodes: [\"nodekey:zz\"]}\n    grants: [operator]\n", "settings.nodes[0]: must be a full canonical nodekey"},
+		{"bad node in rules", "grants:\n  - use: rules\n    settings: {rules: [{when: \"tailcatNode(abc)\", grants: [operator]}]}\n", "tailcatNode: nodes[0]: must be a full canonical nodekey"},
 		{"no header name", "grants:\n  - use: header\n    settings: {values: [a]}\n    grants: [operator]\n", "settings.name: a header name is required"},
 		{"bad header name", "grants:\n  - use: header\n    settings: {name: \"X Team\"}\n    grants: [operator]\n", "is not a valid header name"},
 		{"no rules", "grants:\n  - use: rules\n    settings: {rules: []}\n", "settings.rules: at least one rule is required"},
@@ -158,7 +161,7 @@ func TestConfig_GrantExpr(t *testing.T) {
 		{"keyName(a,)", "col 11: empty argument"},
 		{`keyName("a)`, "unterminated quoted argument"},
 		{`keyName("a" b)`, "col 13: expected , or ) after an argument"},
-		{"geoip(us)", `col 1: unknown condition "geoip", valid conditions are: header, keyName, sourceIP`},
+		{"geoip(us)", `col 1: unknown condition "geoip", valid conditions are: header, keyName, sourceIP, tailcatNode`},
 		{"rules(x)", `unknown condition "rules"`},
 		{"keyName(a) keyName(b)", `col 12: unexpected 'k', expected & or |`},
 		{"(keyName(a)", "col 12: expected )"},
@@ -206,6 +209,7 @@ func TestConfig_GrantExprRenderRoundTrips(t *testing.T) {
 		"keyName(a, b) | sourceIP(10.0.0.0/8) & header(X-A)",
 		"(keyName(a) | keyName(b)) & header(X-A, \"x, y\", \"q\\\"t\", \" pad \")",
 		"keyName(a) & (keyName(b) | (keyName(c) & keyName(d)))",
+		"keyName(a) & tailcatNode(nodekey:" + strings.Repeat("ab", 32) + ", *)",
 	} {
 		n, err := ParseGrantExpr(src)
 		require.NoError(t, err, src)

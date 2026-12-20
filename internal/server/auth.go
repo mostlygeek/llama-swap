@@ -10,6 +10,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
+	"github.com/mostlygeek/llama-swap/internal/tailcat"
 )
 
 // CreateAuthMiddleware returns middleware that runs the auth hooks in order.
@@ -34,8 +35,10 @@ func CreateAuthMiddleware(hooks []auth.Hook, grantHooks []auth.GrantHook, sessio
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r, credentials := sessions.authRequests(r)
+			tailcatNode, _ := tailcat.NodeKeyFromContext(r.Context())
 			for _, h := range hooks {
 				id := &auth.Identity{}
+				id.SetTailcatNode(tailcatNode)
 				d, err := h.Auth(credentials, id)
 				if err != nil {
 					logger.Errorf("auth.%s failed on %s %s: %v", h.Name(), r.Method, r.URL.Path, err)
@@ -46,7 +49,7 @@ func CreateAuthMiddleware(hooks []auth.Hook, grantHooks []auth.GrantHook, sessio
 					logger.Debugf("auth.%s: %s %s %s", h.Name(), d, r.Method, r.URL.Path)
 					continue
 				}
-				logger.Debugf("auth.%s: allow %s %s (credential: %s, subject: %q, grants: %s)", h.Name(), r.Method, r.URL.Path, id.Credential(), id.Subject(), id.Grants())
+				logger.Debugf("auth.%s: allow %s %s (credential: %s, subject: %q, tailcat: %q, grants: %s)", h.Name(), r.Method, r.URL.Path, id.Credential(), id.Subject(), id.TailcatNode(), id.Grants())
 				if id.Credential() == auth.CredentialBasic && isCrossSiteBasicAuth(r) {
 					swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: cross-site request with browser credentials")
 					return
