@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 
 const placement = { gpus: [
   { uuid: "GPU-11111111-1111-1111-1111-111111111111", capacityMiB: 24000, marginMiB: 1000, externalMiB: 500 },
@@ -37,4 +39,7 @@ test("two-GPU settings show per-card budgets and Automatic Fulcro placement", as
   await expect(placementView.getByText("Loaded models: qwen")).toBeVisible();
   await expect(placementView.getByText("Measured use: 7,000 MiB")).toBeVisible();
   await expect(page.getByText(/A 0% free-space margin/)).toBeVisible();
+  const captureDir = fileURLToPath(new URL("../../handoff/capturas/", import.meta.url));
+  await mkdir(captureDir, { recursive: true });
+  await page.screenshot({ path: new URL("../../handoff/capturas/settings-two-gpu.png", import.meta.url).pathname, fullPage: true });
 });
