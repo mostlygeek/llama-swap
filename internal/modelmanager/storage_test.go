@@ -690,3 +690,45 @@ func TestModelManager_StorageDeleteAuditsBeforeCancellation(t *testing.T) {
 		t.Fatalf("audited deleted files = %d, want one; log: %s", deleted, data)
 	}
 }
+
+func TestModelManager_StorageDeleteRequiresEveryCompleteShard(t *testing.T) {
+	disk := t.TempDir()
+	paths := []string{
+		filepath.Join(disk, "weights-00001-of-00002.gguf"),
+		filepath.Join(disk, "weights-00002-of-00002.gguf"),
+	}
+	for i, path := range paths {
+		if err := os.WriteFile(path, []byte{byte(i + 1)}, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Config{ModelManager: config.ModelManagerConfig{Enabled: true, APIKeys: []string{"secret"}, Dirs: []config.ModelManagerDir{{ID: "models", Path: disk}}}}
+	m := New("", "", nil)
+	defer m.queue.closePersistence()
+	m.Attach(cfg, &fakeRuntime{})
+	w := call(m, http.MethodGet, "/api/manager/storage/leftovers", "secret", nil, nil)
+	var response struct {
+		Items []StorageItem `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	var shards []StorageItem
+	for _, item := range response.Items {
+		if item.Group != "" {
+			shards = append(shards, item)
+		}
+	}
+	if len(shards) != 2 || shards[0].Group != shards[1].Group {
+		t.Fatalf("complete shard rows lack a shared group: %+v", shards)
+	}
+	w = call(m, http.MethodPost, "/api/manager/storage/delete", "secret", storageDeleteRequest{Identities: []string{shards[0].Identity}}, nil)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("partial shard deletion status = %d, want conflict: %s", w.Code, w.Body)
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("partial deletion changed %s: %v", path, err)
+		}
+	}
+}

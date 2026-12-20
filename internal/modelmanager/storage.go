@@ -43,6 +43,7 @@ type StorageItem struct {
 	DuplicateInUse   bool      `json:"duplicateInUse,omitempty"`
 	Role             string    `json:"role,omitempty"`
 	FolderModelInUse bool      `json:"folderModelInUse,omitempty"`
+	Group            string    `json:"group,omitempty"`
 }
 
 type storageFile struct {
@@ -226,6 +227,7 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 
 	var items []StorageItem
 	itemIndex := map[fileIdentity]int{}
+	groupIDs := map[fileIdentity]string{}
 	add := func(file storageFile, kind, duplicateOf string, duplicateInUse bool) {
 		if usedID[file.id] {
 			return
@@ -237,7 +239,7 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 			}
 			return
 		}
-		item := StorageItem{Kind: kind, Path: file.path, Size: file.info.Size(), ModifiedAt: file.info.ModTime(), Identity: storageIdentity(file), DuplicateOf: duplicateOf}
+		item := StorageItem{Kind: kind, Path: file.path, Size: file.info.Size(), ModifiedAt: file.info.ModTime(), Identity: storageIdentity(file), DuplicateOf: duplicateOf, Group: groupIDs[file.id]}
 		if modelStorageFile(file.path) {
 			item.Role = storageModelRole(file.path)
 			item.FolderModelInUse = folderHasModelInUse(file, files, usedID)
@@ -286,7 +288,10 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 		group.indices[index] = true
 		group.files = append(group.files, file)
 	}
-	for _, group := range groups {
+	for key, group := range groups {
+		for _, file := range group.files {
+			groupIDs[file.id] = key
+		}
 		completeGroup := group.expected > 0
 		for index := 1; index <= group.expected; index++ {
 			if !group.indices[index] {
@@ -505,6 +510,42 @@ func storageModelRole(path string) string {
 		return "draft_model"
 	}
 	return "model"
+}
+
+func storageShardGroup(path string) (string, int, int, bool) {
+	match := shardRe.FindStringSubmatch(filepath.Base(path))
+	if match == nil {
+		return "", 0, 0, false
+	}
+	index, indexErr := strconv.Atoi(match[1])
+	expected, expectedErr := strconv.Atoi(match[2])
+	if indexErr != nil || expectedErr != nil || index < 1 || expected < 1 {
+		return "", 0, 0, false
+	}
+	name := shardRe.ReplaceAllString(filepath.Base(path), "$3")
+	return filepath.Dir(path) + string(filepath.Separator) + name, index, expected, true
+}
+
+func completeStorageShardGroup(files []storageFile, groupID string) bool {
+	expected := 0
+	indices := map[int]bool{}
+	for _, file := range files {
+		group, index, count, ok := storageShardGroup(file.path)
+		if !ok || group != groupID || (expected != 0 && count != expected) {
+			continue
+		}
+		expected = count
+		indices[index] = true
+	}
+	if expected < 2 || len(indices) != expected {
+		return false
+	}
+	for i := 1; i <= expected; i++ {
+		if !indices[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func folderHasModelInUse(file storageFile, files []storageFile, used map[fileIdentity]bool) bool {
@@ -956,6 +997,18 @@ func (m *Manager) handleStorageDelete(w http.ResponseWriter, r *http.Request, ac
 			return
 		}
 		candidates = append(candidates, item)
+	}
+	for _, item := range candidates {
+		if item.Group == "" || !completeStorageShardGroup(snapshot.files, item.Group) {
+			continue
+		}
+		for _, file := range snapshot.files {
+			group, _, _, ok := storageShardGroup(file.path)
+			if ok && group == item.Group && !selected[storageIdentity(file)] {
+				writeErr(w, http.StatusConflict, fmt.Errorf("select every part of the complete model before deleting it"))
+				return
+			}
+		}
 	}
 	// If both rows in a duplicate pair are selected, keep the primary and
 	// delete the explicitly selected duplicate.
