@@ -723,6 +723,11 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, m.queue.list())
 	case r.Method == http.MethodGet && path == "/orphans":
 		writeJSON(w, http.StatusOK, m.orphanParts(cfg))
+	case r.Method == http.MethodGet && path == "/storage":
+		writeJSON(w, http.StatusOK, map[string]any{"devices": m.storageInventory(r.Context(), cfg)})
+	case r.Method == http.MethodGet && path == "/storage/leftovers":
+		snapshot := m.storageSnapshot(r.Context(), cfg)
+		writeJSON(w, http.StatusOK, map[string]any{"items": snapshot.items})
 	case r.Method == http.MethodPost && path == "/orphans/delete":
 		var req struct {
 			Path string `json:"path"`
