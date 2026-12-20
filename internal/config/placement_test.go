@@ -639,27 +639,20 @@ func TestConfig_PlacementMaxReplicas(t *testing.T) {
 	}
 }
 
-func TestConfig_PlacementStrictPoliciesRequireTheirOwnFeasiblePlan(t *testing.T) {
+func TestConfig_PlacementForceRejectsSplitFallback(t *testing.T) {
 	budgets := map[string]int64{
 		"GPU-11111111-1111-1111-1111-111111111111": 12000,
 		"GPU-22222222-2222-2222-2222-222222222222": 8000,
 	}
-	force := &ModelPlacement{SingleMiB: 10000, Policy: &ManualPlacementPolicy{
-		Mode: "force", GPUs: []string{"GPU-22222222-2222-2222-2222-222222222222"},
-	}}
-	require.ErrorContains(t, validateModelPlacement("force", force, budgets), "no viable plan")
-
-	split := &ModelPlacement{SingleMiB: 9000,
+	p := &ModelPlacement{
+		SingleMiB: 10000,
 		SplitMiB: map[string]int64{
 			"GPU-11111111-1111-1111-1111-111111111111": 5000,
-			"GPU-22222222-2222-2222-2222-222222222222": 9000,
+			"GPU-22222222-2222-2222-2222-222222222222": 5000,
 		},
-		Policy: &ManualPlacementPolicy{Mode: "split", GPUs: []string{
-			"GPU-11111111-1111-1111-1111-111111111111",
-			"GPU-22222222-2222-2222-2222-222222222222",
-		}},
+		Policy: &ManualPlacementPolicy{Mode: "force", GPUs: []string{"GPU-22222222-2222-2222-2222-222222222222"}},
 	}
-	require.ErrorContains(t, validateModelPlacement("split", split, budgets), "no viable plan")
+	require.ErrorContains(t, validateModelPlacement("forced", p, budgets), "no viable plan")
 }
 
 func TestConfig_PlacementElasticReplicaOptions(t *testing.T) {

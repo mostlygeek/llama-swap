@@ -475,6 +475,9 @@ func validateModelPlacement(id string, p *ModelPlacement, budgets map[string]int
 			}
 		}
 	}
+	if p.Policy != nil && p.Policy.Mode == "force" {
+		splitViable = false
+	}
 
 	if !singleViable && !splitViable {
 		return fmt.Errorf("model %q: no viable plan for placement", id)
