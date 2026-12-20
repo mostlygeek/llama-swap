@@ -320,6 +320,33 @@ func TestDownloadRetryHasGlobalTwentyAttemptLimit(t *testing.T) {
 	}
 }
 
+func TestDownloadRunAllowsTwentyFiveSuccessfulParts(t *testing.T) {
+	root := t.TempDir()
+	data := []byte("x")
+	sum := sha256.Sum256(data)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }))
+	defer srv.Close()
+	dir := config.ModelManagerDir{ID: "ssd", Label: "SSD", Path: root}
+	m := New("", "", nil)
+	defer m.queue.closePersistence()
+	m.hf = &hfClient{base: srv.URL, token: func() string { return "" }, http: srv.Client()}
+	cfg := config.Config{}
+	cfg.ModelManager.Dirs = []config.ModelManagerDir{dir}
+	m.Attach(cfg, &fakeRuntime{})
+	resume := &DownloadResume{Repo: "org/repo", Dir: "ssd"}
+	for i := 0; i < 25; i++ {
+		file := fmt.Sprintf("part-%02d.bin", i)
+		dest, err := targetPath(dir, resume.Repo, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resume.Files = append(resume.Files, DownloadPart{File: file, Dest: dest, URL: fmt.Sprintf("%s/%s", srv.URL, file), Size: 1, SHA256: hex.EncodeToString(sum[:])})
+	}
+	if _, err := m.runDownload(context.Background(), &Task{ID: "25", Kind: "download", State: TaskRunning, Resume: resume}, dir, resume, "test"); err != nil {
+		t.Fatalf("25 successful parts failed: %v", err)
+	}
+}
+
 func TestDownloadRetryDoesNotRetryPermanentHTTPFailure(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(http.StatusForbidden) }))

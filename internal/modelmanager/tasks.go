@@ -738,15 +738,14 @@ func downloadWithRetry(ctx context.Context, c *hfClient, url, base, dest string,
 }
 
 type downloadRetryBudget struct {
-	attempts    int
+	failures    int
 	consecutive int
 	highest     int64
 }
 
 func downloadWithRetryBudget(ctx context.Context, c *hfClient, url, base, dest string, size int64, sum string, limitMBps float64, progress func(int64), commit func() error, budget *downloadRetryBudget, offset int64) error {
 	var lastErr error
-	for budget.attempts < 20 {
-		budget.attempts++
+	for {
 		advanced := false
 		wrappedProgress := func(n int64) {
 			if offset+n > budget.highest {
@@ -759,7 +758,11 @@ func downloadWithRetryBudget(ctx context.Context, c *hfClient, url, base, dest s
 		}
 		err := downloadUnderRate(ctx, c, url, base, dest, size, sum, limitMBps, wrappedProgress, commit)
 		lastErr = err
-		if err == nil || errors.Is(err, context.Canceled) {
+		if err == nil {
+			budget.failures, budget.consecutive = 0, 0
+			return nil
+		}
+		if errors.Is(err, context.Canceled) {
 			return err
 		}
 		var status downloadHTTPError
@@ -772,6 +775,10 @@ func downloadWithRetryBudget(ctx context.Context, c *hfClient, url, base, dest s
 		}
 		if errors.As(err, &status) && status.Code != http.StatusTooManyRequests && status.Code < 500 {
 			return err
+		}
+		budget.failures++
+		if budget.failures >= 20 {
+			return fmt.Errorf("download failed after 20 failed attempts: %w", err)
 		}
 		if advanced {
 			budget.consecutive = 0
@@ -787,7 +794,7 @@ func downloadWithRetryBudget(ctx context.Context, c *hfClient, url, base, dest s
 		case <-timer.C:
 		}
 	}
-	return fmt.Errorf("download failed after 20 attempts: %w", lastErr)
+	return fmt.Errorf("download failed after 20 failed attempts: %w", lastErr)
 }
 
 type downloadIncompleteError struct {
