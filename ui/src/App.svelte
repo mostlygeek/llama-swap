@@ -272,7 +272,7 @@
           {/if}
         </div>
         {#if $helpAgentEnabled}
-          <div class="h-full">
+          <div class="contents">
             {#if HelpComponent}
               <HelpComponent />
             {:else}

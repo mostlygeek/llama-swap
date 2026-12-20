@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import { replace } from "svelte-spa-router";
   import { CircleQuestionMark, Minus, X } from "@lucide/svelte";
   import { currentRoute } from "../stores/route";
   import { openSupportChat, supportChatFrame, supportChatOpen, supportChatUnread } from "../stores/supportChat";
@@ -12,6 +13,7 @@
   let panel: HTMLElement | undefined = $state();
   let dragStart: { x: number; y: number; right: number; bottom: number } | undefined = $state();
   let previousRoute = "";
+  let returnRoute = "/";
   let fullPage = $derived($currentRoute === "/help");
   let frame = $derived.by(() => {
     const saved = $supportChatFrame ?? { width: 400, height: 600, right: 24, bottom: 24 };
@@ -27,6 +29,7 @@
   $effect(() => {
     const route = $currentRoute;
     if (route !== previousRoute) {
+      if (route === "/help") returnRoute = previousRoute || "/";
       previousRoute = route;
       if (route === "/help") openSupportChat();
     }
@@ -61,12 +64,21 @@
 
   async function minimize() {
     supportChatOpen.set(false);
+    if (fullPage) await replace(returnRoute);
     await tick();
     toggleButton?.focus();
   }
 
   function handleKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape" && $supportChatOpen) {
+    if (event.key !== "Escape" || !$supportChatOpen || event.defaultPrevented) return;
+    const anotherOverlayIsOpen = [...document.querySelectorAll<HTMLElement>(
+      'dialog[open], [role="dialog"], [role="menu"], [role="listbox"]'
+    )].some((element) => {
+      if (element === panel || element.closest("#support-chat")) return false;
+      if (element.getAttribute("data-state") === "closed" || element.getAttribute("aria-hidden") === "true") return false;
+      return element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden";
+    });
+    if (!anotherOverlayIsOpen) {
       event.preventDefault();
       void minimize();
     }
@@ -85,10 +97,11 @@
   aria-modal="false"
   aria-label="Support chat"
   aria-hidden={!$supportChatOpen}
+  hidden={!$supportChatOpen}
+  inert={!$supportChatOpen}
   tabindex="-1"
   class="support-window overflow-hidden rounded-xl border bg-background shadow-2xl"
   class:support-expanded={fullPage}
-  class:hidden={!$supportChatOpen}
   style={!fullPage ? `width:min(${frame.width}px, calc(100vw - 2rem));height:min(${frame.height}px, calc(100dvh - 2rem));right:${frame.right}px;bottom:${frame.bottom}px` : undefined}
   onpointerup={saveSize}
 >
@@ -137,6 +150,10 @@
     flex-direction: column;
   }
 
+  .support-window[hidden] {
+    display: none;
+  }
+
   .support-window:not(.support-expanded) {
     position: fixed;
     z-index: 40;
@@ -170,8 +187,7 @@
     }
 
     .support-launcher {
-      right: 1rem;
-      bottom: 1rem;
+      display: none;
     }
   }
 </style>
