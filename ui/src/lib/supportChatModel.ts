@@ -1,5 +1,18 @@
 import type { ToolDefinition } from "./chatApi";
-import type { ChatMessage, ManualPlacementStatus, Model } from "./types";
+import { getTextContent, type ChatMessage, type ManualPlacementStatus, type Model } from "./types";
+
+/** Merge agent and optional page instructions into one leading system message. */
+export function composeSupportMessages(messages: ChatMessage[], pageContext?: string): ChatMessage[] {
+  const systemMessages = messages.filter((message) => message.role === "system");
+  const systemText = systemMessages.map((message) => getTextContent(message.content)).filter(Boolean);
+  if (pageContext?.trim()) systemText.push(pageContext.trim());
+  const system: ChatMessage = {
+    ...(systemMessages[0] ?? {}),
+    role: "system",
+    content: systemText.join("\n\n"),
+  };
+  return [system, ...messages.filter((message) => message.role !== "system")];
+}
 
 function modelIDs(model: Model): Set<string> {
   return new Set([model.id, ...(model.aliases ?? [])]);

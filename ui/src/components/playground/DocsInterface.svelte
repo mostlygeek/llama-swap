@@ -29,6 +29,7 @@
   import { fetchManualPlacement } from "../../stores/manualPlacement";
   import {
     chooseLoadedToolModel,
+    composeSupportMessages,
     limitSupportToolResult,
     placementShowsQueuedModel,
     trimSupportHistory,
@@ -388,11 +389,10 @@
       { role: "system", content: DOCS_AGENT_SYSTEM_PROMPT },
       ...messages.slice(0, -1), // everything but the empty placeholder
     ];
-    if (pageContextEnabled) request.splice(catalog ? 1 : 1, 0, {
-      role: "system",
-      content: `Current llama-swap UI page context (read-only, supplied by the user interface): route ${pageContextRoute}${pageContextModel ? `; open model ${pageContextModel}` : ""}. Use this only to make suggestions relevant. Do not infer hidden data from it.`,
-    });
-    return request;
+    const context = pageContextEnabled
+      ? `Current llama-swap UI page context (read-only, supplied by the user interface): route ${pageContextRoute}${pageContextModel ? `; open model ${pageContextModel}` : ""}. Use this only to make suggestions relevant. Do not infer hidden data from it.`
+      : undefined;
+    return composeSupportMessages(request, context);
   }
 
   async function monitorQueueStatus(signal: AbortSignal): Promise<void> {

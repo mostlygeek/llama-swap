@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chooseLoadedToolModel,
+  composeSupportMessages,
   limitSupportToolResult,
   MAX_SUPPORT_TOOL_RESULT_CHARS,
   placementShowsQueuedModel,
@@ -36,6 +37,34 @@ describe("support chat model selection", () => {
 });
 
 describe("support chat context trimming", () => {
+  it("keeps page context in the one leading system message, when enabled or in catalog mode", () => {
+    const regular = composeSupportMessages([
+      { role: "system", content: "docs agent prompt" },
+      { role: "user", content: "question" },
+    ], "page /models/qwen");
+    expect(regular.filter((message) => message.role === "system")).toHaveLength(1);
+    expect(regular[0].role).toBe("system");
+    expect(regular[0].content).toContain("docs agent prompt");
+    expect(regular[0].content).toContain("page /models/qwen");
+
+    const disabled = composeSupportMessages([
+      { role: "system", content: "docs agent prompt" },
+      { role: "user", content: "question" },
+    ]);
+    expect(disabled.filter((message) => message.role === "system")).toHaveLength(1);
+    expect(disabled[0].content).toBe("docs agent prompt");
+    expect(disabled[0].content).not.toContain("page /");
+
+    const catalog = composeSupportMessages([
+      { role: "system", content: "catalog prompt" },
+      { role: "user", content: "find a model" },
+    ], "page /manager");
+    expect(catalog.filter((message) => message.role === "system")).toHaveLength(1);
+    expect(catalog[0].role).toBe("system");
+    expect(catalog[0].content).toContain("catalog prompt");
+    expect(catalog[0].content).toContain("page /manager");
+  });
+
   it("keeps system and newest complete turns within the input budget", () => {
     const messages: ChatMessage[] = [
       { role: "system", content: "system prompt" },
