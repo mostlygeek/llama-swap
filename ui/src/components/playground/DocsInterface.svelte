@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { get } from "svelte/store";
-  import { hasListedModels, inflightRequestEntries, models, playgroundModels } from "../../stores/api";
+  import { hasListedModels, models, playgroundModels } from "../../stores/api";
   import { persistentStore } from "../../stores/persistent";
   import { showGenerationStats } from "../../stores/generationStats";
   import { streamChatCompletion, type ToolDefinition } from "../../lib/chatApi";
@@ -27,7 +26,13 @@
   import { useConversation } from "../../lib/hooks/conversation.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { supportChatOpen, supportChatUnread } from "../../stores/supportChat";
-  import { chooseLoadedToolModel, hasInFlightModelRequest, trimSupportHistory } from "../../lib/supportChatModel";
+  import { fetchManualPlacement } from "../../stores/manualPlacement";
+  import {
+    chooseLoadedToolModel,
+    limitSupportToolResult,
+    placementShowsQueuedModel,
+    trimSupportHistory,
+  } from "../../lib/supportChatModel";
 
   /**
    * The Docs Agent: a fixed agentic client for llama-swap's own documentation
@@ -69,6 +74,7 @@
   let userInput = $state("");
   let isStreaming = $state(false);
   let isQueued = $state(false);
+  let responseStarted = $state(false);
   let modelSelectionTouched = $state(false);
   let isReasoning = $state(false);
   let reasoningStartTime = $state<number>(0);
@@ -257,7 +263,7 @@
   ));
 
   $effect(() => {
-    if (modelSelectionTouched || !$models.length || !$playgroundModels.length) return;
+    if (modelSelectionTouched || messages.length > 0 || isStreaming || conversation.loading || !$models.length || !$playgroundModels.length) return;
     const preferred = chooseLoadedToolModel($playgroundModels, $models, $selectedModelStore);
     if (preferred && preferred !== $selectedModelStore) selectedModelStore.set(preferred);
   });
@@ -363,15 +369,21 @@
       { role: "system", content: DOCS_AGENT_SYSTEM_PROMPT },
       ...messages.slice(0, -1), // everything but the empty placeholder
     ];
-    return trimSupportHistory(request, selectedContextLength(), toolDefs);
+    return request;
   }
 
-  async function waitForModelSlot(signal: AbortSignal): Promise<void> {
-    while (!signal.aborted && hasInFlightModelRequest($selectedModelStore, $playgroundModels, get(inflightRequestEntries))) {
-      isQueued = true;
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 120));
+  async function monitorQueueStatus(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted && isStreaming && !responseStarted) {
+      try {
+        const placement = await fetchManualPlacement();
+        if (!placement || signal.aborted || responseStarted) return;
+        isQueued = placementShowsQueuedModel($selectedModelStore, $playgroundModels, placement);
+        if (isQueued) return;
+      } catch {
+        return;
+      }
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 500));
     }
-    isQueued = false;
   }
 
   async function regenerateFromIndex(idx: number) {
@@ -382,11 +394,13 @@
     messages = [...messages, { role: "assistant", content: "" }];
 
     isStreaming = true;
-    isQueued = hasInFlightModelRequest($selectedModelStore, $playgroundModels, $inflightRequestEntries);
+    isQueued = false;
+    responseStarted = false;
     isReasoning = false;
     reasoningStartTime = 0;
     agentNotice = null;
     abortController = new AbortController();
+    void monitorQueueStatus(abortController.signal);
 
     try {
       await runAgentTurn(abortController.signal);
@@ -394,6 +408,7 @@
       handleTurnError(error);
     } finally {
       isStreaming = false;
+      isQueued = false;
       isReasoning = false;
       abortController = null;
       if (!$supportChatOpen) supportChatUnread.set(true);
@@ -401,9 +416,8 @@
   }
 
   async function runAgentTurn(signal: AbortSignal) {
-    await waitForModelSlot(signal);
-    if (signal.aborted) return;
     const tools = toolDefs;
+    const invokeTool = catalog ? createCatalogTurn() : callTool;
     const deps = {
       streamChat: async function* (msgs: ChatMessage[], sig: AbortSignal) {
         const tracker = startTracking(performance.now(), selectedContextLength());
@@ -412,7 +426,8 @@
         }, 200);
 
         try {
-          for await (const chunk of streamChatCompletion($selectedModelStore, msgs, sig, {
+          const boundedMessages = trimSupportHistory(msgs, selectedContextLength(), tools);
+          for await (const chunk of streamChatCompletion($selectedModelStore, boundedMessages, sig, {
             endpoint: "v1/chat/completions" as const,
             tools,
             // Keep llama-server's per-chunk timings on for every agent
@@ -433,7 +448,10 @@
           patchLast({ stats: currentStats(tracker, performance.now(), false) });
         }
       },
-      callTool: catalog ? createCatalogTurn() : callTool,
+      callTool: async (name: string, args: unknown, sig: AbortSignal) => {
+        const result = await invokeTool(name, args, sig);
+        return { ...result, text: limitSupportToolResult(result.text) };
+      },
     };
 
     let sawToolCall = false;
@@ -454,6 +472,7 @@
 
         case "content":
         case "reasoning":
+          responseStarted = true;
           isQueued = false;
           appendDelta(event.type === "content" ? "content" : "reasoning", event.delta);
           break;
@@ -475,6 +494,7 @@
           break;
 
         case "tool_start":
+          responseStarted = true;
           isQueued = false;
           messages = [
             ...messages,

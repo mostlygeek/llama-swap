@@ -71,6 +71,7 @@
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key !== "Escape" || !$supportChatOpen || event.defaultPrevented) return;
+    if (!panel?.contains(document.activeElement)) return;
     const anotherOverlayIsOpen = [...document.querySelectorAll<HTMLElement>(
       'dialog[open], [role="dialog"], [role="menu"], [role="listbox"]'
     )].some((element) => {

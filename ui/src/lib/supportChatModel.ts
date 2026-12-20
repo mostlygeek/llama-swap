@@ -1,5 +1,5 @@
 import type { ToolDefinition } from "./chatApi";
-import type { ChatMessage, InflightRequestEntry, Model } from "./types";
+import type { ChatMessage, ManualPlacementStatus, Model } from "./types";
 
 function modelIDs(model: Model): Set<string> {
   return new Set([model.id, ...(model.aliases ?? [])]);
@@ -15,14 +15,20 @@ export function chooseLoadedToolModel(available: Model[], runtime: Model[], sele
   return current?.id ?? loaded[0]?.id;
 }
 
-export function hasInFlightModelRequest(
+export function placementShowsQueuedModel(
   model: string,
   available: Model[],
-  requests: InflightRequestEntry[],
+  placement: ManualPlacementStatus,
 ): boolean {
   const known = available.find((candidate) => candidate.id === model || candidate.aliases?.includes(model));
   const ids = known ? modelIDs(known) : new Set([model]);
-  return requests.some((request) => ids.has(request.model) || (!!request.requested_model && ids.has(request.requested_model)));
+  const pending = placement.requests.some((request) =>
+    ids.has(request.model) && ["pending", "queued", "waiting"].includes(request.state.toLowerCase())
+  );
+  const full = placement.instances.some((instance) =>
+    ids.has(instance.model) && instance.slots > 0 && instance.active >= instance.slots
+  );
+  return pending || full;
 }
 
 function estimateTokens(value: unknown): number {
@@ -48,4 +54,11 @@ export function trimSupportHistory(
   const fixedTokens = estimateTokens({ system, tools });
   while (turns.length > 1 && fixedTokens + estimateTokens(turns) > budget) turns.shift();
   return [...system, ...turns.flat()];
+}
+
+export const MAX_SUPPORT_TOOL_RESULT_CHARS = 8_000;
+
+export function limitSupportToolResult(text: string): string {
+  if (text.length <= MAX_SUPPORT_TOOL_RESULT_CHARS) return text;
+  return `${text.slice(0, MAX_SUPPORT_TOOL_RESULT_CHARS)}\n[Tool output shortened to fit the model context.]`;
 }

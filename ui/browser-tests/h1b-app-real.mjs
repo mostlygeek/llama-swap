@@ -22,23 +22,36 @@ try {
   await page.getByRole('tab', { name: 'Table' }).click();
 
   await page.evaluate(() => {
-    window.__competing = fetch('/v1/chat/completions', {
+    window.__competing = [0, 1].map((index) => fetch('/v1/chat/completions', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'lento', messages: [{ role: 'user', content: 'hold the only model slot' }], stream: true }),
-    }).then((response) => response.text());
+      body: JSON.stringify({ model: 'lento', messages: [{ role: 'user', content: `continuous client ${index}` }], stream: true }),
+    }).then((response) => response.text()));
   });
-  await page.getByText('1 active', { exact: true }).waitFor({ state: 'visible', timeout: 3000 });
+  await page.getByText('2 active', { exact: true }).waitFor({ state: 'visible', timeout: 3000 });
   await page.getByRole('button', { name: 'Open support chat' }).click();
   const composer = page.getByPlaceholder('Ask about llama-swap...');
   await composer.waitFor({ state: 'visible' });
+
+  await page.getByRole('tab', { name: 'Table' }).click();
+  await page.keyboard.press('Escape');
+  await page.locator('#support-chat').waitFor({ state: 'visible' });
+  await composer.focus();
+  await page.keyboard.press('Escape');
+  await page.locator('#support-chat').waitFor({ state: 'hidden' });
+  console.log('PASS Escape minimizes only while focus is inside the support chat');
+  await page.getByRole('button', { name: 'Open support chat' }).click();
+  await composer.waitFor({ state: 'visible' });
+
+  const sent = page.waitForRequest((request) =>
+    request.url().includes('/v1/chat/completions') && request.postData()?.includes('this support request'),
+    { timeout: 3000 },
+  );
   await composer.fill('this support request must wait');
   await composer.press('Enter');
-  const queued = page.locator('#support-chat [role="status"]').filter({ hasText: 'En cola' });
-  await queued.waitFor({ state: 'visible', timeout: 5000 });
-  console.log('PASS same-model request waiting behind the occupied model slot shows En cola');
+  await sent;
   await page.getByText('trozo0').waitFor({ state: 'visible', timeout: 12000 });
-  await queued.waitFor({ state: 'hidden', timeout: 8000 });
-  console.log('PASS queue status clears when response streaming begins');
+  console.log('PASS chat request is sent and answered while two other same-model requests are active');
+  await page.evaluate(() => Promise.all(window.__competing));
 } finally {
   await browser.close();
 }

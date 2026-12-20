@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { chooseLoadedToolModel, hasInFlightModelRequest, trimSupportHistory } from "./supportChatModel";
+import {
+  chooseLoadedToolModel,
+  limitSupportToolResult,
+  MAX_SUPPORT_TOOL_RESULT_CHARS,
+  placementShowsQueuedModel,
+  trimSupportHistory,
+} from "./supportChatModel";
 import type { ChatMessage, Model } from "./types";
 
 const toolModel = (id: string, extra: Partial<Model> = {}): Model => ({
@@ -19,10 +25,13 @@ describe("support chat model selection", () => {
     expect(chooseLoadedToolModel([toolModel("cold")], [toolModel("cold", { state: "stopped" })], "")).toBeUndefined();
   });
 
-  it("recognizes requests through a model alias", () => {
+  it("recognizes placement saturation through a model alias", () => {
     const available = [toolModel("model", { aliases: ["alias"] })];
-    expect(hasInFlightModelRequest("alias", available, [{ id: "1", model: "model", timestamp: "", req_path: "", method: "POST", remote_ip: "", req_headers: {}, resp_headers: {}, resp_bytes: 0, elapsed_ms: 0 }])).toBe(true);
-    expect(hasInFlightModelRequest("alias", available, [])).toBe(false);
+    const placement = { models: [], gpus: [], moves: [], requests: [], instances: [
+      { model: "model", id: "instance", role: "primary" as const, state: "ready", active: 2, slots: 2, gpus: [], draining: false },
+    ] };
+    expect(placementShowsQueuedModel("alias", available, placement)).toBe(true);
+    expect(placementShowsQueuedModel("alias", available, { ...placement, instances: [{ ...placement.instances[0], active: 1 }] })).toBe(false);
   });
 });
 
@@ -45,5 +54,12 @@ describe("support chat context trimming", () => {
   it("leaves history untouched when model context is unknown", () => {
     const messages = [{ role: "user" as const, content: "recent" }];
     expect(trimSupportHistory(messages, undefined, [])).toBe(messages);
+  });
+
+  it("limits each tool result to a bounded size", () => {
+    expect(limitSupportToolResult("short result")).toBe("short result");
+    const result = limitSupportToolResult("x".repeat(MAX_SUPPORT_TOOL_RESULT_CHARS + 500));
+    expect(result.length).toBeLessThan(MAX_SUPPORT_TOOL_RESULT_CHARS + 100);
+    expect(result).toContain("Tool output shortened");
   });
 });

@@ -296,7 +296,7 @@
           {/each}
           {@html renderedParts.pendingHtml}
           {#if isStreaming && isQueued}
-            <span class="text-muted-foreground text-xs" role="status">En cola</span>
+            <span class="text-muted-foreground text-xs" role="status">Queued</span>
           {:else if isStreaming && !isReasoning}
             <span class="inline-block w-2 h-4 bg-current animate-pulse ml-0.5"></span>
           {/if}
