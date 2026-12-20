@@ -153,6 +153,12 @@
                     },
                     "description": "Ordered GPU budgets. Each UUID may appear only once."
                 },
+				"evictionPolicy": {
+					"type": "string",
+					"enum": ["lru", "demand"],
+					"default": "lru",
+					"description": "Automatic single-GPU eviction preference. demand uses decayed logical-model arrivals and protects busy/loading residents; manual placement policies are unchanged."
+				},
 		"queueTimeoutSeconds": {
 					"type": "integer",
 					"minimum": 0,

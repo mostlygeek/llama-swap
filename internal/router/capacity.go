@@ -119,6 +119,7 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 				offline := inventory.Snapshot()
 				for i := range gpus {
 					gpus[i].Offline = offline[gpus[i].UUID]
+					gpus[i].Suspect = inventory.Suspect(gpus[i].UUID)
 				}
 			}
 			return gpus

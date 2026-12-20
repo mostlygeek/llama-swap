@@ -58,6 +58,7 @@ func TestConfig_PlacementValidAliasHeterogeneousGPUs(t *testing.T) {
 	require.NotNil(t, capacity)
 	require.Nil(t, capacity.Pools)
 	require.NotNil(t, capacity.Placement)
+	require.Equal(t, "lru", capacity.Placement.EvictionPolicy)
 	require.Equal(t, 120, capacity.Placement.QueueTimeoutSeconds)
 	require.Equal(t, 5, capacity.Placement.LoadMaxAgeSeconds)
 	require.Equal(t, []PlacementGPU{
@@ -92,6 +93,30 @@ func TestConfig_PlacementValidAliasHeterogeneousGPUs(t *testing.T) {
 	require.NotNil(t, dual.Placement)
 	require.Zero(t, dual.Placement.SingleMiB)
 	require.Equal(t, 30, dual.UnloadAfter)
+}
+
+func TestConfig_PlacementEvictionPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want string
+		bad  bool
+	}{
+		{name: "default lru", want: "lru"},
+		{name: "demand", text: "          evictionPolicy: demand\n", want: "demand"},
+		{name: "invalid", text: "          evictionPolicy: fifo\n", bad: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := placementModels + strings.Replace(placementRouting, "        placement:\n", "        placement:\n"+tc.text, 1)
+			cfg, err := LoadConfigFromReader(strings.NewReader(input))
+			if tc.bad {
+				require.ErrorContains(t, err, "evictionPolicy")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.Routing.Router.Settings.Capacity.Placement.EvictionPolicy)
+		})
+	}
 }
 
 func TestConfig_PlacementTimeoutDefaultsAndOverrides(t *testing.T) {
@@ -754,6 +779,7 @@ func TestConfig_PlacementOptionalFieldsOmittedFromYAML(t *testing.T) {
 func TestConfig_CapacityPlacementYAMLRoundTrip(t *testing.T) {
 	original := CapacityConfig{
 		Placement: &PlacementConfig{
+			EvictionPolicy: "lru",
 			GPUs: []PlacementGPU{
 				{UUID: "GPU-11111111-1111-1111-1111-111111111111", CapacityMiB: 24000, MarginMiB: 1000, ExternalMiB: 1000},
 				{UUID: "GPU-22222222-2222-2222-2222-222222222222", CapacityMiB: 12000, MarginMiB: 500, ExternalMiB: 500},

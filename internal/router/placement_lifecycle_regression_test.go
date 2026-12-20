@@ -204,6 +204,8 @@ exit 2
 	changed, err := monitor.Poll(context.Background())
 	require.NoError(t, err)
 	require.True(t, changed)
+	_, err = monitor.Poll(context.Background()) // a second explicit device error confirms OFFLINE
+	require.NoError(t, err)
 	fifo := r.schedule.(*scheduler.FIFO)
 	require.NoError(t, r.runControl(t.Context(), fifo.OnPlacementInventoryChanged))
 	require.Eventually(t, func() bool { return lost.State() == process.StateStopped }, 2*time.Second, 10*time.Millisecond)
@@ -212,7 +214,7 @@ exit 2
 	require.Equal(t, http.StatusServiceUnavailable, waitPlacementHTTP(t, result).code)
 }
 
-func TestRouterPlacement_OfflineDuringStateStartingCancelsLoadAndReturns503(t *testing.T) {
+func TestRouterPlacement_SuspectDuringStateStartingLetsLoadFinish(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake nvidia-smi uses a POSIX shell")
 	}
@@ -221,10 +223,15 @@ func TestRouterPlacement_OfflineDuringStateStartingCancelsLoadAndReturns503(t *t
 	}
 	r, processes := newControlledPlacementCapacity(t, models, 2, testPlacementCapacityMiB)
 	lost := processes["lost"]
+	loadRelease := make(chan struct{})
 	lost.beforeLoad = func(ctx context.Context, _ process.GPUPlacement) error {
 		lost.fakeProcess.setState(process.StateStarting)
-		<-ctx.Done()
-		return ctx.Err()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-loadRelease:
+			return nil
+		}
 	}
 	probeOnline := true
 	monitor := newGPUInventoryMonitor([]string{testGPU0, testGPU1}, func(context.Context) (map[string]bool, bool, error) {
@@ -246,8 +253,10 @@ func TestRouterPlacement_OfflineDuringStateStartingCancelsLoadAndReturns503(t *t
 	require.True(t, changed)
 	fifo := r.schedule.(*scheduler.FIFO)
 	require.NoError(t, r.runControl(t.Context(), fifo.OnPlacementInventoryChanged))
-	require.Equal(t, process.StateStopped, lost.State(), "failed GPU load must be stopped before releasing its reservation")
-	require.Equal(t, http.StatusServiceUnavailable, waitPlacementHTTP(t, done).code)
+	require.Equal(t, process.StateStarting, lost.State(), "a SUSPECT GPU must not cancel an in-flight load")
+	lost.fakeProcess.setState(process.StateReady)
+	close(loadRelease)
+	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)
 }
 
 func TestRouterPlacement_ThreeGPUStartFailuresOpenPerModelCircuit(t *testing.T) {

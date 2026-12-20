@@ -177,23 +177,25 @@ func TestFIFO_PlacementSerialLoadsWaitBeforeEvictionExceptSmallModels(t *testing
 	for _, tc := range []struct {
 		name      string
 		single    int64
-		split     bool
+		split     []int64
 		wantStart bool
 	}{
 		{name: "large queued", single: 3 * placementGiB},
 		{name: "small bypass", single: 2 * placementGiB, wantStart: true},
-		{name: "split queued", split: true},
+		{name: "split sum exceeds threshold", single: placementGiB, split: []int64{placementGiB, 2 * placementGiB}},
+		{name: "split sum at threshold bypasses", single: 4 * placementGiB, split: []int64{placementGiB, placementGiB}, wantStart: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := placementNow
 			gpuCount := 1
-			if tc.split {
+			if tc.split != nil {
 				gpuCount = 2
 			}
 			f := newFakePlacementEffects(placementFreshGPUs(now)[:gpuCount])
 			next := placementModel(tc.single)
-			if tc.split {
-				next.Request = Request{LogicalID: "next", Signature: placementSignature(), Split: []int64{placementGiB, placementGiB}}
+			if tc.split != nil {
+				next.Request = Request{LogicalID: "next", Signature: placementSignature(), Single: tc.single, Split: tc.split}
+				next.Policy = PlacementPolicy{Mode: "split", GPUs: []string{"gpu-0", "gpu-1"}}
 			}
 			cfg := placementConfig(f, &now, map[string]PlacementModel{
 				"active": placementModel(4 * placementGiB),

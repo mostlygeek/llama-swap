@@ -30,6 +30,7 @@ var (
 // router. GPU identities are stable UUIDs rather than positional indices.
 type PlacementConfig struct {
 	GPUs                      []PlacementGPU `yaml:"gpus"`
+	EvictionPolicy            string         `yaml:"evictionPolicy"`
 	QueueTimeoutSeconds       int            `yaml:"queueTimeoutSeconds"`
 	LoadMaxAgeSeconds         int            `yaml:"loadMaxAgeSeconds"`
 	MaxQueuedRequestsPerModel int            `yaml:"maxQueuedRequestsPerModel"`
@@ -95,6 +96,10 @@ func (p *PlacementConfig) UnmarshalYAML(node *yaml.Node) error {
 			if err := requirePlacementInteger(value, "capacity.placement."+key.Value); err != nil {
 				return err
 			}
+		case "evictionPolicy":
+			if value.Kind != yaml.ScalarNode || value.Tag != "!!str" || (value.Value != "lru" && value.Value != "demand") {
+				return fmt.Errorf("capacity.placement.evictionPolicy must be lru or demand")
+			}
 		default:
 			return fmt.Errorf("unknown capacity placement setting %q", key.Value)
 		}
@@ -102,6 +107,7 @@ func (p *PlacementConfig) UnmarshalYAML(node *yaml.Node) error {
 
 	type rawPlacementConfig PlacementConfig
 	raw := rawPlacementConfig{
+		EvictionPolicy:            "lru",
 		QueueTimeoutSeconds:       defaultPlacementQueueTimeoutSeconds,
 		LoadMaxAgeSeconds:         defaultPlacementLoadMaxAgeSeconds,
 		MaxQueuedRequestsPerModel: defaultPlacementMaxQueuedRequestsPerModel,
@@ -111,6 +117,9 @@ func (p *PlacementConfig) UnmarshalYAML(node *yaml.Node) error {
 	}
 	if raw.QueueTimeoutSeconds == 0 {
 		raw.QueueTimeoutSeconds = defaultPlacementQueueTimeoutSeconds
+	}
+	if raw.EvictionPolicy == "" {
+		raw.EvictionPolicy = "lru"
 	}
 	if raw.LoadMaxAgeSeconds == 0 {
 		raw.LoadMaxAgeSeconds = defaultPlacementLoadMaxAgeSeconds

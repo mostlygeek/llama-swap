@@ -39,6 +39,7 @@ const (
 	ReasonInvalidInput        Reason = "invalid-input"
 	ReasonGPUOffline          Reason = "gpu-offline"
 	ReasonCircuitOpen         Reason = "gpu-start-circuit-open"
+	ReasonRetainedByDemand    Reason = "retained-by-demand"
 )
 
 // ProcessSignature identifies the physical process a logical model needs.
@@ -69,6 +70,7 @@ type GPU struct {
 	External    int64
 	Active      bool
 	Offline     bool
+	Suspect     bool
 	Utilization Utilization
 }
 
@@ -91,6 +93,7 @@ type Instance struct {
 	Vector              []int64
 	Active              int
 	ServiceTime         time.Duration
+	Demand              float64
 	Protected           bool
 	ConfiguredProtected bool
 	Transitioning       bool
@@ -113,6 +116,8 @@ type Snapshot struct {
 	GPUs         []GPU
 	Instances    []Instance
 	Reservations []Reservation
+	// WaitAge is the time the FIFO request being planned has spent queued.
+	WaitAge time.Duration
 }
 
 // Request is the physical demand of one logical model.
@@ -160,6 +165,7 @@ type Decision struct {
 // sample is considered stale; zero uses the package default.
 type PhysicalPlanner struct {
 	UtilizationMaxAge time.Duration
+	EvictionPolicy    string
 }
 
 // Plan chooses reuse, wait, reject, or a complete load plan.
@@ -202,7 +208,9 @@ func (p PhysicalPlanner) Plan(now time.Time, snapshot Snapshot, req Request) Dec
 			vector[gi] = req.Single
 			return loadDecision(snapshot, vector, []int{gi}, nil, nil, ReasonDirectSingle)
 		}
-		if plan, ok := p.evictSingle(snapshot, avail, order, req); ok {
+		if plan, ok, retained := p.evictSingle(snapshot, avail, order, req); retained {
+			return Decision{Action: ActionWait, Reason: ReasonRetainedByDemand, Detail: "a lower-demand busy/loading resident is being retained"}
+		} else if ok {
 			vector := make([]int64, len(snapshot.GPUs))
 			vector[plan.gpu] = req.Single
 			deficit := singleDeficit(snapshot, avail, plan.gpu, req.Single)
@@ -627,9 +635,10 @@ type victimPlan struct {
 	newest  time.Time
 }
 
-func (p PhysicalPlanner) evictSingle(snapshot Snapshot, avail []int64, order []int, req Request) (victimPlan, bool) {
+func (p PhysicalPlanner) evictSingle(snapshot Snapshot, avail []int64, order []int, req Request) (victimPlan, bool, bool) {
 	var best victimPlan
 	found := false
+	retained := false
 	for _, gi := range order {
 		deficit := deficitBytes(req.Single, avail[gi])
 		if deficit <= 0 {
@@ -639,12 +648,16 @@ func (p PhysicalPlanner) evictSingle(snapshot Snapshot, avail []int64, order []i
 		if !ok {
 			continue
 		}
-		if !found || betterSinglePlan(snapshot, plan, best) {
+		if p.EvictionPolicy == "demand" && snapshot.WaitAge < 60*time.Second && retainedByDemand(snapshot, plan, req.LogicalID) {
+			retained = true
+			continue
+		}
+		if !found || betterSinglePlan(snapshot, plan, best, p.EvictionPolicy == "demand") {
 			best = plan
 			found = true
 		}
 	}
-	return best, found
+	return best, found, !found && retained
 }
 
 func singleVictims(snapshot Snapshot, gpu int, deficit int64) (victimPlan, bool) {
@@ -671,9 +684,15 @@ func singleVictims(snapshot Snapshot, gpu int, deficit int64) (victimPlan, bool)
 	return victimPlan{}, false
 }
 
-func betterSinglePlan(snapshot Snapshot, a, b victimPlan) bool {
+func betterSinglePlan(snapshot Snapshot, a, b victimPlan, byDemand bool) bool {
 	if ap, bp := planHasOpportunistic(snapshot, a.victims), planHasOpportunistic(snapshot, b.victims); ap != bp {
 		return ap
+	}
+	if byDemand {
+		ad, bd := planDemand(snapshot, a.victims), planDemand(snapshot, b.victims)
+		if ad != bd {
+			return ad < bd
+		}
 	}
 	if !a.newest.Equal(b.newest) {
 		return a.newest.Before(b.newest)
@@ -683,6 +702,46 @@ func betterSinglePlan(snapshot Snapshot, a, b victimPlan) bool {
 		return ga.Rank < gb.Rank
 	}
 	return ga.UUID < gb.UUID
+}
+
+func planDemand(snapshot Snapshot, victims []int) float64 {
+	seen := make(map[string]bool, len(victims))
+	var demand float64
+	for _, index := range victims {
+		if index < 0 || index >= len(snapshot.Instances) {
+			continue
+		}
+		instance := snapshot.Instances[index]
+		if seen[instance.LogicalID] {
+			continue
+		}
+		seen[instance.LogicalID] = true
+		demand += instance.Demand
+	}
+	return demand
+}
+
+func retainedByDemand(snapshot Snapshot, plan victimPlan, requested string) bool {
+	victims := make(map[int]bool, len(plan.victims))
+	for _, index := range plan.victims {
+		victims[index] = true
+	}
+	for _, victimIndex := range plan.victims {
+		victim := snapshot.Instances[victimIndex]
+		if victim.Protected || victim.LogicalID == requested {
+			continue
+		}
+		for residentIndex, resident := range snapshot.Instances {
+			if victims[residentIndex] || resident.Protected || resident.LogicalID == victim.LogicalID || resident.LogicalID == requested ||
+				resident.Active <= 0 && resident.State == InstanceReady || plan.gpu < 0 || plan.gpu >= len(resident.Vector) || resident.Vector[plan.gpu] <= 0 {
+				continue
+			}
+			if victim.Demand > resident.Demand*1.5 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func planHasOpportunistic(snapshot Snapshot, idxs []int) bool {

@@ -44,6 +44,9 @@ type PlacementModel struct {
 // replicaKeySuffix marks the private physical key of a second replica.
 const replicaKeySuffix = "#replica"
 
+const placementDemandTau = 120 * time.Second
+const placementDemandRetentionWindow = 60 * time.Second
+
 // ReplicaKey returns the deterministic private physical key of the second
 // replica of logicalID. The first copy keeps logicalID itself as its key, and
 // clients can never request this key: EnablePlacement rejects any canonical ID
@@ -68,6 +71,7 @@ type PlacementConfig struct {
 	Clock             func() time.Time
 	GPUs              func() []GPU
 	GPUStartBlocked   func(modelID, gpuUUID string) bool
+	EvictionPolicy    string
 	UtilizationMaxAge time.Duration
 	// QueueTimeout bounds how long an admitted request may wait, including
 	// its load time, before it is resolved with PlacementTimeoutError. Zero
@@ -148,6 +152,8 @@ type placementState struct {
 	planner     PhysicalPlanner
 	effects     PlacementEffects
 	residents   map[string]*placementResident
+	demand      map[string]float64
+	demandAt    map[string]time.Time
 	unaccounted bool
 	// claim is the one progressive-reservation owner. Only one request may
 	// own a claim so two waiters can never reserve each other's GPUs.
@@ -190,6 +196,12 @@ func (s *FIFO) EnablePlacement(cfg PlacementConfig) error {
 	}
 	if cfg.QueueTimeout < 0 {
 		return fmt.Errorf("%s: placement queue timeout must not be negative", s.name)
+	}
+	if cfg.EvictionPolicy != "" && cfg.EvictionPolicy != "lru" && cfg.EvictionPolicy != "demand" {
+		return fmt.Errorf("%s: placement eviction policy must be lru or demand", s.name)
+	}
+	if cfg.EvictionPolicy == "" {
+		cfg.EvictionPolicy = "lru"
 	}
 	if cfg.MaxQueuedRequestsPerModel < 0 {
 		return fmt.Errorf("%s: placement maximum queued requests must not be negative", s.name)
@@ -280,9 +292,11 @@ func (s *FIFO) EnablePlacement(cfg PlacementConfig) error {
 
 	p := &placementState{
 		cfg:                cfg,
-		planner:            PhysicalPlanner{UtilizationMaxAge: cfg.UtilizationMaxAge},
+		planner:            PhysicalPlanner{UtilizationMaxAge: cfg.UtilizationMaxAge, EvictionPolicy: cfg.EvictionPolicy},
 		effects:            effects,
 		residents:          make(map[string]*placementResident),
+		demand:             make(map[string]float64),
+		demandAt:           make(map[string]time.Time),
 		logicalByPhysical:  make(map[string]string),
 		gpuOrder:           gpuOrder,
 		deadlines:          make(map[chan HandlerResp]placementDeadline),
@@ -602,6 +616,9 @@ func (s *FIFO) tryPlacement(req HandlerReq, alreadyAdmitted bool) {
 			return
 		}
 		s.recordPlacementDeadline(req, p.cfg.Clock())
+		if p.cfg.EvictionPolicy == "demand" {
+			s.recordPlacementDemand(canonical, p.cfg.Clock())
+		}
 	}
 	if req.RequestID != "" {
 		if _, exists := p.manualRequests[req.RequestID]; !exists {
@@ -727,11 +744,10 @@ func (s *FIFO) applyPlacementDecision(req HandlerReq, canonical string, decision
 		s.grantPhysical(req, physical, canonical)
 		return false
 	case ActionLoad:
-		model := s.placement.cfg.Models[canonical]
-		smallSingle := model.Request.Single > 0 && len(model.Request.Split) == 0 && model.Request.Single <= 2048*(1<<20)
-		if s.cfg.SerialLoads && len(s.active) > 0 && !smallSingle {
+		if s.cfg.SerialLoads && len(s.active) > 0 && placementVectorBytes(decision.Vector) > 2048*(1<<20) {
 			return true
 		}
+		model := s.placement.cfg.Models[canonical]
 		if evictionLoad(decision, model) {
 			return s.applyPlacementEviction(req, canonical, decision, now)
 		}
@@ -773,6 +789,16 @@ func (s *FIFO) applyPlacementDecision(req HandlerReq, canonical string, decision
 	default:
 		return true
 	}
+}
+
+func placementVectorBytes(vector []int64) int64 {
+	var total int64
+	for _, bytes := range vector {
+		if bytes > 0 {
+			total = addClamp(total, bytes)
+		}
+	}
+	return total
 }
 
 // positiveVectorEntries counts the GPUs a memory vector actually occupies.
@@ -1108,6 +1134,7 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 			Vector:              append([]int64(nil), resident.vector...),
 			Active:              active,
 			ServiceTime:         resident.serviceTime,
+			Demand:              p.modelDemand(resident.logicalID, p.cfg.Clock()),
 			Protected:           resident.protected || resident.transitioning,
 			ConfiguredProtected: resident.protected,
 			Transitioning:       resident.transitioning,
@@ -1118,6 +1145,33 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 		})
 	}
 	return snapshot, true
+}
+
+func (s *FIFO) recordPlacementDemand(modelID string, now time.Time) {
+	p := s.placement
+	p.demand[modelID] = p.modelDemand(modelID, now) + 1
+	p.demandAt[modelID] = now
+}
+
+func (p *placementState) modelDemand(modelID string, now time.Time) float64 {
+	demand := p.demand[modelID]
+	at := p.demandAt[modelID]
+	if demand <= 0 || at.IsZero() || !now.After(at) {
+		return demand
+	}
+	return demand * math.Exp(-float64(now.Sub(at))/float64(placementDemandTau))
+}
+
+func (s *FIFO) placementWaitAge(req HandlerReq, now time.Time) time.Duration {
+	deadline, ok := s.placementDeadlineFor(req)
+	if !ok || deadline.timeout <= 0 {
+		return 0
+	}
+	age := now.Sub(deadline.at.Add(-deadline.timeout))
+	if age < 0 {
+		return 0
+	}
+	return age
 }
 
 // placementPlan computes the plan for canonical using the model's configured
@@ -1202,7 +1256,7 @@ func (s *FIFO) placementPlanForContext(canonical string, contextTokens int, now 
 	if !ok {
 		return Decision{Action: ActionWait, Reason: ReasonInvalidInput, Detail: "GPU inventory changed since placement was enabled"}, false
 	}
-	decision := s.planReplicasWithUnavailableGPUs(canonical, now, snapshot, request, model.MaxReplicas)
+	decision := s.planReplicasWithUnavailableGPUs(canonical, now, snapshot, request, model.MaxReplicas, s.plannerForPolicy(model.Policy))
 	decision.Context = request.Signature.Context
 	if decision.Action == ActionReject && s.maybeDrainReplicaFor(canonical, contextTokens, now) {
 		return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Instance: canonical, Context: request.Signature.Context}, true
@@ -1229,10 +1283,30 @@ func (s *FIFO) placementPlanForRequestSnapshot(req HandlerReq, canonical string,
 	return s.planPlacementRequestSnapshot(req, canonical, now, snapshot, true)
 }
 
-func (s *FIFO) planReplicasWithUnavailableGPUs(modelID string, now time.Time, snapshot Snapshot, request Request, replicas int) Decision {
+func (s *FIFO) plannerForPolicy(policy PlacementPolicy) PhysicalPlanner {
+	planner := s.placement.planner
+	if policy.Mode != "" && policy.Mode != "auto" {
+		planner.EvictionPolicy = "lru"
+	}
+	return planner
+}
+
+func (s *FIFO) planReplicasWithUnavailableGPUs(modelID string, now time.Time, snapshot Snapshot, request Request, replicas int, planner PhysicalPlanner) Decision {
 	filtered, offline, circuit := s.filteredPlacementSnapshot(modelID, snapshot)
-	decision := s.placement.planner.PlanReplicas(now, filtered, request, replicas)
+	decision := planner.PlanReplicas(now, filtered, request, replicas)
+	if decision.Action == ActionReject && decision.Reason == ReasonImpossible && hasSuspectGPU(snapshot) {
+		return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Detail: "waiting for GPU health probe"}
+	}
 	return s.unavailableGPUReason(now, snapshot, decision, request, replicas, offline, circuit)
+}
+
+func hasSuspectGPU(snapshot Snapshot) bool {
+	for _, gpu := range snapshot.GPUs {
+		if gpu.Suspect {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *FIFO) unavailableGPUReason(now time.Time, fullSnapshot Snapshot, decision Decision, request Request, replicas int, offline, circuit bool) Decision {
@@ -1260,7 +1334,7 @@ func (s *FIFO) filteredPlacementSnapshot(modelID string, snapshot Snapshot) (Sna
 	offline, circuit := false, false
 	for i := range filtered.GPUs {
 		gpu := &filtered.GPUs[i]
-		blocked := gpu.Offline
+		blocked := gpu.Offline || gpu.Suspect
 		if s.placement.cfg.GPUStartBlocked != nil && s.placement.cfg.GPUStartBlocked(modelID, gpu.UUID) {
 			blocked, circuit = true, true
 		}
@@ -1304,6 +1378,8 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 			maxReplicas = 1
 		}
 	}
+	snapshot.WaitAge = s.placementWaitAge(req, now)
+	planner := s.plannerForPolicy(policy)
 	if policy.Mode == "force" || policy.Mode == "split" {
 		for _, uuid := range policy.GPUs {
 			for _, gpu := range snapshot.GPUs {
@@ -1312,6 +1388,9 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 				}
 				if gpu.Offline {
 					return Decision{Action: ActionReject, Reason: ReasonGPUOffline, Detail: "forced GPU " + uuid + " is offline"}, true
+				}
+				if gpu.Suspect {
+					return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Detail: "forced GPU " + uuid + " is being probed"}, false
 				}
 				if s.placement.cfg.GPUStartBlocked != nil && s.placement.cfg.GPUStartBlocked(canonical, uuid) {
 					return Decision{Action: ActionReject, Reason: ReasonCircuitOpen, Detail: "GPU " + uuid + " is blocked for 60 seconds after repeated start failures"}, true
@@ -1396,7 +1475,10 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 			return Decision{Action: ActionWait, Reason: ReasonInvalidInput, Detail: "failed GPU is no longer in the configured inventory"}, false
 		}
 	}
-	decision := s.placement.planner.PlanReplicas(now, snapshot, request, maxReplicas)
+	decision := planner.PlanReplicas(now, snapshot, request, maxReplicas)
+	if decision.Action == ActionReject && decision.Reason == ReasonImpossible && hasSuspectGPU(fullSnapshot) {
+		return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Detail: "waiting for GPU health probe"}, false
+	}
 	_, offline, circuit := s.filteredPlacementSnapshot(canonical, fullSnapshot)
 	decision = s.unavailableGPUReason(now, fullSnapshot, decision, request, maxReplicas, offline, circuit)
 	decision.Context = request.Signature.Context
@@ -1408,14 +1490,14 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 			directRequest.Split = nil
 			preferredSnapshot := cloneManualPlacementSnapshot(snapshot)
 			restrictSnapshotToGPUs(preferredSnapshot, []string{preferredGPU})
-			preferred := s.placement.planner.Plan(now, preferredSnapshot, directRequest)
+			preferred := planner.Plan(now, preferredSnapshot, directRequest)
 			preferred.Context = request.Signature.Context
 			preferredDirect := preferred.Action == ActionLoad && preferred.Reason == ReasonDirectSingle &&
 				len(preferred.GPUs) == 1 && preferred.GPUs[0] == preferredGPU
 			if preferredDirect {
 				decision = preferred
 			} else {
-				fallback := s.placement.planner.Plan(now, snapshot, directRequest)
+				fallback := planner.Plan(now, snapshot, directRequest)
 				fallback.Context = request.Signature.Context
 				fallbackDirect := fallback.Action == ActionLoad && fallback.Reason == ReasonDirectSingle &&
 					len(fallback.GPUs) == 1 && fallback.GPUs[0] != preferredGPU

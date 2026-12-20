@@ -899,6 +899,17 @@ routing:
       #     gpu0: 24000
       #     gpu1: 24000
 
+      # placement: per-GPU budgets; only used with router.use: capacity.
+      # - evictionPolicy: lru (default) or demand
+      # - demand decays arrival counts with a fixed 120 s time constant and
+      #   avoids evicting a popular free model for 60 s when a lower-demand
+      #   busy/loading model is resident on the same candidate GPU.
+      # placement:
+      #   evictionPolicy: demand
+      #   gpus:
+      #     - uuid: GPU-11111111-1111-1111-1111-111111111111
+      #       capacityMiB: 24000
+
       # groups: a dictionary of named groups
       # - optional, default: empty dictionary
       # - lets you keep some models loaded while others swap out

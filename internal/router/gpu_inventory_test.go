@@ -27,8 +27,11 @@ func TestGPUInventory_OfflineIsolatedRecoveryRequiresThreePolls(t *testing.T) {
 	}
 	aKnown, aOnline := m.Online("GPU-A")
 	bKnown, bOnline := m.Online("GPU-B")
-	if !aKnown || !aOnline || !bKnown || bOnline {
+	if !aKnown || !aOnline || !bKnown || bOnline || !m.Suspect("GPU-B") {
 		t.Fatalf("states after isolated failure: A=(%t,%t) B=(%t,%t)", aKnown, aOnline, bKnown, bOnline)
+	}
+	if changed, err := m.Poll(ctx); err != nil || !changed {
+		t.Fatalf("second failure poll changed=%t err=%v", changed, err)
 	}
 	online["GPU-B"] = true
 	for poll := 1; poll <= 2; poll++ {
@@ -75,6 +78,32 @@ func TestGPUInventory_UnavailableProbePreservesUnknownBehavior(t *testing.T) {
 	}
 }
 
+func TestGPUInventory_TimeoutRequiresFourConsecutiveProbes(t *testing.T) {
+	m := newDetailedGPUInventoryMonitor([]string{"GPU-A"}, func(context.Context) (map[string]gpuProbeStatus, bool, error) {
+		return map[string]gpuProbeStatus{"GPU-A": gpuProbeTimeout}, true, nil
+	})
+	for i := 1; i <= 3; i++ {
+		if _, err := m.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !m.Suspect("GPU-A") {
+			t.Fatalf("probe %d should remain SUSPECT", i)
+		}
+		if known, online := m.Online("GPU-A"); !known || online {
+			t.Fatalf("probe %d state known=%t usable=%t", i, known, online)
+		}
+	}
+	if _, err := m.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if m.Suspect("GPU-A") {
+		t.Fatal("four consecutive timeouts did not mark GPU OFFLINE")
+	}
+	if known, online := m.Online("GPU-A"); !known || online {
+		t.Fatalf("offline state known=%t usable=%t", known, online)
+	}
+}
+
 func TestGPUStartCircuit_OpensAfterThreeFailuresAndResetsOnSuccess(t *testing.T) {
 	b := &baseRouter{logger: nil}
 	for i := 1; i <= 3; i++ {
@@ -118,14 +147,14 @@ exit 2
 	monitor := newGPUInventoryMonitor([]string{"GPU-A", "GPU-B"}, func(ctx context.Context) (map[string]bool, bool, error) {
 		return probeConfiguredNvidia(ctx, []string{"GPU-A", "GPU-B"})
 	})
-	for _, phase := range []string{"while model is loading", "while idle"} {
+	for i, phase := range []string{"while model is loading", "while idle"} {
 		if _, err := monitor.Poll(context.Background()); err != nil {
 			t.Fatalf("%s poll: %v", phase, err)
 		}
 		if known, online := monitor.Online("GPU-A"); !known || !online {
 			t.Fatalf("surviving GPU marked unavailable %s", phase)
 		}
-		if known, online := monitor.Online("GPU-B"); !known || online {
+		if known, online := monitor.Online("GPU-B"); !known || online || (i == 0 && !monitor.Suspect("GPU-B")) {
 			t.Fatalf("failed GPU remains online %s", phase)
 		}
 	}
@@ -166,6 +195,9 @@ func TestGPUInventory_GlobalAndEveryPerGPUQueryFailClosed(t *testing.T) {
 	changed, err := monitor.Poll(context.Background())
 	if err != nil || !changed {
 		t.Fatalf("failed inventory changed=%t err=%v", changed, err)
+	}
+	if _, err := monitor.Poll(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	for _, uuid := range []string{"GPU-A", "GPU-B"} {
 		if known, online := monitor.Online(uuid); !known || online {

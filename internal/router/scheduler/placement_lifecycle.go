@@ -73,6 +73,18 @@ func (s *FIFO) nextPlacementDelay(now time.Time) (time.Duration, bool) {
 	for _, deadline := range s.placement.deadlines {
 		consider(deadline.at)
 	}
+	if s.placement.cfg.EvictionPolicy == "demand" {
+		for _, req := range s.queued {
+			deadline, ok := s.placementDeadlineFor(req)
+			if !ok || deadline.timeout <= 0 {
+				continue
+			}
+			release := deadline.at.Add(-deadline.timeout).Add(placementDemandRetentionWindow)
+			if now.Before(release) {
+				consider(release)
+			}
+		}
+	}
 	if len(s.placement.moves) > 0 {
 		consider(now.Add(time.Second))
 	}

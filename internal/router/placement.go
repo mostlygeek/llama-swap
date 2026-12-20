@@ -352,6 +352,7 @@ func newPlacementConfig(conf config.Config, gpus []scheduler.GPU) (scheduler.Pla
 		GPUs:                      func() []scheduler.GPU { return append([]scheduler.GPU(nil), gpus...) },
 		UtilizationMaxAge:         time.Duration(placement.LoadMaxAgeSeconds) * time.Second,
 		QueueTimeout:              time.Duration(placement.QueueTimeoutSeconds) * time.Second,
+		EvictionPolicy:            placement.EvictionPolicy,
 		MaxQueuedRequestsPerModel: placement.MaxQueuedRequestsPerModel,
 	}, nil
 }
@@ -389,6 +390,10 @@ func (b *baseRouter) StartPlacement(modelID string, generation uint64, plan sche
 				go b.handleGPUInventoryChange()
 			}
 			for _, uuid := range plan.GPUs {
+				if monitor.Suspect(uuid) {
+					b.reportSwapDone(ctx, modelID, generation, scheduler.PlacementDecisionError{Model: b.logicalPlacementID(modelID), Reason: scheduler.ReasonTemporaryCapacity, Detail: "assigned GPU " + uuid + " is being probed"})
+					return
+				}
 				if known, online := monitor.Online(uuid); known && !online {
 					b.reportSwapDone(ctx, modelID, generation, scheduler.PlacementDecisionError{Model: b.logicalPlacementID(modelID), Reason: scheduler.ReasonGPUOffline, Detail: "assigned GPU " + uuid + " is offline"})
 					return

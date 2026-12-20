@@ -153,7 +153,7 @@ func TestPlacement_OfflineOnlyFeasibleGPURejectsWithUnavailable(t *testing.T) {
 	}
 	f := &FIFO{placement: &placementState{cfg: PlacementConfig{GPUStartBlocked: func(string, string) bool { return false }}, planner: PhysicalPlanner{}}}
 	request := Request{LogicalID: "m", Signature: placementSignature(), Single: 22 * placementGiB}
-	got := f.planReplicasWithUnavailableGPUs("m", placementNow, Snapshot{GPUs: gpus}, request, 1)
+	got := f.planReplicasWithUnavailableGPUs("m", placementNow, Snapshot{GPUs: gpus}, request, 1, f.placement.planner)
 	if got.Action != ActionReject || got.Reason != ReasonGPUOffline {
 		t.Fatalf("decision=%s/%s (%s), want immediate offline rejection", got.Action, got.Reason, got.Detail)
 	}
@@ -167,7 +167,7 @@ func TestPlacement_StartCircuitRejectsWithUnavailable(t *testing.T) {
 	gpus := []GPU{{UUID: "gpu-0", Rank: 0, Capacity: 24 * placementGiB, Margin: placementGiB}}
 	f := &FIFO{placement: &placementState{cfg: PlacementConfig{GPUStartBlocked: func(_, uuid string) bool { return uuid == "gpu-0" }}, planner: PhysicalPlanner{}}}
 	request := Request{LogicalID: "m", Signature: placementSignature(), Single: 8 * placementGiB}
-	got := f.planReplicasWithUnavailableGPUs("m", placementNow, Snapshot{GPUs: gpus}, request, 1)
+	got := f.planReplicasWithUnavailableGPUs("m", placementNow, Snapshot{GPUs: gpus}, request, 1, f.placement.planner)
 	if got.Action != ActionReject || got.Reason != ReasonCircuitOpen {
 		t.Fatalf("decision=%s/%s (%s), want circuit rejection", got.Action, got.Reason, got.Detail)
 	}
@@ -1114,5 +1114,48 @@ func TestPlacement_ContextIsPartOfResidency(t *testing.T) {
 				t.Fatalf("got %s/%s, want %s/%s (%s)", decision.Action, decision.Reason, tc.wantAction, tc.wantReason, decision.Detail)
 			}
 		})
+	}
+}
+
+func TestPlacement_DemandPolicyChoosesLowerDemandGPUAndKeepsLRUTies(t *testing.T) {
+	gpus := []GPU{{UUID: "gpu-0", Rank: 0, Capacity: 10 * placementGiB}, {UUID: "gpu-1", Rank: 1, Capacity: 10 * placementGiB}}
+	instances := []Instance{
+		{Key: "frequent", LogicalID: "frequent", Signature: placementSignature(), State: InstanceReady, Vector: []int64{8 * placementGiB, 0}, Demand: 10, LastActive: placementAgo(10)},
+		{Key: "rare", LogicalID: "rare", Signature: placementSignature(), State: InstanceReady, Vector: []int64{0, 8 * placementGiB}, Demand: 1, LastActive: placementAgo(1)},
+	}
+	snapshot := Snapshot{GPUs: gpus, Instances: instances}
+	request := Request{LogicalID: "target", Signature: placementSignature(), Single: 9 * placementGiB}
+
+	lru := (PhysicalPlanner{}).Plan(placementNow, snapshot, request)
+	if lru.Action != ActionLoad || lru.GPUs[0] != "gpu-0" {
+		t.Fatalf("default LRU decision=%+v, want eviction on older gpu-0", lru)
+	}
+	demand := (PhysicalPlanner{EvictionPolicy: "demand"}).Plan(placementNow, snapshot, request)
+	if demand.Action != ActionLoad || demand.GPUs[0] != "gpu-1" {
+		t.Fatalf("demand decision=%+v, want eviction of lower-demand resident on gpu-1", demand)
+	}
+
+	instances[1].Demand = 10
+	tie := (PhysicalPlanner{EvictionPolicy: "demand"}).Plan(placementNow, Snapshot{GPUs: gpus, Instances: instances}, request)
+	if tie.Action != ActionLoad || tie.GPUs[0] != "gpu-0" {
+		t.Fatalf("equal demand did not preserve LRU: %+v", tie)
+	}
+}
+
+func TestPlacement_DemandRetentionReleasesAtSixtySeconds(t *testing.T) {
+	gpus := []GPU{{UUID: "gpu-0", Rank: 0, Capacity: 12 * placementGiB}}
+	instances := []Instance{
+		{Key: "valuable", LogicalID: "valuable", Signature: placementSignature(), State: InstanceReady, Vector: []int64{8 * placementGiB}, Demand: 10, LastActive: placementAgo(10)},
+		{Key: "busy", LogicalID: "busy", Signature: placementSignature(), State: InstanceReady, Vector: []int64{2 * placementGiB}, Demand: 6, Active: 1, LastActive: placementAgo(1)},
+	}
+	request := Request{LogicalID: "target", Signature: placementSignature(), Single: 10 * placementGiB}
+	planner := PhysicalPlanner{EvictionPolicy: "demand"}
+	decision := planner.Plan(placementNow, Snapshot{GPUs: gpus, Instances: instances}, request)
+	if decision.Action != ActionWait || decision.Reason != ReasonRetainedByDemand {
+		t.Fatalf("retained victim decision=%+v, want wait/retained-by-demand", decision)
+	}
+	decision = planner.Plan(placementNow, Snapshot{GPUs: gpus, Instances: instances, WaitAge: 60 * time.Second}, request)
+	if decision.Action != ActionLoad || decision.Reason != ReasonEvictSingle {
+		t.Fatalf("aged request decision=%+v, want eviction after 60s", decision)
 	}
 }
