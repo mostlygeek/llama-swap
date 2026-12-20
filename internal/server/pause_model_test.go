@@ -36,7 +36,8 @@ func TestServer_PauseModelRejectsOnlyTarget(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("pause status=%d body=%q", w.Code, w.Body.String())
 	}
-	assert.Equal(t, map[string]bool{"m1": true}, s.locks.Snapshot().Models)
+	assert.Error(t, s.locks.Check("m1"))
+	assert.NoError(t, s.locks.Check("m2"))
 	if len(local.unloadModels) != 1 || local.unloadModels[0] != "m1" {
 		t.Fatalf("unload models = %v, want [m1]", local.unloadModels)
 	}
@@ -140,7 +141,19 @@ func TestServer_PauseRefusesUnclearTarget(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/models/pause"+tc.query, strings.NewReader(tc.body)))
 		assert.Equal(t, tc.want, w.Code, "%s %s", tc.query, tc.body)
-		assert.False(t, s.locks.Snapshot().Paused)
+		assert.NoError(t, s.locks.Check("m1"))
 		assert.Zero(t, local.unloadCalls.Load())
 	}
+}
+
+// TestServer_UnreadableLocksRefuseRequests checks a store failure refuses the
+// request without telling the client about the store.
+func TestServer_UnreadableLocksRefuseRequests(t *testing.T) {
+	s, _ := newModelPauseTestServer(t)
+	require.NoError(t, s.store.Close())
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, chatRequest("m1"))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Contains(t, w.Body.String(), "inference locks could not be read")
+	assert.NotContains(t, w.Body.String(), "sql")
 }

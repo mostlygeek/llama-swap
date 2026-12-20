@@ -82,9 +82,8 @@ type Server struct {
 	profileMu     sync.RWMutex
 	activeProfile string
 
-	// locks says which local models may not serve requests. It is shared
-	// across the Server instances a hot config reload creates.
-	locks *lock.State
+	// locks says which local models may not serve requests.
+	locks *lock.Locks
 
 	local router.LocalRouter
 	peer  router.PeerRouter
@@ -270,9 +269,9 @@ type BuildInfo struct {
 // and shared across reloads, so its checkout is fetched once per process; nil
 // leaves the code__* tools out.
 //
-// locks is shared across reloads too, so a reload keeps models locked; nil
-// loads them from st.
-func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs, code *sourcecode.Provider, locks *lock.State) (*Server, error) {
+// New starts no models. Call StartPreload once this server is the only one
+// running, so a reload never has two servers loading models.
+func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs, code *sourcecode.Provider) (*Server, error) {
 	authHooks, err := auth.NewHooks(cfg.EffectiveAuth(), logs.ProxyLogs)
 	if err != nil {
 		return nil, fmt.Errorf("building auth hooks: %w", err)
@@ -311,12 +310,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		return nil, fmt.Errorf("store is required")
 	}
 
-	if locks == nil {
-		locks, err = lock.New(context.Background(), st.KeyValue())
-		if err != nil {
-			return nil, fmt.Errorf("loading locks: %w", err)
-		}
-	}
+	locks := lock.New(st.KeyValue())
 	local.SetStartGate(locks.Check)
 
 	shutdownCtx, shutdownFn := context.WithCancel(context.Background())
@@ -365,7 +359,6 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 	s.tools = tools
 
 	s.routes()
-	s.startPreload()
 	return s, nil
 }
 
@@ -437,6 +430,9 @@ func (s *Server) routeVia(w http.ResponseWriter, r *http.Request, modelID string
 	switch {
 	case local:
 		if err := s.locks.Check(modelID); err != nil {
+			if errors.Is(err, swaputil.ErrLocksUnreadable) {
+				s.logs.ProxyLogs.Errorf("refusing request for model %s: %v", modelID, err)
+			}
 			swaputil.SendError(w, r, err)
 			return
 		}

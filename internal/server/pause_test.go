@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
-	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -161,7 +159,7 @@ func TestServer_PauseSkipsPreload(t *testing.T) {
 	cancel := event.On(func(e swaputil.ModelPreloadedEvent) { got <- e })
 	defer cancel()
 
-	s.startPreload()
+	s.StartPreload()
 
 	select {
 	case e := <-got:
@@ -209,18 +207,13 @@ models:
 	}
 	defer st.Close()
 
-	locks, err := lock.New(context.Background(), st.KeyValue())
-	if err != nil {
-		t.Fatalf("lock.New: %v", err)
-	}
-
-	first, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil, locks)
+	first, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	defer first.Shutdown(time.Second)
 
-	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil, locks)
+	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("New after pause: %v", err)
 	}
@@ -316,7 +309,7 @@ models:
 	}
 	defer st.Close()
 
-	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil, nil)
+	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -372,7 +365,7 @@ func TestServer_ResumeWaitsForPauseUnload(t *testing.T) {
 			t.Fatal("pause or resume did not return after the unload finished")
 		}
 	}
-	if s.locks.Snapshot().Paused {
-		t.Error("still paused after resume")
+	if err := s.locks.Check("m1"); err != nil {
+		t.Errorf("Check after resume: %v", err)
 	}
 }

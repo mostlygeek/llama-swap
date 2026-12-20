@@ -20,15 +20,8 @@ func newRepo(t *testing.T) store.KeyValueRepository {
 	return st.KeyValue()
 }
 
-func newState(t *testing.T, repo store.KeyValueRepository) *State {
-	t.Helper()
-	s, err := New(context.Background(), repo)
-	require.NoError(t, err)
-	return s
-}
-
 func TestLock_ModelAndGlobal(t *testing.T) {
-	s := newState(t, newRepo(t))
+	s := New(newRepo(t))
 	noop := func() {}
 	require.NoError(t, s.Check("a"))
 
@@ -48,35 +41,32 @@ func TestLock_ModelAndGlobal(t *testing.T) {
 }
 
 func TestLock_UnloadRunsLocked(t *testing.T) {
-	s := newState(t, newRepo(t))
+	s := New(newRepo(t))
 	var during error
 	require.NoError(t, s.Lock("a", func() { during = s.Check("a") }))
 	assert.ErrorIs(t, during, swaputil.ErrModelPaused)
 }
 
-func TestLock_SavedAndLoaded(t *testing.T) {
+// TestLock_SharedThroughStore covers a reload, where two servers use one store.
+func TestLock_SharedThroughStore(t *testing.T) {
 	repo := newRepo(t)
-	s := newState(t, repo)
-	require.NoError(t, s.Lock("a", func() {}))
-	require.NoError(t, s.Lock("b", func() {}))
-	require.NoError(t, s.Unlock("b"))
-	require.NoError(t, s.Lock(All, func() {}))
+	first, second := New(repo), New(repo)
+	require.NoError(t, first.Lock("a", func() {}))
+	require.NoError(t, second.Lock("b", func() {}))
+	require.NoError(t, first.Unlock("b"))
+	require.NoError(t, first.Lock(All, func() {}))
 
-	want := Snapshot{Paused: true, Models: map[string]bool{"a": true}}
-	assert.Equal(t, want, newState(t, repo).Snapshot())
+	got, err := second.Snapshot()
+	require.NoError(t, err)
+	assert.Equal(t, Snapshot{Paused: true, Models: map[string]bool{"a": true}}, got)
 }
 
-func TestLock_MoveToKeepsLocks(t *testing.T) {
-	oldRepo, target := newRepo(t), newRepo(t)
-	require.NoError(t, newState(t, target).Lock("stale", func() {}))
-	s := newState(t, oldRepo)
-	require.NoError(t, s.Lock("a", func() {}))
-
-	require.NoError(t, s.MoveTo(context.Background(), target))
-	require.NoError(t, s.Lock("b", func() {}))
-
-	assert.Equal(t, map[string]bool{"a": true, "b": true}, newState(t, target).Snapshot().Models)
-	assert.Equal(t, map[string]bool{"a": true}, newState(t, oldRepo).Snapshot().Models)
+func TestLock_UnreadableStoreRefuses(t *testing.T) {
+	st, err := sqlite.New("", "")
+	require.NoError(t, err)
+	l := New(st.KeyValue())
+	require.NoError(t, st.Close())
+	assert.ErrorIs(t, l.Check("a"), swaputil.ErrLocksUnreadable)
 }
 
 type failingRepo struct{ store.KeyValueRepository }
@@ -84,7 +74,7 @@ type failingRepo struct{ store.KeyValueRepository }
 func (failingRepo) Set(context.Context, string, any) error { return errors.New("disk full") }
 
 func TestLock_FailedSaveChangesNothing(t *testing.T) {
-	s := newState(t, failingRepo{newRepo(t)})
+	s := New(failingRepo{newRepo(t)})
 	err := s.Lock("a", func() { t.Error("unload ran after a failed save") })
 	require.Error(t, err)
 	assert.NoError(t, s.Check("a"))

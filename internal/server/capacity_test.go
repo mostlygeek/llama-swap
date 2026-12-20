@@ -80,9 +80,10 @@ models:
 		model.Proxy = fmt.Sprintf("http://127.0.0.1:%d", port)
 		cfg.Models[id] = model
 	}
-	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil, nil)
+	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil)
 	require.NoError(t, err)
 	require.IsType(t, &router.Capacity{}, s.local)
+	s.StartPreload()
 	// Shutdown before closing the shared test store, including on failure.
 	defer s.Shutdown(3 * time.Second)
 	require.Eventually(t, func() bool { return s.local.RunningModels()["a"] == process.StateReady }, 5*time.Second, 10*time.Millisecond)
@@ -127,7 +128,7 @@ models:
 	// Reload uses a fresh server; no stale capacity or resident accounting.
 	cfg.Routing.Router.Settings.Capacity.Pools["ram"] = 10
 	cfg.Hooks.OnStartup.Preload = nil
-	s, err = New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil, nil)
+	s, err = New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil)
 	require.NoError(t, err)
 	defer s.Shutdown(3 * time.Second)
 	request("a")

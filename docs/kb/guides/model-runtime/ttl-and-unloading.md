@@ -113,9 +113,10 @@ inference is locked.
 While paused, requests for an affected local model (`/v1/...`, `/upstream/...`,
 `/comfyui/...`, `/audiocpp/...`) get a `503`, and startup preloading is skipped.
 Requests that are running when you pause are stopped with their model. Peer
-models are not affected. Pause state is saved in the configured store and
-restored after a restart; an in-memory store clears it on restart. A config
-reload keeps it, even when the reload changes the store path.
+models are not affected. Pause state is saved in the configured store and kept
+across restarts and config reloads. It stays with that store: after a change to
+the store's path, the locks saved at the new path apply. An in-memory store
+loses them on restart, or when a reload changes the store settings.
 
 ## Picking a value
 

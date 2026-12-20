@@ -716,7 +716,12 @@ func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 		}
 
 		sendPause := func() {
-			if j, err := json.Marshal(s.locks.Snapshot()); err == nil {
+			locks, err := s.locks.Snapshot()
+			if err != nil {
+				s.logs.ProxyLogs.Errorf("sending pause state: %v", err)
+				return
+			}
+			if j, err := json.Marshal(locks); err == nil {
 				send(messageEnvelope{Type: msgTypePause, Data: string(j)})
 			}
 		}

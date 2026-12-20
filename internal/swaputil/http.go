@@ -45,6 +45,7 @@ var (
 	ErrNoLocalModelFound = fmt.Errorf("local model not found")
 	ErrInferencePaused   = fmt.Errorf("all inference is paused")
 	ErrModelPaused       = fmt.Errorf("model inference is paused")
+	ErrLocksUnreadable   = fmt.Errorf("inference locks could not be read")
 )
 
 // IsWebSocketUpgrade reports whether r contains a valid websocket protocol
@@ -197,6 +198,9 @@ func SendError(w http.ResponseWriter, r *http.Request, err error) {
 		SendResponse(w, r, http.StatusServiceUnavailable, ErrInferencePaused.Error())
 	case errors.Is(err, ErrModelPaused):
 		SendResponse(w, r, http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, ErrLocksUnreadable):
+		// The cause is a store error, which is not for the client.
+		SendResponse(w, r, http.StatusServiceUnavailable, ErrLocksUnreadable.Error())
 	default:
 		SendResponse(w, r, http.StatusInternalServerError, fmt.Sprintf("unspecific error: %v", err))
 	}

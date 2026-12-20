@@ -133,10 +133,6 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 	if err != nil {
 		panic(err)
 	}
-	locks, err := lock.New(ctx, st.KeyValue())
-	if err != nil {
-		panic(err)
-	}
 	s := &Server{
 		cfg:         cfg,
 		authHooks:   mustAuthHooks(cfg),
@@ -149,7 +145,7 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 		peer:        peer,
 		shutdownCtx: ctx,
 		shutdownFn:  cancel,
-		locks:       locks,
+		locks:       lock.New(st.KeyValue()),
 	}
 	s.routes()
 	return s
@@ -230,7 +226,7 @@ func TestServer_New_GroupConfig(t *testing.T) {
 		t.Fatalf("sqlite.New: %v", err)
 	}
 	defer st.Close()
-	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil, nil)
+	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("New (group): %v", err)
 	}
@@ -260,7 +256,7 @@ func TestServer_New_MatrixConfig(t *testing.T) {
 		t.Fatalf("sqlite.New: %v", err)
 	}
 	defer st.Close()
-	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil, nil)
+	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("New (matrix): %v", err)
 	}
@@ -544,7 +540,7 @@ func TestServer_Preload(t *testing.T) {
 			cancel := event.On(func(e swaputil.ModelPreloadedEvent) { got <- e })
 			defer cancel()
 
-			s.startPreload()
+			s.StartPreload()
 
 			select {
 			case e := <-got:
@@ -571,7 +567,7 @@ func TestServer_New_OnStartupProfile(t *testing.T) {
 		t.Fatalf("sqlite.New: %v", err)
 	}
 	defer st.Close()
-	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil, nil)
+	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("New (startup profile): %v", err)
 	}

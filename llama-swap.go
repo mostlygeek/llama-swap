@@ -23,7 +23,6 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/docagent"
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hw"
-	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/mcptools/sourcecode"
 	"github.com/mostlygeek/llama-swap/internal/perf"
@@ -303,20 +302,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Shared the same way, so a config reload keeps models locked (issue #1268).
-	locks, err := lock.New(context.Background(), initialStore.KeyValue())
-	if err != nil {
-		slog.Error("failed to load model locks", "error", err)
-		initialStore.Close()
-		os.Exit(1)
-	}
-
-	initialSrv, err := server.New(cfg, logs, perfMon, initialStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode, locks)
+	initialSrv, err := server.New(cfg, logs, perfMon, initialStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
 	if err != nil {
 		slog.Error("failed to create server", "error", err)
 		initialStore.Close()
 		os.Exit(1)
 	}
+	initialSrv.StartPreload()
 
 	// activeSrv is swapped atomically during hot reload.
 	var activeMu sync.RWMutex
@@ -419,7 +411,7 @@ func main() {
 			}
 		}
 
-		newSrv, err := server.New(newCfg, logs, perfMon, newStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode, locks)
+		newSrv, err := server.New(newCfg, logs, perfMon, newStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
 		if err != nil {
 			proxyLog.Warnf("failed to build new server during reload: %v", err)
 			if storeChanged {
@@ -451,13 +443,11 @@ func main() {
 			proxyLog.Warnf("error shutting down old server during reload: %v", err)
 		}
 		if storeChanged {
-			if err := locks.MoveTo(context.Background(), newStore.KeyValue()); err != nil {
-				proxyLog.Warnf("failed to save model locks to the new store: %v", err)
-			}
 			if err := oldStore.Close(); err != nil {
 				proxyLog.Warnf("error closing old store during reload: %v", err)
 			}
 		}
+		newSrv.StartPreload()
 
 		// Notify UI after a short delay so it can refresh model state.
 		time.AfterFunc(3*time.Second, func() {
