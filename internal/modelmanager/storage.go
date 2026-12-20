@@ -33,13 +33,15 @@ type StorageDevice struct {
 }
 
 type StorageItem struct {
-	Kind           string    `json:"kind"`
-	Path           string    `json:"path"`
-	Size           int64     `json:"size"`
-	ModifiedAt     time.Time `json:"modifiedAt"`
-	Identity       string    `json:"identity"`
-	DuplicateOf    string    `json:"duplicateOf,omitempty"`
-	DuplicateInUse bool      `json:"duplicateInUse,omitempty"`
+	Kind             string    `json:"kind"`
+	Path             string    `json:"path"`
+	Size             int64     `json:"size"`
+	ModifiedAt       time.Time `json:"modifiedAt"`
+	Identity         string    `json:"identity"`
+	DuplicateOf      string    `json:"duplicateOf,omitempty"`
+	DuplicateInUse   bool      `json:"duplicateInUse,omitempty"`
+	Role             string    `json:"role,omitempty"`
+	FolderModelInUse bool      `json:"folderModelInUse,omitempty"`
 }
 
 type storageFile struct {
@@ -182,7 +184,12 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 			}
 			return
 		}
-		items = append(items, StorageItem{Kind: kind, Path: file.path, Size: file.info.Size(), ModifiedAt: file.info.ModTime(), Identity: storageIdentity(file), DuplicateOf: duplicateOf})
+		item := StorageItem{Kind: kind, Path: file.path, Size: file.info.Size(), ModifiedAt: file.info.ModTime(), Identity: storageIdentity(file), DuplicateOf: duplicateOf}
+		if modelStorageFile(file.path) {
+			item.Role = storageModelRole(file.path)
+			item.FolderModelInUse = folderHasModelInUse(file, files, usedID)
+		}
+		items = append(items, item)
 		itemIndex[file.id] = len(items) - 1
 	}
 	byPath := make(map[string]storageFile, len(files))
@@ -419,6 +426,27 @@ func modelStorageFile(path string) bool {
 	default:
 		return false
 	}
+}
+
+func storageModelRole(path string) string {
+	name := strings.ToLower(filepath.Base(path))
+	if strings.Contains(name, "mmproj") {
+		return "vision_file"
+	}
+	if strings.Contains(name, "draft") {
+		return "draft_model"
+	}
+	return "model"
+}
+
+func folderHasModelInUse(file storageFile, files []storageFile, used map[fileIdentity]bool) bool {
+	dir := filepath.Dir(file.path)
+	for _, candidate := range files {
+		if filepath.Dir(candidate.path) == dir && strings.EqualFold(filepath.Ext(candidate.path), ".gguf") && used[candidate.id] {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) cachedStorageHash(file storageFile) (storageHashResult, bool) {

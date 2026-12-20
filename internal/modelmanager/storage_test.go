@@ -21,6 +21,8 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	used := filepath.Join(disk, "used.gguf")
 	unused := filepath.Join(disk, "unused.gguf")
 	listedUnused := filepath.Join(disk, "listed-unused.gguf")
+	vision := filepath.Join(disk, "mmproj-unused.gguf")
+	draft := filepath.Join(disk, "draft-unused.gguf")
 	partialDest := filepath.Join(disk, "download.gguf")
 	partial := partialPath(partialDest, "https://example.test/download.gguf")
 	pausedDest := filepath.Join(disk, "paused.gguf")
@@ -33,7 +35,7 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	activeFolder := filepath.Join(disk, "owner", "active")
 	configuredFolder := filepath.Join(disk, "owner", "configured")
 	duplicateA, duplicateB := filepath.Join(disk, "copy-a.gguf"), filepath.Join(disk, "copy-b.gguf")
-	for _, file := range []string{used, unused, listedUnused, partial, pausedDest, pausedPartial, failedDest, incomplete, temp, duplicateA, duplicateB} {
+	for _, file := range []string{used, unused, listedUnused, vision, draft, partial, pausedDest, pausedPartial, failedDest, incomplete, temp, duplicateA, duplicateB} {
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -187,13 +189,23 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 		t.Fatalf("duplicate explanation = %+v, found=%v", duplicate, ok)
 	}
 	duplicateRows := 0
+	var visionItem, draftItem StorageItem
 	for _, item := range response.Items {
 		if item.Path == duplicateB {
 			duplicateRows++
 		}
+		if item.Path == vision {
+			visionItem = item
+		}
+		if item.Path == draft {
+			draftItem = item
+		}
 	}
 	if duplicateRows != 1 {
 		t.Fatalf("duplicate file appears in %d inventory rows", duplicateRows)
+	}
+	if visionItem.Role != "vision_file" || !visionItem.FolderModelInUse || draftItem.Role != "draft_model" || !draftItem.FolderModelInUse {
+		t.Fatalf("special model roles = vision:%+v draft:%+v", visionItem, draftItem)
 	}
 	m.storageHashMu.Lock()
 	cachedCount := len(m.storageHashes)
