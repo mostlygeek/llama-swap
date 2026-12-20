@@ -7,7 +7,7 @@
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import { X } from "@lucide/svelte";
 
-  type Status = "waiting" | "streaming" | "done" | "error";
+  type Status = "queued" | "loading" | "writing" | "done" | "error";
   type Phase = "waiting" | "loading" | "reasoning" | "content";
   type RunState = {
     status: Status;
@@ -22,6 +22,7 @@
     phase: Phase;
     elapsedMs: number;
     error?: string;
+    gpu?: string;
   };
   type TestEntry = { id: string; model: string };
 
@@ -29,6 +30,7 @@
 
   const DEFAULT_PROMPT = "Write a few sentences about the history of computing.";
   const DEFAULT_MAX_TOKENS = 256;
+  const MAX_TOKENS_LIMIT = 4096;
 
   const promptStore = persistentStore<string>("concurrency-prompt", DEFAULT_PROMPT);
   const maxTokensStore = persistentStore<number>("concurrency-max-tokens", DEFAULT_MAX_TOKENS);
@@ -58,7 +60,8 @@
     { label: "Peers", ids: peerModels.map((model) => model.id) },
   ].filter((section) => section.ids.length > 0));
   let hasModels = $derived(modeSections.length > 0);
-  let canRun = $derived(!isRunning && $testListStore.length > 0 && $promptStore.trim() !== "");
+  let validMaxTokens = $derived(Number.isInteger($maxTokensStore) && $maxTokensStore >= 1 && $maxTokensStore <= MAX_TOKENS_LIMIT);
+  let canRun = $derived(!isRunning && validMaxTokens && $testListStore.length > 0 && $promptStore.trim() !== "");
 
   function newId(): string {
     if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -125,7 +128,7 @@
 
   function emptyRun(): RunState {
     return {
-      status: "waiting",
+      status: "queued",
       loadingText: "",
       reasoningContent: "",
       content: "",
@@ -198,7 +201,7 @@
   async function runOne(entry: TestEntry, signal: AbortSignal) {
     const start = performance.now();
     let phaseStart = start;
-    runs[entry.id] = { ...emptyRun(), status: "streaming" };
+    runs[entry.id] = { ...emptyRun(), status: "queued" };
 
     const accrue = (
       prev: RunState,
@@ -220,7 +223,7 @@
 
     const ticker = window.setInterval(() => {
       const prev = runs[entry.id];
-      if (!prev || prev.status !== "streaming") return;
+      if (!prev || prev.status === "done" || prev.status === "error") return;
       const now = performance.now();
       const accrued = accrue(prev, now);
       phaseStart = now;
@@ -231,6 +234,11 @@
       const stream = streamChatCompletion(entry.model, [{ role: "user", content: $promptStore }], signal, {
         endpoint: "v1/chat/completions",
         max_tokens: $maxTokensStore,
+        onResponse: (response) => {
+          const prev = runs[entry.id];
+          if (!prev) return;
+          runs[entry.id] = { ...prev, gpu: response.headers.get("X-Llama-Swap-GPUs") ?? undefined, status: "loading" };
+        },
       });
       for await (const chunk of stream) {
         if (chunk.done) break;
@@ -254,8 +262,10 @@
         }
         if (chunk.content) nextPhase = "content";
 
+        const status: Status = chunk.content || nextPhase === "reasoning" || nextPhase === "content" ? "writing" : prev.status === "queued" ? "loading" : prev.status;
         runs[entry.id] = {
           ...prev,
+          status,
           ...accrued,
           loadingText,
           reasoningContent,
@@ -354,9 +364,11 @@
 
   function statusBadgeClass(status: Status): string {
     switch (status) {
-      case "waiting":
+      case "queued":
         return "bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-200";
-      case "streaming":
+      case "loading":
+        return "bg-slate-200 text-slate-900 dark:bg-slate-500/30 dark:text-slate-100";
+      case "writing":
         return "bg-amber-200 text-amber-900 dark:bg-amber-500/30 dark:text-amber-200";
       case "done":
         return "bg-green-200 text-green-900 dark:bg-green-500/30 dark:text-green-200";
@@ -461,10 +473,12 @@
         id="concurrency-max-tokens"
         type="number"
         min="1"
+        max={MAX_TOKENS_LIMIT}
         class="h-8 text-sm"
         bind:value={$maxTokensStore}
         disabled={isRunning}
       />
+      <p class="text-[10px] text-muted-foreground">Maximum {MAX_TOKENS_LIMIT.toLocaleString()} tokens per request. Larger values can hold a GPU longer.</p>
     </div>
   </div>
 
@@ -506,10 +520,10 @@
             <span>Timeline</span>
             {#if !$timelineCollapsedStore}
               <span class="flex items-center gap-3 text-[10px] text-muted-foreground font-normal ml-3" aria-hidden="true">
-                <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-slate-200 dark:bg-white/10 border border-gray-300 dark:border-white/10"></span>waiting</span>
+                <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-slate-200 dark:bg-white/10 border border-gray-300 dark:border-white/10"></span>queued</span>
                 <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-slate-400 dark:bg-slate-500"></span>loading</span>
                 <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-purple-500"></span>reasoning</span>
-                <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-amber-400 dark:bg-amber-500"></span>streaming</span>
+                <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-amber-400 dark:bg-amber-500"></span>writing</span>
                 <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-green-500"></span>done</span>
                 <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-red-500"></span>error</span>
               </span>
@@ -597,7 +611,7 @@
       <div class="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3" role="list">
         {#each $testListStore as entry, i (entry.id)}
           {@const run = runs[entry.id]}
-          {@const status = run?.status ?? "waiting"}
+          {@const status = run?.status ?? "queued"}
           <div
             class="border rounded-md flex flex-col min-h-0 transition-colors {dragOverIndex === i && dragIndex !== i
               ? 'border-primary ring-2 ring-primary/40'
@@ -624,6 +638,7 @@
               <span class="text-xs tabular-nums text-muted-foreground">
                 {run ? formatElapsed(run.elapsedMs) : "—"}
               </span>
+              <span class="text-[10px] text-muted-foreground">{run?.gpu ?? "GPU —"}</span>
               <span class="status text-[10px] {statusBadgeClass(status)}">{status}</span>
               <Button
                 variant="ghost"

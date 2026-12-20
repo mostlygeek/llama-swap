@@ -30,19 +30,29 @@ type configChange struct {
 
 // waitIdle blocks until no model is loaded and no request is in flight.
 func (m *Manager) waitIdle(ctx context.Context, t *Task) error {
-	m.queue.update(t, func(t *Task) { t.Message = "waiting for the server to be idle to update the config" })
-	for m.idle() != "" {
+	m.configTaskMu.Lock()
+	for {
+		why := m.idle()
+		if why == "" {
+			if err := ctx.Err(); err != nil {
+				m.configTaskMu.Unlock()
+				return err
+			}
+			return nil
+		}
+		m.queue.update(t, func(t *Task) { t.Message = "waiting for the server to be idle; " + why })
 		select {
 		case <-ctx.Done():
+			m.configTaskMu.Unlock()
 			return ctx.Err()
 		case <-time.After(5 * time.Second):
 		}
 	}
-	return ctx.Err()
 }
 
 // changeConfig applies c to the config file and returns the backup path.
 func (m *Manager) changeConfig(actor string, c configChange) (string, error) {
+	defer m.configTaskMu.Unlock()
 	if m.configPath == "" {
 		return "", errors.New("changing the config needs -config")
 	}

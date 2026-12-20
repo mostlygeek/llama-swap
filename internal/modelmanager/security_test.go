@@ -848,6 +848,35 @@ func TestModelManager_ExistingDir(t *testing.T) {
 	}
 }
 
+func TestSettings_RejectsEditingAutomaticTemplateContext(t *testing.T) {
+	m, path, _, rt := newTestManager(t, true, []string{"secret"})
+	raw := "modelManager:\n  enabled: true\n  apiKeys: [secret]\n  templates:\n    p40: {cmd: 'llama-server ${PORT}', group: large, defaultCtx: 4096, maxCtx: 8192, kvTypes: [q8_0], ttl: 30}\n" + sampleConfig
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Attach(cfg, rt)
+	get := call(m, http.MethodGet, "/api/manager/settings", "secret", nil, nil)
+	var response struct {
+		ConfigSHA string   `json:"configSha"`
+		Settings  settings `json:"settings"`
+	}
+	if get.Code != http.StatusOK || json.Unmarshal(get.Body.Bytes(), &response) != nil {
+		t.Fatalf("settings: %d %s", get.Code, get.Body)
+	}
+	for name, template := range response.Settings.Templates {
+		template.DefaultCtx++
+		response.Settings.Templates[name] = template
+		break
+	}
+	if w := call(m, http.MethodPost, "/api/manager/settings", "secret", response, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("default context edit was accepted: %d %s", w.Code, w.Body)
+	}
+}
+
 // Pending work is bounded on its own; finished history does not make room.
 func TestModelManager_QueueBoundsPendingWork(t *testing.T) {
 	release := make(chan struct{})
@@ -862,6 +891,45 @@ func TestModelManager_QueueBoundsPendingWork(t *testing.T) {
 	if _, err := q.add("download", "d", "x", run); !errors.Is(err, errQueueFull) {
 		t.Fatalf("task beyond the limit: %v", err)
 	}
+}
+
+func TestModelManager_DownloadCanRunWhileConfigTaskWaits(t *testing.T) {
+	q := newTaskQueue(nil)
+	waiting, release, downloaded := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	first, err := q.add("settings", "settings", "test", func(ctx context.Context, task *Task) (any, error) {
+		close(waiting)
+		select {
+		case <-release:
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-waiting
+	second, err := q.add("download", "download", "test", func(context.Context, *Task) (any, error) { close(downloaded); return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-downloaded:
+	case <-time.After(time.Second):
+		t.Fatal("download stayed blocked behind the waiting config task")
+	}
+	close(release)
+	for i := 0; i < 100; i++ {
+		states := map[string]TaskState{}
+		for _, task := range q.list() {
+			states[task.ID] = task.State
+		}
+		if states[first.ID] == TaskDone && states[second.ID] == TaskDone {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("tasks did not finish")
 }
 
 // The config is written only if -config still resolves to the file that was

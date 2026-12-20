@@ -103,6 +103,58 @@ func newPlacementEditManager(t *testing.T) (*Manager, string, string, *fakeRunti
 	return m, path, raw, rt
 }
 
+func TestRoutingPlacementReadRejectsPoolWriteAndRequiresGroupConfirmation(t *testing.T) {
+	m, path, raw, _ := newPlacementEditManager(t)
+	get := call(m, http.MethodGet, "/api/manager/routing", "secret", nil, nil)
+	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), `"placement"`) || !strings.Contains(get.Body.String(), placementGPUA) {
+		t.Fatalf("placement state missing: %d %s", get.Code, get.Body)
+	}
+	poolWrite := routingRequest{ConfigSHA: sha([]byte(raw)), Use: "capacity", Pools: map[string]int64{"vram": 24576}, Models: map[string]map[string]int64{}}
+	if w := call(m, http.MethodPost, "/api/manager/routing", "secret", poolWrite, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "placement") {
+		t.Fatalf("pool write over placement: %d %s", w.Code, w.Body)
+	}
+	if got, _ := os.ReadFile(path); string(got) != raw {
+		t.Fatal("rejected pool write changed config")
+	}
+	groupWrite := routingRequest{ConfigSHA: sha([]byte(raw)), Use: "group", Pools: map[string]int64{}}
+	if w := call(m, http.MethodPost, "/api/manager/routing", "secret", groupWrite, nil); w.Code != http.StatusConflict {
+		t.Fatalf("group switch did not require explicit confirmation: %d %s", w.Code, w.Body)
+	}
+	if got, _ := os.ReadFile(path); string(got) != raw {
+		t.Fatal("unconfirmed group switch changed config")
+	}
+	groupWrite.ConfirmPlacementExit = true
+	w := call(m, http.MethodPost, "/api/manager/routing", "secret", groupWrite, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("confirmed group switch: %d %s", w.Code, w.Body)
+	}
+	var submitted Task
+	if err := json.Unmarshal(w.Body.Bytes(), &submitted); err != nil || submitted.ID == "" {
+		t.Fatalf("confirmed switch returned no task ID: task=%+v err=%v", submitted, err)
+	}
+	var completed *Task
+	for i := 0; i < 200; i++ {
+		for _, task := range m.queue.list() {
+			if task.ID == submitted.ID && task.State != TaskQueued && task.State != TaskRunning {
+				completed = &task
+				break
+			}
+		}
+		if completed != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if completed == nil || completed.State != TaskDone {
+		t.Fatalf("confirmed switch task did not complete successfully: task=%+v", completed)
+	}
+	current, err := config.LoadConfig(path)
+	if err != nil || current.Routing.Router.Use != "group" || current.Routing.Router.Settings.Capacity.Placement == nil {
+		after, _ := os.ReadFile(path)
+		t.Fatalf("confirmed switch lost the retained placement config: cfg=%+v err=%v tasks=%+v raw=%s", current.Routing.Router, err, m.queue.list(), after)
+	}
+}
+
 func editFormOf(t *testing.T, m *Manager, id string) editForm {
 	t.Helper()
 	w := call(m, "GET", "/api/manager/edit?id="+id, "secret", nil, nil)

@@ -8,7 +8,7 @@
   const globalText = $derived(globalTTL > 0 ? `${globalTTL} s` : "never unload");
 </script>
 
-<RoutingPartCard {m} part="models" title="Models and groups" confirm="Groups and idle unload times are written to the config.">
+<RoutingPartCard {m} part="models" title={m.routingDraft?.use === "capacity" ? "Models" : "Models and groups"} confirm="Groups and idle unload times are written to the config.">
   {#if m.routingDraft}
     {#if m.routingDraft.use !== "capacity"}
       <SettingsGroups bind:draft={m.routingDraft} active={m.routingDraft.use === "group"} />

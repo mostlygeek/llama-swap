@@ -38,10 +38,12 @@ func (m *Manager) SetHardware(s *hw.HardwareSnapshot) {
 }
 
 type detected struct {
-	VRAMGiB float64       `json:"vramGiB"`
-	RAMGiB  float64       `json:"ramGiB"`
-	GPU     string        `json:"gpu"`
-	GPUs    []detectedGPU `json:"gpus"`
+	VRAMGiB     float64       `json:"vramGiB"`
+	RAMGiB      float64       `json:"ramGiB"`
+	RAMUsedGiB  float64       `json:"ramUsedGiB"`
+	RAMCacheGiB float64       `json:"ramCacheGiB"`
+	GPU         string        `json:"gpu"`
+	GPUs        []detectedGPU `json:"gpus"`
 }
 
 type detectedGPU struct {
@@ -69,6 +71,10 @@ func (m *Manager) detected() detected {
 		ram = total
 	}
 	d.RAMGiB = math.Round(float64(ram)/gib*10) / 10
+	if vm, err := mem.VirtualMemory(); err == nil {
+		d.RAMUsedGiB = math.Round(float64(vm.Used)/gib*10) / 10
+		d.RAMCacheGiB = math.Round(float64(vm.Cached)/gib*10) / 10
+	}
 	for _, a := range s.Accelerators {
 		if a.Memory.Kind != "dedicated" || a.Memory.CapacityBytes == nil {
 			continue

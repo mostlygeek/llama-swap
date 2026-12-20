@@ -324,6 +324,7 @@ func TestRouterPlacementResponseNamesServingInstance(t *testing.T) {
 	r.ServeHTTP(w, newRequest("m"))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "m", w.Header().Get("X-Llama-Swap-Instance"))
+	require.Equal(t, "GPU0", w.Header().Get("X-Llama-Swap-GPUs"))
 }
 
 func TestRouterPlacement_SplitRequestLaunchesOneDualProcess(t *testing.T) {

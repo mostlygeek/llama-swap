@@ -36,9 +36,13 @@
       {@render children()}
     </fieldset>
     {#if m.waiting && m.scope === part}
-      <p role="status" class="flex items-center gap-2">
-        <LoaderCircle class="size-4 shrink-0 animate-spin" />{m.task?.message || "Waiting for the config update…"}
-      </p>
+      <div role="status" class="space-y-2">
+        <p class="flex items-center gap-2"><LoaderCircle class="size-4 shrink-0 animate-spin" />{m.task?.message || "Waiting for the config update…"}</p>
+        {#if m.routing?.running?.length}
+          <p>Loaded models block the reload: {m.routing.running.join(", ")}</p>
+          <Button size="sm" variant="outline" disabled={m.loading} onclick={() => m.unloadAndContinue()}>Unload models and continue</Button>
+        {/if}
+      </div>
     {:else}
       {#if m.invalidPart[part]}<p class="text-destructive" role="alert">{m.invalidPart[part]}</p>{/if}
       <div class="flex flex-wrap items-center gap-2">
@@ -62,7 +66,12 @@
   <Dialog.Content>
     <Dialog.Header>
       <Dialog.Title>Save {title.toLowerCase()}?</Dialog.Title>
-      <Dialog.Description>{confirm} llama-swap reloads its config when no model is loaded. A backup is kept.</Dialog.Description>
+      <Dialog.Description>
+        {#if part === "router" && m.routing?.placement && m.routingDraft?.use === "group"}
+          This disables Automatic (Fulcro) GPU placement. Its configuration stays in the file and can be reactivated by switching back to capacity. No model is unloaded by this change.
+        {:else}{confirm}{/if}
+        llama-swap reloads its config when no model is loaded. A backup is kept.
+      </Dialog.Description>
     </Dialog.Header>
     <Dialog.Footer>
       <Button variant="outline" onclick={() => (m.confirmingPart = "")}>Cancel</Button>

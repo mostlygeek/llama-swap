@@ -139,6 +139,15 @@ it("retains manual RAM even without CPU offload", () => {
   expect(result.models).toMatchObject({ manual: { ram: 456 } });
 });
 
+it("keeps placement separate from shared pools and flags the group switch", () => {
+  const placement = { gpus: [{ uuid: "GPU-1", capacityMiB: 24000, marginMiB: 1000, externalMiB: 500 }] };
+  const d = routingDraft({ ...response, use: "capacity", placement, models: [model("m", "", { placementSingleMiB: 12000 })] });
+  expect(d.rows[0].placementSingleMiB).toBe(12000);
+  expect(routerPayload(d, "s")).toEqual({ configSha: "s", use: "capacity" });
+  d.use = "group";
+  expect(routerPayload(d, "s")).toEqual({ configSha: "s", use: "group", pools: {}, models: {}, confirmPlacementExit: true });
+});
+
 it("reports a local group assignment whose group was removed by another save", async () => {
   const { mergeRouting } = await import("./managerDraft");
   const saved = routingDraft(response);

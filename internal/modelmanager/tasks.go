@@ -28,8 +28,8 @@ const (
 	TaskCancelled TaskState = "cancelled"
 )
 
-// Task is one queued unit of work. Only one task runs at a time so two
-// downloads never compete for the disk.
+// Task is one queued unit of work. Config writes are serialized by applyMu;
+// downloads and copies can keep progressing while a config task waits for idle.
 type Task struct {
 	ID         string    `json:"id"`
 	Kind       string    `json:"kind"` // download
@@ -193,51 +193,46 @@ func (q *taskQueue) update(t *Task, f func(t *Task)) {
 
 func (q *taskQueue) loop() {
 	for range q.wake {
-		for {
-			q.mu.Lock()
-			var t *Task
-			for _, id := range q.order {
-				if q.tasks[id].State == TaskQueued {
-					t = q.tasks[id]
-					break
-				}
-			}
-			if t == nil {
-				q.mu.Unlock()
-				break
+		q.mu.Lock()
+		for _, id := range q.order {
+			t := q.tasks[id]
+			if t.State != TaskQueued {
+				continue
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			t.State, t.Started, t.cancel = TaskRunning, time.Now(), cancel
-			q.mu.Unlock()
-
-			res, err := t.run(ctx, t)
-			cancelled := ctx.Err() != nil
-			cancel()
-			q.mu.Lock()
-			if res == nil && t.Committing {
-				res = t.Result
-			}
-			t.Finished, t.Result = time.Now(), res
-			t.run = nil
-			t.cancel = nil
-			switch {
-			case cancelled && errors.Is(err, context.Canceled):
-				t.State, t.Error = TaskCancelled, "cancelled"
-			case err != nil:
-				t.State, t.Error = TaskFailed, err.Error()
-			default:
-				t.State = TaskDone
-			}
-			if t.Committing {
-				t.Message = ""
-				t.Committing = false
-			}
-			snapshot := *t
-			q.mu.Unlock()
-			if q.notify != nil {
-				q.notify(snapshot)
-			}
+			go q.runTask(ctx, cancel, t)
 		}
+		q.mu.Unlock()
+	}
+}
+
+func (q *taskQueue) runTask(ctx context.Context, cancel context.CancelFunc, t *Task) {
+	res, err := t.run(ctx, t)
+	cancelled := ctx.Err() != nil
+	cancel()
+	q.mu.Lock()
+	if res == nil && t.Committing {
+		res = t.Result
+	}
+	t.Finished, t.Result = time.Now(), res
+	t.run, t.cancel = nil, nil
+	switch {
+	case cancelled && errors.Is(err, context.Canceled):
+		t.State, t.Error = TaskCancelled, "cancelled"
+	case err != nil:
+		t.State, t.Error = TaskFailed, err.Error()
+	default:
+		t.State = TaskDone
+	}
+	if t.Committing {
+		t.Message = ""
+		t.Committing = false
+	}
+	snapshot := *t
+	q.mu.Unlock()
+	if q.notify != nil {
+		q.notify(snapshot)
 	}
 }
 

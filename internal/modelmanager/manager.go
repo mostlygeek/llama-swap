@@ -38,6 +38,8 @@ type Runtime interface {
 	InflightCount() int
 }
 
+type idleUnloader interface{ UnloadModelsWhenIdle([]string) error }
+
 type Manager struct {
 	configPath string
 	configDir  string
@@ -52,10 +54,11 @@ type Manager struct {
 	authMu     sync.Mutex
 	failures   map[string]authWindow
 
-	applyMu sync.Mutex
-	auditMu sync.Mutex
-	hf      *hfClient
-	queue   *taskQueue
+	applyMu      sync.Mutex
+	configTaskMu sync.Mutex
+	auditMu      sync.Mutex
+	hf           *hfClient
+	queue        *taskQueue
 
 	cacheMu sync.Mutex
 	headers map[string]*ggufHeader
@@ -239,6 +242,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleSettingsGet(w, cfg)
 	case r.Method == http.MethodPost && path == "/settings":
 		m.handleSettingsPost(w, r, actor)
+	case r.Method == http.MethodPost && path == "/unload-models":
+		m.handleUnloadModels(w, r)
 	case r.Method == http.MethodGet && path == "/tasks":
 		writeJSON(w, http.StatusOK, m.queue.list())
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/cancel"):
@@ -262,6 +267,33 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeErr(w, http.StatusNotFound, errors.New("not found"))
 	}
+}
+
+func (m *Manager) handleUnloadModels(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Models []string `json:"models"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid model list"))
+		return
+	}
+	m.mu.RLock()
+	rt := m.runtime
+	m.mu.RUnlock()
+	u, ok := rt.(idleUnloader)
+	if !ok {
+		writeErr(w, http.StatusNotImplemented, errors.New("the active server cannot unload models through Model Manager"))
+		return
+	}
+	if len(req.Models) == 0 {
+		writeErr(w, http.StatusConflict, errors.New("no loaded models to unload"))
+		return
+	}
+	if err := u.UnloadModelsWhenIdle(req.Models); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "unloaded"})
 }
 
 func reply(w http.ResponseWriter, v any, err error) {

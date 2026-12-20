@@ -152,6 +152,18 @@ export class SettingsStore extends ManagerSession {
     if (!active(task)) await this.finish(task);
   }
 
+  unloadAndContinue() {
+    return this.run(async () => {
+      const current = await this.api<RoutingResponse>("routing?suggest=gpu");
+      const models = current.running ?? [];
+      if (!models.length) { this.error = "No loaded models are blocking the config update."; return; }
+      await this.api("unload-models", { models });
+      this.routing = current;
+      this.routingDraft = routingDraft(current);
+      await this.poll();
+    });
+  }
+
   private async finish(task: Task) {
     await this.refresh(task.state === "done" ? this.scope : "none");
     const what = task.kind !== "routing" ? "Settings" : this.scope === "models" ? "Models and groups" : "Router";

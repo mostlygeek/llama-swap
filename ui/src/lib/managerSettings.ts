@@ -41,7 +41,7 @@ type WireSettings = Omit<Settings, "dirs" | "templates" | "allowedFlags"> & {
 export type SettingsResponse = {
   configSha: string;
   settings: WireSettings;
-  detected?: { vramGiB?: number; ramGiB?: number; gpu?: string };
+  detected?: { vramGiB?: number; ramGiB?: number; ramUsedGiB?: number; ramCacheGiB?: number; gpu?: string; gpus?: { index: number; uuid: string; name: string; vramMiB: number }[] };
   groups: string[];
   mounts: Mount[];
   startup?: Startup;

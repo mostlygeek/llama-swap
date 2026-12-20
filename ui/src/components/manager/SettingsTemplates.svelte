@@ -3,7 +3,7 @@
   import { Textarea } from "$lib/components/ui/textarea";
   import { ChevronRight } from "@lucide/svelte";
   import { kvTypes, type Draft } from "$lib/managerSettings";
-  let { templates = $bindable(), groups }: { templates: Draft["templates"]; groups: string[] } = $props();
+  let { templates = $bindable(), groups, capacity = false }: { templates: Draft["templates"]; groups: string[]; capacity?: boolean } = $props();
 </script>
 
 <section class="space-y-3">
@@ -18,12 +18,12 @@
       <summary class="flex cursor-pointer flex-wrap items-center gap-2 p-3 text-sm">
         <ChevronRight class="size-4 group-open:rotate-90" />
         <strong class="font-medium wrap-anywhere">{t.name || "New template"}</strong>
-        <span class="ml-auto text-xs text-muted-foreground">{t.group} · {t.defaultCtx?.toLocaleString()} tokens</span>
+        <span class="ml-auto text-xs text-muted-foreground">Automatic context{!capacity ? ` · ${t.group}` : ""}</span>
       </summary>
       <div class="grid min-w-0 gap-3 border-t p-3">
         <div class="grid gap-3 sm:grid-cols-2">
           <label>Template name<Input readonly maxlength={32} bind:value={t.name} /></label>
-          <label>
+          {#if !capacity}<label>
             Group<select
               class="h-8 min-w-0 rounded-lg border border-input bg-background px-2 text-sm"
               required
@@ -31,7 +31,7 @@
             >
               {#each groups as group}<option value={group}>{group}</option>{/each}
             </select>
-          </label>
+          </label>{/if}
         </div>
         <label>
           Command (cmd)<Textarea
@@ -44,7 +44,7 @@
         </label>
         <div class="grid gap-3 sm:grid-cols-3">
           <label>TTL (seconds)<Input type="number" required min="0" bind:value={t.ttl} /></label>
-          <label>Default context<Input type="number" required min="512" bind:value={t.defaultCtx} /></label>
+          <div class="grid gap-1.5 text-xs">Automatic context<span class="text-muted-foreground">Chosen from the model and available GPU memory.</span></div>
           <label>Max context<Input type="number" required min="512" bind:value={t.maxCtx} /></label>
         </div>
         <fieldset>

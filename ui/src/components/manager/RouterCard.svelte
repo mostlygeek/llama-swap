@@ -20,7 +20,7 @@
   }
   const mib = (n: number) => n.toLocaleString() + " MiB";
   const from = (r: { estimated: boolean; estimate: string; fallback: boolean; vram: number }, pool: number) =>
-    r.estimated ? "Estimate · " + r.estimate : r.fallback && r.vram === pool ? "Full GPU reserved" : "Manual reservation";
+    r.estimated ? "Estimate · " + r.estimate : r.fallback && r.vram === pool ? "Whole pool reserved" : "Manual reservation";
 </script>
 
 <RoutingPartCard
@@ -46,13 +46,43 @@
               value={mode.value}
               bind:group={d.use}
               onchange={revealCapacity}
-            />{mode.label}
+            />{mode.value === "capacity" && d.placement ? "Automatic (Fulcro)" : mode.label}
           </label>
         {/each}
       </div>
       <p class="text-xs text-muted-foreground">{modes.find((x) => x.value === d.use)?.help}</p>
     </div>
     {#if d.use === "capacity"}
+      {#if d.placement}
+        <section class="space-y-3 rounded-md border p-3" aria-label="Automatic Fulcro GPU placement">
+          <h5 class="font-medium">Automatic (Fulcro)</h5>
+          <p class="text-xs text-muted-foreground">Capacity is per GPU: a complete model must fit on one card. The combined total is not available to one model.</p>
+          <div class="grid gap-2 sm:grid-cols-2">
+            {#each d.placement.gpus as budget (budget.uuid)}
+              {@const detected = d.detectedGPUs.find((gpu) => gpu.uuid === budget.uuid)}
+              {@const actual = d.placementRuntime?.gpus?.find((gpu) => gpu.uuid === budget.uuid)}
+              {@const loaded = d.placementRuntime?.instances?.filter((instance) => instance.gpus.includes(budget.uuid)) ?? []}
+              <div class="rounded border p-2 text-xs" title={budget.uuid}>
+                <strong>GPU{detected?.index ?? "?"} · {detected?.name ?? budget.uuid}</strong>
+                <p>Capacity {mib(budget.capacityMiB)} · margin {mib(budget.marginMiB)} · external {mib(budget.externalMiB)}</p>
+                <p>Usable {mib(Math.max(0, budget.capacityMiB - budget.marginMiB - budget.externalMiB))}</p>
+                <p>Measured use: {actual?.usedBytes != null ? mib(Math.ceil(actual.usedBytes / 1048576)) : "Unavailable"}</p>
+                <p class="text-muted-foreground">Loaded models: {loaded.length ? loaded.map((instance) => instance.model).join(", ") : "None reported"}</p>
+              </div>
+            {/each}
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="text-muted-foreground"><tr><th class="py-1">Model</th><th>singleMiB</th><th>Estimate</th><th>Measured</th></tr></thead>
+              <tbody class="divide-y">
+                {#each d.rows as row (row.id)}
+                  <tr><td class="py-2 font-mono">{row.id}</td><td>{row.placementSingleMiB ? mib(row.placementSingleMiB) : "Not set"}</td><td>{row.estimated ? mib(row.vram) : "Unavailable"}</td><td>Unavailable</td></tr>
+                {:else}<tr><td colspan="4" class="py-2 text-muted-foreground">No models configured.</td></tr>{/each}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      {:else}
       <div role="note" class="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-xs">
         <p class="flex items-center gap-1.5 font-medium"><TriangleAlert class="size-4 text-amber-500" />What changes</p>
         <ul class="list-disc space-y-1 pl-5 text-muted-foreground">
@@ -123,6 +153,7 @@
           </tbody>
         </table>
       </div>
+      {/if}
     {/if}
   {/if}
 </RoutingPartCard>

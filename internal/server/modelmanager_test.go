@@ -7,7 +7,30 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/modelmanager"
+	"github.com/mostlygeek/llama-swap/internal/process"
 )
+
+func TestServer_UnloadModelsWhenIdleNeverCutsActiveRequests(t *testing.T) {
+	rt := &stubRouter{running: map[string]process.ProcessState{"a": process.StateReady}}
+	rt.onUnload = func() { rt.running = map[string]process.ProcessState{} }
+	s := newTestServer(rt, &stubRouter{})
+	s.inflight = newInflightTracker()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	id := s.inflight.Add(request, func() {})
+	s.inflight.mu.Lock()
+	s.inflight.requests[id].entry.Model = "a"
+	s.inflight.mu.Unlock()
+	if err := s.UnloadModelsWhenIdle([]string{"a"}); err == nil || rt.unloadCalls.Load() != 0 {
+		t.Fatalf("active request was not protected: err=%v unloads=%d", err, rt.unloadCalls.Load())
+	}
+	s.inflight.Remove(id)
+	if err := s.UnloadModelsWhenIdle([]string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rt.running) != 0 || rt.unloadCalls.Load() != 1 {
+		t.Fatalf("models did not unload: running=%v calls=%d", rt.running, rt.unloadCalls.Load())
+	}
+}
 
 func TestServer_ModelManagerRoute(t *testing.T) {
 	s := newTestServer(&stubRouter{}, &stubRouter{})

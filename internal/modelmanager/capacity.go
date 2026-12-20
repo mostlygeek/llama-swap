@@ -33,23 +33,25 @@ const (
 )
 
 type modelCapacity struct {
-	SuggestedFlags []string         `json:"suggestedFlags,omitempty"`
-	SuggestedVRAM  int64            `json:"suggestedVramMiB,omitempty"`
-	SuggestedRAM   int64            `json:"suggestedRamMiB,omitempty"`
-	LazyMiB        int64            `json:"lazyMiB,omitempty"`
-	ID             string           `json:"id"`
-	Group          string           `json:"group"`
-	VRAMMiB        int64            `json:"vramMiB"`
-	RAMMiB         int64            `json:"ramMiB"`
-	Current        map[string]int64 `json:"current"`
-	EvictCost      int64            `json:"evictCost"`
-	CPUMiB         int64            `json:"cpuMiB"` // weights and KV cache the command leaves on the CPU
-	TTL            int              `json:"ttl"`    // as written in the file; -1 = globalTTL
-	Ctx            int              `json:"ctx"`
-	KVType         string           `json:"kvType"`
-	Note           string           `json:"note,omitempty"` // why it could not be estimated
-	Estimated      bool             `json:"estimated"`
-	ModelFiles     []string         `json:"files,omitempty"`
+	SuggestedFlags     []string         `json:"suggestedFlags,omitempty"`
+	SuggestedVRAM      int64            `json:"suggestedVramMiB,omitempty"`
+	SuggestedRAM       int64            `json:"suggestedRamMiB,omitempty"`
+	LazyMiB            int64            `json:"lazyMiB,omitempty"`
+	ID                 string           `json:"id"`
+	Group              string           `json:"group"`
+	VRAMMiB            int64            `json:"vramMiB"`
+	RAMMiB             int64            `json:"ramMiB"`
+	Current            map[string]int64 `json:"current"`
+	EvictCost          int64            `json:"evictCost"`
+	CPUMiB             int64            `json:"cpuMiB"` // weights and KV cache the command leaves on the CPU
+	TTL                int              `json:"ttl"`    // as written in the file; -1 = globalTTL
+	Ctx                int              `json:"ctx"`
+	KVType             string           `json:"kvType"`
+	Note               string           `json:"note,omitempty"` // why it could not be estimated
+	Estimated          bool             `json:"estimated"`
+	ModelFiles         []string         `json:"files,omitempty"`
+	PlacementSingleMiB int64            `json:"placementSingleMiB,omitempty"`
+	PlacementSplitMiB  map[string]int64 `json:"placementSplitMiB,omitempty"`
 }
 
 // launchArgs reads what the estimate needs from a llama-server command.
@@ -151,6 +153,10 @@ func (m *Manager) capacities(cfg config.Config, raw []byte, suggest bool, vram, 
 	var out []modelCapacity
 	for id, mc := range cfg.Models {
 		c := modelCapacity{ID: id, Group: groupOf[id], Current: mc.Capacities, EvictCost: mc.EvictCost, TTL: -1}
+		if mc.Placement != nil {
+			c.PlacementSingleMiB = mc.Placement.SingleMiB
+			c.PlacementSplitMiB = mc.Placement.SplitMiB
+		}
 		if t, ok := ttlOf[id]; ok {
 			c.TTL = t
 		}
@@ -218,13 +224,45 @@ func (m *Manager) handleRoutingGet(w http.ResponseWriter, cfg config.Config, sug
 	if use == "" {
 		use = "group"
 	}
+	var placementRuntime any
+	m.mu.RLock()
+	rt := m.runtime
+	m.mu.RUnlock()
+	if reporter, ok := rt.(interface{ ModelManagerPlacementStatus() (map[string]any, bool) }); ok {
+		if status, available := reporter.ModelManagerPlacementStatus(); available {
+			placementRuntime = status
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"configSha": sha(raw), "use": use, "pools": pools,
 		"proposedPools": map[string]int64{poolVRAM: int64(vram * 1024), poolRAM: int64(ram * 1024)},
 		"models":        m.capacities(cfg, raw, suggest, vram, ram),
 		"groups":        fileGroupSpecs(raw),
 		"globalTTL":     cfg.GlobalTTL,
+		"placement":     placementForUI(cfg),
+		"detectedGPUs":  m.detected().GPUs,
+		"running": func() []string {
+			m.mu.RLock()
+			defer m.mu.RUnlock()
+			if m.runtime == nil {
+				return nil
+			}
+			return m.runtime.RunningModels()
+		}(),
+		"placementRuntime": placementRuntime,
 	})
+}
+
+func placementForUI(cfg config.Config) any {
+	c := cfg.Routing.Router.Settings.Capacity
+	if c == nil || c.Placement == nil {
+		return nil
+	}
+	gpus := make([]map[string]any, 0, len(c.Placement.GPUs))
+	for _, gpu := range c.Placement.GPUs {
+		gpus = append(gpus, map[string]any{"uuid": gpu.UUID, "capacityMiB": gpu.CapacityMiB, "marginMiB": gpu.MarginMiB, "externalMiB": gpu.ExternalMiB})
+	}
+	return map[string]any{"gpus": gpus}
 }
 
 // groupSpec is one group as the UI edits it; llama-swap's defaults apply
@@ -285,15 +323,16 @@ func groupsError(groups map[string]groupSpec, cfg config.Config) error {
 }
 
 type routingRequest struct {
-	commands    map[string]string
-	fields      map[string]map[string]string // internal, validated model edits only
-	ConfigSHA   string                       `json:"configSha"`
-	Use         string                       `json:"use"` // group | capacity; "" keeps the router
-	Pools       map[string]int64             `json:"pools"`
-	Models      map[string]map[string]int64  `json:"models"` // id -> {vram, ram, evictCost}, each optional
-	Groups      map[string]groupSpec         `json:"groups"` // nil keeps the groups as they are
-	TTLs        map[string]int               `json:"ttls"`   // id -> seconds; -1 removes ttl (globalTTL)
-	replaceCaps map[string]bool              // internal: replace, rather than merge, a model's capacity map
+	commands             map[string]string
+	fields               map[string]map[string]string // internal, validated model edits only
+	ConfigSHA            string                       `json:"configSha"`
+	ConfirmPlacementExit bool                         `json:"confirmPlacementExit,omitempty"`
+	Use                  string                       `json:"use"` // group | capacity; "" keeps the router
+	Pools                map[string]int64             `json:"pools"`
+	Models               map[string]map[string]int64  `json:"models"` // id -> {vram, ram, evictCost}, each optional
+	Groups               map[string]groupSpec         `json:"groups"` // nil keeps the groups as they are
+	TTLs                 map[string]int               `json:"ttls"`   // id -> seconds; -1 removes ttl (globalTTL)
+	replaceCaps          map[string]bool              // internal: replace, rather than merge, a model's capacity map
 }
 
 func (m *Manager) handleRoutingPost(w http.ResponseWriter, r *http.Request, actor string) {
@@ -331,6 +370,15 @@ func (m *Manager) handleRoutingPost(w http.ResponseWriter, r *http.Request, acto
 	snap, err := m.snapshot(raw)
 	if err != nil {
 		writeErr(w, http.StatusConflict, errors.New("cannot validate routing configuration"))
+		return
+	}
+	placementActive := snap.Routing.Router.Use == "capacity" && snap.Routing.Router.Settings.Capacity != nil && snap.Routing.Router.Settings.Capacity.Placement != nil
+	if placementActive && req.Use == "capacity" && (req.Pools != nil || req.Models != nil) {
+		writeErr(w, http.StatusConflict, errors.New("Automatic Fulcro GPU placement cannot be edited as shared capacity pools; no config was changed"))
+		return
+	}
+	if placementActive && req.Use == "group" && !req.ConfirmPlacementExit {
+		writeErr(w, http.StatusConflict, errors.New("switching to Groups stops Automatic Fulcro GPU placement; confirm the change to continue"))
 		return
 	}
 	if err := m.fragmentEdits(&req, raw, snap); err != nil {

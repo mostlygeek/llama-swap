@@ -345,7 +345,23 @@ func (b *baseRouter) trackedServe(modelID, requestID string, inference bool, p p
 			w.Header().Set("X-Llama-Swap-Instance", modelID)
 		}
 		setLocalHint(r, p)
-		swaputil.ReportInflightGPUs(r.Context(), b.inflightGPUIDs(r.Context(), modelID))
+		gpus := b.inflightGPUIDs(r.Context(), modelID)
+		swaputil.ReportInflightGPUs(r.Context(), gpus)
+		if placementMode(b.config) && len(gpus) > 0 {
+			labels := make([]string, 0, len(gpus))
+			configured := b.config.Routing.Router.Settings.Capacity.Placement.GPUs
+			for _, uuid := range gpus {
+				label := uuid
+				for i, gpu := range configured {
+					if gpu.UUID == uuid {
+						label = fmt.Sprintf("GPU%d", i)
+						break
+					}
+				}
+				labels = append(labels, label)
+			}
+			w.Header().Set("X-Llama-Swap-GPUs", strings.Join(labels, ","))
+		}
 		defer func() {
 			select {
 			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID, RequestID: requestID, Inference: inference}:

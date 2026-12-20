@@ -18,6 +18,8 @@ export type ModelCapacity = {
   kvType: string;
   estimated: boolean;
   note?: string;
+  placementSingleMiB?: number;
+  placementSplitMiB?: Record<string, number>;
 };
 export type GroupFlags = { swap: boolean; exclusive: boolean; persistent: boolean };
 export type GroupSpec = GroupFlags & { members: string[] | null };
@@ -30,6 +32,13 @@ export type RoutingResponse = {
   models: ModelCapacity[] | null;
   groups: Record<string, GroupSpec> | null;
   globalTTL: number;
+  placement?: { gpus: { uuid: string; capacityMiB: number; marginMiB: number; externalMiB: number }[] } | null;
+  detectedGPUs?: { index: number; uuid: string; name: string; vramMiB: number }[];
+  running?: string[];
+  placementRuntime?: {
+    gpus?: { uuid: string; usedBytes?: number | null; reservedBytes?: number | null; effectiveBytes?: number | null }[];
+    instances?: { model: string; gpus: string[]; state: string; role: string }[];
+  } | null;
 };
 export type ModelRow = {
   id: string;
@@ -43,6 +52,8 @@ export type ModelRow = {
   fallback: boolean;
   lazyMiB: number;
   suggestion?: { flags: string; vram: number; ram: number };
+  placementSingleMiB?: number;
+  placementSplitMiB?: Record<string, number>;
 };
 
 export function routingDraft(r: RoutingResponse) {
@@ -50,6 +61,10 @@ export function routingDraft(r: RoutingResponse) {
   const pools = { vram: r.pools?.vram ?? r.proposedPools.vram, ram: r.pools?.ram ?? r.proposedPools.ram };
   return {
     use: r.use === "capacity" ? "capacity" : "group",
+    placement: r.placement ?? null,
+    detectedGPUs: r.detectedGPUs ?? [],
+    running: r.running ?? [],
+    placementRuntime: r.placementRuntime ?? null,
     pools,
     groups: Object.entries(r.groups ?? {}).map(([name, g]): GroupRow => ({
       name,
@@ -72,6 +87,8 @@ export function routingDraft(r: RoutingResponse) {
       suggestion: m.suggestedFlags && m.suggestedVramMiB && m.suggestedRamMiB
         ? { flags: m.suggestedFlags.join(" "), vram: m.suggestedVramMiB, ram: m.suggestedRamMiB }
         : undefined,
+      placementSingleMiB: m.placementSingleMiB,
+      placementSplitMiB: m.placementSplitMiB,
       fallback: !m.estimated && m.current?.vram == null,
       estimate: m.estimated ? `${Math.round(m.ctx / 1024)}k ctx · ${m.kvType}` : m.note || "not estimated",
     })),
@@ -156,7 +173,8 @@ export function modelsPayload(d: RoutingDraft, configSha: string, saved: Routing
 
 // The router; pools and capacities only with the capacity router.
 export function routerPayload(d: RoutingDraft, configSha: string) {
-  if (d.use !== "capacity") return { configSha, use: d.use, pools: {}, models: {} };
+  if (d.use !== "capacity") return { configSha, use: d.use, pools: {}, models: {}, ...(d.placement ? { confirmPlacementExit: true } : {}) };
+  if (d.placement) return { configSha, use: d.use };
   const pool = (vram: number, ram: number) => (d.usesRam ? { vram, ram } : { vram });
   return {
     configSha,

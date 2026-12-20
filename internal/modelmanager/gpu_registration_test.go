@@ -85,6 +85,19 @@ func TestRegister_CapacityRouterDoesNotRequireTemplateGroup(t *testing.T) {
 	}
 }
 
+func TestDetectedReportsEveryGPUForSettings(t *testing.T) {
+	makeGPU := func(index int, uuid string) hw.Accelerator {
+		name := "Tesla P40"
+		bytes := uint64(24 * gib)
+		return hw.Accelerator{Index: index, UUID: uuid, Kind: "gpu", Model: &name, Memory: hw.AcceleratorMemory{Kind: "dedicated", CapacityBytes: &bytes}}
+	}
+	m := &Manager{hardware: &hw.HardwareSnapshot{Accelerators: []hw.Accelerator{makeGPU(0, "GPU-0"), makeGPU(1, "GPU-1")}}}
+	detected := m.detected()
+	if len(detected.GPUs) != 2 || detected.GPUs[0].Index != 0 || detected.GPUs[1].Index != 1 || detected.VRAMGiB != 24 {
+		t.Fatalf("detected GPU list/limit = %+v", detected)
+	}
+}
+
 func TestRegister_InferSingleConfiguredPool(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Routing.Router.Settings.Capacity = &config.CapacityConfig{Pools: map[string]int64{"only": 100}}

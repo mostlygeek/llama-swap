@@ -114,6 +114,10 @@ func (m *Manager) handleSettingsPost(w http.ResponseWriter, r *http.Request, act
 		}
 	}
 	for name, t := range want.Templates {
+		if old, exists := mm.Templates[name]; exists && t.DefaultCtx != old.DefaultCtx {
+			writeErr(w, http.StatusForbidden, errors.New("template default context is automatic; edit maxCtx to change its limit"))
+			return
+		}
 		if !groupNameRe.MatchString(t.Group) || t.DefaultCtx < 512 || t.MaxCtx < t.DefaultCtx || len(t.KVTypes) == 0 {
 			writeErr(w, 400, errors.New("invalid template defaults"))
 			return
