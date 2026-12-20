@@ -127,6 +127,7 @@ func findDir(cfg config.ModelManagerConfig, id string) (config.ModelManagerDir, 
 type LocalModel struct {
 	Dir        string   `json:"dir"`
 	Path       string   `json:"path"`
+	Paths      []string `json:"paths,omitempty"`
 	Size       int64    `json:"size"`  // all parts of a split model
 	Parts      int      `json:"parts"` // files on disk (1 unless split)
 	Missing    int      `json:"missing"`
@@ -139,6 +140,59 @@ func scanLocal(cfg config.Config) []LocalModel {
 	for _, d := range cfg.ModelManager.Dirs {
 		root, err := filepath.EvalSymlinks(d.Path)
 		if err != nil {
+			continue
+		}
+		if d.Kind == "assets" {
+			known := map[fileIdentity]bool{}
+			ids := make([]string, 0, len(cfg.Models))
+			for id := range cfg.Models {
+				ids = append(ids, id)
+			}
+			slices.Sort(ids)
+			for _, id := range ids {
+				files := modelAssetsInDir(cfg.Models[id], d)
+				if len(files) == 0 {
+					continue
+				}
+				lm := LocalModel{Dir: d.ID, Registered: []string{id}}
+				for _, file := range files {
+					info, err := os.Stat(file)
+					if err != nil || !info.Mode().IsRegular() {
+						continue
+					}
+					known[identityOf(file, info)] = true
+					rel, _ := filepath.Rel(root, file)
+					lm.Paths = append(lm.Paths, filepath.Join(d.Path, rel))
+					lm.Size += info.Size()
+					lm.Parts++
+				}
+				if len(lm.Paths) > 0 {
+					lm.Path = lm.Paths[0]
+					out = append(out, lm)
+				}
+			}
+			_ = filepath.WalkDir(root, func(file string, entry fs.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return nil
+				}
+				if entry.IsDir() {
+					if rel, _ := filepath.Rel(root, file); strings.Count(rel, string(filepath.Separator)) >= 7 {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if !entry.Type().IsRegular() {
+					return nil
+				}
+				info, err := os.Stat(file)
+				if err != nil || known[identityOf(file, info)] {
+					return nil
+				}
+				rel, _ := filepath.Rel(root, file)
+				display := filepath.Join(d.Path, rel)
+				out = append(out, LocalModel{Dir: d.ID, Path: display, Paths: []string{display}, Size: info.Size(), Parts: 1, Registered: registeredBy(cfg, file)})
+				return nil
+			})
 			continue
 		}
 		_ = filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {

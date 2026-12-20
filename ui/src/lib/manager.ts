@@ -57,6 +57,7 @@ export type Estimate = {
 export type Local = {
   dir: string;
   path: string;
+  paths?: string[];
   size: number;
   parts: number;
   missing: number;
@@ -225,7 +226,7 @@ export function incompleteLabel(file: Local) {
   return "incomplete: " + file.missing.toLocaleString() + (file.missing === 1 ? " part missing" : " parts missing");
 }
 
-export const localTarget = ({ dir, path }: Local) => ({ dir, path });
+export const localTarget = ({ dir, path, paths }: Local) => ({ dir, path, ...(paths?.length ? { paths } : {}) });
 export const diskName = (disk: Disk) => disk.label || disk.id;
 
 export type Placement = { policy: "gpu" | "balanced" | "manual"; reserve: number };

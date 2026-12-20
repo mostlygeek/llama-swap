@@ -25,7 +25,7 @@
       {bytes(Math.max(0, target.freeBytes - file.size))} · {m.margin}% reserved
     </dd>
   </dl>
-  {#if file.parts > 1}<p>All parts will move. The server checks their combined size before queuing the move.</p>{/if}
+  {#if file.parts > 1}<p>{file.paths && file.paths.length > 1 ? "All listed assets" : "All parts"} will move. The server checks their combined size before queuing the move.</p>{/if}
 {/if}
 {#if !fits}<p role="alert" class="text-destructive">
     The destination is unavailable or has insufficient space after the required reserve.

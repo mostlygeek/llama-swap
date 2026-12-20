@@ -134,6 +134,112 @@ func resolveMoveSource(mm config.ModelManagerConfig, dirID, path string, recorde
 	return lm, nil
 }
 
+func resolveLocalSet(mm config.ModelManagerConfig, dirID, path string, paths []string) (*localModel, error) {
+	base, err := resolveLocal(mm, dirID, path)
+	if err != nil {
+		return nil, err
+	}
+	if len(paths) == 0 {
+		return base, nil
+	}
+	if base.dir.Kind != "assets" {
+		return nil, errors.New("asset sets require a directory declared with kind: assets")
+	}
+	set := &localModel{dir: base.dir, root: base.root, path: base.path}
+	seen := map[fileIdentity]bool{}
+	for _, candidate := range paths {
+		item, err := resolveLocal(mm, dirID, candidate)
+		if err != nil || item.dir.ID != base.dir.ID {
+			return nil, errors.New("asset set must contain regular files from one declared directory")
+		}
+		for i, file := range item.files {
+			identity := identityOf(file, item.originals[i])
+			if seen[identity] {
+				continue
+			}
+			seen[identity] = true
+			set.files = append(set.files, file)
+			set.originals = append(set.originals, item.originals[i])
+			set.logicalPaths = append(set.logicalPaths, item.logicalPaths[i])
+			set.size += item.originals[i].Size()
+		}
+	}
+	if len(set.files) == 0 || !seen[identityOf(base.files[0], base.originals[0])] {
+		return nil, errors.New("asset set must include its selected file")
+	}
+	return set, nil
+}
+
+func modelsUsingLocalModel(cfg config.Config, lm *localModel) ([]string, error) {
+	used, uncertain := filesInUse(cfg)
+	if len(uncertain) > 0 {
+		return nil, fmt.Errorf("cannot verify model usage at %s", uncertain[0])
+	}
+	users := map[string]bool{}
+	for _, file := range lm.files {
+		info, err := os.Stat(file)
+		if err != nil {
+			return nil, err
+		}
+		ids := used[identityOf(file, info)]
+		if len(ids) > 1 {
+			return nil, fmt.Errorf("asset is shared by models %s", strings.Join(ids, ", "))
+		}
+		for _, id := range ids {
+			users[id] = true
+		}
+	}
+	ids := make([]string, 0, len(users))
+	for id := range users {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+func modelAssetsInDir(model config.ModelConfig, dir config.ModelManagerDir) []string {
+	files, _ := modelAssetFiles(model.Cmd, []config.ModelManagerDir{dir})
+	root, err := filepath.EvalSymlinks(dir.Path)
+	if err != nil {
+		return nil
+	}
+	for i := range files {
+		if within(root, files[i]) != nil {
+			files[i] = ""
+		}
+	}
+	files = slices.DeleteFunc(files, func(path string) bool { return path == "" })
+	slices.Sort(files)
+	return slices.Compact(files)
+}
+
+func sameFileSet(left, right []string) bool {
+	leftIDs, rightIDs := map[fileIdentity]bool{}, map[fileIdentity]bool{}
+	for _, path := range left {
+		info, err := os.Stat(path)
+		if err != nil {
+			return false
+		}
+		leftIDs[identityOf(path, info)] = true
+	}
+	for _, path := range right {
+		info, err := os.Stat(path)
+		if err != nil {
+			return false
+		}
+		rightIDs[identityOf(path, info)] = true
+	}
+	if len(leftIDs) != len(rightIDs) {
+		return false
+	}
+	for id := range leftIDs {
+		if !rightIDs[id] {
+			return false
+		}
+	}
+	return true
+}
+
 // removeEmptyParents removes now-empty directories from dir up to root,
 // stopping at any other configured disk root nested inside it.
 func removeEmptyParents(root, dir string, keep []string) {
@@ -152,12 +258,12 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 		return
 	}
 	cfg, _ := m.state()
-	lm, err := resolveLocal(cfg.ModelManager, req.Dir, req.Path)
+	lm, err := resolveLocalSet(cfg.ModelManager, req.Dir, req.Path, req.Paths)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	ids, usageErr := modelsUsingPath(cfg, lm.path)
+	ids, usageErr := modelsUsingLocalModel(cfg, lm)
 	if usageErr != nil {
 		writeErr(w, http.StatusConflict, usageErr)
 		return
@@ -174,6 +280,16 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 		m.audit(actor, "delete", map[string]any{"path": lm.path, "files": len(lm.files), "bytes": lm.size})
 		writeJSON(w, http.StatusOK, map[string]any{"files": len(lm.files), "bytes": lm.size})
 		return
+	}
+	if lm.dir.Kind == "assets" {
+		if len(ids) != 1 {
+			writeErr(w, http.StatusConflict, fmt.Errorf("asset set spans registered models %s", strings.Join(ids, ", ")))
+			return
+		}
+		if !sameFileSet(lm.files, modelAssetsInDir(cfg.Models[ids[0]], lm.dir)) {
+			writeErr(w, http.StatusConflict, errors.New("asset set must include every file used by the registered model in this directory"))
+			return
+		}
 	}
 	if !req.Unregister {
 		writeErr(w, http.StatusConflict, fmt.Errorf("used by %s", strings.Join(ids, ", ")))
@@ -205,14 +321,14 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 				if err = lm.unchanged(); err != nil {
 					return nil, err
 				}
-				currentIDs, err := modelsUsingPath(current, lm.path)
+				currentIDs, err := modelsUsingLocalModel(current, lm)
 				if err != nil || !slices.Equal(ids, currentIDs) {
 					return nil, errors.New("registrations changed while waiting; retry deletion")
 				}
 				return removeModels(raw, ids)
 			},
 			check: func(cfg config.Config) error {
-				left, err := modelsUsingPath(cfg, lm.path)
+				left, err := modelsUsingLocalModel(cfg, lm)
 				if err != nil {
 					return err
 				}
@@ -222,7 +338,7 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 				return nil
 			},
 			done: func(cfg config.Config) bool {
-				left, err := modelsUsingPath(cfg, lm.path)
+				left, err := modelsUsingLocalModel(cfg, lm)
 				return err == nil && len(left) == 0
 			},
 			detail: map[string]any{"models": ids, "path": lm.path},
@@ -283,7 +399,9 @@ func (lm *localModel) remove(keep []string) error {
 			return err
 		}
 	}
-	removeEmptyParents(lm.root, filepath.Dir(lm.files[0]), keep)
+	for _, file := range lm.files {
+		removeEmptyParents(lm.root, filepath.Dir(file), keep)
+	}
 	return nil
 }
 
@@ -809,7 +927,7 @@ func (m *Manager) removeUnused(ctx context.Context, lm *localModel) error {
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
 	cfg, _ := m.state()
-	users, err := modelsUsingPath(cfg, lm.path)
+	users, err := modelsUsingLocalModel(cfg, lm)
 	if err != nil {
 		return err
 	}
@@ -821,7 +939,7 @@ func (m *Manager) removeUnused(ctx context.Context, lm *localModel) error {
 		if err != nil {
 			return err
 		}
-		users, err := modelsUsingPath(onDisk, lm.path)
+		users, err := modelsUsingLocalModel(onDisk, lm)
 		if err != nil {
 			return err
 		}

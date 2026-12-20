@@ -1494,6 +1494,103 @@ modelManager:
 	}
 }
 
+func TestModelManager_DeleteAssetSetRejectsSharedAndDeletesCompleteSet(t *testing.T) {
+	assets, cfgDir := t.TempDir(), t.TempDir()
+	modelsDir := filepath.Join(assets, "weights")
+	if err := os.Mkdir(modelsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	parts := []string{filepath.Join(modelsDir, "part-a.gguf"), filepath.Join(modelsDir, "part-b.gguf"), filepath.Join(assets, "vae.safetensors")}
+	for _, file := range parts {
+		if err := os.WriteFile(file, []byte("weights"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
+	raw := fmt.Sprintf(`models:
+  image:
+    cmd: "/bin/true --port ${PORT} --models %s --vae %s"
+  shared:
+    cmd: "/bin/true --port ${PORT} --vae %s"
+modelManager:
+  enabled: true
+  apiKeys: [secret]
+  dirs:
+    - {id: assets, path: %s, kind: assets}
+`, modelsDir, parts[2], parts[2], assets)
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rt := &fakeRuntime{}
+	var m *Manager
+	m = New(cfgPath, "", func() {
+		if cfg, err := config.LoadConfig(cfgPath); err == nil {
+			m.Attach(cfg, rt)
+		}
+	})
+	defer m.queue.closePersistence()
+	cfg, err := config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Attach(cfg, rt)
+	local := scanLocal(cfg)
+	var image LocalModel
+	for _, item := range local {
+		if slices.Equal(item.Registered, []string{"image"}) {
+			image = item
+		}
+	}
+	if len(image.Paths) != len(parts) {
+		t.Fatalf("asset set listing = %+v", image)
+	}
+	w := call(m, http.MethodPost, "/api/manager/local/delete", "secret", localRequest{Dir: "assets", Path: image.Path, Paths: image.Paths, Unregister: true}, nil)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "shared") {
+		t.Fatalf("shared asset delete = %d %s", w.Code, w.Body)
+	}
+	updated, err := removeModels([]byte(raw), []string{"shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, updated, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Attach(cfg, rt)
+	w = call(m, http.MethodPost, "/api/manager/local/delete", "secret", localRequest{Dir: "assets", Path: image.Path, Paths: image.Paths[:1], Unregister: true}, nil)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "every file") {
+		t.Fatalf("incomplete asset delete = %d %s", w.Code, w.Body)
+	}
+	w = call(m, http.MethodPost, "/api/manager/local/delete", "secret", localRequest{Dir: "assets", Path: image.Path, Paths: image.Paths, Unregister: true}, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("complete asset delete = %d %s", w.Code, w.Body)
+	}
+	var task Task
+	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		current, ok := m.queue.get(task.ID)
+		if ok && (current.State == TaskDone || current.State == TaskFailed) {
+			task = current
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if task.State != TaskDone {
+		t.Fatalf("delete task = %+v", task)
+	}
+	for _, file := range parts {
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Fatalf("asset remains %s: %v", file, err)
+		}
+	}
+}
+
 func (m *Manager) cfgForTest() config.Config { c, _ := m.state(); return c }
 
 // --- settings, detected memory, local disks -----------------------------------

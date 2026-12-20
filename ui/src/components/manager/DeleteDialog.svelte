@@ -9,10 +9,10 @@
 </script>
 
 <Dialog.Header>
-  <Dialog.Title>Delete this GGUF?</Dialog.Title>
+  <Dialog.Title>{file.paths && file.paths.length > 1 ? "Delete this asset set?" : "Delete this model file?"}</Dialog.Title>
   <Dialog.Description class="wrap-anywhere">{file.path}</Dialog.Description>
 </Dialog.Header>
-<p>{localSize(file)} · All parts will be deleted from disk.</p>
+<p>{localSize(file)} · {file.paths && file.paths.length > 1 ? "All listed files" : "The file and all parts"} will be deleted from disk.</p>
 {#if file.registered?.length}
   <p>
     Also removes <strong>{file.registered.join(", ")}</strong> from the config (backup kept). This runs as a task once no

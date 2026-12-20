@@ -138,6 +138,10 @@ it("displays one model name and total size but sends the unchanged API path", ()
   expect(localSize(split)).toBe("2 KiB · 2 parts");
   expect(localSize({ ...split, parts: 1 })).toBe("2 KiB");
 });
+it("sends the complete local asset set for move and delete", () => {
+  const assets = { ...split, paths: ["/assets/a.gguf", "/assets/vae.bin"] };
+  expect(localTarget(assets)).toEqual({ dir: "cold", path: split.path, paths: assets.paths });
+});
 it("reports missing parts separately from the count on disk", () => {
   expect(incompleteLabel({ ...split, missing: 1 })).toBe("incomplete: 1 part missing");
   expect(incompleteLabel({ ...split, missing: 2 })).toBe("incomplete: 2 parts missing");
