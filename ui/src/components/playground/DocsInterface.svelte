@@ -75,6 +75,7 @@
   let isStreaming = $state(false);
   let isQueued = $state(false);
   let responseStarted = $state(false);
+  let pageContextEnabled = $state(true);
   let modelSelectionTouched = $state(false);
   let isReasoning = $state(false);
   let reasoningStartTime = $state<number>(0);
@@ -88,6 +89,24 @@
   let catalog = $state(false);
   let signedIn = $derived($currentRoute === "/help" && !!sessionStorage.getItem(managerKeyPath));
   let toolDefs = $derived(catalog ? [catalogTool] : docsTools);
+  let pageContextRoute = $derived($currentRoute || "/");
+  let pageContextModel = $derived.by(() => {
+    const route = pageContextRoute.replace(/\/$/, "");
+    return [...$models].sort((a, b) => b.id.length - a.id.length).find((model) =>
+      route.endsWith(`/models/${encodeURIComponent(model.id)}`) || route.endsWith(`/models/${model.id}`)
+    )?.id;
+  });
+  let pageContextSummary = $derived(pageContextModel ? `${pageContextRoute} · ${pageContextModel}` : pageContextRoute);
+  let visibleSuggestions = $derived.by(() => {
+    if (messages.length > 0 || !pageContextEnabled) return suggestions;
+    const route = pageContextRoute.toLowerCase();
+    const question = route.includes("/models/") ? "Why is this model waiting or using this GPU?"
+      : route.includes("/manager") ? "What do my Model Manager tasks mean?"
+      : route.includes("/settings") ? "Which settings affect model loading and request routing?"
+      : route.includes("/activity") ? "What do the recent request errors tell me?"
+      : "What is happening on each GPU right now?";
+    return [{ number: 0, question }, ...suggestions.slice(0, 2)];
+  });
   let toolsLoaded = $state(false);
   let agentNotice = $state<string | null>(null);
   let showJinjaHint = $state(false);
@@ -369,6 +388,10 @@
       { role: "system", content: DOCS_AGENT_SYSTEM_PROMPT },
       ...messages.slice(0, -1), // everything but the empty placeholder
     ];
+    if (pageContextEnabled) request.splice(catalog ? 1 : 1, 0, {
+      role: "system",
+      content: `Current llama-swap UI page context (read-only, supplied by the user interface): route ${pageContextRoute}${pageContextModel ? `; open model ${pageContextModel}` : ""}. Use this only to make suggestions relevant. Do not infer hidden data from it.`,
+    });
     return request;
   }
 
@@ -575,6 +598,13 @@
       </p>
     {/if}
     <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+      <label class="flex items-center gap-1.5">
+        <input type="checkbox" bind:checked={pageContextEnabled} />
+        Use page context
+      </label>
+      {#if pageContextEnabled}<span class="text-muted-foreground" title={pageContextSummary}>Page: {pageContextSummary}</span>{/if}
+    </div>
+    <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
       <label class="flex items-center gap-2 font-medium">
         <input type="checkbox" bind:checked={catalog} disabled={isStreaming || (!signedIn && !catalog)} />
         Model Manager
@@ -620,7 +650,7 @@
               Choose a topic below or ask a question to get started.
             </p>
             <div class="mt-4 flex flex-col gap-2">
-              {#each suggestions as suggestion (suggestion.number)}
+              {#each visibleSuggestions as suggestion (suggestion.number)}
                 <button
                   type="button"
                   class="hover:bg-muted/70 disabled:hover:bg-transparent min-h-14 rounded-md border px-3 py-2 text-left text-sm transition-colors disabled:opacity-50"
@@ -630,7 +660,7 @@
                   <!-- The number is the topic's place in the pool, not this
                        button's place on screen, so it stays muted: it labels
                        the question rather than competing with it. -->
-                  <span class="text-muted-foreground tabular-nums">#{suggestion.number}.</span>
+                {#if suggestion.number > 0}<span class="text-muted-foreground tabular-nums">#{suggestion.number}.</span>{/if}
                   {suggestion.question}
                 </button>
               {/each}

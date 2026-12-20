@@ -1,5 +1,6 @@
 import { playgroundSessionHeaders } from "./playgroundSession";
 import { apiFetch } from "./uiAuth";
+import { managerKeyPath } from "./manager";
 import type { ToolDefinition } from "./chatApi";
 
 /**
@@ -89,6 +90,12 @@ async function rpc(method: string, params?: unknown, toolName?: string, signal?:
     "Mcp-Method": method,
     ...playgroundSessionHeaders,
   };
+  // The key stays in an HTTP header to our own server. It is never added to
+  // tool arguments, chat messages, or the model's context.
+  if (typeof sessionStorage !== "undefined") {
+    const managerKey = sessionStorage.getItem(managerKeyPath);
+    if (managerKey) headers["X-Manager-Key"] = managerKey;
+  }
   if (toolName) {
     headers["Mcp-Name"] = toolName;
   }

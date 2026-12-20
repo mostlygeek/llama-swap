@@ -64,6 +64,14 @@ describe("transport", () => {
     expect(typeof body.id).toBe("number");
   });
 
+  it("keeps the Model Manager session credential in the MCP request header", async () => {
+    vi.stubGlobal("sessionStorage", { getItem: () => "manager-session-secret" });
+    const calls = stubFetch({ jsonrpc: "2.0", id: 1, result: { tools: [] } });
+    await fetchToolDefinitions();
+    expect(headersOf(calls[0])["X-Manager-Key"]).toBe("manager-session-secret");
+    expect(calls[0].init.body).not.toContain("manager-session-secret");
+  });
+
   // The server rejects a Mcp-Name that disagrees with params.name.
   it("sets Mcp-Name on tools/call to match params.name", async () => {
     const calls = stubFetch({ jsonrpc: "2.0", id: 1, result: { content: [] } });
