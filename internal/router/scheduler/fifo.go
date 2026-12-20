@@ -142,6 +142,10 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 		s.grantHandler(req, req.Model)
 		return
 	}
+	if s.cfg.SerialLoads && len(s.active) > 0 {
+		s.enqueue(req)
+		return
+	}
 
 	// (4) Collision with an in-flight swap — queue.
 	if collidesWith(req.Model, evict, s.active) {
@@ -508,6 +512,10 @@ func (s *FIFO) drainQueue() {
 		if state == process.StateReady && len(evict) == 0 && !collidesWith(req.Model, evict, s.active) {
 			s.logger.Debugf("%s: queued request for model %s now served fast-path", s.name, req.Model)
 			s.grantHandler(req, req.Model)
+			continue
+		}
+		if s.cfg.SerialLoads && len(s.active) > 0 {
+			remaining = append(remaining, req)
 			continue
 		}
 		if collidesWith(req.Model, evict, s.active) {

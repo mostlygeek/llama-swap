@@ -2041,6 +2041,11 @@
                                             "additionalProperties": {
                                                 "type": "integer"
                                             }
+                                        },
+                                        "serialLoads": {
+                                            "type": "boolean",
+                                            "default": false,
+                                            "description": "Allow only one model load at a time across FIFO and placement scheduling. Ready models continue serving immediately; placement models up to 2048 MiB may load concurrently."
                                         }
                                     },
                                     "additionalProperties": false

@@ -119,6 +119,7 @@ func TestRunValidate_PlacementCommandFixture17Styles(t *testing.T) {
 		"llama-server --n-gpu-layers auto --spec-type=draft-mtp",
 		"llama-server -ngl 99 -ot '^token_embd[.]weight$=CUDA1'",
 		"llama-server --gpu-layers all --ctx-size 32768",
+		"llama-server --split-mode layer -np 2 -c 393216 -ctk q8_0 -ctv q8_0 --spec-type draft-mtp",
 		"sd-server --model /models/a.safetensors", "sd-server --model /models/b.safetensors",
 		"env FOO=bar ace-server --model /models/a.gguf",
 	}
@@ -129,7 +130,11 @@ func TestRunValidate_PlacementCommandFixture17Styles(t *testing.T) {
 	}
 	b.WriteString("models:\n")
 	for i, cmd := range commands {
-		fmt.Fprintf(&b, "  model%d:\n    cmd: %q\n    proxy: http://localhost:%d\n    placement:\n      singleMiB: 1000\n", i, cmd, 8000+i)
+		if i == 14 {
+			fmt.Fprintf(&b, "  model%d:\n    cmd: %q\n    proxy: http://localhost:%d\n    placement:\n      splitMiB:\n        GPU-11111111-1111-1111-1111-111111111111: 12000\n        GPU-22222222-2222-2222-2222-222222222222: 12000\n", i, cmd, 8000+i)
+		} else {
+			fmt.Fprintf(&b, "  model%d:\n    cmd: %q\n    proxy: http://localhost:%d\n    placement:\n      singleMiB: 1000\n", i, cmd, 8000+i)
+		}
 	}
 	require.NoError(t, os.WriteFile(configPath, []byte(b.String()), 0644))
 	var out strings.Builder

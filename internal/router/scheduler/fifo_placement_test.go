@@ -173,6 +173,42 @@ func newPlacementFIFO(t *testing.T, cfg PlacementConfig, effects *fakePlacementE
 	return s
 }
 
+func TestFIFO_PlacementSerialLoadsWaitBeforeEvictionExceptSmallModels(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		single    int64
+		wantStart bool
+	}{
+		{name: "large queued", single: 3 * placementGiB},
+		{name: "small bypass", single: 2 * placementGiB, wantStart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := placementNow
+			f := newFakePlacementEffects(placementFreshGPUs(now)[:1])
+			cfg := placementConfig(f, &now, map[string]PlacementModel{
+				"active": placementModel(4 * placementGiB),
+				"next":   placementModel(tc.single),
+			})
+			s := NewFIFO("placement-test", logmon.NewWriter(io.Discard), &stubPlanner{}, config.FifoConfig{SerialLoads: true}, nil, f)
+			if err := s.EnablePlacement(cfg); err != nil {
+				t.Fatalf("EnablePlacement: %v", err)
+			}
+			s.OnRequest(req("active"))
+			s.OnRequest(req("next"))
+			startedNext := false
+			for _, start := range f.starts {
+				startedNext = startedNext || start.model == "next"
+			}
+			if startedNext != tc.wantStart {
+				t.Fatalf("next started=%v, want %v; starts=%v queue=%v stops=%v", startedNext, tc.wantStart, f.starts, s.queued, f.stops)
+			}
+			if !tc.wantStart && len(f.stops) != 0 {
+				t.Fatalf("large model evicted before serial wait: stops=%v", f.stops)
+			}
+		})
+	}
+}
+
 func assertGPU(t *testing.T, start placementStart, want string) {
 	t.Helper()
 	if !reflect.DeepEqual(start.plan.GPUs, []string{want}) {

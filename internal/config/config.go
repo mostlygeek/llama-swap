@@ -335,7 +335,8 @@ type SchedulerSettings struct {
 }
 
 type FifoConfig struct {
-	Priority map[string]int `yaml:"priority"` // model ID -> priority, default 0
+	Priority    map[string]int `yaml:"priority"` // model ID -> priority, default 0
+	SerialLoads bool           `yaml:"serialLoads"`
 }
 
 type RouterConfig struct {

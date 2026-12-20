@@ -1172,6 +1172,24 @@ func TestModelManager_SetRoutingMovesGroupsAndKeepsRest(t *testing.T) {
 	}
 }
 
+func TestModelManager_RoutingEditPreservesSerialLoads(t *testing.T) {
+	raw := []byte("models:\n  a:\n    cmd: 'echo a ${PORT}'\n    proxy: http://localhost:${PORT}\n    ttl: 30\nrouting:\n  scheduler:\n    use: fifo\n    settings:\n      fifo:\n        serialLoads: true\n")
+	out, err := setRouting(raw, routingRequest{TTLs: map[string]int{"a": 60}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "serialLoads: true") {
+		t.Fatalf("Model Manager routing edit dropped serialLoads:\n%s", out)
+	}
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(string(out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Routing.Scheduler.Settings.Fifo.SerialLoads {
+		t.Fatal("serialLoads did not survive reloading edited config")
+	}
+}
+
 func TestModelManager_SetRoutingFileWithoutFinalNewline(t *testing.T) {
 	raw := "models:\n  \"a\":\n    cmd: llama-server --port ${PORT} -m /m/a.gguf"
 	out, err := setRouting([]byte(raw), routingRequest{TTLs: map[string]int{"a": 30}})

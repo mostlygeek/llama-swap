@@ -728,6 +728,9 @@ func (s *FIFO) applyPlacementDecision(req HandlerReq, canonical string, decision
 		return false
 	case ActionLoad:
 		model := s.placement.cfg.Models[canonical]
+		if s.cfg.SerialLoads && len(s.active) > 0 && model.Request.Single > 2048*(1<<20) {
+			return true
+		}
 		if evictionLoad(decision, model) {
 			return s.applyPlacementEviction(req, canonical, decision, now)
 		}

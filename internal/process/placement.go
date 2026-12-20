@@ -145,7 +145,7 @@ func isUnsafePlacedEnvKey(key string) bool {
 	return isPlacementLLAMAArg(key)
 }
 
-func validatePlacedArgs(args []string) error {
+func validatePlacedArgs(args []string, splitConfigured bool) error {
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
 		normalized := normalizePlacedFlag(arg)
@@ -165,6 +165,19 @@ func validatePlacedArgs(args []string) error {
 				if err != nil || n <= 0 {
 					return fmt.Errorf("manual placement flag %q requires a positive integer", arg)
 				}
+			}
+			continue
+		}
+		if normalized == "split-mode" || normalized == "sm" {
+			value := ""
+			if _, inline, ok := strings.Cut(arg, "="); ok {
+				value = inline
+			} else if i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			if !splitConfigured || (value != "layer" && value != "tensor") {
+				return fmt.Errorf("manual placement flag %q requires a splitMiB model placement and value layer or tensor", arg)
 			}
 			continue
 		}
@@ -259,7 +272,8 @@ func validatePlacedCommand(model config.ModelConfig) error {
 		return fmt.Errorf("GPU placement supports llama-server, sd-server, or env VAR=… ace-server commands")
 	}
 	if kind == "llama" {
-		if err := validatePlacedArgs(args); err != nil {
+		splitConfigured := model.Placement != nil && len(model.Placement.SplitMiB) >= 2
+		if err := validatePlacedArgs(args, splitConfigured); err != nil {
 			return err
 		}
 	} else {
@@ -347,6 +361,29 @@ func buildPlacedArgs(args []string, plan *GPUPlacement) []string {
 	if plan.Context > 0 {
 		out = stripContextFlags(out)
 	}
+	splitMode := "layer"
+	for i := 1; i < len(out); i++ {
+		if normalized := normalizePlacedFlag(out[i]); normalized == "split-mode" || normalized == "sm" {
+			if _, inline, ok := strings.Cut(out[i], "="); ok {
+				splitMode = inline
+			} else if i+1 < len(out) {
+				splitMode = out[i+1]
+				i++
+			}
+			continue
+		}
+	}
+	filtered := out[:0]
+	for i := 0; i < len(out); i++ {
+		if normalized := normalizePlacedFlag(out[i]); normalized == "split-mode" || normalized == "sm" {
+			if !strings.Contains(out[i], "=") && i+1 < len(out) {
+				i++
+			}
+			continue
+		}
+		filtered = append(filtered, out[i])
+	}
+	out = filtered
 	out = append(out, "--gpu-layers", "all", "--fit", "off")
 	hasDevice := false
 	for _, arg := range out {
@@ -365,7 +402,7 @@ func buildPlacedArgs(args []string, plan *GPUPlacement) []string {
 	if len(plan.UUIDs) == 1 {
 		out = append(out, "--split-mode", "none")
 	} else {
-		out = append(out, "--split-mode", "layer", "--tensor-split", tensorSplitRatios(plan.Bytes))
+		out = append(out, "--split-mode", splitMode, "--tensor-split", tensorSplitRatios(plan.Bytes))
 	}
 	if plan.Context > 0 {
 		out = append(out, "--ctx-size", strconv.Itoa(plan.Context))
@@ -434,6 +471,16 @@ func (p *ProcessCommand) EnsureReadyPlaced(ctx context.Context, timeout time.Dur
 		return err
 	}
 	if kind, _ := placedCommandKind(args); kind == "llama" {
+		if err := validatePlacedArgs(args, p.config.Placement != nil && len(p.config.Placement.SplitMiB) >= 2); err != nil {
+			return err
+		}
+		if len(placed.UUIDs) < 2 {
+			for i := 1; i < len(args); i++ {
+				if normalized := normalizePlacedFlag(args[i]); normalized == "split-mode" || normalized == "sm" {
+					return fmt.Errorf("manual --split-mode requires placement on at least two GPUs")
+				}
+			}
+		}
 		for i := 1; i < len(args); i++ {
 			if normalized := normalizePlacedFlag(args[i]); normalized == "ot" || normalized == "override-tensor" {
 				value := ""

@@ -1025,6 +1025,10 @@ routing:
     use: fifo
     settings:
       fifo:
+        # serialLoads: let at most one model load run at a time (default false)
+        # - applies to both FIFO fit selectors and capacity placement
+        # - ready models continue serving; placement models up to 2048 MiB bypass the queue
+        # serialLoads: true
         # priority: a dictionary of model ID or alias -> priority
         # - an alias applies to the model it resolves to; list each model once
         # - optional, default: empty dictionary

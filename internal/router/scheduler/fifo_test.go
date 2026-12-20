@@ -168,6 +168,29 @@ func req(model string) HandlerReq {
 	}
 }
 
+func TestFIFO_SerialLoadsQueuesNewLoadButServesReadyModel(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["loading"] = process.StateStarting
+	eff.states["ready"] = process.StateReady
+	eff.states["next"] = process.StateStopped
+	s := NewFIFO("test", logmon.NewWriter(io.Discard), &stubPlanner{}, config.FifoConfig{SerialLoads: true}, nil, eff)
+	s.active["loading"] = &activeSwap{modelID: "loading", generation: 1}
+	s.OnRequest(reqCh("ready"))
+	if eff.lastServeReq.Model != "ready" {
+		t.Fatalf("ready model was not served during another load: %+v", eff.grants)
+	}
+	next := reqCh("next")
+	s.OnRequest(next)
+	if len(eff.starts) != 0 || len(s.queued) != 1 || s.queued[0].Model != "next" {
+		t.Fatalf("load should wait in queue; starts=%v queue=%v", eff.starts, s.queued)
+	}
+	delete(s.active, "loading")
+	s.drainQueue()
+	if len(eff.starts) != 1 || eff.starts[0].model != "next" {
+		t.Fatalf("queued load did not start after prior completion: %v", eff.starts)
+	}
+}
+
 // reqCh creates a HandlerReq with a unique Respond channel so OnCancel can
 // identify it among queued requests and swap waiters.
 func reqCh(model string) HandlerReq {

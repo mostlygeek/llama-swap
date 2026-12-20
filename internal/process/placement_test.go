@@ -118,6 +118,7 @@ func TestProcessPlacement_ValidateGPUCommand(t *testing.T) {
 		{name: "underscore gpu layers", cmd: "llama-server --gpu_layers 20", wantErr: true},
 		{name: "underscore n gpu layers equals", cmd: "llama-server --n_gpu_layers=20", wantErr: true},
 		{name: "split mode", cmd: "llama-server --split-mode row", wantErr: true},
+		{name: "split mode layer without configured split", cmd: "llama-server --split-mode layer", wantErr: true},
 		{name: "split mode short equals", cmd: "llama-server -sm=layer", wantErr: true},
 		{name: "tensor split alias", cmd: "llama-server -ts 0.5,0.5", wantErr: true},
 		{name: "main gpu underscore", cmd: "llama-server --main_gpu 0", wantErr: true},
@@ -183,6 +184,51 @@ func TestProcessPlacement_ValidateGPUCommand(t *testing.T) {
 				t.Fatalf("ValidateGPUCommand: %v", err)
 			}
 		})
+	}
+}
+
+func TestProcessPlacement_ValidateManualSplitMode(t *testing.T) {
+	for _, mode := range []string{"layer", "tensor"} {
+		model := config.ModelConfig{Cmd: "llama-server --split-mode " + mode}
+		if err := ValidateGPUCommand(model); err == nil {
+			t.Fatalf("ValidateGPUCommand(%q) unexpectedly succeeded without splitMiB", mode)
+		}
+		model.Placement = &config.ModelPlacement{SplitMiB: map[string]int64{"GPU-00000000-0000-0000-0000-000000000001": 1, "GPU-00000000-0000-0000-0000-000000000002": 1}}
+		if err := ValidateGPUCommand(model); err != nil {
+			t.Fatalf("ValidateGPUCommand(%q) with splitMiB: %v", mode, err)
+		}
+	}
+}
+
+func TestProcessPlacement_ManualSplitModeAndMTPFixture(t *testing.T) {
+	for _, mode := range []string{"layer", "tensor"} {
+		t.Run(mode, func(t *testing.T) {
+			conf, argsFile, _ := placedFakeModel(t, "--split-mode "+mode+" -np 2 -c 393216 -ctk q8_0 -ctv q8_0 --spec-type draft-mtp")
+			conf.Placement = &config.ModelPlacement{SplitMiB: map[string]int64{"GPU-a": 1, "GPU-b": 1}}
+			p := newProcessCommand(t, conf)
+			t.Cleanup(func() { _ = p.Stop(testStopTimeout) })
+			plan := GPUPlacement{UUIDs: []string{"GPU-a", "GPU-b"}, Bytes: []int64{1 << 30, 2 << 30}}
+			ctx, cancel := context.WithTimeout(context.Background(), testStartTimeout)
+			defer cancel()
+			if err := p.EnsureReadyPlaced(ctx, testStartTimeout, plan); err != nil {
+				t.Fatalf("EnsureReadyPlaced: %v", err)
+			}
+			argv := placedArgv(t, argsFile)
+			assertArgvValue(t, argv, "--split-mode", mode)
+			assertArgvValue(t, argv, "-np", "2")
+			assertArgvValue(t, argv, "-c", "393216")
+			assertArgvValue(t, argv, "-ctk", "q8_0")
+			assertArgvValue(t, argv, "-ctv", "q8_0")
+			assertArgvValue(t, argv, "--spec-type", "draft-mtp")
+		})
+	}
+	conf, _, _ := placedFakeModel(t, "--split-mode tensor")
+	conf.Placement = &config.ModelPlacement{SplitMiB: map[string]int64{"GPU-a": 1, "GPU-b": 1}}
+	p := newProcessCommand(t, conf)
+	ctx, cancel := context.WithTimeout(context.Background(), testStartTimeout)
+	defer cancel()
+	if err := p.EnsureReadyPlaced(ctx, testStartTimeout, GPUPlacement{UUIDs: []string{"GPU-a"}, Bytes: []int64{1}}); err == nil || !strings.Contains(err.Error(), "at least two GPUs") {
+		t.Fatalf("single GPU manual split error = %v", err)
 	}
 }
 

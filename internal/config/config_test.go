@@ -2185,6 +2185,16 @@ routing:
 	assert.Equal(t, 5, cfg.Routing.Scheduler.Settings.Fifo.Priority["gemma"])
 }
 
+func TestConfig_Routing_FifoSerialLoads(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(twoModels + "\nrouting:\n  scheduler:\n    settings:\n      fifo:\n        serialLoads: true\n"))
+	require.NoError(t, err)
+	assert.True(t, cfg.Routing.Scheduler.Settings.Fifo.SerialLoads)
+
+	cfg, err = LoadConfigFromReader(strings.NewReader(twoModels))
+	require.NoError(t, err)
+	assert.False(t, cfg.Routing.Scheduler.Settings.Fifo.SerialLoads)
+}
+
 func TestConfig_Routing_FifoPriorityAlias(t *testing.T) {
 	yaml := `
 models:
