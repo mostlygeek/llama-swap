@@ -4,6 +4,7 @@
   import { Button } from "$lib/components/ui/button";
   import { Tabs, TabsContent, TabsList, TabsTrigger } from "$lib/components/ui/tabs";
   import { ManagerStore, provideManager } from "$lib/managerStore.svelte";
+  import { gpuVramSummary } from "$lib/manager";
   import LoginDialog from "../components/manager/LoginDialog.svelte";
   import SearchPanel from "../components/manager/SearchPanel.svelte";
   import RepoPanel from "../components/manager/RepoPanel.svelte";
@@ -23,7 +24,7 @@
       <h3 class="text-lg font-semibold">Model Manager</h3>
       {#if m.status}
         <p class="text-muted-foreground">
-          {m.status.vramGiB} GiB VRAM{m.status.vramSource === "detected" ? " (auto)" : ""} · {m.status.ramGiB} GiB RAM{m
+          {gpuVramSummary(m.status.gpus?.length ?? 0, m.status.vramGiB, m.status.vramSource === "detected" ? "auto" : "configured")} · {m.status.ramGiB} GiB RAM{m
             .status.ramSource === "detected"
             ? " (auto)"
             : ""} · {m.status.running?.length ? "Loaded: " + m.status.running.join(", ") : "No models loaded"}

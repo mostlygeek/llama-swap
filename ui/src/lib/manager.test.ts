@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   manager,
+  gpuVramSummary,
   localBlocks,
   bytes,
   eta,
@@ -23,6 +24,13 @@ import {
   type Task,
 } from "./manager";
 afterEach(() => vi.unstubAllGlobals());
+
+describe("GPU VRAM summary", () => {
+  it("shows physical card count and makes the one-card estimate limit explicit", () => {
+    expect(gpuVramSummary(2, 24, "auto")).toBe("2 × 24 GiB VRAM (auto, per card)");
+    expect(gpuVramSummary(1, 16, "configured")).toBe("16 GiB VRAM (configured, per card)");
+  });
+});
 it("sends JSON with the manager key only in the header", async () => {
   const fetch = vi.fn().mockResolvedValue(Response.json({ id: "1" }));
   vi.stubGlobal("fetch", fetch);

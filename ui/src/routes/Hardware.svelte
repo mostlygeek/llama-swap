@@ -197,7 +197,7 @@
           <div class="mb-3 flex items-baseline justify-between gap-4">
             <h4 class="text-sm font-semibold text-muted-foreground">Accelerators</h4>
             <span class="text-xs text-muted-foreground"
-              >{hardware.accelerators.length} detected{#if hardware.managerLimits}{` · Model Manager plans with ${hardware.managerLimits.vramGiB} GiB VRAM (${source(hardware.managerLimits.vramSource)})`}{/if}</span
+              >{hardware.accelerators.length} detected{#if hardware.managerLimits}{` · Model Manager per-card limit: ${hardware.accelerators.length > 1 ? `${hardware.accelerators.length} × ` : ""}${hardware.managerLimits.vramGiB} GiB VRAM (${source(hardware.managerLimits.vramSource)}); estimates compare with one card`}{/if}</span
             >
           </div>
           {#if hardware.accelerators.length === 0}

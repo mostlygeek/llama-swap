@@ -47,10 +47,11 @@
       {fits[e.fit]}
     </strong>
     {#if m.status}
-      {@render meter("VRAM", e.vramGiB, m.status.vramGiB)}
+      {@render meter("VRAM per GPU", e.vramGiB, m.status.vramGiB)}
       {@render meter("RAM", e.ramGiB, m.status.ramGiB)}
     {/if}
   </div>
+  <p class="text-muted-foreground">VRAM fit is compared against one GPU, not the combined memory of all cards.</p>
   <div>
     {e.arch} · {gib(e.weightsGiB)} of weights · {e.gpuLayers}/{e.layers} layers on GPU · {e.ctx.toLocaleString()} tokens ·
     {e.kvType}

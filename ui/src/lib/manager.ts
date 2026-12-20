@@ -79,6 +79,10 @@ export type Task = {
   error?: string;
 };
 export type OrphanPart = { path: string; dir: string; size: number; taskId?: string; resumable: boolean };
+export function gpuVramSummary(count: number, vramGiB: number, source: string) {
+  const cards = Math.max(1, count);
+  return `${cards > 1 ? `${cards} × ` : ""}${vramGiB} GiB VRAM (${source}, per card)`;
+}
 export class ManagerError extends Error {
   constructor(
     public status: number,
