@@ -17,6 +17,7 @@ import {
   type Estimate,
   type Hit,
   type Local,
+  type OrphanPart,
   type Placement,
   type Repo,
   type Status,
@@ -37,6 +38,8 @@ export function provideManager(store: ManagerStore) {
 export class ManagerStore extends ManagerSession {
   status = $state<Status>();
   tasks = $state<Task[]>([]);
+  orphans = $state<OrphanPart[]>([]);
+  revisionPrompt = $state<{ id: string; sha: string }>();
   files = $state<Local[]>([]);
   disks = $derived(this.status?.dirs ?? []);
   templates = $derived(this.status?.templates ?? []);
@@ -202,10 +205,11 @@ export class ManagerStore extends ManagerSession {
 
   protected async refresh(knownTasks?: Task[]) {
     const seen = this.tasks;
-    const [s, files, tasks] = await Promise.all([
+    const [s, files, tasks, orphans] = await Promise.all([
       this.api<Status>("status"),
       this.api<Local[]>("local"),
       knownTasks ?? this.api<Task[]>("tasks"),
+      this.api<OrphanPart[]>("orphans"),
     ]);
     if (seen !== this.tasks) return;
     this.status = s;
@@ -213,6 +217,7 @@ export class ManagerStore extends ManagerSession {
     if (!s.templates?.some((t) => t.name === this.template)) this.defaults(s.templates?.[0]?.name ?? "");
     this.files = files ?? [];
     this.updateTasks(tasks ?? []);
+    this.orphans = orphans ?? [];
   }
   update() {
     return this.run(() => this.refresh());
@@ -275,9 +280,8 @@ export class ManagerStore extends ManagerSession {
     const { repo, sha } = this.repo!;
     return this.queue("download", { repo, sha, quant, dir: this.dir, mmproj: this.mmproj });
   }
-  cancel(id: string) {
+  cancel(id: string, discard = false) {
     return this.run(async () => {
-      const discard = window.confirm("Cancel and delete the downloaded partial files? Choose Cancel in the next prompt to keep them.") && window.confirm("Confirm deletion of the partial download files?");
       await this.api("tasks/" + encodeURIComponent(id) + "/cancel", { discard });
       await this.refresh();
     });
@@ -288,11 +292,26 @@ export class ManagerStore extends ManagerSession {
       await this.refresh();
     });
   }
-  resume(id: string) {
+  resume(id: string, revision = "") {
     return this.run(async () => {
-      await this.api("tasks/" + encodeURIComponent(id) + "/resume", {});
-      await this.refresh();
+      try {
+        await this.api("tasks/" + encodeURIComponent(id) + "/resume", { revision });
+        this.revisionPrompt = undefined;
+        await this.refresh();
+      } catch (error) {
+        if (error instanceof ManagerError && error.code === "repo_revision_changed") {
+          this.revisionPrompt = { id, sha: String(error.details?.latestSHA ?? "latest") };
+          return;
+        }
+        throw error;
+      }
     });
+  }
+  deleteOrphan(path: string) {
+    return this.run(async () => { await this.api("orphans/delete", { path }); await this.refresh(); });
+  }
+  retryMove(id: string) {
+    return this.run(async () => { await this.api("tasks/" + encodeURIComponent(id) + "/retry", {}); await this.refresh(); });
   }
 
   open(action: Action, file: Local, target = "") {

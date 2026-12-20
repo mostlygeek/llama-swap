@@ -30,10 +30,12 @@ export type Settings = {
   vramGiB: number;
   ramGiB: number;
   freeMarginPercent: number;
+  downloadLimitMBps?: number;
   allowedFlags: string[];
   templates: Record<string, Command>;
 };
-type WireSettings = Omit<Settings, "dirs" | "templates" | "allowedFlags"> & {
+type WireSettings = Omit<Settings, "dirs" | "templates" | "allowedFlags" | "downloadLimitMBps"> & {
+  downloadLimitMBps?: number;
   dirs: Directory[] | null;
   templates: Record<string, Command> | null;
   allowedFlags: string[] | null;
@@ -62,6 +64,7 @@ export function draftFrom(settings: WireSettings) {
     ramGiB: settings.ramGiB,
     vramGiB: settings.vramGiB,
     freeMarginPercent: settings.freeMarginPercent,
+    downloadLimitMBps: settings.downloadLimitMBps,
     flags: (settings.allowedFlags ?? []).join(", "),
     templates: Object.entries(settings.templates ?? {}).map(([name, t]) => ({
       name,
@@ -83,12 +86,13 @@ export function clampDefaultContext(template: Draft["templates"][number]) {
 }
 
 export function settingsFrom(draft: Draft): Settings {
-  const { dirs, vramGiB, ramGiB, freeMarginPercent, flags, templates } = draft;
+  const { dirs, vramGiB, ramGiB, freeMarginPercent, downloadLimitMBps, flags, templates } = draft;
   return {
     dirs,
     vramGiB,
     ramGiB,
     freeMarginPercent,
+    ...(downloadLimitMBps === undefined ? {} : { downloadLimitMBps }),
     allowedFlags: flags
       .split(",")
       .map((f) => f.trim())
@@ -104,7 +108,7 @@ export function validationError(d: Draft) {
   if (new Set(ids).size !== ids.length) return "Each disk needs a unique ID.";
   if (d.dirs.some((row) => !/^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/.test(row.path))) return "Enter an absolute path for each disk.";
   if (
-    ![d.ramGiB, d.vramGiB, d.freeMarginPercent].every((v) => Number.isFinite(v) && v >= 0) ||
+    ![d.ramGiB, d.vramGiB, d.freeMarginPercent, d.downloadLimitMBps ?? 0].every((v) => Number.isFinite(v) && v >= 0) ||
     d.freeMarginPercent > 100
   )
     return "Check the memory limits and free-space margin.";

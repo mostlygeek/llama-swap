@@ -33,7 +33,7 @@ it("does not schedule idle polls and reuses the terminal task list", async () =>
   expect(calls).toEqual(["tasks"]);
   list = [{ ...task, state: "done" }];
   await vi.advanceTimersByTimeAsync(5000);
-  expect(calls).toEqual(["tasks", "tasks", "status", "local"]);
+  expect(calls).toEqual(["tasks", "tasks", "status", "local", "orphans"]);
   expect(vi.getTimerCount()).toBe(0);
 });
 

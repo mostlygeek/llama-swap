@@ -295,6 +295,16 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 		return
 	}
 	t, err := m.queue.addDisk(src.path, diskID, free, margin, src.size, "move", title, actor, func(ctx context.Context, t *Task) (any, error) {
+		m.queue.update(t, func(t *Task) {
+			t.MoveSourceDir = req.Dir
+			t.MoveTargetDir = req.To
+			t.MovePath = req.Path
+			t.MovePartPaths = make([]string, len(dests))
+			for i, dest := range dests {
+				rel, _ := filepath.Rel(toRoot, dest)
+				t.MovePartPaths[i] = rel + ".part"
+			}
+		})
 		current, _ := m.state()
 		target, ok := findDir(current.ModelManager, to.ID)
 		if !ok || target.Path != to.Path {

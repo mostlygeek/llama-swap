@@ -35,6 +35,7 @@ type ModelManagerConfig struct {
 	RAMGiB  float64 `yaml:"ramGiB"`
 	// FreeMarginPercent of a disk must stay free after a download.
 	FreeMarginPercent float64 `yaml:"freeMarginPercent"`
+	DownloadLimitMBps float64 `yaml:"downloadLimitMBps"`
 
 	Templates map[string]ModelManagerTemplate `yaml:"templates"`
 	// AllowedFlags are the only extra llama-server flags a registration may add.

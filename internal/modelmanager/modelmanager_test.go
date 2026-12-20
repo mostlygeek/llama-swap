@@ -451,6 +451,7 @@ func newTestManager(t *testing.T, enabled bool, keys []string) (*Manager, string
 			m.Attach(c, rt)
 		}
 	})
+	t.Cleanup(m.queue.closePersistence)
 	m.Attach(cfg, rt)
 	return m, cfgPath, models, rt
 }
@@ -1160,6 +1161,9 @@ groups:
 		}
 	}
 	cur, _ := m.state()
+	if err := m.queue.flushPersist(); err != nil {
+		t.Fatal(err)
+	}
 	if task.State != TaskDone || len(cur.ModelManager.Dirs) != 2 || cur.ModelManager.APIKeys[0] != "secret" {
 		t.Fatalf("task %s %s dirs %v", task.State, task.Error, cur.ModelManager.Dirs)
 	}

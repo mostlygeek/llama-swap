@@ -26,12 +26,13 @@ type settings struct {
 	VRAMGiB           float64                                `json:"vramGiB" yaml:"vramGiB"`
 	RAMGiB            float64                                `json:"ramGiB" yaml:"ramGiB"`
 	FreeMarginPercent float64                                `json:"freeMarginPercent" yaml:"freeMarginPercent"`
+	DownloadLimitMBps float64                                `json:"downloadLimitMBps" yaml:"downloadLimitMBps"`
 	AllowedFlags      []string                               `json:"allowedFlags" yaml:"allowedFlags"`
 	Templates         map[string]config.ModelManagerTemplate `json:"templates" yaml:"templates"`
 }
 
 func settingsOf(mm config.ModelManagerConfig) settings {
-	return settings{mm.Dirs, mm.VRAMGiB, mm.RAMGiB, mm.FreeMarginPercent, mm.AllowedFlags, mm.Templates}
+	return settings{mm.Dirs, mm.VRAMGiB, mm.RAMGiB, mm.FreeMarginPercent, mm.DownloadLimitMBps, mm.AllowedFlags, mm.Templates}
 }
 
 func (m *Manager) handleSettingsGet(w http.ResponseWriter, cfg config.Config) {
@@ -103,7 +104,7 @@ func (m *Manager) handleSettingsPost(w http.ResponseWriter, r *http.Request, act
 		writeErr(w, 403, errors.New("edit commands and allowed flags in the configuration file"))
 		return
 	}
-	if want.FreeMarginPercent < 0 || want.FreeMarginPercent > 100 || want.RAMGiB < 0 || want.VRAMGiB < 0 {
+	if want.FreeMarginPercent < 0 || want.FreeMarginPercent > 100 || want.RAMGiB < 0 || want.VRAMGiB < 0 || want.DownloadLimitMBps < 0 || want.DownloadLimitMBps > 10000 {
 		writeErr(w, 400, errors.New("invalid storage or memory limits"))
 		return
 	}
@@ -154,7 +155,7 @@ func (m *Manager) handleSettingsPost(w http.ResponseWriter, r *http.Request, act
 		}
 		got := settingsOf(c.ModelManager)
 		// Validation fills defaults; compare what was asked for.
-		if !slices.Equal(got.Dirs, expect) || !slices.Equal(got.AllowedFlags, mm.AllowedFlags) || !reflect.DeepEqual(templateNames(got), templateNames(settingsOf(mm))) {
+		if !slices.Equal(got.Dirs, expect) || !slices.Equal(got.AllowedFlags, mm.AllowedFlags) || got.DownloadLimitMBps != want.DownloadLimitMBps || !reflect.DeepEqual(templateNames(got), templateNames(settingsOf(mm))) {
 			return errors.New("the saved settings differ from the request")
 		}
 		for name, t := range want.Templates {
@@ -448,7 +449,7 @@ func replaceSettings(raw []byte, s settings) ([]byte, error) {
 	}
 	bm, _ := before["modelManager"].(map[string]any)
 	am, _ := after["modelManager"].(map[string]any)
-	for _, k := range []string{"dirs", "vramGiB", "ramGiB", "freeMarginPercent", "templates"} {
+	for _, k := range []string{"dirs", "vramGiB", "ramGiB", "freeMarginPercent", "downloadLimitMBps", "templates"} {
 		delete(bm, k)
 		delete(am, k)
 	}

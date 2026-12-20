@@ -11,10 +11,12 @@ package modelmanager
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -23,6 +25,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,13 +73,68 @@ type Manager struct {
 	memTotal uint64 // bytes the OS reports as total memory
 }
 
+type OrphanPart struct {
+	Path      string `json:"path"`
+	Dir       string `json:"dir"`
+	Size      int64  `json:"size"`
+	TaskID    string `json:"taskId,omitempty"`
+	Resumable bool   `json:"resumable"`
+}
+
+func (m *Manager) orphanParts(cfg config.Config) []OrphanPart {
+	known := map[string]Task{}
+	for _, task := range m.queue.list() {
+		if task.Resume == nil {
+			continue
+		}
+		for _, part := range task.Resume.Files {
+			known[partialPath(part.Dest, part.URL)] = task
+		}
+	}
+	var out []OrphanPart
+	for _, dir := range cfg.ModelManager.Dirs {
+		root, err := filepath.EvalSymlinks(dir.Path)
+		if err != nil {
+			continue
+		}
+		_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".part") {
+				return nil
+			}
+			if task, ok := known[path]; ok {
+				if task.State == TaskQueued || task.State == TaskRunning || task.State == TaskPaused || task.State == TaskInterrupted {
+					return nil
+				}
+				info, err := entry.Info()
+				if err == nil {
+					out = append(out, OrphanPart{Path: path, Dir: dir.ID, Size: info.Size(), TaskID: task.ID, Resumable: task.Kind == "download"})
+				}
+				return nil
+			}
+			info, err := entry.Info()
+			if err == nil {
+				out = append(out, OrphanPart{Path: path, Dir: dir.ID, Size: info.Size()})
+			}
+			return nil
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
 type revisionChangedError struct{ latest string }
 
 func (e revisionChangedError) Error() string {
 	return "repository revision changed; choose whether to resume the pinned revision or use the latest revision"
 }
 
-func (m *Manager) restoreDownloadTask(ctx context.Context, task Task, dir config.ModelManagerDir, latest bool) error {
+func (m *Manager) restoreDownloadTask(ctx context.Context, task Task, dir config.ModelManagerDir, choice string) error {
 	resume := task.Resume
 	if resume == nil || len(resume.Files) == 0 {
 		return errors.New("saved download has no file metadata")
@@ -86,41 +144,42 @@ func (m *Manager) restoreDownloadTask(ctx context.Context, task Task, dir config
 		return err
 	}
 	if info.SHA != resume.SHA {
-		if !latest {
+		if choice == "" {
 			return revisionChangedError{latest: info.SHA}
 		}
-		var files []string
-		if resume.Quant != "" {
-			q, ok := findQuant(info, resume.Quant)
-			if !ok {
-				return errors.New("selected quant is no longer available")
+		if choice == "pinned" { /* keep the saved revision-specific URLs and checksums */
+		} else if choice != "latest" {
+			return errors.New("invalid revision choice")
+		} else {
+			var files []string
+			if resume.Quant != "" {
+				q, ok := findQuant(info, resume.Quant)
+				if !ok {
+					return errors.New("selected quant is no longer available")
+				}
+				files = append(files, q.Files...)
 			}
-			files = append(files, q.Files...)
-		}
-		if resume.MMProj != "" {
-			p, err := findProjector(info, resume.MMProj)
-			if err != nil {
-				return err
+			if resume.MMProj != "" {
+				p, err := findProjector(info, resume.MMProj)
+				if err != nil {
+					return err
+				}
+				files = append(files, p.Files...)
 			}
-			files = append(files, p.Files...)
-		}
-		if len(files) == 0 {
-			return errors.New("saved download has no selected files")
-		}
-		var parts []DownloadPart
-		for _, file := range files {
-			dest, err := targetPath(dir, resume.Repo, file)
-			if err != nil {
-				return err
+			if len(files) == 0 {
+				return errors.New("saved download has no selected files")
 			}
-			parts = append(parts, DownloadPart{File: file, Dest: dest, URL: m.hf.fileURL(info.Repo, info.SHA, file), Size: info.Sizes[file], SHA256: info.SHA256[file]})
+			var parts []DownloadPart
+			for _, file := range files {
+				dest, err := targetPath(dir, resume.Repo, file)
+				if err != nil {
+					return err
+				}
+				parts = append(parts, DownloadPart{File: file, Dest: dest, URL: m.hf.fileURL(info.Repo, info.SHA, file), Size: info.Sizes[file], SHA256: info.SHA256[file]})
+			}
+			resume.SHA, resume.Files = info.SHA, parts
+			m.queue.updateID(task.ID, func(saved *Task) { saved.Resume = resume })
 		}
-		resume.SHA, resume.Files = info.SHA, parts
-		m.queue.updateID(task.ID, func(saved *Task) { saved.Resume = resume })
-	}
-	root, err := filepath.EvalSymlinks(dir.Path)
-	if err != nil {
-		return err
 	}
 	var items []downloadItem
 	var reserve int64
@@ -142,17 +201,7 @@ func (m *Manager) restoreDownloadTask(ctx context.Context, task Task, dir config
 		return err
 	}
 	returnIf := m.queue.attachResume(task.ID, diskID, reserve, func(runCtx context.Context, t *Task) (any, error) {
-		var done int64
-		for i := range items {
-			it := items[i]
-			if err := downloadWithRetry(runCtx, m.hf, it.url, root, it.dest, it.size, resume.Files[i].SHA256, func(n int64) {
-				m.queue.update(t, func(t *Task) { t.BytesDone = done + n; t.BytesTotal = totalDownloadSize(items) })
-			}, nil); err != nil {
-				return nil, err
-			}
-			done += it.size
-		}
-		return map[string]any{"files": len(items)}, nil
+		return m.runDownload(runCtx, t, dir, resume, task.Actor)
 	})
 	if !returnIf {
 		return errors.New("download task changed while preparing resume")
@@ -168,6 +217,36 @@ func totalDownloadSize(items []downloadItem) int64 {
 	return total
 }
 
+func reusableSource(mm config.ModelManagerConfig, targetID, repo, file string, size int64, sum string) string {
+	if size <= 0 || sum == "" {
+		return ""
+	}
+	for _, dir := range mm.Dirs {
+		if dir.ID == targetID {
+			continue
+		}
+		path, err := targetPath(dir, repo, file)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+			continue
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, f)
+		closeErr := f.Close()
+		if copyErr == nil && closeErr == nil && checkSum(h, sum) == nil {
+			return path
+		}
+	}
+	return ""
+}
+
 // New creates the manager shared by every Server a config reload creates.
 // reload must re-read the config file, like SIGHUP does.
 func New(configPath, configDir string, reload func()) *Manager {
@@ -180,6 +259,7 @@ func New(configPath, configDir string, reload func()) *Manager {
 	m.queue = newTaskQueueAt(queuePath, func(t Task) {
 		m.audit(t.Actor, t.Kind, map[string]any{"task": t.Title, "state": t.State, "error": t.Error, "result": t.Result})
 	})
+	m.queue.discardParts = func(t Task) { cfg, _ := m.state(); m.discardDownloadParts(cfg, t) }
 	return m
 }
 
@@ -194,6 +274,37 @@ func (m *Manager) AttachRetiring(cfg config.Config, rt, old Runtime) {
 	m.retiring = old
 	m.cfg, m.runtime = cfg, rt
 	m.mu.Unlock()
+	m.cleanupInterruptedMoves(cfg)
+}
+
+func (m *Manager) cleanupInterruptedMoves(cfg config.Config) {
+	for _, task := range m.queue.list() {
+		if task.Kind != "move" || task.State != TaskInterrupted || len(task.MovePartPaths) == 0 {
+			continue
+		}
+		dir, ok := findDir(cfg.ModelManager, task.MoveTargetDir)
+		if !ok {
+			continue
+		}
+		rootPath, err := filepath.EvalSymlinks(dir.Path)
+		if err != nil {
+			continue
+		}
+		root, err := os.OpenRoot(rootPath)
+		if err != nil {
+			continue
+		}
+		for _, part := range task.MovePartPaths {
+			if filepath.IsLocal(part) {
+				_ = root.Remove(part)
+			}
+		}
+		_ = root.Close()
+		m.queue.updateID(task.ID, func(t *Task) {
+			t.Error = "interrupted; partial copies discarded; retry is available"
+			t.MovePartPaths = nil
+		})
+	}
 }
 
 func (m *Manager) state() (config.Config, Runtime) {
@@ -355,6 +466,21 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleUnloadModels(w, r)
 	case r.Method == http.MethodGet && path == "/tasks":
 		writeJSON(w, http.StatusOK, m.queue.list())
+	case r.Method == http.MethodGet && path == "/orphans":
+		writeJSON(w, http.StatusOK, m.orphanParts(cfg))
+	case r.Method == http.MethodPost && path == "/orphans/delete":
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if err := m.deleteOrphan(cfg, req.Path); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/cancel"):
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/cancel")
 		var cancelRequest struct {
@@ -368,7 +494,9 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, errors.New("no cancellable task with that id"))
 			return
 		}
-		if cancelRequest.Discard { m.discardDownloadParts(cfg, task) }
+		if cancelRequest.Discard && task.State == TaskQueued {
+			m.discardDownloadParts(cfg, task)
+		}
 		m.audit(actor, "cancel", map[string]any{"task": id})
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/pause"):
@@ -403,18 +531,16 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		margin := int64(float64(total) * cfg.ModelManager.FreeMarginPercent / 100)
-		if task.run == nil {
-			if err := m.restoreDownloadTask(r.Context(), task, dir, resumeRequest.Revision == "latest"); err != nil {
-				var changed revisionChangedError
-				if errors.As(err, &changed) {
-					writeJSON(w, http.StatusConflict, map[string]string{"code": "repo_revision_changed", "message": err.Error(), "latestSHA": changed.latest})
-				} else {
-					writeErr(w, http.StatusConflict, err)
-				}
-				return
+		if err := m.restoreDownloadTask(r.Context(), task, dir, resumeRequest.Revision); err != nil {
+			var changed revisionChangedError
+			if errors.As(err, &changed) {
+				writeJSON(w, http.StatusConflict, map[string]string{"code": "repo_revision_changed", "message": err.Error(), "latestSHA": changed.latest})
+			} else {
+				writeErr(w, http.StatusConflict, err)
 			}
-			task, _ = m.queue.get(id)
+			return
 		}
+		task, _ = m.queue.get(id)
 		if !m.queue.canResumeDisk(id, free, margin) {
 			writeErr(w, http.StatusInsufficientStorage, errDiskSpace)
 			return
@@ -424,6 +550,17 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/retry"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/retry")
+		task, ok := m.queue.get(id)
+		if !ok || task.Kind != "move" || task.State != TaskInterrupted || task.MoveSourceDir == "" || task.MoveTargetDir == "" {
+			writeErr(w, http.StatusConflict, errors.New("move task is not retryable"))
+			return
+		}
+		body, _ := json.Marshal(localRequest{Dir: task.MoveSourceDir, Path: task.MovePath, To: task.MoveTargetDir})
+		retry := r.Clone(r.Context())
+		retry.Body = io.NopCloser(bytes.NewReader(body))
+		m.handleMove(w, retry, actor)
 	case r.Method == http.MethodPost && path == "/download":
 		m.handleDownload(w, r, actor, mm)
 	case r.Method == http.MethodPost && path == "/local/delete":
@@ -439,15 +576,65 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (m *Manager) deleteOrphan(cfg config.Config, path string) error {
+	var found *OrphanPart
+	for _, part := range m.orphanParts(cfg) {
+		if part.Path == path {
+			copy := part
+			found = &copy
+			break
+		}
+	}
+	if found == nil {
+		return errors.New("partial file is no longer an orphan")
+	}
+	dir, ok := findDir(cfg.ModelManager, found.Dir)
+	if !ok {
+		return errOutside
+	}
+	rootPath, err := filepath.EvalSymlinks(dir.Path)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rel, err := filepath.Rel(rootPath, found.Path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return errOutside
+	}
+	return root.Remove(rel)
+}
+
 func (m *Manager) discardDownloadParts(cfg config.Config, task Task) {
-	if task.Resume == nil { return }
-	dir, ok := findDir(cfg.ModelManager, task.Resume.Dir); if !ok { return }
-	rootPath, err := filepath.EvalSymlinks(dir.Path); if err != nil { return }
-	root, err := os.OpenRoot(rootPath); if err != nil { return }; defer root.Close()
+	if task.Resume == nil {
+		return
+	}
+	dir, ok := findDir(cfg.ModelManager, task.Resume.Dir)
+	if !ok {
+		return
+	}
+	rootPath, err := filepath.EvalSymlinks(dir.Path)
+	if err != nil {
+		return
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return
+	}
+	defer root.Close()
 	for _, part := range task.Resume.Files {
-		want, err := targetPath(dir, task.Resume.Repo, part.File); if err != nil || want != part.Dest { continue }
+		want, err := targetPath(dir, task.Resume.Repo, part.File)
+		if err != nil || want != part.Dest {
+			continue
+		}
 		partial := partialPath(part.Dest, part.URL)
-		rel, err := filepath.Rel(rootPath, partial); if err == nil && filepath.IsLocal(rel) { _ = root.Remove(rel) }
+		rel, err := filepath.Rel(rootPath, partial)
+		if err == nil && filepath.IsLocal(rel) {
+			_ = root.Remove(rel)
+		}
 	}
 }
 
@@ -709,6 +896,9 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 			writeErr(w, 400, err)
 			return
 		}
+		if it.have == 0 {
+			it.source = reusableSource(mm, dir.ID, info.Repo, f, it.size, info.SHA256[f])
+		}
 		need += max(it.size-it.have, 0)
 		total += it.size
 		items = append(items, it)
@@ -735,82 +925,10 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	resumeData := &DownloadResume{Repo: req.Repo, SHA: info.SHA, Quant: req.Quant, MMProj: req.MMProj, Dir: req.Dir, Files: downloadResumeParts(items, info.SHA256)}
 	t, err := m.queue.addDisk("", diskID, free, margin, need, "download", title, actor, func(ctx context.Context, t *Task) (any, error) {
-		m.queue.update(t, func(t *Task) {
-			t.Resume = &DownloadResume{Repo: req.Repo, SHA: info.SHA, Quant: req.Quant, MMProj: req.MMProj, Dir: req.Dir, Files: downloadResumeParts(items, info.SHA256)}
-		})
-		current, _ := m.state()
-		disk, ok := findDir(current.ModelManager, dir.ID)
-		if !ok || disk.Path != dir.Path {
-			return nil, errors.New("destination changed")
-		}
-		baseDir, err := filepath.EvalSymlinks(disk.Path)
-		if err != nil {
-			return nil, err
-		}
-		var warnings []string
-		var remaining int64
-		for i := range items {
-			item := &items[i]
-			path, err := targetPath(disk, info.Repo, item.file)
-			if err != nil || path != item.dest {
-				return nil, errOutside
-			}
-			have, err := downloadedBytes(path, item.url, item.size)
-			if err != nil {
-				return nil, err
-			}
-			item.have = have
-			remaining += item.size - have
-		}
-		if err := checkSpace(disk.Path, remaining, current.ModelManager.FreeMarginPercent); err != nil {
-			return nil, err
-		}
-		m.queue.update(t, func(t *Task) { t.BytesTotal = total })
-		var base int64
-		start, last, lastBytes := time.Now(), time.Now(), int64(0)
-		for i, it := range items {
-			m.queue.update(t, func(t *Task) { t.Message = filepath.Base(it.dest) })
-			// Installing the last file finishes the task: a cancel must win
-			// before that point or be refused.
-			var commit func() error
-			if i == len(items)-1 {
-				commit = func() error { return m.queue.commit(ctx, t) }
-			}
-			var largest int64
-			err := downloadWithRetry(ctx, m.hf, it.url, baseDir, it.dest, it.size, info.SHA256[it.file], func(n int64) {
-				now := time.Now()
-				m.queue.update(t, func(t *Task) {
-					if n == 0 && largest > 0 {
-						t.Warning = "Server does not support Range; restarting this file from zero"
-					}
-					if n > largest {
-						largest = n
-					}
-					t.BytesDone = base + n
-					t.ReservedBytes = max(it.size-n, 0)
-					for _, later := range items[i+1:] {
-						t.ReservedBytes += max(later.size-later.have, 0)
-					}
-					if dt := now.Sub(last).Seconds(); dt >= 1 {
-						t.Speed = float64(t.BytesDone-lastBytes) / dt
-						last, lastBytes = now, t.BytesDone
-					}
-				})
-			}, commit)
-			if err != nil {
-				var warning installedWarning
-				if !errors.As(err, &warning) {
-					return nil, err
-				}
-				warnings = append(warnings, warning.Error())
-			}
-			base += it.size
-		}
-		if len(warnings) > 0 {
-			m.queue.update(t, func(t *Task) { t.Warning = strings.Join(warnings, "; ") })
-		}
-		return map[string]any{"files": len(items), "seconds": int(time.Since(start).Seconds()), "path": filepath.Dir(items[0].dest)}, nil
+		m.queue.update(t, func(t *Task) { t.Resume = resumeData })
+		return m.runDownload(ctx, t, dir, resumeData, actor)
 	})
 	if err != nil {
 		writeQueueErr(w, t, err)
@@ -824,8 +942,8 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 }
 
 type downloadItem struct {
-	file, dest, url string
-	size, have      int64
+	file, dest, url, source string
+	size, have              int64
 }
 
 func downloadResumeParts(items []downloadItem, sums map[string]string) []DownloadPart {
@@ -834,6 +952,125 @@ func downloadResumeParts(items []downloadItem, sums map[string]string) []Downloa
 		parts[i] = DownloadPart{File: item.file, Dest: item.dest, URL: item.url, Size: item.size, SHA256: sums[item.file]}
 	}
 	return parts
+}
+
+func (m *Manager) runDownload(ctx context.Context, task *Task, dir config.ModelManagerDir, resume *DownloadResume, actor string) (any, error) {
+	current, _ := m.state()
+	disk, ok := findDir(current.ModelManager, dir.ID)
+	if !ok || disk.Path != dir.Path {
+		return nil, errors.New("destination changed")
+	}
+	root, err := filepath.EvalSymlinks(disk.Path)
+	if err != nil {
+		return nil, err
+	}
+	limitMBps := current.ModelManager.DownloadLimitMBps
+	items := make([]downloadItem, 0, len(resume.Files))
+	var remaining, total int64
+	for _, part := range resume.Files {
+		dest, err := targetPath(disk, resume.Repo, part.File)
+		if err != nil || dest != part.Dest {
+			return nil, errOutside
+		}
+		it := downloadItem{file: part.File, dest: dest, url: part.URL, size: part.Size}
+		it.have, err = downloadedBytes(dest, it.url, it.size)
+		if err != nil {
+			return nil, err
+		}
+		if it.have == 0 {
+			it.source = reusableSource(current.ModelManager, dir.ID, resume.Repo, part.File, it.size, part.SHA256)
+		}
+		if it.source != "" {
+			remaining += it.size
+		} else {
+			remaining += max(it.size-it.have, 0)
+		}
+		total += it.size
+		items = append(items, it)
+	}
+	if err := checkSpace(disk.Path, remaining, current.ModelManager.FreeMarginPercent); err != nil {
+		return nil, err
+	}
+	m.queue.update(task, func(t *Task) { t.BytesTotal = total })
+	var base int64
+	var warnings []string
+	start, last, lastBytes := time.Now(), time.Now(), int64(0)
+	for i, it := range items {
+		m.queue.update(task, func(t *Task) { t.Message = filepath.Base(it.dest) })
+		var commit func() error
+		if i == len(items)-1 {
+			commit = func() error { return m.queue.commit(ctx, task) }
+		}
+		if it.source != "" {
+			if i == len(items)-1 {
+				if err := m.queue.commit(ctx, task); err != nil {
+					return nil, err
+				}
+			}
+			rel, err := filepath.Rel(root, it.dest)
+			if err != nil || !filepath.IsLocal(rel) {
+				return nil, errOutside
+			}
+			dstRoot, err := os.OpenRoot(root)
+			if err != nil {
+				return nil, err
+			}
+			err = copyFile(ctx, dstRoot, it.source, rel, func(n int64) { m.queue.update(task, func(t *Task) { t.BytesDone = base + n }) })
+			if err != nil {
+				dstRoot.Close()
+				return nil, err
+			}
+			f, err := dstRoot.Open(rel)
+			if err != nil {
+				dstRoot.Close()
+				return nil, err
+			}
+			h := sha256.New()
+			_, err = io.Copy(h, f)
+			_ = f.Close()
+			if err != nil || checkSum(h, resume.Files[i].SHA256) != nil {
+				_ = dstRoot.Remove(rel)
+				dstRoot.Close()
+				return nil, errors.New("reused file failed checksum verification")
+			}
+			_ = dstRoot.Close()
+			base += it.size
+			continue
+		}
+		var largest int64
+		err := downloadWithRetry(ctx, m.hf, it.url, root, it.dest, it.size, resume.Files[i].SHA256, limitMBps, func(n int64) {
+			now := time.Now()
+			m.queue.update(task, func(t *Task) {
+				if n == 0 && largest > 0 {
+					t.Warning = "Server does not support Range; restarting this file from zero"
+				}
+				if n > largest {
+					largest = n
+				}
+				t.BytesDone = base + n
+				t.ReservedBytes = max(it.size-n, 0)
+				for _, later := range items[i+1:] {
+					t.ReservedBytes += max(later.size-later.have, 0)
+				}
+				if dt := now.Sub(last).Seconds(); dt >= 1 {
+					t.Speed = float64(t.BytesDone-lastBytes) / dt
+					last, lastBytes = now, t.BytesDone
+				}
+			})
+		}, commit)
+		if err != nil {
+			var warning installedWarning
+			if !errors.As(err, &warning) {
+				return nil, err
+			}
+			warnings = append(warnings, warning.Error())
+		}
+		base += it.size
+	}
+	if len(warnings) > 0 {
+		m.queue.update(task, func(t *Task) { t.Warning = strings.Join(warnings, "; ") })
+	}
+	return map[string]any{"files": len(items), "seconds": int(time.Since(start).Seconds()), "path": filepath.Dir(items[0].dest)}, nil
 }
 
 // idle reports why the GPU host is not idle, or "" when it is.

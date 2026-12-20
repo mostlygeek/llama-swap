@@ -78,11 +78,13 @@ export type Task = {
   warning?: string;
   error?: string;
 };
+export type OrphanPart = { path: string; dir: string; size: number; taskId?: string; resumable: boolean };
 export class ManagerError extends Error {
   constructor(
     public status: number,
     message: string,
     public code?: string,
+    public details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -100,7 +102,7 @@ export async function manager<T>(key: string, route: string, body?: object, sign
     signal,
   });
   const data = await response.json().catch(() => undefined);
-  if (!response.ok) throw new ManagerError(response.status, data?.error || "HTTP error " + response.status, data?.code);
+  if (!response.ok) throw new ManagerError(response.status, data?.error || data?.message || "HTTP error " + response.status, data?.code, data);
   if (data === undefined) throw new Error("Unexpected response from Model Manager.");
   return data;
 }

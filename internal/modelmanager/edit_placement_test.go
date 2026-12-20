@@ -99,6 +99,7 @@ func newPlacementEditManager(t *testing.T) (*Manager, string, string, *fakeRunti
 			m.Attach(c, rt)
 		}
 	})
+	t.Cleanup(m.queue.closePersistence)
 	m.Attach(cfg, rt)
 	return m, path, raw, rt
 }
@@ -199,6 +200,9 @@ func waitEditTask(t *testing.T, m *Manager, w *httptest.ResponseRecorder) {
 	}
 	if task.State != TaskDone {
 		t.Fatalf("edit task %s: %s", task.State, task.Error)
+	}
+	if err := m.queue.flushPersist(); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -80,6 +80,10 @@
           {#if m.draft.freeMarginPercent === 0}
             <p role="alert" class="text-xs text-amber-700">A 0% free-space margin lets downloads fill the disk.</p>
           {/if}
+          <label class="flex flex-wrap items-center justify-between gap-2">
+            Download limit (MB/s; 0 = unlimited)
+            <Input type="number" class="w-28" min="0" max="10000" step="0.1" required bind:value={m.draft.downloadLimitMBps} />
+          </label>
           <div class="text-xs text-muted-foreground">Reserved free space per detected mount:
             {#each (m.response.mounts ?? []).filter((mount) => m.draft!.dirs.some((dir) => dir.path === mount.path || dir.path.startsWith(mount.path.replace(/\/$/, "") + "/"))) as mount (mount.path)}
               <span class="ml-1">{mount.path}: {((mount.totalBytes * m.draft.freeMarginPercent / 100) / 1e9).toFixed(1)} GB</span>

@@ -57,8 +57,13 @@ func TestTaskQueue_PersistsInterruptedDownloadWithoutSecrets(t *testing.T) {
 	q.order = []string{task.ID}
 	q.persistLocked()
 	q.mu.Unlock()
+	if err := q.flushPersist(); err != nil {
+		t.Fatal(err)
+	}
+	close(q.persistCh)
 
 	restored := newTaskQueueAt(path, nil)
+	defer close(restored.persistCh)
 	got := restored.list()
 	if len(got) != 1 || got[0].State != TaskInterrupted || got[0].BytesDone != 17 || got[0].Resume == nil || got[0].Resume.SHA != "abc" {
 		t.Fatalf("restored task = %+v", got)
@@ -73,6 +78,105 @@ func TestTaskQueue_PersistsInterruptedDownloadWithoutSecrets(t *testing.T) {
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("task file mode=%v err=%v", info.Mode().Perm(), err)
+	}
+}
+
+func TestTaskQueue_ReservationStates(t *testing.T) {
+	for _, state := range []TaskState{TaskQueued, TaskRunning, TaskPaused, TaskInterrupted} {
+		if !reservesDiskSpace(Task{State: state, ReservedBytes: 60}) {
+			t.Errorf("%s must reserve disk", state)
+		}
+	}
+	for _, state := range []TaskState{TaskCancelled, TaskFailed, TaskDone} {
+		if reservesDiskSpace(Task{State: state, ReservedBytes: 60}) {
+			t.Errorf("%s must release disk", state)
+		}
+	}
+}
+
+func TestDownloadReuseRequiresMatchingSizeAndChecksum(t *testing.T) {
+	cold, target := t.TempDir(), t.TempDir()
+	file := "model.gguf"
+	coldDir := config.ModelManagerDir{ID: "cold", Path: cold}
+	source, err := targetPath(coldDir, "org/model", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(source), 0755); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("verified model bytes")
+	if err := os.WriteFile(source, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	mm := config.ModelManagerConfig{Dirs: []config.ModelManagerDir{{ID: "ssd", Path: target}, coldDir}}
+	if got := reusableSource(mm, "ssd", "org/model", file, int64(len(data)), sha(data)); got != source {
+		t.Fatalf("matching file not reused: %q", got)
+	}
+	if got := reusableSource(mm, "ssd", "org/model", file, int64(len(data)+1), sha(data)); got != "" {
+		t.Fatalf("wrong-sized file reused: %q", got)
+	}
+	if got := reusableSource(mm, "ssd", "org/model", file, int64(len(data)), strings.Repeat("0", 64)); got != "" {
+		t.Fatalf("wrong-checksum file reused: %q", got)
+	}
+}
+
+func TestInterruptedMoveCleanupKeepsOriginalAndRemovesRecordedPart(t *testing.T) {
+	root, target := t.TempDir(), t.TempDir()
+	source := filepath.Join(root, "model.gguf")
+	if err := os.WriteFile(source, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "model.gguf.part"), []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := New("", "", nil)
+	m.queue.mu.Lock()
+	m.queue.tasks["9"] = &Task{ID: "9", Kind: "move", State: TaskInterrupted, MoveTargetDir: "ssd", MoveSourceDir: "hdd", MovePath: "model.gguf", MovePartPaths: []string{"model.gguf.part"}}
+	m.queue.order = []string{"9"}
+	m.queue.mu.Unlock()
+	cfg := config.Config{}
+	cfg.ModelManager.Dirs = []config.ModelManagerDir{{ID: "ssd", Path: target}, {ID: "hdd", Path: root}}
+	m.Attach(cfg, &fakeRuntime{})
+	if _, err := os.Stat(source); err != nil {
+		t.Fatalf("original removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "model.gguf.part")); !os.IsNotExist(err) {
+		t.Fatalf("partial remains: %v", err)
+	}
+	if got := m.queue.list()[0]; !strings.Contains(got.Error, "retry is available") {
+		t.Fatalf("task status: %+v", got)
+	}
+}
+
+func TestDownloadRetryDoesNotRetryPermanentHTTPFailure(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(http.StatusForbidden) }))
+	defer srv.Close()
+	client := &hfClient{http: srv.Client(), base: srv.URL, token: func() string { return "" }}
+	err := downloadFile(context.Background(), client, srv.URL, filepath.Join(t.TempDir(), "model.gguf"), 4, "", func(int64) {})
+	var status downloadHTTPError
+	if !errors.As(err, &status) || status.Code != http.StatusForbidden || calls != 1 {
+		t.Fatalf("err=%v calls=%d", err, calls)
+	}
+}
+
+func TestTaskQueue_QuarantinesCorruptState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	if err := os.WriteFile(path, []byte("{bad json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	q := newTaskQueueAt(path, nil)
+	defer close(q.persistCh)
+	if got := q.list(); len(got) != 1 || got[0].Kind != "queue-error" {
+		t.Fatalf("queue warning = %+v", got)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("corrupt queue remains at original path: %v", err)
+	}
+	matches, err := filepath.Glob(path + ".corrupt-*")
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("quarantine files=%v err=%v", matches, err)
 	}
 }
 
@@ -418,6 +522,7 @@ func TestModelManager_FragmentTemplate(t *testing.T) {
 			m.Attach(cfg, rt)
 		}
 	})
+	t.Cleanup(m.queue.closePersistence)
 	m.reload()
 	get := call(m, "GET", "/api/manager/settings", "secret", nil, nil)
 	var response struct {
@@ -576,6 +681,7 @@ func TestModelManager_SettingsKeepFragmentLists(t *testing.T) {
 			m.Attach(cfg, &fakeRuntime{})
 		}
 	})
+	defer m.queue.closePersistence()
 	m.reload()
 	// Two saves in a row: the fragment's lists are never copied to the primary.
 	for i := range 2 {
@@ -596,6 +702,9 @@ func TestModelManager_SettingsKeepFragmentLists(t *testing.T) {
 		}
 		if task := m.queue.list()[0]; task.State != TaskDone {
 			t.Fatalf("save %d %s: %s", i, task.State, task.Error)
+		}
+		if err := m.queue.flushPersist(); err != nil {
+			t.Fatal(err)
 		}
 	}
 	c, _ := m.state()
@@ -1345,6 +1454,7 @@ func TestModelManager_RoutingFragmentModels(t *testing.T) {
 			reloads <- struct{}{}
 		}
 	})
+	t.Cleanup(m.queue.closePersistence)
 	m.reload()
 	<-reloads
 	post := func(vram int64) *httptest.ResponseRecorder {
@@ -1373,5 +1483,8 @@ func TestModelManager_RoutingFragmentModels(t *testing.T) {
 			t.Fatalf("routing edit worker did not finish before temporary directory cleanup: %+v", tasks)
 		}
 		time.Sleep(time.Millisecond)
+	}
+	if err := m.queue.flushPersist(); err != nil {
+		t.Fatal(err)
 	}
 }

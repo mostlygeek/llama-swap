@@ -10,12 +10,12 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -44,6 +44,10 @@ type Task struct {
 	Resume         *DownloadResume `json:"resume,omitempty"`
 	Paused         bool            `json:"-"`
 	DiscardPartial bool            `json:"-"`
+	MoveSourceDir  string          `json:"moveSourceDir,omitempty"`
+	MoveTargetDir  string          `json:"moveTargetDir,omitempty"`
+	MovePath       string          `json:"movePath,omitempty"`
+	MovePartPaths  []string        `json:"movePartPaths,omitempty"`
 	lastPersist    time.Time
 	diskSlotHeld   bool
 	Actor          string    `json:"actor"`
@@ -95,6 +99,15 @@ type taskQueue struct {
 	diskChanged   chan struct{}
 	diskWaiters   []*Task
 	storagePath   string
+	persistCh     chan persistRequest
+	persistError  string
+	persistClosed bool
+	discardParts  func(Task)
+}
+
+type persistRequest struct {
+	data []byte
+	done chan error
 }
 
 func newTaskQueue(notify func(Task)) *taskQueue {
@@ -102,9 +115,12 @@ func newTaskQueue(notify func(Task)) *taskQueue {
 }
 
 func newTaskQueueAt(path string, notify func(Task)) *taskQueue {
-	q := &taskQueue{tasks: map[string]*Task{}, wake: make(chan struct{}, 1), diskChanged: make(chan struct{}, 1), notify: notify, storagePath: path}
+	q := &taskQueue{tasks: map[string]*Task{}, wake: make(chan struct{}, 1), diskChanged: make(chan struct{}, 1), notify: notify, storagePath: path, persistCh: make(chan persistRequest, 1)}
 	q.load()
 	go q.loop()
+	if path != "" {
+		go q.persistLoop()
+	}
 	return q
 }
 
@@ -117,13 +133,20 @@ func (q *taskQueue) load() {
 		return
 	}
 	if err != nil {
+		q.setPersistError(fmt.Errorf("read task queue: %w", err))
 		return
 	}
 	var saved struct {
 		Next  int    `json:"next"`
 		Tasks []Task `json:"tasks"`
 	}
-	if json.Unmarshal(b, &saved) != nil {
+	if err := json.Unmarshal(b, &saved); err != nil {
+		backup := q.storagePath + ".corrupt-" + time.Now().Format("20060102-150405")
+		if renameErr := os.Rename(q.storagePath, backup); renameErr != nil {
+			q.setPersistError(fmt.Errorf("task queue is corrupt and could not be quarantined: %w", renameErr))
+		} else {
+			q.setPersistError(fmt.Errorf("task queue was corrupt; saved as %s", filepath.Base(backup)))
+		}
 		return
 	}
 	q.next = saved.Next
@@ -140,7 +163,7 @@ func (q *taskQueue) load() {
 }
 
 func (q *taskQueue) persistLocked() {
-	if q.storagePath == "" {
+	if q.storagePath == "" || q.persistClosed {
 		return
 	}
 	tasks := make([]Task, 0, len(q.order))
@@ -156,20 +179,77 @@ func (q *taskQueue) persistLocked() {
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(q.storagePath), 0o700); err != nil {
+	req := persistRequest{data: b}
+	select {
+	case q.persistCh <- req:
+	default:
+		select {
+		case <-q.persistCh:
+		default:
+		}
+		select {
+		case q.persistCh <- req:
+		default:
+		}
+	}
+}
+
+func (q *taskQueue) flushPersist() error {
+	if q.storagePath == "" {
+		return nil
+	}
+	done := make(chan error, 1)
+	q.persistCh <- persistRequest{done: done}
+	return <-done
+}
+
+func (q *taskQueue) closePersistence() {
+	if q.storagePath == "" {
 		return
+	}
+	_ = q.flushPersist()
+	q.mu.Lock()
+	if !q.persistClosed {
+		q.persistClosed = true
+		close(q.persistCh)
+	}
+	q.mu.Unlock()
+}
+
+func (q *taskQueue) persistLoop() {
+	for req := range q.persistCh {
+		var err error
+		if req.data != nil {
+			err = q.writeSnapshot(req.data)
+		}
+		if err != nil {
+			q.setPersistError(err)
+		} else if req.data != nil {
+			q.mu.Lock()
+			q.persistError = ""
+			q.mu.Unlock()
+		}
+		if req.done != nil {
+			req.done <- err
+		}
+	}
+}
+
+func (q *taskQueue) writeSnapshot(data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(q.storagePath), 0o700); err != nil {
+		return fmt.Errorf("create task queue directory: %w", err)
 	}
 	f, err := os.CreateTemp(filepath.Dir(q.storagePath), ".manager-tasks-*.tmp")
 	if err != nil {
-		return
+		return fmt.Errorf("create task queue snapshot: %w", err)
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	if f.Chmod(0o600) != nil {
+	if chmodErr := f.Chmod(0o600); chmodErr != nil {
 		f.Close()
-		return
+		return fmt.Errorf("secure task queue snapshot: %w", chmodErr)
 	}
-	if _, err = f.Write(b); err == nil {
+	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err == nil {
@@ -177,6 +257,20 @@ func (q *taskQueue) persistLocked() {
 	}
 	if err == nil {
 		err = os.Rename(name, q.storagePath)
+	}
+	if err != nil {
+		return fmt.Errorf("save task queue: %w", err)
+	}
+	return nil
+}
+
+func (q *taskQueue) setPersistError(err error) {
+	q.mu.Lock()
+	first := q.persistError == ""
+	q.persistError = err.Error()
+	q.mu.Unlock()
+	if first && q.notify != nil {
+		q.notify(Task{Kind: "queue-error", Title: "Task queue storage", State: TaskFailed, Error: err.Error()})
 	}
 }
 
@@ -217,7 +311,7 @@ func (q *taskQueue) addDisk(filePath, diskPath string, free, margin, bytes int64
 }
 
 func reservesDiskSpace(task Task) bool {
-	return task.ReservedBytes > 0 && (task.State == TaskQueued || task.State == TaskRunning || task.State == TaskPaused || task.State == TaskInterrupted || task.State == TaskCancelled || task.State == TaskFailed)
+	return task.ReservedBytes > 0 && (task.State == TaskQueued || task.State == TaskRunning || task.State == TaskPaused || task.State == TaskInterrupted)
 }
 
 func (q *taskQueue) canResumeDisk(id string, free, margin int64) bool {
@@ -292,6 +386,9 @@ func (q *taskQueue) list() []Task {
 		out = append(out, *q.tasks[id])
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
+	if q.persistError != "" {
+		out = append(out, Task{ID: "queue-storage-error", Kind: "queue-error", Title: "Task queue storage", State: TaskFailed, Error: q.persistError})
+	}
 	return out
 }
 
@@ -422,7 +519,7 @@ func (q *taskQueue) commit(ctx context.Context, t *Task) error {
 func (q *taskQueue) update(t *Task, f func(t *Task)) {
 	q.mu.Lock()
 	f(t)
-	if t.lastPersist.IsZero() || time.Since(t.lastPersist) >= time.Second {
+	if t.lastPersist.IsZero() || time.Since(t.lastPersist) >= 10*time.Second {
 		q.persistLocked()
 		t.lastPersist = time.Now()
 	}
@@ -477,7 +574,7 @@ func (q *taskQueue) runTask(ctx context.Context, cancel context.CancelFunc, t *T
 	if res == nil && t.Committing {
 		res = t.Result
 	}
-	t.Finished, t.Result = time.Now(), res
+	finalState, finalError := TaskDone, ""
 	if t.State == TaskDone || t.Resume == nil {
 		t.run = nil
 	}
@@ -485,14 +582,12 @@ func (q *taskQueue) runTask(ctx context.Context, cancel context.CancelFunc, t *T
 	switch {
 	case cancelled && errors.Is(err, context.Canceled):
 		if t.Paused {
-			t.State, t.Error = TaskPaused, "paused"
+			finalState, finalError = TaskPaused, "paused"
 		} else {
-			t.State, t.Error = TaskCancelled, "cancelled"
+			finalState, finalError = TaskCancelled, "cancelled"
 		}
 	case err != nil:
-		t.State, t.Error = TaskFailed, err.Error()
-	default:
-		t.State = TaskDone
+		finalState, finalError = TaskFailed, err.Error()
 	}
 	if t.Committing {
 		t.Message = ""
@@ -508,9 +603,20 @@ func (q *taskQueue) runTask(ctx context.Context, cancel context.CancelFunc, t *T
 	snapshot := *t
 	q.persistLocked()
 	q.mu.Unlock()
+	_ = q.flushPersist()
+	snapshot.State, snapshot.Error, snapshot.Finished, snapshot.Result = finalState, finalError, time.Now(), res
+	if snapshot.DiscardPartial && snapshot.Resume != nil && q.discardParts != nil {
+		q.discardParts(snapshot)
+	}
 	if q.notify != nil {
 		q.notify(snapshot)
 	}
+	q.mu.Lock()
+	t.State, t.Error, t.Finished, t.Result = finalState, finalError, time.Now(), res
+	snapshot = *t
+	q.persistLocked()
+	q.mu.Unlock()
+	_ = q.flushPersist()
 	q.signalDispatch()
 }
 
@@ -594,17 +700,22 @@ func (w installedWarning) Error() string {
 }
 
 func downloadFile(ctx context.Context, c *hfClient, url, dest string, size int64, sum string, progress func(n int64)) error {
-	return downloadWithRetry(ctx, c, url, filepath.Dir(dest), dest, size, sum, progress, nil)
+	return downloadWithRetry(ctx, c, url, filepath.Dir(dest), dest, size, sum, 0, progress, nil)
 }
 
-func downloadWithRetry(ctx context.Context, c *hfClient, url, base, dest string, size int64, sum string, progress func(int64), commit func() error) error {
+func downloadWithRetry(ctx context.Context, c *hfClient, url, base, dest string, size int64, sum string, limitMBps float64, progress func(int64), commit func() error) error {
 	var err error
 	for attempt := 0; attempt < 4; attempt++ {
-		err = downloadUnder(ctx, c, url, base, dest, size, sum, progress, commit)
+		err = downloadUnderRate(ctx, c, url, base, dest, size, sum, limitMBps, progress, commit)
 		if err == nil || errors.Is(err, context.Canceled) {
 			return err
 		}
-		if strings.Contains(err.Error(), "sha256") || strings.Contains(err.Error(), "Content-Range") || strings.Contains(err.Error(), "expected") || strings.Contains(err.Error(), "exceeds") {
+		var status downloadHTTPError
+		var network net.Error
+		if !errors.As(err, &status) && !errors.As(err, &network) {
+			return err
+		}
+		if errors.As(err, &status) && status.Code != http.StatusTooManyRequests && status.Code < 500 {
 			return err
 		}
 		if attempt == 3 {
@@ -621,8 +732,19 @@ func downloadWithRetry(ctx context.Context, c *hfClient, url, base, dest string,
 	return fmt.Errorf("download failed after 4 attempts: %w", err)
 }
 
+type downloadHTTPError struct {
+	Code int
+	File string
+}
+
+func (e downloadHTTPError) Error() string { return fmt.Sprintf("download %s: HTTP %d", e.File, e.Code) }
+
 // commit, when set, replaces the last cancellation check before installing.
 func downloadUnder(ctx context.Context, c *hfClient, url, base, dest string, size int64, sum string, progress func(int64), commit func() error) error {
+	return downloadUnderRate(ctx, c, url, base, dest, size, sum, 0, progress, commit)
+}
+
+func downloadUnderRate(ctx context.Context, c *hfClient, url, base, dest string, size int64, sum string, limitMBps float64, progress func(int64), commit func() error) error {
 	root, err := os.OpenRoot(base)
 	if err != nil {
 		return err
@@ -719,10 +841,11 @@ func downloadUnder(ctx context.Context, c *hfClient, url, base, dest string, siz
 			h, have = sha256.New(), 0
 			progress(0)
 		default:
-			return fmt.Errorf("download %s: HTTP %d", filepath.Base(dest), resp.StatusCode)
+			return downloadHTTPError{Code: resp.StatusCode, File: filepath.Base(dest)}
 		}
 		w := io.MultiWriter(f, h)
 		buf := make([]byte, 1<<20)
+		started, throttled := time.Now(), int64(0)
 		for {
 			n, rerr := resp.Body.Read(buf)
 			if n > 0 {
@@ -733,7 +856,20 @@ func downloadUnder(ctx context.Context, c *hfClient, url, base, dest string, siz
 					return err
 				}
 				have += int64(n)
+				throttled += int64(n)
 				progress(have)
+				if limitMBps > 0 {
+					want := time.Duration(float64(throttled) / (limitMBps * 1_000_000) * float64(time.Second))
+					if wait := want - time.Since(started); wait > 0 {
+						timer := time.NewTimer(wait)
+						select {
+						case <-ctx.Done():
+							timer.Stop()
+							return ctx.Err()
+						case <-timer.C:
+						}
+					}
+				}
 			}
 			if rerr == io.EOF {
 				break
