@@ -289,6 +289,9 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 			if err != nil || strings.Count(rel, string(filepath.Separator)) != 1 {
 				return nil
 			}
+			if m.storageDirectoryProtected(path, cfg) {
+				return nil
+			}
 			empty := true
 			_ = filepath.WalkDir(path, func(childPath string, _ fs.DirEntry, childErr error) error {
 				if childErr == nil && childPath != path {
@@ -326,9 +329,7 @@ func (m *Manager) activeTaskFileIDs(cfg config.Config) map[fileIdentity]bool {
 		}
 	}
 	for _, task := range m.queue.list() {
-		canRetry := task.State == TaskFailed && (task.Resume != nil || task.Kind == "move" && task.MoveSourceDir != "" && task.MoveTargetDir != "")
-		canRetry = canRetry || task.State == TaskCancelled && task.Resume != nil
-		if task.State != TaskQueued && task.State != TaskRunning && task.State != TaskPaused && task.State != TaskInterrupted && !canRetry {
+		if !storageTaskCanStillUse(task) {
 			continue
 		}
 		if task.Resume != nil {
@@ -351,6 +352,64 @@ func (m *Manager) activeTaskFileIDs(cfg config.Config) map[fileIdentity]bool {
 		}
 	}
 	return ids
+}
+
+func storageTaskCanStillUse(task Task) bool {
+	if task.State == TaskQueued || task.State == TaskRunning || task.State == TaskPaused || task.State == TaskInterrupted {
+		return true
+	}
+	return task.State == TaskFailed && (task.Resume != nil || task.Kind == "move" && task.MoveSourceDir != "" && task.MoveTargetDir != "") || task.State == TaskCancelled && task.Resume != nil
+}
+
+func (m *Manager) storageDirectoryProtected(path string, cfg config.Config) bool {
+	path = filepath.Clean(path)
+	for _, dir := range cfg.ModelManager.Dirs {
+		root, err := filepath.EvalSymlinks(dir.Path)
+		if err == nil && filepath.Clean(root) == path {
+			return true
+		}
+	}
+	for _, model := range cfg.Models {
+		for _, arg := range modelArgs(model) {
+			if within(path, arg.abs) == nil || within(arg.abs, path) == nil {
+				return true
+			}
+		}
+	}
+	for _, task := range m.queue.list() {
+		if !storageTaskCanStillUse(task) {
+			continue
+		}
+		var writes []string
+		if task.Resume != nil {
+			for _, part := range task.Resume.Files {
+				writes = append(writes, filepath.Dir(part.Dest))
+			}
+		}
+		if task.Kind == "move" {
+			from, fromOK := findDir(cfg.ModelManager, task.MoveSourceDir)
+			to, toOK := findDir(cfg.ModelManager, task.MoveTargetDir)
+			if fromOK && toOK {
+				if root, err := filepath.EvalSymlinks(from.Path); err == nil {
+					if rel, err := filepath.Rel(root, task.MovePath); err == nil && filepath.IsLocal(rel) {
+						writes = append(writes, filepath.Dir(filepath.Join(to.Path, rel)))
+					}
+				}
+			}
+		}
+		if dir, ok := findDir(cfg.ModelManager, task.MoveTargetDir); ok {
+			for _, rel := range append(slices.Clone(task.MovePartPaths), task.MoveInstalledPaths...) {
+				writes = append(writes, filepath.Dir(filepath.Join(dir.Path, rel)))
+			}
+		}
+		for _, destination := range writes {
+			destination = filepath.Clean(destination)
+			if within(path, destination) == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func modelStorageFile(path string) bool {

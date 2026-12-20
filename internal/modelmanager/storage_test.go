@@ -29,6 +29,9 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	incomplete := filepath.Join(disk, "incomplete-00001-of-00002.gguf")
 	temp := filepath.Join(disk, ".manager-candidate-stale.tmp")
 	empty := filepath.Join(disk, "owner", "repo")
+	usedFolder := filepath.Join(disk, "owner", "used")
+	activeFolder := filepath.Join(disk, "owner", "active")
+	configuredFolder := filepath.Join(disk, "owner", "configured")
 	duplicateA, duplicateB := filepath.Join(disk, "copy-a.gguf"), filepath.Join(disk, "copy-b.gguf")
 	for _, file := range []string{used, unused, listedUnused, partial, pausedDest, pausedPartial, failedDest, incomplete, temp, duplicateA, duplicateB} {
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
@@ -42,8 +45,10 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 			t.Fatal(err)
 		}
 	}
-	if err := os.MkdirAll(empty, 0700); err != nil {
-		t.Fatal(err)
+	for _, folder := range []string{empty, usedFolder, activeFolder, configuredFolder} {
+		if err := os.MkdirAll(folder, 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	openUnused, err := os.Open(unused)
 	if err != nil {
@@ -69,7 +74,7 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	if err := os.Chtimes(recent, recentTime, recentTime); err != nil {
 		t.Fatal(err)
 	}
-	raw := fmt.Sprintf("models:\n  active:\n    cmd: %q\nmodelManager:\n  enabled: true\n  apiKeys: [secret]\n  dirs:\n    - {id: models, path: %q}\n", "/bin/true --port ${PORT} --model "+used, disk)
+	raw := fmt.Sprintf("models:\n  active:\n    cmd: %q\nmodelManager:\n  enabled: true\n  apiKeys: [secret]\n  dirs:\n    - {id: models, path: %q}\n    - {id: nested, path: %q, kind: assets}\n", "/bin/true --port ${PORT} --model "+used+" --models "+usedFolder, disk, configuredFolder)
 	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -78,13 +83,17 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	m.queue.mu.Lock()
 	m.queue.tasks["paused"] = &Task{ID: "paused", Kind: "download", State: TaskPaused, Resume: &DownloadResume{Files: []DownloadPart{{Dest: pausedDest, URL: "https://example.test/paused.gguf"}}}}
 	m.queue.tasks["failed"] = &Task{ID: "failed", Kind: "download", State: TaskFailed, Resume: &DownloadResume{Files: []DownloadPart{{Dest: failedDest, URL: "https://example.test/failed.gguf"}}}}
-	m.queue.order = []string{"paused", "failed"}
+	m.queue.tasks["writing"] = &Task{ID: "writing", Kind: "download", State: TaskInterrupted, Resume: &DownloadResume{Files: []DownloadPart{{Dest: filepath.Join(activeFolder, "soon.gguf"), URL: "https://example.test/soon.gguf"}}}}
+	m.queue.order = []string{"paused", "failed", "writing"}
 	m.queue.mu.Unlock()
 	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.Attach(cfg, &fakeRuntime{})
+	if m.storageDirectoryProtected(empty, cfg) {
+		t.Fatalf("test candidate directory unexpectedly protected: %s", empty)
+	}
 
 	if w := call(m, http.MethodGet, "/api/manager/storage", "", nil, nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated storage = %d", w.Code)
@@ -136,13 +145,21 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 		t.Fatal(err)
 	}
 	kinds := map[string]bool{}
+	foundEmpty := false
 	for _, item := range response.Items {
 		kinds[item.Kind] = true
+		foundEmpty = foundEmpty || item.Kind == "manager_temp" && item.Path == empty
 		if item.Kind != "manager_temp" || item.Size != 0 {
 			if item.Identity == "" || item.ModifiedAt.IsZero() {
 				t.Errorf("incomplete inventory identity or timestamp: %+v", item)
 			}
 		}
+		if item.Kind == "manager_temp" && (item.Path == usedFolder || item.Path == activeFolder || item.Path == configuredFolder) {
+			t.Errorf("protected empty folder listed: %s", item.Path)
+		}
+	}
+	if !foundEmpty {
+		t.Fatalf("recognized empty download folder was not listed: %+v", response.Items)
 	}
 	for _, kind := range []string{"partial_download", "incomplete_model", "config_backup", "manager_temp", "unused_model"} {
 		if !kinds[kind] {
