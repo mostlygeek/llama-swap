@@ -18,6 +18,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/docagent"
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hint"
+	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/mcptools"
 	"github.com/mostlygeek/llama-swap/internal/process"
@@ -97,7 +98,7 @@ func (s *stubRouter) Unload(timeout time.Duration, models ...string) {
 		s.onUnload()
 	}
 }
-func (s *stubRouter) SetStartGate(func() error) {}
+func (s *stubRouter) SetStartGate(func(string) error) {}
 func (s *stubRouter) ProcessLogger(modelID string) (*logmon.Monitor, bool) {
 	if s.loggers != nil {
 		if lg, ok := s.loggers[modelID]; ok {
@@ -145,7 +146,7 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 		peer:        peer,
 		shutdownCtx: ctx,
 		shutdownFn:  cancel,
-		pause:       NewPauseState(),
+		locks:       lock.New(st.KeyValue()),
 	}
 	s.routes()
 	return s
@@ -226,7 +227,7 @@ func TestServer_New_GroupConfig(t *testing.T) {
 		t.Fatalf("sqlite.New: %v", err)
 	}
 	defer st.Close()
-	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil, nil)
+	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("New (group): %v", err)
 	}
@@ -256,7 +257,7 @@ func TestServer_New_MatrixConfig(t *testing.T) {
 		t.Fatalf("sqlite.New: %v", err)
 	}
 	defer st.Close()
-	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil, nil)
+	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("New (matrix): %v", err)
 	}
@@ -540,7 +541,7 @@ func TestServer_Preload(t *testing.T) {
 			cancel := event.On(func(e swaputil.ModelPreloadedEvent) { got <- e })
 			defer cancel()
 
-			s.startPreload()
+			s.StartPreload()
 
 			select {
 			case e := <-got:
@@ -567,7 +568,7 @@ func TestServer_New_OnStartupProfile(t *testing.T) {
 		t.Fatalf("sqlite.New: %v", err)
 	}
 	defer st.Close()
-	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil, nil)
+	s, err := New(cfg, discard, nil, st, BuildInfo{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("New (startup profile): %v", err)
 	}

@@ -226,7 +226,7 @@ func TestServer_PassthroughPausedRefusesBeforeReadingBody(t *testing.T) {
 	s := newTestServer(local, newStubRouter(nil, ""))
 	s.cfg = config.Config{Models: map[string]config.ModelConfig{"m1": {}}}
 	s.routes()
-	s.pause.set(true)
+	pauseServer(t, s)
 
 	srv := httptest.NewServer(s)
 	defer srv.Close()

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	_ "time/tzdata"
 
@@ -209,19 +210,28 @@ func (s *Server) handleAPIUnloadAll(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIUnloadModel stops a single named local process.
 func (s *Server) handleAPIUnloadModel(w http.ResponseWriter, r *http.Request) {
-	requested := strings.TrimPrefix(r.PathValue("model"), "/")
-	realName, found := s.cfg.RealModelName(requested)
-	if !found {
-		swaputil.SendResponse(w, r, http.StatusNotFound, "model not found")
-		return
-	}
-	if !s.local.Handles(realName) {
-		swaputil.SendResponse(w, r, http.StatusNotFound, "no local server found for requested model")
+	realName, ok := s.localModelFromPath(w, r)
+	if !ok {
 		return
 	}
 	s.local.Unload(0, realName)
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
+}
+
+// localModelFromPath returns the real ID of the local model named by the
+// route's {model...} wildcard. It writes a 404 when it returns false.
+func (s *Server) localModelFromPath(w http.ResponseWriter, r *http.Request) (string, bool) {
+	realName, found := s.cfg.RealModelName(strings.TrimPrefix(r.PathValue("model"), "/"))
+	if !found {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "model not found")
+		return "", false
+	}
+	if !s.local.Handles(realName) {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "no local server found for requested model")
+		return "", false
+	}
+	return realName, true
 }
 
 // handleAPIActivity serves paginated activity table rows.
@@ -681,7 +691,14 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, s
 // Events. Log data has its own stream, handleAPILogEvents.
 func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 	s.serveSSE(w, r, "handleAPIEvents", func(send func(messageEnvelope)) func() {
+		// Events arrive on their own goroutines, alongside the initial payload.
+		// Reading a state and queueing it under one lock keeps an older
+		// snapshot from being queued after a newer one.
+		var snapshotMu sync.Mutex
+
 		sendModels := func() {
+			snapshotMu.Lock()
+			defer snapshotMu.Unlock()
 			if data, err := json.Marshal(s.modelStatus()); err == nil {
 				send(messageEnvelope{Type: msgTypeModelStatus, Data: string(data)})
 			}
@@ -710,13 +727,22 @@ func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sendProfile := func() {
+			snapshotMu.Lock()
+			defer snapshotMu.Unlock()
 			if j, err := json.Marshal(map[string]any{"active": nullableProfile(s.ActiveProfile())}); err == nil {
 				send(messageEnvelope{Type: msgTypeProfile, Data: string(j)})
 			}
 		}
 
 		sendPause := func() {
-			if j, err := json.Marshal(map[string]bool{"paused": s.pause.Paused()}); err == nil {
+			snapshotMu.Lock()
+			defer snapshotMu.Unlock()
+			locks, err := s.locks.Snapshot()
+			if err != nil {
+				s.logs.ProxyLogs.Errorf("sending pause state: %v", err)
+				return
+			}
+			if j, err := json.Marshal(locks); err == nil {
 				send(messageEnvelope{Type: msgTypePause, Data: string(j)})
 			}
 		}

@@ -87,7 +87,7 @@ type LocalRouter interface {
 	Evictions(ctx context.Context, targets ...string) (map[string]Eviction, error)
 
 	// SetStartGate installs a check that runs before the router starts any
-	// process. While it returns an error no model starts, and the requests
-	// that needed one get that error.
-	SetStartGate(gate func() error)
+	// process. While it returns an error for a model that model does not start,
+	// and the requests that needed it get that error.
+	SetStartGate(gate func(modelID string) error)
 }

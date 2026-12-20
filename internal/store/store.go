@@ -19,6 +19,9 @@ type Store interface {
 	// Cache returns the repository for cached key/blob records.
 	Cache() CacheRepository
 
+	// KeyValue returns the repository for persistent JSON values.
+	KeyValue() KeyValueRepository
+
 	// Captures returns the repository for request/response captures.
 	Captures() CaptureRepository
 

@@ -11,12 +11,6 @@ import (
 // serveLocalPassthrough dispatches a passthrough request (/upstream, /comfyui,
 // /audiocpp) to the local router after reading its body.
 func (s *Server) serveLocalPassthrough(w http.ResponseWriter, r *http.Request) {
-	// Refuse before reading, so a paused server does not wait on an upload it
-	// will turn away. serveLocal checks again for a pause during the read.
-	if s.pause.Paused() {
-		swaputil.SendError(w, r, swaputil.ErrInferencePaused)
-		return
-	}
 	if err := readPassthroughBody(r, s.cfg.MaxRequestBodyBytes()); err != nil {
 		if r.Context().Err() != nil {
 			return

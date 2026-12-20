@@ -39,7 +39,7 @@ Probes dial the model's own `proxy` address with a plain `http.Client`.
 runtime.
 
 The alternative was a synthetic request through `s.local.ServeHTTP`, the way
-`startPreload` works. It was rejected: `baseRouter.trackedServe` resets the
+`StartPreload` works. It was rejected: `baseRouter.trackedServe` resets the
 model's TTL idle window and takes a concurrency slot, and a state race could
 let the probe itself start a model that had already stopped.
 

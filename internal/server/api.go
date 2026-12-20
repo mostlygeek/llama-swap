@@ -518,7 +518,7 @@ func (d *discardResponseWriter) WriteHeader(status int) {
 	d.status = status
 }
 
-// startPreload fires a background GET / at every model named in
+// StartPreload fires a background GET / at every model named in
 // Hooks.OnStartup.Preload so they are warm before the first real request.
 // Preload names are already resolved to real model IDs by config loading.
 //
@@ -526,7 +526,7 @@ func (d *discardResponseWriter) WriteHeader(status int) {
 // process reached StateReady, not by the upstream's response: many upstreams
 // (llama-server built without its web UI, kokoro-fastapi, ...) answer "/"
 // with 404 even though they are up and serving.
-func (s *Server) startPreload() {
+func (s *Server) StartPreload() {
 	models := s.cfg.Hooks.OnStartup.Preload
 	if len(models) == 0 {
 		return
@@ -537,8 +537,8 @@ func (s *Server) startPreload() {
 				s.logs.ProxyLogs.Warnf("preload: model %s is not a local model, skipping", modelID)
 				continue
 			}
-			if s.pause.Paused() {
-				s.logs.ProxyLogs.Infof("preload: inference is paused, skipping model %s", modelID)
+			if err := s.locks.Check(modelID); err != nil {
+				s.logs.ProxyLogs.Infof("preload: skipping model %s: %v", modelID, err)
 				continue
 			}
 			s.logs.ProxyLogs.Infof("preloading model: %s", modelID)

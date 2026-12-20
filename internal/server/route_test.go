@@ -100,7 +100,7 @@ func TestServer_RouteChecksPeerFullName(t *testing.T) {
 func TestServer_RoutersOnlyCalledFromRoute(t *testing.T) {
 	allowed := map[string]bool{
 		"local.ServeHTTP in serveLocal":             true, // reached only through routeVia
-		"local.ServeHTTP in startPreload":           true, // internal, no auth.Identity
+		"local.ServeHTTP in StartPreload":           true, // internal, no auth.Identity
 		"peer.ServeHTTP in routeVia":                true,
 		"serveLocal in route":                       true,
 		"serveLocal in serveLocalPassthrough":       true, // reached only through routeVia

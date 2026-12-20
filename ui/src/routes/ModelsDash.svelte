@@ -5,10 +5,10 @@
     activeProfile,
     fetchPlaygroundModels,
     inferencePaused,
+    pausedModels,
     models,
-    pauseInference,
     profiles,
-    resumeInference,
+    setInferencePaused,
     selectorModels,
     unloadAllModels,
     fetchPeers,
@@ -29,12 +29,13 @@
   import { groupModelsByClass, modelClassLabels, sectionStatusDotColor } from "../lib/modelClasses";
   import type { Model, PeerStatus, Profile } from "../lib/types";
   import ModelLoadButton from "../components/ModelLoadButton.svelte";
+  import ModelLockButton from "../components/ModelLockButton.svelte";
   import Tag from "../components/Tag.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import { Tabs, TabsList, TabsTrigger, TabsContent } from "$lib/components/ui/tabs/index.js";
-  import { PowerOff, Loader2, ExternalLink, Boxes, Pause, Play, ChevronDown, ChevronRight, SlidersHorizontal, RefreshCw } from "@lucide/svelte";
+  import { PowerOff, Loader2, ExternalLink, Boxes, Lock, LockOpen, ChevronDown, ChevronRight, SlidersHorizontal, RefreshCw } from "@lucide/svelte";
   import { modelServerPath, groupModelsByPeer, peerLocalModelID } from "../lib/modelUtils";
 
   let unloadingAll = $state(false);
@@ -194,11 +195,7 @@
   async function handleTogglePause(): Promise<void> {
     togglingPause = true;
     try {
-      if ($inferencePaused) {
-        await resumeInference();
-      } else {
-        await pauseInference();
-      }
+      await setInferencePaused(!$inferencePaused);
     } catch (e) {
       console.error(e);
     } finally {
@@ -210,7 +207,11 @@
 {#snippet modelRow(model: Model, indented = false)}
   {@const percent = loadingPercent(model)}
   {@const message = loadingMessage(model)}
-  <div class={`hover:bg-muted/50 relative flex items-center gap-3 py-2.5 pr-3 sm:pr-4 ${indented ? "pl-9 sm:pl-10" : "pl-3 sm:pl-4"}`}>
+  {@const locked = $pausedModels[model.id] === true}
+  <div class={`relative flex items-center gap-3 py-2.5 pr-3 sm:pr-4 ${indented ? "pl-9 sm:pl-10" : "pl-3 sm:pl-4"} ${locked ? "bg-warning/10" : "hover:bg-muted/50"}`}>
+    {#if locked}
+      <span class="bg-warning absolute inset-y-1 left-0 w-0.5 rounded-full" aria-hidden="true"></span>
+    {/if}
     {#if !model.peerID}
       <span class={`size-2.5 shrink-0 rounded-full ${statusDotColor(model)}`}></span>
     {/if}
@@ -219,7 +220,7 @@
       use:link
       class="min-w-0 flex-1"
     >
-      <div class="truncate text-sm font-medium">{model.name || (indented ? peerLocalModelID(model) : model.id)}</div>
+      <div class={`truncate text-sm font-medium ${locked ? "text-muted-foreground" : ""}`}>{model.name || (indented ? peerLocalModelID(model) : model.id)}</div>
       <div class="text-muted-foreground truncate text-xs">
         {model.id}
         {#if model.aliases && model.aliases.length > 0}
@@ -230,6 +231,11 @@
         <div class="text-muted-foreground truncate text-xs italic" title={message}>{message}</div>
       {/if}
     </a>
+    {#if locked}
+      <Tag class="border-warning/40 bg-warning/15 text-warning inline-flex shrink-0 items-center gap-1 border px-1.5 text-[0.625rem] uppercase">
+        <Lock class="size-3" aria-hidden="true" />Locked
+      </Tag>
+    {/if}
     {#if $showCapabilityTags}
       {@const badges = listCapabilityBadges(model)}
       {#if badges.length > 0}
@@ -257,6 +263,7 @@
       >
         <ExternalLink class="size-4" />
       </a>
+      <ModelLockButton {model} />
       <ModelLoadButton {model} />
     {/if}
     {#if percent !== undefined}
@@ -550,17 +557,17 @@
             onclick={handleTogglePause}
             disabled={togglingPause}
             title={$inferencePaused
-              ? "Accept inference requests again"
-              : "Unload all models and reject inference requests until resumed"}
+              ? "Unlock inference"
+              : "Lock all models and reject inference requests until unlocked"}
           >
             {#if togglingPause}
               <Loader2 class="size-3.5 animate-spin" />
             {:else if $inferencePaused}
-              <Play class="size-3.5" />
+              <Lock class="size-3.5" />
             {:else}
-              <Pause class="size-3.5" />
+              <LockOpen class="size-3.5" />
             {/if}
-            {$inferencePaused ? "Resume" : "Pause"}
+            {$inferencePaused ? "Unlock" : "Lock"}
           </Button>
           <Button
             variant="outline"

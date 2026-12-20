@@ -529,7 +529,7 @@ func TestBaseRouter_StartGateRefusesSwap(t *testing.T) {
 	a.autoReady = true
 
 	b := newTestBase(t, map[string]process.Process{"a": a}, &stubPlanner{})
-	b.SetStartGate(func() error { return swaputil.ErrInferencePaused })
+	b.SetStartGate(func(string) error { return swaputil.ErrInferencePaused })
 
 	w := httptest.NewRecorder()
 	b.ServeHTTP(w, newRequest("a"))
@@ -548,12 +548,32 @@ func TestBaseRouter_StartGateRefusesSwap(t *testing.T) {
 	}
 }
 
+func TestBaseRouter_StartGateReceivesModel(t *testing.T) {
+	a := newFakeProcess("a")
+	a.autoReady = true
+	b := newTestBase(t, map[string]process.Process{"a": a}, &stubPlanner{})
+	var gotModel string
+	b.SetStartGate(func(modelID string) error {
+		gotModel = modelID
+		return swaputil.ErrModelPaused
+	})
+
+	w := httptest.NewRecorder()
+	b.ServeHTTP(w, newRequest("a"))
+	if gotModel != "a" {
+		t.Fatalf("gate model=%q want a", gotModel)
+	}
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d want 503", w.Code)
+	}
+}
+
 func TestBaseRouter_StartGateClearedAllowsSwap(t *testing.T) {
 	a := newFakeProcess("a")
 	a.autoReady = true
 
 	b := newTestBase(t, map[string]process.Process{"a": a}, &stubPlanner{})
-	b.SetStartGate(func() error { return swaputil.ErrInferencePaused })
+	b.SetStartGate(func(string) error { return swaputil.ErrInferencePaused })
 	b.SetStartGate(nil)
 
 	w := httptest.NewRecorder()
