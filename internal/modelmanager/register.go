@@ -228,9 +228,6 @@ func (m *Manager) handleRegisterInspect(w http.ResponseWriter, r *http.Request, 
 					continue
 				}
 				compatible := strings.EqualFold(projector.Arch, "clip")
-				for key := range projector.Meta {
-					compatible = compatible || strings.HasPrefix(strings.ToLower(key), "clip.")
-				}
 				if compatible {
 					rel, relErr := filepath.Rel(root, candidate)
 					if relErr == nil {
