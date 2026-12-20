@@ -159,6 +159,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeErr(w http.ResponseWriter, status int, err error) {
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) {
+		writeJSON(w, status, map[string]string{"error": err.Error(), "code": coded.ErrorCode()})
+		return
+	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 

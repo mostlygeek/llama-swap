@@ -98,6 +98,14 @@ type RegisterRequest struct {
 	PlanSHA string `json:"planSha"`
 }
 
+type registerAPIError struct {
+	code string
+	msg  string
+}
+
+func (e registerAPIError) Error() string     { return e.msg }
+func (e registerAPIError) ErrorCode() string { return e.code }
+
 type RegisterPlan struct {
 	Estimate           *Estimate        `json:"estimate,omitempty"`
 	Name               string           `json:"name"`
@@ -461,7 +469,7 @@ func (m *Manager) chooseContext(cfg config.Config, mm config.ModelManagerConfig,
 		}
 	}
 	if budget <= 0 {
-		return 0, errors.New("No cabe en una tarjeta: GPU memory is unavailable")
+		return 0, registerAPIError{code: "gpu_capacity_insufficient", msg: "GPU memory is unavailable for this model"}
 	}
 	if mm.FreeMarginPercent < 0 || mm.FreeMarginPercent >= 100 {
 		return 0, errors.New("invalid modelManager.freeMarginPercent")
@@ -477,7 +485,7 @@ func (m *Manager) chooseContext(cfg config.Config, mm config.ModelManagerConfig,
 		}
 	}
 	if best == 0 {
-		return 0, errors.New("No cabe en una tarjeta con el contexto mínimo de 8.192 tokens")
+		return 0, registerAPIError{code: "gpu_capacity_insufficient", msg: "Model does not fit on one GPU with the minimum 8,192-token context"}
 	}
 	return best, nil
 }

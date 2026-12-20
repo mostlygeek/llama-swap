@@ -1,5 +1,6 @@
 import type { EditForm, EditReview } from "./modelEditor";
 import { createContext } from "svelte";
+import { ManagerError } from "./manager";
 import { ManagerSession, provideManagerSession } from "./managerSession.svelte";
 import {
   active,
@@ -342,7 +343,9 @@ export class ManagerStore extends ManagerSession {
       }
       } catch (e) {
         if (request === this.contextRequest) {
-          this.contextError = e instanceof Error ? e.message : "Could not calculate context.";
+          this.contextError = e instanceof ManagerError && e.code === "gpu_capacity_insufficient"
+            ? "Model does not fit on the selected GPU. Reduce the memory requirement or choose another GPU."
+            : e instanceof Error ? e.message : "Could not calculate context.";
           this.fail(e);
         }
       } finally {

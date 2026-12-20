@@ -61,7 +61,7 @@
     {#if m.status?.placementActive}
       <div class="grid gap-1.5">
         <strong>GPU</strong>
-        <span>Automática (Fulcro) · una entrada compartida entre las tarjetas configuradas.</span>
+        <span>Automatic (Fulcro) · one shared registration across the configured GPUs.</span>
       </div>
     {:else if m.status?.gpus?.length}
       <label class="grid gap-1.5">GPU
@@ -110,9 +110,9 @@
           {#if m.contextPerSlot > 0 && m.contextPerSlot !== m.ctx} · {m.contextPerSlot.toLocaleString()} per slot{/if}
         </p>
         {#if m.contextEstimate}
-          <p>{m.contextEstimate.fit === "no" ? "No cabe en una tarjeta" : m.contextEstimate.fit === "tight" ? "Cabe justo" : "Cabe en una tarjeta"} · {m.contextEstimate.vramGiB.toFixed(1)} GiB VRAM</p>
+          <p>{m.contextEstimate.fit === "no" ? "Does not fit on one GPU" : m.contextEstimate.fit === "tight" ? "Fits with little headroom" : "Fits on one GPU"} · {m.contextEstimate.vramGiB.toFixed(1)} GiB VRAM</p>
         {/if}
-        {#if m.contextError}<p role="alert" class="text-destructive">{m.contextError.includes("No cabe en una tarjeta") ? "No cabe en una tarjeta" : m.contextError}</p>{/if}
+        {#if m.contextError}<p role="alert" class="text-destructive">{m.contextError}</p>{/if}
       {:else}
         <Input id="registration-context" type="number" min="512" max={m.tpl?.maxCtx} bind:value={m.ctx} />
       {/if}

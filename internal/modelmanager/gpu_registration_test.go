@@ -159,8 +159,10 @@ func TestRegister_AutomaticContextUsesKVAndSmallestGPU(t *testing.T) {
 		t.Fatal("-np 2 was not counted as two context slots")
 	}
 	cfg.Routing.Router.Settings.Capacity.Placement.GPUs[0].CapacityMiB = 1024
-	if _, err := m.chooseContext(cfg, cfg.ModelManager, "", 262144, []*ggufHeader{h}, 0, "f16", cmd, "manual", 5); err == nil || !strings.Contains(err.Error(), "No cabe en una tarjeta") {
-		t.Fatalf("non-fitting model error=%v", err)
+	if _, err := m.chooseContext(cfg, cfg.ModelManager, "", 262144, []*ggufHeader{h}, 0, "f16", cmd, "manual", 5); err == nil {
+		t.Fatal("non-fitting model was accepted")
+	} else if coded, ok := err.(interface{ ErrorCode() string }); !ok || coded.ErrorCode() != "gpu_capacity_insufficient" {
+		t.Fatalf("non-fitting model error code=%v", err)
 	}
 }
 

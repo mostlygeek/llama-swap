@@ -82,6 +82,7 @@ export class ManagerError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
   ) {
     super(message);
   }
@@ -99,7 +100,7 @@ export async function manager<T>(key: string, route: string, body?: object, sign
     signal,
   });
   const data = await response.json().catch(() => undefined);
-  if (!response.ok) throw new ManagerError(response.status, data?.error || "HTTP error " + response.status);
+  if (!response.ok) throw new ManagerError(response.status, data?.error || "HTTP error " + response.status, data?.code);
   if (data === undefined) throw new Error("Unexpected response from Model Manager.");
   return data;
 }
