@@ -30,6 +30,9 @@ type configChange struct {
 
 // waitIdle blocks until no model is loaded and no request is in flight.
 func (m *Manager) waitIdle(ctx context.Context, t *Task) (func(), error) {
+	if diskTask(t.Kind) {
+		m.queue.yieldDisk(t)
+	}
 	select {
 	case m.configTaskSem <- struct{}{}:
 		m.configTaskOwner.Store(t)

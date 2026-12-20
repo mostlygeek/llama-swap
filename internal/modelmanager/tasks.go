@@ -31,12 +31,13 @@ const (
 // Task is one queued unit of work. One disk task runs at a time; configuration
 // tasks are also serialized and can wait for server idleness.
 type Task struct {
-	ID            string    `json:"id"`
-	Kind          string    `json:"kind"` // download
-	Title         string    `json:"title"`
-	Path          string    `json:"path,omitempty"` // the local file a move or delete works on
-	DiskPath      string    `json:"-"`
-	ReservedBytes int64     `json:"-"`
+	ID            string `json:"id"`
+	Kind          string `json:"kind"` // download
+	Title         string `json:"title"`
+	Path          string `json:"path,omitempty"` // the local file a move or delete works on
+	DiskPath      string `json:"-"`
+	ReservedBytes int64  `json:"-"`
+	diskSlotHeld  bool
 	Actor         string    `json:"actor"`
 	Committing    bool      `json:"committing,omitempty"`
 	State         TaskState `json:"state"`
@@ -64,10 +65,11 @@ type taskQueue struct {
 	notify        func(t Task) // audit hook on completion
 	diskRunning   bool
 	configRunning bool
+	diskChanged   chan struct{}
 }
 
 func newTaskQueue(notify func(Task)) *taskQueue {
-	q := &taskQueue{tasks: map[string]*Task{}, wake: make(chan struct{}, 1), notify: notify}
+	q := &taskQueue{tasks: map[string]*Task{}, wake: make(chan struct{}, 1), diskChanged: make(chan struct{}, 1), notify: notify}
 	go q.loop()
 	return q
 }
@@ -191,6 +193,8 @@ func (q *taskQueue) cancel(id string) bool {
 	case TaskQueued:
 		t.State, t.Finished = TaskCancelled, time.Now()
 		t.run = nil
+		q.signalDisk()
+		q.signalDisk()
 		select {
 		case q.wake <- struct{}{}:
 		default:
@@ -243,6 +247,7 @@ func (q *taskQueue) dispatch() {
 		t.State, t.Started, t.cancel = TaskRunning, time.Now(), cancel
 		if diskTask(t.Kind) {
 			q.diskRunning = true
+			t.diskSlotHeld = true
 		} else {
 			q.configRunning = true
 		}
@@ -273,9 +278,11 @@ func (q *taskQueue) runTask(ctx context.Context, cancel context.CancelFunc, t *T
 		t.Message = ""
 		t.Committing = false
 	}
-	if diskTask(t.Kind) {
+	if t.diskSlotHeld {
 		q.diskRunning = false
-	} else {
+		t.diskSlotHeld = false
+		q.signalDisk()
+	} else if !diskTask(t.Kind) {
 		q.configRunning = false
 	}
 	snapshot := *t
@@ -283,9 +290,60 @@ func (q *taskQueue) runTask(ctx context.Context, cancel context.CancelFunc, t *T
 	if q.notify != nil {
 		q.notify(snapshot)
 	}
+	q.signalDispatch()
+}
+
+func (q *taskQueue) signalDispatch() {
 	select {
 	case q.wake <- struct{}{}:
 	default:
+	}
+}
+func (q *taskQueue) signalDisk() {
+	select {
+	case q.diskChanged <- struct{}{}:
+	default:
+	}
+}
+
+// yieldDisk releases the single disk turn while a disk task waits for the
+// server to become idle. The task must reacquire it before any later file I/O.
+func (q *taskQueue) yieldDisk(t *Task) {
+	q.mu.Lock()
+	if t.diskSlotHeld {
+		t.diskSlotHeld = false
+		q.diskRunning = false
+	}
+	q.mu.Unlock()
+	q.signalDisk()
+	q.signalDispatch()
+}
+
+func (q *taskQueue) acquireDisk(ctx context.Context, t *Task) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		q.mu.Lock()
+		queued := false
+		for _, id := range q.order {
+			candidate := q.tasks[id]
+			if candidate.State == TaskQueued && diskTask(candidate.Kind) {
+				queued = true
+				break
+			}
+		}
+		if !q.diskRunning && !queued {
+			q.diskRunning, t.diskSlotHeld = true, true
+			q.mu.Unlock()
+			return nil
+		}
+		q.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-q.diskChanged:
+		}
 	}
 }
 

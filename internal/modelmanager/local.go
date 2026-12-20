@@ -164,6 +164,9 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 		if err != nil {
 			return nil, err
 		}
+		if err := m.queue.acquireDisk(ctx, t); err != nil {
+			return nil, err
+		}
 		if err := m.removeUnused(ctx, lm); err != nil {
 			return nil, fmt.Errorf("unregistered %s (backup: %s), but the file was not deleted: %w", strings.Join(ids, ", "), backup, err)
 		}
@@ -393,6 +396,9 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 				undo()
 				return nil, err
 			}
+		}
+		if err := m.queue.acquireDisk(ctx, t); err != nil {
+			return nil, fmt.Errorf("copied, but the source could not be removed: %w", err)
 		}
 		if err := m.removeUnused(ctx, src); err != nil {
 			return nil, fmt.Errorf("copied, but the source could not be removed: %w", err)

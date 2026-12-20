@@ -992,6 +992,60 @@ func TestTaskQueueSerializesDiskTasksWhileConfigTaskWaits(t *testing.T) {
 	close(configRelease)
 }
 
+func TestDiskTaskYieldsTurnDuringConfigIdleWait(t *testing.T) {
+	q := newTaskQueue(nil)
+	waiting, diskTwoStarted, diskTwoRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	resume := make(chan struct{})
+	first, err := q.addDisk("", "/disk", 100, 0, 10, "move", "move", "test", func(ctx context.Context, task *Task) (any, error) {
+		q.yieldDisk(task)
+		close(waiting)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if err := q.acquireDisk(ctx, task); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-waiting
+	second, err := q.addDisk("", "/disk", 100, 0, 10, "download", "download", "test", func(context.Context, *Task) (any, error) {
+		close(diskTwoStarted)
+		<-diskTwoRelease
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-diskTwoStarted:
+	case <-time.After(time.Second):
+		t.Fatal("later disk task did not run while move waited for config idleness")
+	}
+	close(resume)
+	select {
+	case <-time.After(30 * time.Millisecond):
+	case <-diskTwoRelease:
+		t.Fatal("unexpected release")
+	}
+	close(diskTwoRelease)
+	for i := 0; i < 100; i++ {
+		states := map[string]TaskState{}
+		for _, task := range q.list() {
+			states[task.ID] = task.State
+		}
+		if states[first.ID] == TaskDone && states[second.ID] == TaskDone {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("yielded disk task did not resume after later write")
+}
+
 func TestTaskQueueReservesSpaceForQueuedDiskWrites(t *testing.T) {
 	q := newTaskQueue(nil)
 	release := make(chan struct{})
