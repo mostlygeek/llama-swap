@@ -214,12 +214,14 @@ func modelAssetFiles(command string, dirs []config.ModelManagerDir) ([]string, i
 	if err != nil {
 		return nil, 0
 	}
-	values := []string{}
+	values, folders := []string{}, []string{}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if key, value, ok := strings.Cut(arg, "="); ok {
 			arg = key
-			if slices.Contains([]string{"--diffusion-model", "--vae", "--llm", "--t5xxl", "--clip_l", "--clip_g", "--mmproj", "--model", "--models"}, arg) {
+			if arg == "--models" {
+				folders = append(folders, value)
+			} else if slices.Contains([]string{"--diffusion-model", "--vae", "--llm", "--t5xxl", "--clip_l", "--clip_g", "--mmproj", "--model"}, arg) {
 				values = append(values, value)
 			}
 		}
@@ -227,16 +229,12 @@ func modelAssetFiles(command string, dirs []config.ModelManagerDir) ([]string, i
 			values = append(values, args[i+1])
 		}
 		if arg == "--models" && i+1 < len(args) {
-			values = append(values, args[i+1]+string(filepath.Separator)+"*")
+			i++
+			folders = append(folders, args[i])
 		}
 	}
 	files := map[string]int64{}
 	for _, value := range values {
-		if strings.ContainsAny(value, "*?[]") {
-			matches, _ := filepath.Glob(value)
-			values = append(values, matches...)
-			continue
-		}
 		for _, dir := range dirs {
 			if dir.Kind != "assets" {
 				continue
@@ -257,6 +255,39 @@ func modelAssetFiles(command string, dirs []config.ModelManagerDir) ([]string, i
 			if err == nil && fi.Mode().IsRegular() {
 				files[resolved] = fi.Size()
 			}
+		}
+	}
+	for _, folder := range folders {
+		for _, dir := range dirs {
+			if dir.Kind != "assets" {
+				continue
+			}
+			root, err := filepath.EvalSymlinks(dir.Path)
+			if err != nil {
+				continue
+			}
+			path := folder
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(root, path)
+			}
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil || within(root, resolved) != nil {
+				continue
+			}
+			_ = filepath.WalkDir(resolved, func(path string, entry os.DirEntry, walkErr error) error {
+				if walkErr != nil || entry.IsDir() {
+					return nil
+				}
+				target, err := filepath.EvalSymlinks(path)
+				if err != nil || within(root, target) != nil {
+					return nil
+				}
+				fi, err := os.Stat(target)
+				if err == nil && fi.Mode().IsRegular() {
+					files[target] = fi.Size()
+				}
+				return nil
+			})
 		}
 	}
 	paths := slices.Sorted(maps.Keys(files))

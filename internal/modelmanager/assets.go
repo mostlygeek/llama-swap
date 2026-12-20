@@ -1,0 +1,97 @@
+package modelmanager
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+
+	"github.com/mostlygeek/llama-swap/internal/config"
+)
+
+type fileIdentity string
+
+func identityOf(path string, info os.FileInfo) fileIdentity {
+	if info == nil {
+		return fileIdentity("path:" + filepath.Clean(path))
+	}
+	value := reflect.ValueOf(info.Sys())
+	if value.IsValid() && value.Kind() == reflect.Pointer {
+		value = value.Elem()
+	}
+	if value.IsValid() && value.Kind() == reflect.Struct {
+		dev, ino := value.FieldByName("Dev"), value.FieldByName("Ino")
+		if dev.IsValid() && ino.IsValid() {
+			return fileIdentity(fmt.Sprintf("dev:%v:ino:%v", dev.Interface(), ino.Interface()))
+		}
+		volume, high, low := value.FieldByName("VolumeSerialNumber"), value.FieldByName("FileIndexHigh"), value.FieldByName("FileIndexLow")
+		if volume.IsValid() && high.IsValid() && low.IsValid() {
+			return fileIdentity(fmt.Sprintf("volume:%v:file:%v:%v", volume.Interface(), high.Interface(), low.Interface()))
+		}
+	}
+	return fileIdentity(fmt.Sprintf("path:%s:size:%d:mtime:%d", filepath.Clean(path), info.Size(), info.ModTime().UnixNano()))
+}
+
+// filesInUse indexes every regular file reachable from expanded model command
+// and environment paths. File identity follows symlinks and unifies hardlinks.
+func filesInUse(cfg config.Config) map[fileIdentity][]string {
+	used := make(map[fileIdentity][]string)
+	ids := make([]string, 0, len(cfg.Models))
+	for id := range cfg.Models {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		model := cfg.Models[id]
+		seen := map[fileIdentity]bool{}
+		var add func(string)
+		add = func(path string) {
+			info, err := os.Stat(path)
+			if err != nil {
+				return
+			}
+			if !info.IsDir() {
+				if !info.Mode().IsRegular() {
+					return
+				}
+				identity := identityOf(path, info)
+				if !seen[identity] {
+					used[identity] = append(used[identity], id)
+					seen[identity] = true
+				}
+				return
+			}
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return
+			}
+			_ = filepath.WalkDir(resolved, func(name string, entry fs.DirEntry, walkErr error) error {
+				if walkErr != nil || entry.IsDir() {
+					return nil
+				}
+				target, err := filepath.EvalSymlinks(name)
+				if err == nil {
+					add(target)
+				}
+				return nil
+			})
+		}
+		for _, arg := range modelArgs(model) {
+			add(arg.abs)
+			if strings.HasSuffix(strings.ToLower(arg.abs), ".gguf") {
+				if parts, err := shardPaths(arg.abs); err == nil {
+					for _, part := range parts {
+						add(part)
+					}
+				}
+			}
+		}
+	}
+	for id := range used {
+		sort.Strings(used[id])
+	}
+	return used
+}

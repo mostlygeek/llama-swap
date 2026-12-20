@@ -823,6 +823,36 @@ func TestModelManager_MergeKeepsLargestReservationAndCanonicalDisplayFields(t *t
 	}
 }
 
+func TestModelManager_MergePreviewUsesExpandedParallelSlotMacro(t *testing.T) {
+	raw := []byte(`macros:
+  SLOTS: "8"
+models:
+  a:
+    cmd: "/bin/llama-server -m /m/shared.gguf -c 8192 -np ${SLOTS} --reasoning on"
+    proxy: http://127.0.0.1:8080
+  b:
+    cmd: "/bin/llama-server -m /m/shared.gguf -c 8192 -np ${SLOTS} --reasoning off"
+    proxy: http://127.0.0.1:8080
+`)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(path, "", nil)
+	defer m.queue.closePersistence()
+	plan, err := m.planMerge(raw, cfg, mergeRequest{Canonical: "a", Others: []string{"b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.ParallelSlots != 8 {
+		t.Fatalf("parallel slots = %d, want 8", plan.ParallelSlots)
+	}
+}
+
 func TestModelManager_ModelAssetFilesListsDeclaredCommandAssetsOnly(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
@@ -842,6 +872,51 @@ func TestModelManager_ModelAssetFilesListsDeclaredCommandAssetsOnly(t *testing.T
 	if !slices.Equal(files, []string{textEncoder, vae}) || size != 10 {
 		t.Fatalf("asset set = %v, %d bytes", files, size)
 	}
+}
+
+func TestModelManager_ModelAssetFolderAndFilesInUseIdentity(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	folder := filepath.Join(root, "weights")
+	if err := os.MkdirAll(filepath.Join(folder, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a := filepath.Join(folder, "a.safetensors")
+	b := filepath.Join(folder, "nested", "b.gguf")
+	if err := os.WriteFile(a, []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b, []byte("bb"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "outside.bin"), filepath.Join(folder, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	files, size := modelAssetFiles("server --models "+folder, []config.ModelManagerDir{{ID: "assets", Path: root, Kind: "assets"}})
+	if !slices.Equal(files, []string{a, b}) || size != 3 {
+		t.Fatalf("asset folder = %v, %d", files, size)
+	}
+	hard := filepath.Join(root, "hardlink")
+	if err := os.Link(a, hard); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Models: map[string]config.ModelConfig{
+		"one": {Cmd: "server --vae " + a},
+		"two": {Cmd: "server --llm " + hard + " --models " + folder},
+	}}
+	used := filesInUse(cfg)
+	identity := identityOf(a, mustStat(t, a))
+	if got := used[identity]; !slices.Equal(got, []string{"one", "two"}) {
+		t.Fatalf("hardlink users = %v", got)
+	}
+}
+
+func mustStat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
 }
 
 // --- downloads ----------------------------------------------------------------
