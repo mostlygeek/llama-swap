@@ -37,7 +37,6 @@ type StorageItem struct {
 	Path           string    `json:"path"`
 	Size           int64     `json:"size"`
 	ModifiedAt     time.Time `json:"modifiedAt"`
-	Reason         string    `json:"reason"`
 	Identity       string    `json:"identity"`
 	DuplicateOf    string    `json:"duplicateOf,omitempty"`
 	DuplicateInUse bool      `json:"duplicateInUse,omitempty"`
@@ -172,7 +171,7 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 
 	var items []StorageItem
 	itemIndex := map[fileIdentity]int{}
-	add := func(file storageFile, kind, reason, duplicateOf string, duplicateInUse bool) {
+	add := func(file storageFile, kind, duplicateOf string, duplicateInUse bool) {
 		if usedID[file.id] {
 			return
 		}
@@ -183,7 +182,7 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 			}
 			return
 		}
-		items = append(items, StorageItem{Kind: kind, Path: file.path, Size: file.info.Size(), ModifiedAt: file.info.ModTime(), Reason: reason, Identity: storageIdentity(file), DuplicateOf: duplicateOf})
+		items = append(items, StorageItem{Kind: kind, Path: file.path, Size: file.info.Size(), ModifiedAt: file.info.ModTime(), Identity: storageIdentity(file), DuplicateOf: duplicateOf})
 		itemIndex[file.id] = len(items) - 1
 	}
 	byPath := make(map[string]storageFile, len(files))
@@ -192,7 +191,7 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 	}
 	for _, part := range m.orphanParts(cfg) {
 		if file, ok := byPath[filepath.Clean(part.Path)]; ok {
-			add(file, "partial_download", "Descarga parcial sin una tarea activa que la use.", "", false)
+			add(file, "partial_download", "", false)
 		}
 	}
 
@@ -237,7 +236,7 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 		}
 		if !completeGroup {
 			for _, file := range group.files {
-				add(file, "incomplete_model", "Este modelo dividido no tiene todas sus partes.", "", false)
+				add(file, "incomplete_model", "", false)
 			}
 			continue
 		}
@@ -247,7 +246,7 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 	}
 	for _, file := range ggufs {
 		if complete[file.id] && !usedID[file.id] {
-			add(file, "unused_model", "Modelo completo sin una entrada que lo use en la configuración.", "", false)
+			add(file, "unused_model", "", false)
 		}
 	}
 
@@ -263,13 +262,13 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 			if err != nil || i < 10 || time.Since(file.info.ModTime()) <= 7*24*time.Hour {
 				continue
 			}
-			add(file, "config_backup", "Copia antigua: está fuera de las 10 más recientes y tiene más de 7 días.", "", false)
+			add(file, "config_backup", "", false)
 		}
 	}
 	for _, file := range files {
 		name := filepath.Base(file.path)
 		if strings.Contains(name, ".manager-") && strings.HasSuffix(name, ".tmp") {
-			add(file, "manager_temp", "Temporal abandonado creado por Model Manager.", "", false)
+			add(file, "manager_temp", "", false)
 		}
 	}
 
@@ -300,7 +299,7 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 			})
 			if empty {
 				if file, err := storageFileAt(path); err == nil {
-					items = append(items, StorageItem{Kind: "manager_temp", Path: path, Size: file.info.Size(), ModifiedAt: file.info.ModTime(), Reason: "Carpeta de descarga vacía con estructura owner/repo de Model Manager.", Identity: storageIdentity(file)})
+					items = append(items, StorageItem{Kind: "manager_temp", Path: path, Size: file.info.Size(), ModifiedAt: file.info.ModTime(), Identity: storageIdentity(file)})
 				}
 			}
 			return nil
@@ -379,7 +378,7 @@ func (m *Manager) cacheStorageHash(file storageFile, result storageHashResult) {
 	m.storageHashes[storageIdentity(file)] = result
 }
 
-func (m *Manager) addCachedStorageDuplicates(files []storageFile, used map[fileIdentity]bool, add func(storageFile, string, string, string, bool)) {
+func (m *Manager) addCachedStorageDuplicates(files []storageFile, used map[fileIdentity]bool, add func(storageFile, string, string, bool)) {
 	bySize := map[int64][]storageFile{}
 	for _, file := range files {
 		if modelStorageFile(file.path) {
@@ -410,7 +409,7 @@ func (m *Manager) addCachedStorageDuplicates(files []storageFile, used map[fileI
 					continue
 				}
 				inUse := used[primary.id]
-				add(file, "duplicate", "", primary.path, inUse)
+				add(file, "duplicate", primary.path, inUse)
 			}
 		}
 	}

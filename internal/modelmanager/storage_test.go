@@ -1,6 +1,7 @@
 package modelmanager
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -124,6 +125,9 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	w = call(m, http.MethodGet, "/api/manager/storage/leftovers", "secret", nil, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("leftovers: %d %s", w.Code, w.Body)
+	}
+	if bytes.Contains(w.Body.Bytes(), []byte(`"reason"`)) {
+		t.Fatal("storage API returned display text instead of kind data")
 	}
 	var response struct {
 		Items []StorageItem `json:"items"`
