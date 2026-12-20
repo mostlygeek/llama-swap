@@ -304,7 +304,6 @@ func (q *taskQueue) dispatch() {
 			q.configRunning = true
 		}
 		go q.runTask(ctx, cancel, t)
-		break
 	}
 }
 

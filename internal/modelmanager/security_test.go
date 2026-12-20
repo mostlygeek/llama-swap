@@ -1120,6 +1120,38 @@ paused:
 	t.Fatal("resumed download did not finish")
 }
 
+func TestTaskQueueDispatchesDiskAndConfigTurnsTogether(t *testing.T) {
+	q := newTaskQueue(nil)
+	diskStarted, configStarted := make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	if _, err := q.addDisk("", "/disk", 100, 0, 10, "download", "download", "test", func(context.Context, *Task) (any, error) {
+		close(diskStarted)
+		<-release
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.add("settings", "settings", "test", func(context.Context, *Task) (any, error) {
+		close(configStarted)
+		<-release
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-diskStarted:
+	case <-time.After(time.Second):
+		t.Fatal("disk task did not start")
+	}
+	select {
+	case <-configStarted:
+	case <-time.After(200 * time.Millisecond):
+		close(release)
+		t.Fatal("config task stayed queued behind unrelated disk work")
+	}
+	close(release)
+}
+
 func TestTaskQueueReservesSpaceForQueuedDiskWrites(t *testing.T) {
 	q := newTaskQueue(nil)
 	release := make(chan struct{})
