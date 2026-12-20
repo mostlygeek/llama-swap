@@ -88,6 +88,7 @@ export interface ActivityLogEntry {
   timestamp: string;
   src: string;
   model: string;
+  gpus?: string[];
   task?: string;
   req_path: string;
   resp_content_type: string;

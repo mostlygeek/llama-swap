@@ -16,7 +16,11 @@ export function inflightGPUDisplay(ids: string[] | undefined, devices: PerfDevic
     ) ?? (/^\d+$/.test(id)
       ? devices.find((candidate) => candidate.index === Number(id))
       : undefined);
-    const label = device ? String(device.index) : id;
+    const label = device
+      ? `GPU${device.index}`
+      : id.length > 14
+        ? `${id.slice(0, 8)}…${id.slice(-4)}`
+        : id;
     const identity = device?.uuid || id;
     const title = device ? `${device.name} · ${identity}` : id;
     return { label, title };

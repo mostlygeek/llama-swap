@@ -120,6 +120,7 @@
     ];
     if (withSource) cols.push({ id: "src", label: "Source/Caller", defaultVisible: true });
     if (withModel) cols.push({ id: "model", label: "Model", defaultVisible: true });
+    cols.push({ id: "gpu", label: "GPU", defaultVisible: true });
     cols.push(
       { id: "task", label: "Task", defaultVisible: true },
       { id: "req_path", label: "Path", defaultVisible: false },
@@ -440,6 +441,16 @@
           renderComponent(ModelLink, { model: row.original.model }),
       });
     }
+
+    cols.push({
+      id: "gpu",
+      accessorKey: "gpus",
+      header: "GPU",
+      cell: ({ row }) => {
+        const gpu = inflightGPUDisplay(row.original.gpus, $gpuDevices);
+        return renderComponent(MiddleEllipsis, { value: gpu.label, title: gpu.title, tailLength: 0, className: "font-mono text-xs tabular-nums" });
+      },
+    });
 
     cols.push(
       {

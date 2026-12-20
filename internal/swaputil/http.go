@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -25,11 +26,26 @@ type contextkey struct {
 }
 
 type inflightGPUReporterKey struct{}
+type requestGPUAssignmentKey struct{}
+
+type requestGPUAssignment struct {
+	mu   sync.RWMutex
+	gpus []string
+}
 
 // WithInflightGPUReporter attaches a callback that routers invoke when they
 // assign a concrete local process to an in-flight inference.
 func WithInflightGPUReporter(ctx context.Context, report func([]string)) context.Context {
-	return context.WithValue(ctx, inflightGPUReporterKey{}, report)
+	assignment := &requestGPUAssignment{}
+	ctx = context.WithValue(ctx, requestGPUAssignmentKey{}, assignment)
+	return context.WithValue(ctx, inflightGPUReporterKey{}, func(gpus []string) {
+		assignment.mu.Lock()
+		assignment.gpus = append([]string(nil), gpus...)
+		assignment.mu.Unlock()
+		if report != nil {
+			report(append([]string(nil), gpus...))
+		}
+	})
 }
 
 // ReportInflightGPUs reports the selected physical process GPUs when the
@@ -38,6 +54,21 @@ func ReportInflightGPUs(ctx context.Context, gpus []string) {
 	if report, ok := ctx.Value(inflightGPUReporterKey{}).(func([]string)); ok && report != nil {
 		report(append([]string(nil), gpus...))
 	}
+}
+
+// RequestGPUs returns the immutable-at-grant-time GPU assignment captured for
+// this request. A later model move cannot change the activity record.
+func RequestGPUs(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	assignment, ok := ctx.Value(requestGPUAssignmentKey{}).(*requestGPUAssignment)
+	if !ok || assignment == nil {
+		return nil
+	}
+	assignment.mu.RLock()
+	defer assignment.mu.RUnlock()
+	return append([]string(nil), assignment.gpus...)
 }
 
 type ReqContextData struct {

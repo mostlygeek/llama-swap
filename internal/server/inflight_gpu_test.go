@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/require"
 )
@@ -43,6 +45,32 @@ func TestInflightMiddlewarePublishesGPUAssignment(t *testing.T) {
 	handler.ServeHTTP(recorder, req)
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Empty(t, tracker.Current().Requests)
+}
+
+func TestInflightMiddlewareRetainsGPUAssignmentSnapshot(t *testing.T) {
+	tracker := newInflightTrackerWithPublisher(8, func(swaputil.InFlightRequestsEvent) {})
+	var saved []string
+	handler := CreateInflightMiddleware(tracker, config.Config{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assigned := []string{"GPU-1", "GPU-2"}
+		swaputil.ReportInflightGPUs(r.Context(), assigned)
+		assigned[0] = "GPU-moved-later"
+		entry, _ := (&metricsMonitor{}).newEntry("m", hint.Task("chat"), r, newBodyCopier(httptest.NewRecorder()))
+		saved = entry.GPUs
+		w.WriteHeader(http.StatusOK)
+	}))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, []string{"GPU-1", "GPU-2"}, saved)
+}
+
+func TestMetricsEntryUsesGrantedGPUAssignment(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req = req.WithContext(swaputil.WithInflightGPUReporter(req.Context(), nil))
+	swaputil.ReportInflightGPUs(req.Context(), []string{"GPU-1", "GPU-2"})
+	entry, _ := (&metricsMonitor{}).newEntry("m", hint.Task("chat"), req, newBodyCopier(httptest.NewRecorder()))
+	require.Equal(t, []string{"GPU-1", "GPU-2"}, entry.GPUs)
+	require.Empty(t, swaputil.RequestGPUs(context.Background()), "untracked, rejected, and peer requests have no local assignment")
 }
 
 func TestUpstreamInflightMiddlewarePublishesGPUAssignment(t *testing.T) {

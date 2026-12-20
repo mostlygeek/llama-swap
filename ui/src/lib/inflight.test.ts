@@ -10,17 +10,19 @@ const devices: PerfDevice[] = [
 describe("in-flight GPU display", () => {
   it("maps a UUID to its monitor index and tooltip", () => {
     expect(inflightGPUDisplay([devices[0].uuid!], devices)).toEqual({
-      label: "0",
+      label: "GPU0",
       title: "Tesla P40 · GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
     });
   });
 
   it("shows a split request on both GPUs", () => {
-    expect(inflightGPUDisplay([devices[0].uuid!, devices[1].uuid!], devices).label).toBe("0 + 1");
+    expect(inflightGPUDisplay([devices[0].uuid!, devices[1].uuid!], devices).label).toBe("GPU0 + GPU1");
   });
 
   it("keeps an explicit environment index and does not invent an assignment", () => {
-    expect(inflightGPUDisplay(["1"], devices).label).toBe("1");
+    expect(inflightGPUDisplay(["1"], devices).label).toBe("GPU1");
+    expect(inflightGPUDisplay([devices[0].uuid!], []).label).toBe("GPU-aaaa…aaaa");
+    expect(inflightGPUDisplay([devices[0].uuid!], []).title).toBe(devices[0].uuid);
     expect(inflightGPUDisplay(undefined, devices)).toEqual({ label: "—", title: "GPU assignment unavailable" });
     expect(inflightGPUDisplay([], devices).label).toBe("—");
   });

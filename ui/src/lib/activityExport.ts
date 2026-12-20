@@ -162,6 +162,8 @@ export function activityCellText(row: ActivityLogEntry, columnId: string): strin
       return formatAbsoluteTime(row.timestamp);
     case "model":
       return row.model;
+    case "gpu":
+      return row.gpus?.length ? row.gpus.join(" + ") : "-";
     case "src":
       return row.src || "-";
     case "task":

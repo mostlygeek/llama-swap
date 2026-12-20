@@ -19,5 +19,7 @@
 </script>
 
 <Tooltip.Provider>
-  <ActivityTable metrics={[]} inflightRequests={requests} storagePrefix="r4-inflight-requests" showModelColumn={true} />
+  <ActivityTable metrics={[
+    { id: 5, timestamp: new Date().toISOString(), src: "test", model: "q35", gpus: [first, second], req_path: "/v1/chat/completions", resp_content_type: "application/json", resp_status_code: 200, duration_ms: 10, has_capture: false, tokens: { cache_tokens: 0, draft_tokens: 0, draft_acc_tokens: 0, draft_rounds: -1, input_tokens: 1, output_tokens: 1, prompt_ms: -1, decode_ms: -1, queue_ms: -1, cache_restore_ms: -1, prompt_per_second: -1, tokens_per_second: -1 } },
+  ]} inflightRequests={requests} storagePrefix="r4-inflight-requests" showModelColumn={true} />
 </Tooltip.Provider>

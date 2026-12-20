@@ -984,10 +984,24 @@ func TestPlacementInstanceGPUsUsesConcreteReplica(t *testing.T) {
 	}
 }
 
+func TestPlacementInstanceGPUsDistinguishesReplicaCards(t *testing.T) {
+	instances := []scheduler.ManualInstanceStatus{
+		{ID: "q35", GPUs: []string{"GPU-primary"}},
+		{ID: scheduler.ReplicaKey("q35"), GPUs: []string{"GPU-replica"}},
+	}
+	if got := placementInstanceGPUs(instances, "q35"); !slices.Equal(got, []string{"GPU-primary"}) {
+		t.Fatalf("primary GPUs = %v", got)
+	}
+	if got := placementInstanceGPUs(instances, scheduler.ReplicaKey("q35")); !slices.Equal(got, []string{"GPU-replica"}) {
+		t.Fatalf("replica GPUs = %v", got)
+	}
+}
+
 func TestBaseRouterInflightGPUsFromCUDAEnvironment(t *testing.T) {
 	t.Setenv("CUDA_VISIBLE_DEVICES", "9")
 	b := &baseRouter{config: config.Config{Models: map[string]config.ModelConfig{
 		"uuid-model":  {Env: []string{"CUDA_VISIBLE_DEVICES=GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}},
+		"split-model": {Env: []string{"CUDA_VISIBLE_DEVICES=GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,GPU-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}},
 		"index-model": {Env: []string{"CUDA_VISIBLE_DEVICES=1"}},
 		"inherit":     {},
 		"unset":       {Env: []string{"CUDA_VISIBLE_DEVICES="}},
@@ -997,8 +1011,9 @@ func TestBaseRouterInflightGPUsFromCUDAEnvironment(t *testing.T) {
 		want  []string
 	}{
 		{"uuid-model", []string{"GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}},
-		{"index-model", []string{"1"}},
-		{"inherit", []string{"9"}},
+		{"split-model", []string{"GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "GPU-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}},
+		{"index-model", nil},
+		{"inherit", nil},
 		{"unset", nil},
 	} {
 		t.Run(tc.model, func(t *testing.T) {

@@ -79,14 +79,21 @@ func (r *activityRepository) Insert(ctx context.Context, entry store.ActivityLog
 	if err != nil {
 		return store.ActivityLogEntry{}, err
 	}
+	gpusJSON, err := json.Marshal(entry.GPUs)
+	if err != nil {
+		return store.ActivityLogEntry{}, fmt.Errorf("marshal activity GPUs: %w", err)
+	}
+	if entry.GPUs == nil {
+		gpusJSON = []byte("[]")
+	}
 
 	res, err := r.db.ExecContext(ctx, `
 		INSERT INTO activity (
 			ts_created, src, model_id, req_path, resp_content_type, resp_status_code,
 			cache_tokens, draft_tokens, draft_acc_tokens, draft_rounds, input_tokens, output_tokens,
 			prompt_ms, decode_ms, queue_ms, cache_restore_ms, prompt_per_second, tokens_per_second, duration_ms, error_msg, metadata_json,
-			task, route, peer_id, reasoning_tokens, capture_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			task, route, peer_id, reasoning_tokens, capture_id, gpus_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.Timestamp.Unix(),
 		entry.Src,
 		entry.Model,
@@ -113,6 +120,7 @@ func (r *activityRepository) Insert(ctx context.Context, entry store.ActivityLog
 		entry.PeerID,
 		entry.Tokens.ReasoningTokens,
 		entry.CaptureID,
+		string(gpusJSON),
 	)
 	if err != nil {
 		return store.ActivityLogEntry{}, fmt.Errorf("insert activity: %w", err)
@@ -140,7 +148,7 @@ func (r *activityRepository) List(ctx context.Context, query store.ActivityQuery
 			id, ts_created, src, model_id, req_path, resp_content_type, resp_status_code,
 			cache_tokens, draft_tokens, draft_acc_tokens, draft_rounds, input_tokens, output_tokens,
 			prompt_ms, decode_ms, queue_ms, cache_restore_ms, prompt_per_second, tokens_per_second, duration_ms, error_msg, metadata_json,
-			task, route, peer_id, reasoning_tokens, capture_id
+			task, route, peer_id, reasoning_tokens, capture_id, gpus_json
 		FROM activity`+where+activityOrderBy(query)+`
 		LIMIT ? OFFSET ?`,
 		append(args, query.Limit, offset)...,
@@ -512,6 +520,7 @@ func scanActivity(scanner activityScanner) (store.ActivityLogEntry, error) {
 	var entry store.ActivityLogEntry
 	var ts int64
 	var metadataJSON string
+	var gpusJSON string
 	if err := scanner.Scan(
 		&entry.ID,
 		&ts,
@@ -540,6 +549,7 @@ func scanActivity(scanner activityScanner) (store.ActivityLogEntry, error) {
 		&entry.PeerID,
 		&entry.Tokens.ReasoningTokens,
 		&entry.CaptureID,
+		&gpusJSON,
 	); err != nil {
 		return store.ActivityLogEntry{}, fmt.Errorf("scan activity: %w", err)
 	}
@@ -547,6 +557,11 @@ func scanActivity(scanner activityScanner) (store.ActivityLogEntry, error) {
 	if metadataJSON != "" {
 		if err := json.Unmarshal([]byte(metadataJSON), &entry.Metadata); err != nil {
 			return store.ActivityLogEntry{}, fmt.Errorf("unmarshal activity metadata: %w", err)
+		}
+	}
+	if gpusJSON != "" && gpusJSON != "[]" {
+		if err := json.Unmarshal([]byte(gpusJSON), &entry.GPUs); err != nil {
+			return store.ActivityLogEntry{}, fmt.Errorf("unmarshal activity GPUs: %w", err)
 		}
 	}
 	return entry, nil
