@@ -73,10 +73,10 @@
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-left text-xs">
-              <thead class="text-muted-foreground"><tr><th class="py-1">Model</th><th>singleMiB</th><th>Estimate</th><th>Measured</th></tr></thead>
+              <thead class="text-muted-foreground"><tr><th class="py-1">Model</th><th>singleMiB</th><th>Estimate</th></tr></thead>
               <tbody class="divide-y">
                 {#each d.rows as row (row.id)}
-                  <tr><td class="py-2 font-mono">{row.id}</td><td>{row.placementSingleMiB ? mib(row.placementSingleMiB) : "Not set"}</td><td>{row.estimated ? mib(row.vram) : "Unavailable"}</td><td>Unavailable</td></tr>
+                  <tr><td class="py-2 font-mono">{row.id}</td><td>{row.placementSingleMiB ? mib(row.placementSingleMiB) : "Not set"}</td><td>{row.estimated ? mib(row.vram) : "Unavailable"}</td></tr>
                 {:else}<tr><td colspan="4" class="py-2 text-muted-foreground">No models configured.</td></tr>{/each}
               </tbody>
             </table>
