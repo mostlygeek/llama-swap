@@ -30,7 +30,7 @@
 
   const DEFAULT_PROMPT = "Write a few sentences about the history of computing.";
   const DEFAULT_MAX_TOKENS = 256;
-  const MAX_TOKENS_LIMIT = 4096;
+  const MAX_TOKENS_WARNING = 4096;
 
   const promptStore = persistentStore<string>("concurrency-prompt", DEFAULT_PROMPT);
   const maxTokensStore = persistentStore<number>("concurrency-max-tokens", DEFAULT_MAX_TOKENS);
@@ -60,7 +60,7 @@
     { label: "Peers", ids: peerModels.map((model) => model.id) },
   ].filter((section) => section.ids.length > 0));
   let hasModels = $derived(modeSections.length > 0);
-  let validMaxTokens = $derived(Number.isInteger($maxTokensStore) && $maxTokensStore >= 1 && $maxTokensStore <= MAX_TOKENS_LIMIT);
+  let validMaxTokens = $derived(Number.isInteger($maxTokensStore) && $maxTokensStore >= 1);
   let canRun = $derived(!isRunning && validMaxTokens && $testListStore.length > 0 && $promptStore.trim() !== "");
 
   function newId(): string {
@@ -473,12 +473,15 @@
         id="concurrency-max-tokens"
         type="number"
         min="1"
-        max={MAX_TOKENS_LIMIT}
         class="h-8 text-sm"
         bind:value={$maxTokensStore}
         disabled={isRunning}
       />
-      <p class="text-[10px] text-muted-foreground">Maximum {MAX_TOKENS_LIMIT.toLocaleString()} tokens per request. Larger values can hold a GPU longer.</p>
+      {#if $maxTokensStore > MAX_TOKENS_WARNING}
+        <p class="text-[10px] text-amber-500" role="status">Long context generation above {MAX_TOKENS_WARNING.toLocaleString()} tokens can hold a GPU for much longer.</p>
+      {:else}
+        <p class="text-[10px] text-muted-foreground">Higher values can hold a GPU longer.</p>
+      {/if}
     </div>
   </div>
 
