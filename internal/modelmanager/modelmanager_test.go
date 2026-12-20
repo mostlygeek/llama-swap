@@ -934,7 +934,12 @@ func TestModelManager_FilesInUseStopsDirectorySymlinkCycleAndReportsUnreadablePa
 		t.Fatal(err)
 	}
 	missing := filepath.Join(root, "missing.gguf")
-	cfg := config.Config{Models: map[string]config.ModelConfig{"m": {Cmd: "server --models " + folder + " --vae " + missing}}}
+	blocker := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(blocker, "hidden.gguf")
+	cfg := config.Config{Models: map[string]config.ModelConfig{"m": {Cmd: "server --models " + folder + " --vae " + missing + " --mmproj " + unreadable}}}
 	done := make(chan struct{})
 	go func() { filesInUse(cfg); close(done) }()
 	select {
@@ -946,7 +951,10 @@ func TestModelManager_FilesInUseStopsDirectorySymlinkCycleAndReportsUnreadablePa
 	if !slices.Contains(used[identityOf(model, mustStat(t, model))], "m") {
 		t.Fatal("folder model file was not marked in use")
 	}
-	if !slices.Contains(unverified, missing) {
+	if slices.Contains(unverified, missing) {
+		t.Fatalf("missing path marked unverified = %v", unverified)
+	}
+	if !slices.Contains(unverified, unreadable) {
 		t.Fatalf("unverified paths = %v", unverified)
 	}
 }

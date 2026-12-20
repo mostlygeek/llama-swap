@@ -1,6 +1,7 @@
 package modelmanager
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -53,7 +54,9 @@ func filesInUse(cfg config.Config) (map[fileIdentity][]string, []string) {
 		add = func(path string) {
 			info, err := os.Stat(path)
 			if err != nil {
-				unverifiedSet[filepath.Clean(path)] = true
+				if !errors.Is(err, os.ErrNotExist) {
+					unverifiedSet[filepath.Clean(path)] = true
+				}
 				return
 			}
 			if !info.IsDir() {
@@ -69,7 +72,9 @@ func filesInUse(cfg config.Config) (map[fileIdentity][]string, []string) {
 			}
 			resolved, err := filepath.EvalSymlinks(path)
 			if err != nil {
-				unverifiedSet[filepath.Clean(path)] = true
+				if !errors.Is(err, os.ErrNotExist) {
+					unverifiedSet[filepath.Clean(path)] = true
+				}
 				return
 			}
 			dirIdentity := identityOf(resolved, info)
@@ -79,7 +84,9 @@ func filesInUse(cfg config.Config) (map[fileIdentity][]string, []string) {
 			seenDirs[dirIdentity] = true
 			walkErr := filepath.WalkDir(resolved, func(name string, entry fs.DirEntry, walkErr error) error {
 				if walkErr != nil {
-					unverifiedSet[filepath.Clean(name)] = true
+					if !errors.Is(walkErr, os.ErrNotExist) {
+						unverifiedSet[filepath.Clean(name)] = true
+					}
 					return nil
 				}
 				if entry.IsDir() {
@@ -87,7 +94,9 @@ func filesInUse(cfg config.Config) (map[fileIdentity][]string, []string) {
 				}
 				target, err := filepath.EvalSymlinks(name)
 				if err != nil {
-					unverifiedSet[filepath.Clean(name)] = true
+					if !errors.Is(err, os.ErrNotExist) {
+						unverifiedSet[filepath.Clean(name)] = true
+					}
 					return nil
 				}
 				add(target)
@@ -121,19 +130,29 @@ func filesInUse(cfg config.Config) (map[fileIdentity][]string, []string) {
 
 func modelsUsingFile(cfg config.Config, path string) ([]string, error) {
 	info, err := os.Stat(path)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	used, uncertain := filesInUse(cfg)
-	if len(uncertain) > 0 { return nil, fmt.Errorf("cannot verify model files: %s", uncertain[0]) }
+	if len(uncertain) > 0 {
+		return nil, fmt.Errorf("cannot verify model files: %s", uncertain[0])
+	}
 	return used[identityOf(path, info)], nil
 }
 
 func ensureNoAssetSymlinks(folders []string) error {
 	for _, folder := range folders {
 		if err := filepath.WalkDir(folder, func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil { return walkErr }
-			if entry.Type()&os.ModeSymlink != 0 { return fmt.Errorf("asset folder contains a symbolic link: %s", path) }
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("asset folder contains a symbolic link: %s", path)
+			}
 			return nil
-		}); err != nil { return err }
+		}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
