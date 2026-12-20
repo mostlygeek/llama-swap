@@ -421,6 +421,14 @@ func validateModelPlacement(id string, p *ModelPlacement, budgets map[string]int
 			}
 		}
 	}
+	if p.Policy != nil {
+		switch p.Policy.Mode {
+		case "force":
+			singleViable = p.SingleMiB <= budgets[p.Policy.GPUs[0]]
+		case "split":
+			singleViable = false
+		}
+	}
 	if p.MaxReplicas == 2 {
 		if p.SingleMiB <= 0 {
 			return fmt.Errorf("model %q: placement.maxReplicas 2 requires a positive singleMiB", id)

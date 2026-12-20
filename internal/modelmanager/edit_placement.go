@@ -248,6 +248,11 @@ func editPlacement(raw []byte, id string, cfg config.Config, changes map[string]
 		}
 		set(field.key, field.tag, value)
 	}
+	if replicas, changed := changes[placementPrefix+"maxReplicas"]; changed && replicas != "2" {
+		for _, name := range []string{"replicaTTLSeconds", "replicaMinSavingsSeconds", "replicaQueueThreshold"} {
+			drop(node, name)
+		}
+	}
 	mode, modeSet := changes[placementPrefix+"policy.mode"]
 	newGPUs, gpuListSet := changes[placementPrefix+"policy.gpus"]
 	if modeSet || gpuListSet {

@@ -281,6 +281,27 @@ func TestEditPlacement_KeepsUneditedKeys(t *testing.T) {
 	}
 }
 
+func TestEditPlacement_LoweringReplicaLimitClearsReplicaPolicy(t *testing.T) {
+	_, _, raw, _ := newPlacementEditManager(t)
+	raw = strings.Replace(raw, "      singleMiB: 8000\n", "      maxReplicas: 2\n      replicaTTLSeconds: 300\n      replicaMinSavingsSeconds: 5\n      replicaQueueThreshold: 4\n      singleMiB: 8000\n", 1)
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := editPlacement([]byte(raw), "a", cfg, map[string]string{"placement.maxReplicas": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := config.LoadConfigFromReader(strings.NewReader(string(out)))
+	if err != nil {
+		t.Fatalf("lowered replica limit left invalid policy fields: %v\n%s", err, out)
+	}
+	p := updated.Models["a"].Placement
+	if p.MaxReplicas != 1 || p.ReplicaTTLSeconds != 0 || p.ReplicaMinSavingsSeconds != 0 || p.ReplicaQueueThreshold != 0 {
+		t.Fatalf("replica policy was not cleared: %+v", p)
+	}
+}
+
 func TestEditPlacement_RejectsInvalidChanges(t *testing.T) {
 	m, path, raw, _ := newPlacementEditManager(t)
 	base := sha([]byte(raw))
