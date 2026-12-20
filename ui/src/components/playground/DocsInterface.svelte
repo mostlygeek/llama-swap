@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { hasListedModels, playgroundModels } from "../../stores/api";
+  import { get } from "svelte/store";
+  import { hasListedModels, inflightRequestEntries, models, playgroundModels } from "../../stores/api";
   import { persistentStore } from "../../stores/persistent";
   import { showGenerationStats } from "../../stores/generationStats";
   import { streamChatCompletion, type ToolDefinition } from "../../lib/chatApi";
@@ -26,6 +27,7 @@
   import { useConversation } from "../../lib/hooks/conversation.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { supportChatOpen, supportChatUnread } from "../../stores/supportChat";
+  import { chooseLoadedToolModel, hasInFlightModelRequest, trimSupportHistory } from "../../lib/supportChatModel";
 
   /**
    * The Docs Agent: a fixed agentic client for llama-swap's own documentation
@@ -66,6 +68,8 @@
   let suggestions = $state(pickSuggestions());
   let userInput = $state("");
   let isStreaming = $state(false);
+  let isQueued = $state(false);
+  let modelSelectionTouched = $state(false);
   let isReasoning = $state(false);
   let reasoningStartTime = $state<number>(0);
   let abortController = $state<AbortController | null>(null);
@@ -248,6 +252,15 @@
   });
 
   let canSend = $derived(Boolean($selectedModelStore) && (!catalog || signedIn) && toolDefs.length > 0 && !isStreaming && !conversation.loading);
+  let selectedModelReady = $derived($models.some((model) =>
+    model.state === "ready" && (model.id === $selectedModelStore || model.aliases?.includes($selectedModelStore))
+  ));
+
+  $effect(() => {
+    if (modelSelectionTouched || !$models.length || !$playgroundModels.length) return;
+    const preferred = chooseLoadedToolModel($playgroundModels, $models, $selectedModelStore);
+    if (preferred && preferred !== $selectedModelStore) selectedModelStore.set(preferred);
+  });
 
   function selectHistory(id: string) {
     void conversation.open(id).then((ok) => {
@@ -346,11 +359,19 @@
 
   /** The conversation to send, with the Docs Agent's prompt prepended. */
   function requestMessages(): ChatMessage[] {
-    if (catalog) return catalogMessages(messages.slice(0, -1));
-    return [
+    const request: ChatMessage[] = catalog ? catalogMessages(messages.slice(0, -1)) : [
       { role: "system", content: DOCS_AGENT_SYSTEM_PROMPT },
       ...messages.slice(0, -1), // everything but the empty placeholder
     ];
+    return trimSupportHistory(request, selectedContextLength(), toolDefs);
+  }
+
+  async function waitForModelSlot(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted && hasInFlightModelRequest($selectedModelStore, $playgroundModels, get(inflightRequestEntries))) {
+      isQueued = true;
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 120));
+    }
+    isQueued = false;
   }
 
   async function regenerateFromIndex(idx: number) {
@@ -361,6 +382,7 @@
     messages = [...messages, { role: "assistant", content: "" }];
 
     isStreaming = true;
+    isQueued = hasInFlightModelRequest($selectedModelStore, $playgroundModels, $inflightRequestEntries);
     isReasoning = false;
     reasoningStartTime = 0;
     agentNotice = null;
@@ -379,6 +401,8 @@
   }
 
   async function runAgentTurn(signal: AbortSignal) {
+    await waitForModelSlot(signal);
+    if (signal.aborted) return;
     const tools = toolDefs;
     const deps = {
       streamChat: async function* (msgs: ChatMessage[], sig: AbortSignal) {
@@ -430,6 +454,7 @@
 
         case "content":
         case "reasoning":
+          isQueued = false;
           appendDelta(event.type === "content" ? "content" : "reasoning", event.delta);
           break;
 
@@ -450,6 +475,7 @@
           break;
 
         case "tool_start":
+          isQueued = false;
           messages = [
             ...messages,
             { role: "tool", tool_call_id: event.call.id, name: event.call.function.name, content: "" },
@@ -516,12 +542,18 @@
         placeholder="Select a tool-capable model..."
         disabled={isStreaming}
         match={{ capabilities: ["function_calling"] }}
+        onchange={() => (modelSelectionTouched = true)}
       />
       <Button variant="outline" class="shrink-0" onclick={newChat} disabled={messages.length === 0 && !isStreaming} title="New chat">
         <SquarePen />
         <span class="hidden sm:inline">New Chat</span>
       </Button>
     </div>
+    {#if $selectedModelStore && $models.length > 0 && !selectedModelReady}
+      <p class="text-muted-foreground mt-2 text-xs" role="status">
+        {$selectedModelStore} is not loaded. Sending a request will ask llama-swap to load it; it may wait for capacity.
+      </p>
+    {/if}
     <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
       <label class="flex items-center gap-2 font-medium">
         <input type="checkbox" bind:checked={catalog} disabled={isStreaming || (!signedIn && !catalog)} />
@@ -608,6 +640,7 @@
               content={item.content}
               workItems={item.workItems}
               isStreaming={isStreaming && item.isCurrent}
+              isQueued={isQueued && item.isCurrent}
               isReasoning={isReasoning && item.isCurrent}
               stats={$showGenerationStats ? item.stats : undefined}
               statsLive={isStreaming && item.isCurrent && $showGenerationStats}
