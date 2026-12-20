@@ -20,7 +20,7 @@ import (
 func stringPtr(s string) *string { return &s }
 func ptrU64(v uint64) *uint64    { return &v }
 
-func TestFitSelectorAvailability(t *testing.T) {
+func TestFitSelector_Availability(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		use  string
@@ -39,7 +39,7 @@ func TestFitSelectorAvailability(t *testing.T) {
 	}
 }
 
-func TestInsertFitSelectorPreservesOtherYAML(t *testing.T) {
+func TestFitSelector_PreservesOtherYAML(t *testing.T) {
 	raw := []byte("# keep comment\nmodels:\n  original:\n    cmd: 'echo ${PORT}'\n    mystery: keep-me\n  x-g0: {cmd: 'echo ${PORT}', capacities: {vram: 1}}\n  x-g1: {cmd: 'echo ${PORT}', capacities: {vram: 1}}\nselectors:\n  existing:\n    strategy: pin\n    targets: [original]\nother: keep-too\nrouting:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        pools: {vram: 2}\n")
 	got, err := insertFitSelector(raw, "x", []string{"x-g0", "x-g1"})
 	if err != nil {
@@ -55,7 +55,7 @@ func TestInsertFitSelectorPreservesOtherYAML(t *testing.T) {
 	}
 }
 
-func TestInsertModelGPUCopyPreservesUnknownYAMLAndValidates(t *testing.T) {
+func TestGPUCopy_PreservesUnknownYAMLAndValidates(t *testing.T) {
 	raw := []byte("# retain me\nmodels: {}\nother: unchanged\nrouting:\n  router:\n    use: capacity\n    settings:\n      groups:\n        large:\n          members: []\n          mystery: keep\n      capacity:\n        pools: {gpu0: 16000}\n")
 	p := &RegisterPlan{Name: "q-g0", Group: "large", Cmd: "echo ${PORT} --model /models/shared.gguf", TTL: 600, GPUUUID: "GPU-0", Capacities: map[string]int64{"gpu0": 12000}, Unlisted: true}
 	got, _, err := insertModel(raw, p, "added")
@@ -72,7 +72,7 @@ func TestInsertModelGPUCopyPreservesUnknownYAMLAndValidates(t *testing.T) {
 	}
 }
 
-func TestRemoveModelsCleansFitSelectorsWithoutOrphanTargets(t *testing.T) {
+func TestFitSelector_RemovesOrphanTargets(t *testing.T) {
 	raw := []byte("models:\n  g0: {cmd: 'echo ${PORT}', capacities: {vram: 1}}\n  g1: {cmd: 'echo ${PORT}', capacities: {vram: 1}}\n  keep: {cmd: 'echo ${PORT}', capacities: {vram: 1}}\nselectors:\n  set:\n    strategy: fit\n    targets:\n      - g0\n      - g1\n  other:\n    strategy: fit\n    targets:\n      - g0\n      - keep\nrouting:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        pools: {vram: 3}\n")
 	got, err := removeModels(raw, []string{"g0", "g1"})
 	if err != nil {
@@ -93,7 +93,7 @@ func TestRemoveModelsCleansFitSelectorsWithoutOrphanTargets(t *testing.T) {
 	}
 }
 
-func TestRegisterAutomaticGPUSetPlansFitSelectorWithDistinctPools(t *testing.T) {
+func TestGPUSet_AutomaticRegistrationUsesDistinctPools(t *testing.T) {
 	root := t.TempDir()
 	modelDir := filepath.Join(root, "models")
 	modelPath := filepath.Join(modelDir, "org", "repo", "m-Q4.gguf")
@@ -175,7 +175,7 @@ func TestRegisterAutomaticGPUSetPlansFitSelectorWithDistinctPools(t *testing.T) 
 	}
 }
 
-func TestConvertFixedModelToGPUFitSetMovesAliasesAndGroupOnce(t *testing.T) {
+func TestGPUSet_ConversionMovesAliasesAndGroupOnce(t *testing.T) {
 	raw := []byte("# model note\nmodels:\n  q35:\n    cmd: 'llama-server --model /models/q.gguf ${PORT}'\n    aliases: [friendly]\n    capacities: {gpu0: 8000}\n    evict_cost: 17\n    custom: keep\nrouting:\n  router:\n    use: capacity\n    settings:\n      groups:\n        large:\n          members:\n            - q35\n      capacity:\n        pools: {gpu0: 16000, gpu1: 16000, vram: 24000, ram: 32000}\nother: preserve\n")
 	cfg, err := config.LoadConfigFromReader(bytes.NewReader(raw))
 	if err != nil {
@@ -235,7 +235,7 @@ func TestConvertFixedModelToGPUFitSetMovesAliasesAndGroupOnce(t *testing.T) {
 	}
 }
 
-func TestGPUSetEditRequiresExplicitConfirmationForDivergentCopies(t *testing.T) {
+func TestGPUSet_EditRequiresConfirmationForDivergentCopies(t *testing.T) {
 	root := t.TempDir()
 	modelPath := filepath.Join(root, "q.gguf")
 	if err := os.WriteFile(modelPath, fixtureModel(t), 0o640); err != nil {
@@ -295,17 +295,22 @@ func TestGPUSetEditRequiresExplicitConfirmationForDivergentCopies(t *testing.T) 
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("apply status=%d body=%s", response.Code, response.Body)
 	}
+	var submitted Task
+	if err := json.Unmarshal(response.Body.Bytes(), &submitted); err != nil || submitted.ID == "" {
+		t.Fatalf("decode accepted edit task: task=%+v err=%v", submitted, err)
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		tasks := m.queue.list()
-		if len(tasks) > 0 && tasks[0].State == TaskDone {
-			break
+		for _, current := range m.queue.list() {
+			if current.ID != submitted.ID { continue }
+			submitted = current
+			if submitted.State == TaskFailed { t.Fatalf("set edit task failed: %+v", submitted) }
+			if submitted.State == TaskDone { break }
 		}
-		if len(tasks) > 0 && tasks[0].State == TaskFailed {
-			t.Fatalf("set edit task failed: %+v", tasks[0])
-		}
+		if submitted.State == TaskDone { break }
 		time.Sleep(10 * time.Millisecond)
 	}
+	if submitted.State != TaskDone { t.Fatalf("set edit task did not complete successfully: %+v", submitted) }
 	updated, err := config.LoadConfig(cfgPath)
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +325,7 @@ func TestGPUSetEditRequiresExplicitConfirmationForDivergentCopies(t *testing.T) 
 	}
 }
 
-func TestInferPoolForGPUOnlyWhenUnique(t *testing.T) {
+func TestGPUSet_InferPoolOnlyWhenUnique(t *testing.T) {
 	cfg := config.Config{Models: map[string]config.ModelConfig{
 		"one":  {Env: []string{"CUDA_VISIBLE_DEVICES=GPU-0"}, Capacities: map[string]int64{"pool-a": 100}},
 		"same": {Env: []string{"CUDA_VISIBLE_DEVICES=GPU-0"}, Capacities: map[string]int64{"pool-a": 200}},
@@ -337,7 +342,7 @@ func TestInferPoolForGPUOnlyWhenUnique(t *testing.T) {
 	}
 }
 
-func TestGPUSetRealGiBConfigConvertsWithMeasuredCapacityAndPreservedEnv(t *testing.T) {
+func TestGPUSet_RealGiBConversionPreservesEnv(t *testing.T) {
 	raw := []byte(`# retained
 macros:
   server-p40: /bin/llama-server --port ${PORT}
@@ -417,7 +422,7 @@ routing:
 	}
 }
 
-func TestGPUSetConversionOnlyChangesTargetModelAndKeepsPoolUnits(t *testing.T) {
+func TestGPUSet_ConversionPreservesPoolUnits(t *testing.T) {
 	raw := []byte(`# hand-maintained header
 models:
   q35:
@@ -552,7 +557,7 @@ routing:
 	}
 }
 
-func TestReplaceModelGPUEnvPreservesAllOtherBytes(t *testing.T) {
+func TestGPUSet_ReplaceGPUEnvPreservesOtherBytes(t *testing.T) {
 	for _, raw := range []string{
 		"models:\n  q:\n    cmd: |\n      llama-server --model /models/q.gguf\n    env: [CUDA_VISIBLE_DEVICES=GPU-0, OMP_NUM_THREADS=8] # inline\nother: keep\n",
 		"models:\n  q:\n    cmd: |\n      llama-server --model /models/q.gguf\n    env:\n      - CUDA_VISIBLE_DEVICES=GPU-0 # gpu\n      - OMP_NUM_THREADS=8 # threads\nother: keep\n",
@@ -569,7 +574,7 @@ func TestReplaceModelGPUEnvPreservesAllOtherBytes(t *testing.T) {
 	}
 }
 
-func TestGPUConversionPreviewDiffContainsSeparateChunks(t *testing.T) {
+func TestGPUSet_PreviewDiffContainsSeparateChunks(t *testing.T) {
 	before := []byte("first\nold-a\nkeep-1\nkeep-2\nkeep-3\nkeep-4\nkeep-5\nkeep-6\nkeep-7\nkeep-8\nkeep-9\nkeep-10\nold-b\nlast\n")
 	after := []byte("first\nnew-a\nkeep-1\nkeep-2\nkeep-3\nkeep-4\nkeep-5\nkeep-6\nkeep-7\nkeep-8\nkeep-9\nkeep-10\nnew-b\nlast\n")
 	diff := configDiff(before, after)
@@ -578,7 +583,7 @@ func TestGPUConversionPreviewDiffContainsSeparateChunks(t *testing.T) {
 	}
 }
 
-func TestGPUConversionDiffAlignsRepeatedLinesAndAppliesExactly(t *testing.T) {
+func TestGPUSet_DiffAlignsRepeatedLines(t *testing.T) {
 	var before, after strings.Builder
 	for i := 0; i < 120; i++ {
 		fmt.Fprintf(&before, "model-%03d:\n  env:\n    - --jinja\n\n", i)
@@ -669,7 +674,7 @@ func applyConfigDiffForTest(before []byte, diff string) (*bytes.Buffer, error) {
 	return &result, nil
 }
 
-func TestGPUCapacityUnitsInferGiBMiBAndRejectUnknown(t *testing.T) {
+func TestGPUSet_CapacityUnitsInferMiBAndGiB(t *testing.T) {
 	vram := int64(24576)
 	devices := []detectedGPU{{UUID: "GPU-0", VRAMMiB: vram}}
 	cfg := config.Config{}
@@ -685,7 +690,7 @@ func TestGPUCapacityUnitsInferGiBMiBAndRejectUnknown(t *testing.T) {
 	}
 }
 
-func TestCapacityPoolUnitsPreservesConfiguredScale(t *testing.T) {
+func TestGPUSet_CapacityPoolUnitsPreserveScale(t *testing.T) {
 	for _, tc := range []struct{ mib, scale, want int64 }{
 		{19456, 1024, 19}, {19457, 1024, 20}, {19456, 1, 19456},
 	} {
@@ -696,7 +701,7 @@ func TestCapacityPoolUnitsPreservesConfiguredScale(t *testing.T) {
 	}
 }
 
-func TestGPUCapacityFitRejectsCardOrPoolOverflow(t *testing.T) {
+func TestGPUSet_CapacityFitRejectsOverflow(t *testing.T) {
 	if err := validateGPUCapacityFits("copy", "GPU-0", "gpu0", 19000, 16384, 24, 1024); err == nil || !strings.Contains(err.Error(), "VRAM") {
 		t.Fatalf("GPU overflow error=%v", err)
 	}
@@ -705,7 +710,7 @@ func TestGPUCapacityFitRejectsCardOrPoolOverflow(t *testing.T) {
 	}
 }
 
-func TestGPUSetConversionRejectsMultipleMeasuredPools(t *testing.T) {
+func TestGPUSet_ConversionRejectsMultiplePools(t *testing.T) {
 	raw := []byte("models:\n  q: {cmd: 'echo ${PORT}', capacities: {gpu0: 10, gpu1: 20}}\nrouting:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        pools: {gpu0: 24, gpu1: 24}\n")
 	cfg, err := config.LoadConfigFromReader(bytes.NewReader(raw))
 	if err != nil {
@@ -717,7 +722,7 @@ func TestGPUSetConversionRejectsMultipleMeasuredPools(t *testing.T) {
 	}
 }
 
-func TestGPUSetConversionPreviewIsReadOnlyAndApplyRequiresFingerprint(t *testing.T) {
+func TestGPUSet_ConversionRequiresReviewedFingerprint(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "config.yaml")
 	raw := []byte("models:\n  q35-g0:\n    cmd: 'echo ${PORT}'\n    env: [CUDA_VISIBLE_DEVICES=GPU-0, OMP_NUM_THREADS=8]\n    capacities: {gpu0: 1000}\n    unlisted: true\n  q35-g1:\n    cmd: 'echo ${PORT}'\n    env: [CUDA_VISIBLE_DEVICES=GPU-1, OMP_NUM_THREADS=8]\n    capacities: {gpu1: 1000}\n    unlisted: true\nselectors:\n  q35:\n    strategy: fit\n    targets: [q35-g0, q35-g1]\nrouting:\n  router:\n    use: capacity\n    settings:\n      capacity:\n        pools: {gpu0: 24576, gpu1: 24576}\nmodelManager:\n  enabled: true\n  apiKeys: [secret]\n")
@@ -790,7 +795,7 @@ func TestGPUSetConversionPreviewIsReadOnlyAndApplyRequiresFingerprint(t *testing
 	}
 }
 
-func TestGPUSetStatusComparesCapacitiesInDetectedGPUUnits(t *testing.T) {
+func TestGPUSet_StatusUsesDetectedGPUUnits(t *testing.T) {
 	raw := []byte("models:\n  q-g0: {cmd: 'echo ${PORT}', env: [CUDA_VISIBLE_DEVICES=GPU-0], capacities: {gpu0: 19}}\nselectors:\n  q: {strategy: fit, targets: [q-g0]}\nrouting:\n  router: {use: capacity, settings: {capacity: {pools: {gpu0: 24}}}}\n")
 	cfg, err := config.LoadConfigFromReader(bytes.NewReader(raw))
 	if err != nil {
