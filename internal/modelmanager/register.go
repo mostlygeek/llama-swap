@@ -149,7 +149,10 @@ func (m *Manager) handleRegisterInspect(w http.ResponseWriter, r *http.Request, 
 		visionModel = visionModel || strings.HasPrefix(strings.ToLower(key), "clip.") || strings.Contains(strings.ToLower(key), ".vision.")
 	}
 	var projectors []string
+	var projectorDefault string
 	if visionModel {
+		targetDim := metaInt(h.Meta, "clip.vision.projection_dim")
+		targetEmbedding := metaInt(h.Meta, h.Arch+".embedding_length")
 		entries, readErr := os.ReadDir(filepath.Dir(model))
 		if readErr == nil {
 			root := dir.Path
@@ -165,7 +168,7 @@ func (m *Manager) handleRegisterInspect(w http.ResponseWriter, r *http.Request, 
 				if readErr != nil {
 					continue
 				}
-				compatible := strings.Contains(strings.ToLower(projector.Arch), "clip")
+				compatible := strings.EqualFold(projector.Arch, "clip")
 				for key := range projector.Meta {
 					compatible = compatible || strings.HasPrefix(strings.ToLower(key), "clip.")
 				}
@@ -173,6 +176,10 @@ func (m *Manager) handleRegisterInspect(w http.ResponseWriter, r *http.Request, 
 					rel, relErr := filepath.Rel(root, candidate)
 					if relErr == nil {
 						projectors = append(projectors, filepath.ToSlash(rel))
+						projectorDim := metaInt(projector.Meta, "clip.vision.projection_dim")
+						if targetDim > 0 && targetEmbedding > 0 && targetDim == targetEmbedding && projectorDim == targetEmbedding && projectorDefault == "" {
+							projectorDefault = filepath.ToSlash(rel)
+						}
 					}
 				}
 			}
@@ -182,8 +189,8 @@ func (m *Manager) handleRegisterInspect(w http.ResponseWriter, r *http.Request, 
 	reply(w, map[string]any{
 		"contextLength": metaInt(h.Meta, h.Arch+".context_length"),
 		"reasoning":     reasoning, "reasoningDefault": reasoningDefault,
-		"projectors": projectors,
-		"repo":       metaString("general.repo_url", "general.base_model", "general.license.link"),
+		"projectors": projectors, "projectorDefault": projectorDefault,
+		"repo": metaString("general.repo_url", "general.base_model", "general.license.link"),
 	}, nil)
 }
 

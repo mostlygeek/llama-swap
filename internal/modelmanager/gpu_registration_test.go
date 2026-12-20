@@ -236,10 +236,11 @@ func TestRegisterInspect_ReportsReasoningRepoAndCompatibleProjector(t *testing.T
 	}
 	modelData := buildGGUF(t, []kv{
 		{"general.architecture", 8, "qwen3vl"}, {"qwen3vl.context_length", 4, uint32(65536)},
+		{"qwen3vl.embedding_length", 4, uint32(2048)}, {"clip.vision.projection_dim", 4, uint32(2048)},
 		{"tokenizer.chat_template", 8, "{% set enable_thinking = true %}<think>"},
 		{"general.repo_url", 8, "https://huggingface.co/owner/repo"},
 	}, nil)
-	projectorData := buildGGUF(t, []kv{{"general.architecture", 8, "clip"}, {"clip.projector_type", 8, "mlp"}}, nil)
+	projectorData := buildGGUF(t, []kv{{"general.architecture", 8, "clip"}, {"clip.vision.projection_dim", 4, uint32(2048)}, {"clip.projector_type", 8, "mlp"}}, nil)
 	if err := os.WriteFile(filepath.Join(repoDir, "model.gguf"), modelData, 0o640); err != nil {
 		t.Fatal(err)
 	}
@@ -258,12 +259,13 @@ func TestRegisterInspect_ReportsReasoningRepoAndCompatibleProjector(t *testing.T
 		Reasoning        bool     `json:"reasoning"`
 		ReasoningDefault string   `json:"reasoningDefault"`
 		Projectors       []string `json:"projectors"`
+		ProjectorDefault string   `json:"projectorDefault"`
 		Repo             string   `json:"repo"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.ContextLength != 65536 || !got.Reasoning || got.ReasoningDefault != "on" || got.Repo != "https://huggingface.co/owner/repo" || len(got.Projectors) != 1 || got.Projectors[0] != "mmproj-f16.gguf" {
+	if got.ContextLength != 65536 || !got.Reasoning || got.ReasoningDefault != "on" || got.Repo != "https://huggingface.co/owner/repo" || len(got.Projectors) != 1 || got.Projectors[0] != "mmproj-f16.gguf" || got.ProjectorDefault != "mmproj-f16.gguf" {
 		t.Fatalf("inspection=%+v", got)
 	}
 }

@@ -24,7 +24,7 @@ import {
 
 type Action = "register" | "move" | "delete";
 type Plan = { estimate?: Estimate; diff: string; configSha: string; planSha: string; ctx: number; ctxPerSlot: number; sequences: number; placementSingleMiB?: number; gpuModels?: { id: string; uuid: string; pool: string; capacityMiB: number; fits: boolean }[] };
-type LocalModelInfo = { contextLength: number; reasoning: boolean; reasoningDefault: string; projectors: string[]; repo: string };
+type LocalModelInfo = { contextLength: number; reasoning: boolean; reasoningDefault: string; projectors: string[]; projectorDefault?: string; repo: string };
 
 const [getManager, setManager] = createContext<ManagerStore>();
 export const useManager = getManager;
@@ -309,7 +309,7 @@ export class ManagerStore extends ManagerSession {
       if (snapshot !== JSON.stringify(this.registration)) return;
       this.modelInfo = info;
       this.compatibleProjectors = info.projectors;
-      this.projector = info.projectors[0] ?? "";
+      this.projector = info.projectorDefault ?? "";
       this.reasoning = "";
     });
   }
