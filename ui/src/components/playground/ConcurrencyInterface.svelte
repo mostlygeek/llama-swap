@@ -6,10 +6,12 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import { X } from "@lucide/svelte";
+  import { fetchManualPlacement } from "../../stores/manualPlacement";
 
   type Status = "queued" | "loading" | "writing" | "done" | "error";
   type Phase = "waiting" | "loading" | "reasoning" | "content";
   type RunState = {
+    model?: string;
     status: Status;
     loadingText: string;
     reasoningContent: string;
@@ -201,7 +203,7 @@
   async function runOne(entry: TestEntry, signal: AbortSignal) {
     const start = performance.now();
     let phaseStart = start;
-    runs[entry.id] = { ...emptyRun(), status: "queued" };
+    runs[entry.id] = { ...emptyRun(), model: entry.model, status: "queued" };
 
     const accrue = (
       prev: RunState,
@@ -298,19 +300,45 @@
     }
   }
 
+  async function refreshPlacementStates() {
+    try {
+      const placement = await fetchManualPlacement();
+      if (!placement) return;
+      for (const entry of $testListStore) {
+        const run = Object.values(runs).find((candidate) => candidate.model === entry.model && candidate.status === "queued");
+        if (!run) continue;
+        const request = placement.requests.find((item) => item.model === entry.model && (item.state === "pending" || item.state === "active"));
+        if (!request) continue;
+        const instance = placement.instances.find((item) => item.id === request.destination || item.model === entry.model);
+        const assigned = Boolean(request.destination);
+        if (!assigned && instance?.state !== "loading") continue;
+        const gpuIDs = instance?.gpus ?? (request.destination ?? "").split(",").filter((id) => id.startsWith("GPU-"));
+        const gpu = gpuIDs.map((id) => placement.gpus.findIndex((item) => item.uuid === id)).filter((index) => index >= 0).map((index) => `GPU${index}`).join(", ");
+        for (const [runID, candidate] of Object.entries(runs)) {
+          if (candidate === run && candidate.status === "queued") runs[runID] = { ...candidate, status: "loading", gpu: gpu || undefined };
+        }
+      }
+    } catch {
+      // The control endpoint may be unavailable or require operator access.
+    }
+  }
+
   async function run() {
     if (!canRun) return;
     const entries = $testListStore;
     const initial: Record<string, RunState> = {};
     for (const e of entries) {
-      initial[e.id] = emptyRun();
+      initial[e.id] = { ...emptyRun(), model: e.model };
     }
     runs = initial;
     isRunning = true;
     abortController = new AbortController();
+    const placementTimer = window.setInterval(() => void refreshPlacementStates(), 200);
+    void refreshPlacementStates();
     try {
       await Promise.allSettled(entries.map((e) => runOne(e, abortController!.signal)));
     } finally {
+      window.clearInterval(placementTimer);
       isRunning = false;
       abortController = null;
     }
