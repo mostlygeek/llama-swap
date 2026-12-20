@@ -51,7 +51,7 @@
     <Dialog.Content class="max-h-[90dvh] overflow-auto sm:max-w-2xl">
       <Dialog.Header>
         <Dialog.Title>Unir registros compatibles</Dialog.Title>
-        <Dialog.Description>Keep every selected client name as an alias of one server process. Models with different context, KV cache, parallel slots or projector will be refused.</Dialog.Description>
+        <Dialog.Description>Keep every selected client name as an alias of one server process. Both names share the process’s two parallel slots. Models with different context, KV cache, parallel slots or projector will be refused.</Dialog.Description>
       </Dialog.Header>
       <label class="grid gap-1.5 text-sm">Keep this model name
         <select class="h-9 rounded-md border bg-background px-3" bind:value={mergeCanonical} onchange={() => m.mergePreview = undefined}>

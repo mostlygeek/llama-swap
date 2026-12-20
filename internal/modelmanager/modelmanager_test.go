@@ -782,6 +782,47 @@ func TestModelManager_MergeIgnoresExpandedAutomaticPortChangesInOtherModels(t *t
 	}
 }
 
+func TestModelManager_MergeKeepsLargestReservationAndCanonicalDisplayFields(t *testing.T) {
+	raw := []byte(`models:
+  a:
+    cmd: "/bin/llama-server -m /m/shared.gguf -c 8192 --reasoning on"
+    proxy: http://127.0.0.1:8080
+    name: Canonical
+    description: Keep this description
+    ttl: 30
+    placement: {singleMiB: 12000, protected: true}
+  b:
+    cmd: "/bin/llama-server -m /m/shared.gguf -c 8192 --reasoning off"
+    proxy: http://127.0.0.1:8080
+    name: Variant
+    description: Other description
+    ttl: 60
+    placement: {singleMiB: 15000, protected: true}
+`)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(path, "", nil)
+	defer m.queue.closePersistence()
+	plan, err := m.planMerge(raw, cfg, mergeRequest{Canonical: "a", Others: []string{"b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, err := m.loadCandidate(path, plan.raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := merged.Models["a"]
+	if model.Placement == nil || model.Placement.SingleMiB != 15000 || model.Name != "Canonical" || model.Description != "Keep this description" || model.UnloadAfter != 30 {
+		t.Fatalf("merged canonical settings = %+v", model)
+	}
+}
+
 // --- downloads ----------------------------------------------------------------
 
 func TestModelManager_DownloadResumesAndVerifies(t *testing.T) {

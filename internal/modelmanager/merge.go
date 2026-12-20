@@ -174,6 +174,12 @@ func normalizeMergeProcess(model config.ModelConfig) (config.ModelConfig, error)
 	}
 	model.Cmd = strings.Join(kept, " ")
 	model.Proxy = proxy
+	model.Name, model.Description, model.UnloadAfter = "", "", 0
+	if model.Placement != nil {
+		placement := *model.Placement
+		placement.SingleMiB = 0
+		model.Placement = &placement
+	}
 	model.Aliases = nil
 	model.Filters.SetParamsByID = nil
 	return model, nil
@@ -198,6 +204,18 @@ func (m *Manager) planMerge(raw []byte, cfg config.Config, req mergeRequest) (*m
 		}
 		seen[id] = true
 		ids = append(ids, id)
+	}
+	maxSingleMiB := canonical.Placement
+	if maxSingleMiB != nil {
+		copy := *maxSingleMiB
+		maxSingleMiB = &copy
+	}
+	for _, id := range req.Others {
+		placement := cfg.Models[id].Placement
+		if placement != nil && (maxSingleMiB == nil || placement.SingleMiB > maxSingleMiB.SingleMiB) {
+			copy := *placement
+			maxSingleMiB = &copy
+		}
 	}
 	// Removing registrations can alter group membership or selector behavior.
 	// A merge is safe only when every selected name participates identically.
@@ -281,6 +299,18 @@ func (m *Manager) planMerge(raw []byte, cfg config.Config, req mergeRequest) (*m
 		"aliases": inlineJSON(aliases),
 		"filters": inlineJSON(filtersValue),
 	}}
+	if maxSingleMiB != nil {
+		var placementNode yaml.Node
+		if err := placementNode.Encode(maxSingleMiB); err != nil {
+			return nil, err
+		}
+		placementNode.Style = yaml.FlowStyle
+		placementYAML, err := yaml.Marshal(&placementNode)
+		if err != nil {
+			return nil, err
+		}
+		fields[req.Canonical]["placement"] = strings.TrimSpace(string(placementYAML))
+	}
 	updated, err := setRouting(raw, routingRequest{commands: map[string]string{req.Canonical: cleanCmd}, fields: fields})
 	if err != nil {
 		return nil, err
@@ -311,6 +341,12 @@ func (m *Manager) planMerge(raw []byte, cfg config.Config, req mergeRequest) (*m
 	fmt.Fprintf(&b, "Preserve request names as aliases: %s.\n", strings.Join(aliases, ", "))
 	fmt.Fprintf(&b, "Remove duplicate processes: %s.\n", strings.Join(req.Others, ", "))
 	fmt.Fprintf(&b, "Use one launch command without --reasoning: %s\n", cleanCmd)
+	if canonical.UnloadAfter != cfg.Models[req.Others[0]].UnloadAfter || canonical.Name != cfg.Models[req.Others[0]].Name || canonical.Description != cfg.Models[req.Others[0]].Description {
+		fmt.Fprintf(&b, "Keep name, description and idle timeout from %s.\n", req.Canonical)
+	}
+	if maxSingleMiB != nil {
+		fmt.Fprintf(&b, "Shared placement.singleMiB: %d MiB (largest selected reservation).\n", maxSingleMiB.SingleMiB)
+	}
 	for _, name := range slices.Sorted(maps.Keys(modes)) {
 		fmt.Fprintf(&b, "- %s: reasoning %s\n", name, modes[name])
 	}
