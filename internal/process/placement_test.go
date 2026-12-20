@@ -270,6 +270,7 @@ func TestProcessPlacement_EnsureReadyPlacedSingleGPU(t *testing.T) {
 	assertArgvContains(t, argv, "-m")
 	assertArgvContains(t, argv, "model.gguf")
 	assertArgvValue(t, argv, "--gpu-layers", "all")
+	assertArgvValue(t, argv, "--device", "CUDA0")
 	assertArgvValue(t, argv, "-ot", "^token_embd[.]weight$=CUDA0")
 	assertArgvMissing(t, argv, "-ngl")
 	assertArgvMissing(t, argv, "99")
@@ -346,6 +347,7 @@ func TestProcessPlacement_EnsureReadyPlacedMultiGPU(t *testing.T) {
 
 	argv := placedArgv(t, argsFile)
 	assertArgvValue(t, argv, "--gpu-layers", "all")
+	assertArgvValue(t, argv, "--device", "CUDA0,CUDA1")
 	assertArgvValue(t, argv, "--fit", "off")
 	assertArgvValue(t, argv, "--split-mode", "layer")
 	assertArgvValue(t, argv, "--tensor-split", "1073741824,3221225472")

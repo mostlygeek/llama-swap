@@ -146,6 +146,36 @@ func TestPlacement_ReuseAndWait(t *testing.T) {
 	}
 }
 
+func TestPlacement_OfflineOnlyFeasibleGPURejectsWithUnavailable(t *testing.T) {
+	gpus := []GPU{
+		{UUID: "gpu-0", Rank: 0, Capacity: 24 * placementGiB, Margin: placementGiB, Offline: true},
+		{UUID: "gpu-1", Rank: 1, Capacity: 20 * placementGiB, Margin: placementGiB},
+	}
+	f := &FIFO{placement: &placementState{cfg: PlacementConfig{GPUStartBlocked: func(string, string) bool { return false }}, planner: PhysicalPlanner{}}}
+	request := Request{LogicalID: "m", Signature: placementSignature(), Single: 22 * placementGiB}
+	got := f.planReplicasWithUnavailableGPUs("m", placementNow, Snapshot{GPUs: gpus}, request, 1)
+	if got.Action != ActionReject || got.Reason != ReasonGPUOffline {
+		t.Fatalf("decision=%s/%s (%s), want immediate offline rejection", got.Action, got.Reason, got.Detail)
+	}
+	err := PlacementDecisionError{Model: "m", Reason: got.Reason, Detail: got.Detail}
+	if err.StatusCode() != 503 {
+		t.Fatalf("offline status=%d, want 503", err.StatusCode())
+	}
+}
+
+func TestPlacement_StartCircuitRejectsWithUnavailable(t *testing.T) {
+	gpus := []GPU{{UUID: "gpu-0", Rank: 0, Capacity: 24 * placementGiB, Margin: placementGiB}}
+	f := &FIFO{placement: &placementState{cfg: PlacementConfig{GPUStartBlocked: func(_, uuid string) bool { return uuid == "gpu-0" }}, planner: PhysicalPlanner{}}}
+	request := Request{LogicalID: "m", Signature: placementSignature(), Single: 8 * placementGiB}
+	got := f.planReplicasWithUnavailableGPUs("m", placementNow, Snapshot{GPUs: gpus}, request, 1)
+	if got.Action != ActionReject || got.Reason != ReasonCircuitOpen {
+		t.Fatalf("decision=%s/%s (%s), want circuit rejection", got.Action, got.Reason, got.Detail)
+	}
+	if (PlacementDecisionError{Reason: got.Reason}).StatusCode() != 503 {
+		t.Fatal("open circuit must return HTTP 503")
+	}
+}
+
 func TestPlacement_DirectSingleAndLoadFallback(t *testing.T) {
 	tests := []struct {
 		name       string

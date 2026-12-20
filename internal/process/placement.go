@@ -348,6 +348,20 @@ func buildPlacedArgs(args []string, plan *GPUPlacement) []string {
 		out = stripContextFlags(out)
 	}
 	out = append(out, "--gpu-layers", "all", "--fit", "off")
+	hasDevice := false
+	for _, arg := range out {
+		if normalizePlacedFlag(arg) == "device" || normalizePlacedFlag(arg) == "dev" {
+			hasDevice = true
+			break
+		}
+	}
+	if !hasDevice {
+		devices := make([]string, len(plan.UUIDs))
+		for i := range devices {
+			devices[i] = "CUDA" + strconv.Itoa(i)
+		}
+		out = append(out, "--device", strings.Join(devices, ","))
+	}
 	if len(plan.UUIDs) == 1 {
 		out = append(out, "--split-mode", "none")
 	} else {

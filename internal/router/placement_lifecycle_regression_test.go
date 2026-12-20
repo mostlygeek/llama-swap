@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -120,6 +123,18 @@ func newControlledPlacementCapacity(t *testing.T, models map[string]config.Model
 	require.NoError(t, err)
 	fifo, ok := b.schedule.(*scheduler.FIFO)
 	require.True(t, ok)
+	gpuSnapshot := placementConfig.GPUs
+	placementConfig.GPUs = func() []scheduler.GPU {
+		gpus := gpuSnapshot()
+		if monitor := b.gpuMonitor.Load(); monitor != nil {
+			offline := monitor.Snapshot()
+			for i := range gpus {
+				gpus[i].Offline = offline[gpus[i].UUID]
+			}
+		}
+		return gpus
+	}
+	placementConfig.GPUStartBlocked = b.gpuStartBlocked
 	require.NoError(t, fifo.EnablePlacement(placementConfig))
 	b.placementGPUs = placementGPUs
 	b.testProcessed = make(chan struct{}, 64)
@@ -138,6 +153,123 @@ func newControlledPlacementCapacity(t *testing.T, models map[string]config.Model
 		}
 	})
 	return r, fakes
+}
+
+func TestRouterPlacement_OfflineGPUStopsOnlyAffectedInstanceAndReturns503(t *testing.T) {
+	models := map[string]config.ModelConfig{
+		"lost":     {Placement: &config.ModelPlacement{SingleMiB: testPlacementDemandMiB, Policy: &config.ManualPlacementPolicy{Mode: "force", GPUs: []string{testGPU0}}}},
+		"survivor": {Placement: &config.ModelPlacement{SingleMiB: testPlacementDemandMiB, Policy: &config.ManualPlacementPolicy{Mode: "force", GPUs: []string{testGPU1}}}},
+	}
+	r, processes := newControlledPlacementCapacity(t, models, 2, testPlacementCapacityMiB)
+	lost, survivor := processes["lost"], processes["survivor"]
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state")
+	require.NoError(t, os.WriteFile(statePath, []byte("online"), 0600))
+	script := `#!/bin/sh
+if [ "$1" != -i ]; then
+  echo 'Unable to determine the device handle for GPU1: 0000:04:00.0: Unknown Error' >&2
+  exit 1
+fi
+case "$2" in
+  "$NVIDIA_GPU0") if [ "$(cat "$NVIDIA_FAKE_STATE")" = lost ]; then exit 1; fi; echo "$2"; exit 0 ;;
+  "$NVIDIA_GPU1") echo "$2"; exit 0 ;;
+esac
+exit 2
+`
+	bin := filepath.Join(dir, "nvidia-smi")
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("NVIDIA_FAKE_STATE", statePath)
+	t.Setenv("NVIDIA_GPU0", testGPU0)
+	t.Setenv("NVIDIA_GPU1", testGPU1)
+	monitor := newGPUInventoryMonitor([]string{testGPU0, testGPU1}, func(ctx context.Context) (map[string]bool, bool, error) {
+		return probeConfiguredNvidia(ctx, []string{testGPU0, testGPU1})
+	})
+	r.gpuMonitor.Store(monitor)
+	_, err := monitor.Poll(context.Background())
+	require.NoError(t, err)
+	for _, item := range []struct {
+		id   string
+		proc *controlledPlacementProcess
+		gpu  string
+	}{
+		{"lost", lost, testGPU0}, {"survivor", survivor, testGPU1},
+	} {
+		done := servePlacementAsync(r, newRequest(item.id))
+		require.Equal(t, []string{item.gpu}, waitPlacementPlan(t, item.proc).UUIDs)
+		item.proc.markReady()
+		require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)
+	}
+	require.NoError(t, os.WriteFile(statePath, []byte("lost"), 0600))
+	changed, err := monitor.Poll(context.Background())
+	require.NoError(t, err)
+	require.True(t, changed)
+	fifo := r.schedule.(*scheduler.FIFO)
+	require.NoError(t, r.runControl(t.Context(), fifo.OnPlacementInventoryChanged))
+	require.Eventually(t, func() bool { return lost.State() == process.StateStopped }, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, process.StateReady, survivor.State(), "the other GPU's process must stay resident")
+	result := servePlacementAsync(r, newRequest("lost"))
+	require.Equal(t, http.StatusServiceUnavailable, waitPlacementHTTP(t, result).code)
+}
+
+func TestRouterPlacement_OfflineDuringStateStartingCancelsLoadAndReturns503(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake nvidia-smi uses a POSIX shell")
+	}
+	models := map[string]config.ModelConfig{
+		"lost": {Placement: &config.ModelPlacement{SingleMiB: testPlacementDemandMiB, Policy: &config.ManualPlacementPolicy{Mode: "force", GPUs: []string{testGPU0}}}},
+	}
+	r, processes := newControlledPlacementCapacity(t, models, 2, testPlacementCapacityMiB)
+	lost := processes["lost"]
+	lost.beforeLoad = func(ctx context.Context, _ process.GPUPlacement) error {
+		lost.fakeProcess.setState(process.StateStarting)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	probeOnline := true
+	monitor := newGPUInventoryMonitor([]string{testGPU0, testGPU1}, func(context.Context) (map[string]bool, bool, error) {
+		present := map[string]bool{testGPU1: true}
+		if probeOnline {
+			present[testGPU0] = true
+		}
+		return present, true, nil
+	})
+	r.gpuMonitor.Store(monitor)
+	_, err := monitor.Poll(context.Background())
+	require.NoError(t, err)
+	done := servePlacementAsync(r, newRequest("lost"))
+	require.Equal(t, []string{testGPU0}, waitPlacementPlan(t, lost).UUIDs)
+	require.Eventually(t, func() bool { return lost.State() == process.StateStarting }, time.Second, time.Millisecond)
+	probeOnline = false
+	changed, err := monitor.Poll(context.Background())
+	require.NoError(t, err)
+	require.True(t, changed)
+	fifo := r.schedule.(*scheduler.FIFO)
+	require.NoError(t, r.runControl(t.Context(), fifo.OnPlacementInventoryChanged))
+	require.Equal(t, process.StateStopped, lost.State(), "failed GPU load must be stopped before releasing its reservation")
+	require.Equal(t, http.StatusServiceUnavailable, waitPlacementHTTP(t, done).code)
+}
+
+func TestRouterPlacement_ThreeGPUStartFailuresOpenPerModelCircuit(t *testing.T) {
+	models := map[string]config.ModelConfig{
+		"m": {Placement: &config.ModelPlacement{SingleMiB: testPlacementDemandMiB, Policy: &config.ManualPlacementPolicy{Mode: "force", GPUs: []string{testGPU0}}}},
+	}
+	r, processes := newControlledPlacementCapacity(t, models, 2, testPlacementCapacityMiB)
+	p := processes["m"]
+	p.fakeProcess.ensureErr = errors.New("synthetic llama-server startup failure")
+	for i := 1; i <= 3; i++ {
+		done := servePlacementAsync(r, newRequest("m"))
+		require.Equal(t, []string{testGPU0}, waitPlacementPlan(t, p).UUIDs)
+		require.NotEqual(t, http.StatusOK, waitPlacementHTTP(t, done).code)
+	}
+	require.Eventually(t, func() bool { return r.gpuStartBlocked("m", testGPU0) }, time.Second, time.Millisecond)
+	done := servePlacementAsync(r, newRequest("m"))
+	require.Equal(t, http.StatusServiceUnavailable, waitPlacementHTTP(t, done).code)
+	select {
+	case plan := <-p.placements:
+		t.Fatalf("circuit-open request attempted another start on %v", plan.UUIDs)
+	default:
+	}
 }
 
 func releaseFakeBlock(block chan struct{}) {

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -66,6 +67,7 @@ type PlacementConfig struct {
 	Aliases           map[string]string
 	Clock             func() time.Time
 	GPUs              func() []GPU
+	GPUStartBlocked   func(modelID, gpuUUID string) bool
 	UtilizationMaxAge time.Duration
 	// QueueTimeout bounds how long an admitted request may wait, including
 	// its load time, before it is resolved with PlacementTimeoutError. Zero
@@ -1121,6 +1123,66 @@ func (s *FIFO) placementPlan(canonical string, now time.Time) (Decision, bool) {
 	return s.placementPlanForContext(canonical, 0, now)
 }
 
+func (s *FIFO) OnPlacementInventoryChanged() {
+	if s.placement == nil {
+		return
+	}
+	offline := make(map[string]bool)
+	for _, gpu := range s.placement.cfg.GPUs() {
+		if gpu.Offline {
+			offline[gpu.UUID] = true
+		}
+	}
+	if len(offline) == 0 {
+		s.drainQueuePlacement()
+		return
+	}
+	affected := func(vector []int64) bool {
+		for i, bytes := range vector {
+			if bytes > 0 && i < len(s.placement.gpuOrder) && offline[s.placement.gpuOrder[i]] {
+				return true
+			}
+		}
+		return false
+	}
+	for id, swap := range maps.Clone(s.active) {
+		if swap.placement == nil || !affected(swap.placement.Vector) {
+			continue
+		}
+		swap.cancel()
+		delete(s.active, id)
+		logical := s.logicalForKey(id)
+		for _, waiter := range swap.waiters {
+			s.forgetPlacementDeadline(waiter)
+			s.releaseContextTransition(waiter)
+			s.release(logical)
+			err := PlacementDecisionError{Model: logical, Reason: ReasonGPUOffline, Detail: "assigned GPU went offline while the model was loading"}
+			s.updateManualRequest(waiter, "error", "", err.Error())
+			s.effects.GrantError(waiter, err)
+		}
+		s.effects.StopProcesses(s.placement.stopTimeout(), []string{id})
+		state, ok := s.effects.ModelState(id)
+		if !ok || state == process.StateStopped || state == process.StateShutdown {
+			delete(s.placement.residents, id)
+		} else if resident := s.placement.residents[id]; resident != nil {
+			resident.state, resident.committed, resident.protected = InstanceLoading, true, true
+		}
+	}
+	for id, resident := range maps.Clone(s.placement.residents) {
+		if !affected(resident.vector) {
+			continue
+		}
+		s.effects.StopProcesses(s.placement.stopTimeout(), []string{id})
+		state, ok := s.effects.ModelState(id)
+		if !ok || state == process.StateStopped || state == process.StateShutdown {
+			delete(s.placement.residents, id)
+			continue
+		}
+		resident.state, resident.committed, resident.protected = InstanceLoading, true, true
+	}
+	s.drainQueuePlacement()
+}
+
 // placementPlanForContext computes the plan for canonical at the request's
 // context, or the model's configured context when contextTokens is zero. ok is
 // false when the GPU inventory changed since EnablePlacement; callers must
@@ -1136,7 +1198,7 @@ func (s *FIFO) placementPlanForContext(canonical string, contextTokens int, now 
 	if !ok {
 		return Decision{Action: ActionWait, Reason: ReasonInvalidInput, Detail: "GPU inventory changed since placement was enabled"}, false
 	}
-	decision := s.placement.planner.PlanReplicas(now, snapshot, request, model.MaxReplicas)
+	decision := s.planReplicasWithUnavailableGPUs(canonical, now, snapshot, request, model.MaxReplicas)
 	decision.Context = request.Signature.Context
 	if decision.Action == ActionReject && s.maybeDrainReplicaFor(canonical, contextTokens, now) {
 		return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Instance: canonical, Context: request.Signature.Context}, true
@@ -1163,6 +1225,62 @@ func (s *FIFO) placementPlanForRequestSnapshot(req HandlerReq, canonical string,
 	return s.planPlacementRequestSnapshot(req, canonical, now, snapshot, true)
 }
 
+func (s *FIFO) planReplicasWithUnavailableGPUs(modelID string, now time.Time, snapshot Snapshot, request Request, replicas int) Decision {
+	filtered, offline, circuit := s.filteredPlacementSnapshot(modelID, snapshot)
+	decision := s.placement.planner.PlanReplicas(now, filtered, request, replicas)
+	return s.unavailableGPUReason(now, snapshot, decision, request, replicas, offline, circuit)
+}
+
+func (s *FIFO) unavailableGPUReason(now time.Time, fullSnapshot Snapshot, decision Decision, request Request, replicas int, offline, circuit bool) Decision {
+	if decision.Action != ActionReject || decision.Reason != ReasonImpossible || (!offline && !circuit) {
+		return decision
+	}
+	originalSnapshot := cloneManualPlacementSnapshot(fullSnapshot)
+	originalSnapshot.Instances = nil
+	original := s.placement.planner.PlanReplicas(now, originalSnapshot, request, replicas)
+	if original.Action == ActionReject {
+		return decision
+	}
+	if offline {
+		decision.Reason = ReasonGPUOffline
+		decision.Detail = "the requested model placement requires an offline GPU"
+	} else {
+		decision.Reason = ReasonCircuitOpen
+		decision.Detail = "GPU placement has failed three consecutive starts; retry is blocked for 60 seconds"
+	}
+	return decision
+}
+
+func (s *FIFO) filteredPlacementSnapshot(modelID string, snapshot Snapshot) (Snapshot, bool, bool) {
+	filtered := cloneManualPlacementSnapshot(snapshot)
+	offline, circuit := false, false
+	for i := range filtered.GPUs {
+		gpu := &filtered.GPUs[i]
+		blocked := gpu.Offline
+		if s.placement.cfg.GPUStartBlocked != nil && s.placement.cfg.GPUStartBlocked(modelID, gpu.UUID) {
+			blocked, circuit = true, true
+		}
+		if !blocked {
+			continue
+		}
+		if gpu.Offline {
+			offline = true
+		}
+		gpu.Margin, gpu.External = gpu.Capacity, 0
+	}
+	if offline {
+		for i := range filtered.Instances {
+			for gpuIndex, bytes := range filtered.Instances[i].Vector {
+				if bytes > 0 && gpuIndex < len(filtered.GPUs) && filtered.GPUs[gpuIndex].Offline {
+					filtered.Instances[i].LogicalID = "__placement-offline-gpu__"
+					break
+				}
+			}
+		}
+	}
+	return filtered, offline, circuit
+}
+
 func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, now time.Time, snapshot Snapshot, applyGuards bool) (Decision, bool) {
 	model := s.placement.cfg.Models[canonical]
 	request := model.Request
@@ -1182,6 +1300,23 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 			maxReplicas = 1
 		}
 	}
+	if policy.Mode == "force" || policy.Mode == "split" {
+		for _, uuid := range policy.GPUs {
+			for _, gpu := range snapshot.GPUs {
+				if gpu.UUID != uuid {
+					continue
+				}
+				if gpu.Offline {
+					return Decision{Action: ActionReject, Reason: ReasonGPUOffline, Detail: "forced GPU " + uuid + " is offline"}, true
+				}
+				if s.placement.cfg.GPUStartBlocked != nil && s.placement.cfg.GPUStartBlocked(canonical, uuid) {
+					return Decision{Action: ActionReject, Reason: ReasonCircuitOpen, Detail: "GPU " + uuid + " is blocked for 60 seconds after repeated start failures"}, true
+				}
+			}
+		}
+	}
+	fullSnapshot := snapshot
+	snapshot, _, _ = s.filteredPlacementSnapshot(canonical, snapshot)
 	for i := range snapshot.Instances {
 		instance := &snapshot.Instances[i]
 		if instance.LogicalID == canonical && instance.Signature != request.Signature {
@@ -1258,6 +1393,8 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 		}
 	}
 	decision := s.placement.planner.PlanReplicas(now, snapshot, request, maxReplicas)
+	_, offline, circuit := s.filteredPlacementSnapshot(canonical, fullSnapshot)
+	decision = s.unavailableGPUReason(now, fullSnapshot, decision, request, maxReplicas, offline, circuit)
 	decision.Context = request.Signature.Context
 	if preferredGPU != "" {
 		if decision.Action == ActionReuse || (decision.Action == ActionWait && (decision.Reason == ReasonCompatibleCommitted || decision.Reason == ReasonCompatibleLoading || decision.Reason == ReasonCompatibleSaturated)) {

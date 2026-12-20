@@ -14,6 +14,8 @@ import (
 
 var errNvidiaSMINotAvailable = errors.New("nvidia-smi not available")
 
+func IsNvidiaSMIUnavailable(err error) bool { return errors.Is(err, errNvidiaSMINotAvailable) }
+
 // gb10NominalPowerWatts is the vendor-documented TDP of the GB10 SoC, which
 // covers its CPU and GPU together. GB10 (DGX Spark class) systems expose no
 // power limit (nvidia-smi reports N/A for every limit field), so the nominal
@@ -168,9 +170,9 @@ func DetectNvidiaGPUUUIDs(ctx context.Context) ([]string, error) {
 	if _, err := exec.LookPath("nvidia-smi"); err != nil {
 		return nil, errNvidiaSMINotAvailable
 	}
-	output, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=uuid", "--format=csv,noheader,nounits").Output()
+	output, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=uuid", "--format=csv,noheader,nounits").CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("querying current NVIDIA GPU inventory: %w", err)
+		return nil, fmt.Errorf("querying current NVIDIA GPU inventory: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	var uuids []string
 	for _, line := range strings.Split(string(output), "\n") {
@@ -184,6 +186,27 @@ func DetectNvidiaGPUUUIDs(ctx context.Context) ([]string, error) {
 		uuids = append(uuids, uuid)
 	}
 	return uuids, nil
+}
+
+// ProbeNvidiaGPUUUID verifies one device independently, which can still work
+// when a single lost PCI device makes the global nvidia-smi query fail.
+func ProbeNvidiaGPUUUID(ctx context.Context, uuid string) error {
+	if !strings.HasPrefix(uuid, "GPU-") || strings.ContainsAny(uuid, " \t\r\n") {
+		return fmt.Errorf("invalid NVIDIA GPU UUID %q", uuid)
+	}
+	if _, err := exec.LookPath("nvidia-smi"); err != nil {
+		return errNvidiaSMINotAvailable
+	}
+	output, err := exec.CommandContext(ctx, "nvidia-smi", "-i", uuid, "--query-gpu=uuid", "--format=csv,noheader,nounits").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("probing NVIDIA GPU %s: %w: %s", uuid, err, strings.TrimSpace(string(output)))
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		if strings.TrimSpace(line) == uuid {
+			return nil
+		}
+	}
+	return fmt.Errorf("probing NVIDIA GPU %s: device did not return its UUID", uuid)
 }
 
 // applyGB10CPUModel replaces the CPU model name on a GB10 system with a

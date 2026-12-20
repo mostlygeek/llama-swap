@@ -299,28 +299,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 			return nil, fmt.Errorf("creating capacity router: %w", err)
 		}
 		if capacity, ok := local.(*router.Capacity); ok {
-			var inventoryMu sync.Mutex
-			var inventoryAt time.Time
-			var inventory map[string]bool
-			capacity.SetGPUInventoryProvider(func() (map[string]bool, error) {
-				inventoryMu.Lock()
-				defer inventoryMu.Unlock()
-				if time.Since(inventoryAt) < 3*time.Second && inventory != nil {
-					return inventory, nil
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				uuids, detectErr := hw.DetectNvidiaGPUUUIDs(ctx)
-				cancel()
-				if detectErr != nil {
-					return nil, detectErr
-				}
-				next := make(map[string]bool, len(uuids))
-				for _, uuid := range uuids {
-					next[uuid] = true
-				}
-				inventory, inventoryAt = next, time.Now()
-				return inventory, nil
-			})
+			capacity.StartGPUInventoryMonitor()
 		}
 	case "matrix":
 		local, err = router.NewMatrix(cfg, logs)

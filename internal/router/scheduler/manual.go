@@ -37,6 +37,9 @@ func (e PlacementDecisionError) StatusCode() int {
 	if e.Reason == ReasonInvalidInput {
 		return http.StatusBadRequest
 	}
+	if e.Reason == ReasonGPUOffline || e.Reason == ReasonCircuitOpen {
+		return http.StatusServiceUnavailable
+	}
 	return http.StatusInternalServerError
 }
 

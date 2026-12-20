@@ -362,18 +362,35 @@ func (b *baseRouter) StartPlacement(modelID string, generation uint64, plan sche
 				return
 			}
 		}
-		if inventory := b.gpuInventory.Load(); inventory != nil {
-			present, err := (*inventory)()
-			if err == nil {
-				for _, uuid := range plan.GPUs {
-					if !present[uuid] {
-						b.reportSwapDone(ctx, modelID, generation, fmt.Errorf("assigned GPU %s is missing from the current hardware inventory; refusing to start placed model", uuid))
-						return
-					}
+		if monitor := b.gpuMonitor.Load(); monitor != nil {
+			probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
+			changed, probeErr := monitor.Poll(probeCtx)
+			probeCancel()
+			if probeErr != nil {
+				b.logger.Warnf("%s: GPU inventory probe failed: %v", b.name, probeErr)
+			}
+			if changed {
+				go b.handleGPUInventoryChange()
+			}
+			for _, uuid := range plan.GPUs {
+				if known, online := monitor.Online(uuid); known && !online {
+					b.reportSwapDone(ctx, modelID, generation, scheduler.PlacementDecisionError{Model: b.logicalPlacementID(modelID), Reason: scheduler.ReasonGPUOffline, Detail: "assigned GPU " + uuid + " is offline"})
+					return
 				}
 			}
 		}
-		b.doPlacement(ctx, modelID, generation, plan)
+		for _, uuid := range plan.GPUs {
+			if b.gpuStartBlocked(b.logicalPlacementID(modelID), uuid) {
+				b.reportSwapDone(ctx, modelID, generation, scheduler.PlacementDecisionError{Model: b.logicalPlacementID(modelID), Reason: scheduler.ReasonCircuitOpen, Detail: "GPU " + uuid + " is blocked for 60 seconds after repeated start failures"})
+				return
+			}
+		}
+		err := b.doPlacement(ctx, modelID, generation, plan)
+		if err == nil {
+			b.resetGPUStartFailures(b.logicalPlacementID(modelID), plan.GPUs)
+		} else if ctx.Err() == nil {
+			b.recordGPUStartFailure(b.logicalPlacementID(modelID), plan.GPUs)
+		}
 	}()
 	return func() {
 		cancel()
@@ -381,29 +398,21 @@ func (b *baseRouter) StartPlacement(modelID string, generation uint64, plan sche
 	}
 }
 
-func (b *baseRouter) SetGPUInventoryProvider(provider func() (map[string]bool, error)) {
-	if provider == nil {
-		b.gpuInventory.Store(nil)
-		return
-	}
-	b.gpuInventory.Store(&provider)
-}
-
 // doPlacement launches exactly the planned process and reports the generation
 // only once it is ready or its cleanup is verified. A failed or cancelled
 // placement never falls back to an unplaced launch.
-func (b *baseRouter) doPlacement(ctx context.Context, modelID string, generation uint64, plan scheduler.Decision) {
+func (b *baseRouter) doPlacement(ctx context.Context, modelID string, generation uint64, plan scheduler.Decision) error {
 	placement, err := b.gpuPlacement(plan)
 	if err != nil {
 		b.logger.Warnf("%s: placement for %s failed: %v", b.name, modelID, err)
 		b.reportSwapDone(ctx, modelID, generation, err)
-		return
+		return err
 	}
 	target, ok := b.processes[modelID]
 	if !ok {
 		err := fmt.Errorf("%s: placement model %s is not handled", b.name, modelID)
 		b.reportSwapDone(ctx, modelID, generation, err)
-		return
+		return err
 	}
 	starter, ok := target.(interface {
 		EnsureReadyPlaced(context.Context, time.Duration, process.GPUPlacement) error
@@ -411,13 +420,13 @@ func (b *baseRouter) doPlacement(ctx context.Context, modelID string, generation
 	if !ok {
 		err := fmt.Errorf("%s: process for %s does not support GPU placement", b.name, modelID)
 		b.reportSwapDone(ctx, modelID, generation, err)
-		return
+		return err
 	}
 
 	err = starter.EnsureReadyPlaced(ctx, b.healthCheckTimeout(), placement)
 	if err == nil {
 		b.reportSwapDone(ctx, modelID, generation, nil)
-		return
+		return nil
 	}
 	// A failed start can still own a live child: cancellation may have
 	// returned to us while the process loop was starting it, and a ready
@@ -428,10 +437,11 @@ func (b *baseRouter) doPlacement(ctx context.Context, modelID string, generation
 	}
 	if ctx.Err() != nil {
 		b.reportSwapDone(ctx, modelID, generation, ctx.Err())
-		return
+		return ctx.Err()
 	}
 	b.logger.Warnf("%s: starting %s failed: %v", b.name, modelID, err)
 	b.reportSwapDone(ctx, modelID, generation, err)
+	return err
 }
 
 // stopPlacement tears down a child whose placement generation is being

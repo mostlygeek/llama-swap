@@ -14,9 +14,7 @@ import (
 // Capacity shares process and scheduling machinery with Group and Matrix.
 type Capacity struct{ *baseRouter }
 
-func (c *Capacity) SetGPUInventoryProvider(provider func() (map[string]bool, error)) {
-	c.baseRouter.SetGPUInventoryProvider(provider)
-}
+func (c *Capacity) StartGPUInventoryMonitor() { c.baseRouter.startGPUInventoryMonitor() }
 
 // NewCapacity validates resource limits and starts a router using the shared
 // process lifecycle and scheduler with capacity-based eviction planning. When
@@ -113,18 +111,14 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 			placementConfig.GPUs = placementGPUsWithMetrics(placementConfig.GPUs, metrics)
 		}
 		base.placementGPUs = placementGPUs
+		placementConfig.GPUStartBlocked = base.gpuStartBlocked
 		gpuSnapshot := placementConfig.GPUs
 		placementConfig.GPUs = func() []scheduler.GPU {
 			gpus := gpuSnapshot()
-			if inventory := base.gpuInventory.Load(); inventory != nil {
-				present, err := (*inventory)()
-				if err == nil {
-					for i := range gpus {
-						if !present[gpus[i].UUID] {
-							gpus[i].Margin = gpus[i].Capacity
-							gpus[i].External = 0
-						}
-					}
+			if inventory := base.gpuMonitor.Load(); inventory != nil {
+				offline := inventory.Snapshot()
+				for i := range gpus {
+					gpus[i].Offline = offline[gpus[i].UUID]
 				}
 			}
 			return gpus

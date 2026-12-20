@@ -37,6 +37,8 @@ const (
 	ReasonReservationPressure Reason = "reservation-pressure"
 	ReasonImpossible          Reason = "impossible"
 	ReasonInvalidInput        Reason = "invalid-input"
+	ReasonGPUOffline          Reason = "gpu-offline"
+	ReasonCircuitOpen         Reason = "gpu-start-circuit-open"
 )
 
 // ProcessSignature identifies the physical process a logical model needs.
@@ -66,6 +68,7 @@ type GPU struct {
 	Margin      int64
 	External    int64
 	Active      bool
+	Offline     bool
 	Utilization Utilization
 }
 

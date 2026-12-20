@@ -31,6 +31,11 @@ type unloadReq struct {
 	respond chan struct{}
 }
 
+type gpuStartCircuit struct {
+	failures int
+	until    time.Time
+}
+
 // baseRouter owns the channels, run-loop, and process machinery shared by every
 // concrete router. Concrete routers embed *baseRouter and supply a
 // scheduler.Swapper describing how eviction sets are decided. baseRouter
@@ -77,8 +82,10 @@ type baseRouter struct {
 	// placementGPUs is the immutable GPU snapshot, in configured UUID order,
 	// that StartPlacement uses to turn a decision vector into per-GPU byte
 	// budgets. NewCapacity sets it once before the run loop starts.
-	placementGPUs []scheduler.GPU
-	gpuInventory  atomic.Pointer[func() (map[string]bool, error)]
+	placementGPUs    []scheduler.GPU
+	gpuMonitor       atomic.Pointer[gpuInventoryMonitor]
+	placementMu      sync.Mutex
+	gpuStartCircuits map[string]map[string]gpuStartCircuit
 
 	// logicalByProcess maps private replica process keys back to their
 	// canonical model ID. It is written once before the run loop starts and
@@ -103,23 +110,24 @@ func newBaseRouter(
 	shutdownCtx, shutdownFn := context.WithCancel(context.Background())
 	procCtx, procCancel := context.WithCancel(context.Background())
 	b := &baseRouter{
-		name:        name,
-		config:      conf,
-		processes:   processes,
-		logger:      logger,
-		shutdownCtx: shutdownCtx,
-		shutdownFn:  shutdownFn,
-		procCtx:     procCtx,
-		procCancel:  procCancel,
-		handlerCh:   make(chan scheduler.HandlerReq),
-		cancelCh:    make(chan scheduler.HandlerReq),
-		shutdownCh:  make(chan shutdownReq),
-		unloadCh:    make(chan unloadReq),
-		evictionsCh: make(chan evictionsReq),
-		controlCh:   make(chan func()),
-		swapDoneCh:  make(chan scheduler.SwapDone),
-		serveDoneCh: make(chan scheduler.ServeDoneEvent),
-		runDone:     make(chan struct{}),
+		name:             name,
+		config:           conf,
+		processes:        processes,
+		logger:           logger,
+		shutdownCtx:      shutdownCtx,
+		shutdownFn:       shutdownFn,
+		procCtx:          procCtx,
+		procCancel:       procCancel,
+		handlerCh:        make(chan scheduler.HandlerReq),
+		cancelCh:         make(chan scheduler.HandlerReq),
+		shutdownCh:       make(chan shutdownReq),
+		unloadCh:         make(chan unloadReq),
+		evictionsCh:      make(chan evictionsReq),
+		controlCh:        make(chan func()),
+		swapDoneCh:       make(chan scheduler.SwapDone),
+		serveDoneCh:      make(chan scheduler.ServeDoneEvent),
+		runDone:          make(chan struct{}),
+		gpuStartCircuits: make(map[string]map[string]gpuStartCircuit),
 	}
 	sched, err := scheduler.New(conf, name, logger, planner, b)
 	if err != nil {
