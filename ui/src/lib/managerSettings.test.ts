@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { draftFrom, settingsFrom, validationError, detectionLabel, dirFromMount, type Settings } from "./managerSettings";
+import { clampDefaultContext, draftFrom, settingsFrom, validationError, detectionLabel, dirFromMount, type Settings } from "./managerSettings";
 
 const settings: Settings = {
   dirs: [{ id: "cold", label: "HDD", path: "/cold" }],
@@ -18,6 +18,13 @@ const settings: Settings = {
     },
   },
 };
+it("lowers automatic default context when the maximum is lowered", () => {
+  const template = draftFrom(settings).templates[0];
+  template.defaultCtx = 32768;
+  template.maxCtx = 16384;
+  clampDefaultContext(template);
+  expect(template.defaultCtx).toBe(16384);
+});
 it("round-trips only editable fields without changing the saved snapshot", () => {
   const source = { ...settings, enabled: true, apiKeys: ["ignored"], auditLog: "ignored", hfTokenFile: "ignored" };
   const edit = draftFrom(source);

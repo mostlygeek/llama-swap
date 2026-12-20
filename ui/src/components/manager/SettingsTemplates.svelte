@@ -2,7 +2,7 @@
   import { Input } from "$lib/components/ui/input";
   import { Textarea } from "$lib/components/ui/textarea";
   import { ChevronRight } from "@lucide/svelte";
-  import { kvTypes, type Draft } from "$lib/managerSettings";
+  import { clampDefaultContext, kvTypes, type Draft } from "$lib/managerSettings";
   let { templates = $bindable(), groups, capacity = false }: { templates: Draft["templates"]; groups: string[]; capacity?: boolean } = $props();
 </script>
 
@@ -45,7 +45,7 @@
         <div class="grid gap-3 sm:grid-cols-3">
           <label>TTL (seconds)<Input type="number" required min="0" bind:value={t.ttl} /></label>
           <div class="grid gap-1.5 text-xs">Automatic context<span class="text-muted-foreground">Chosen from the model and available GPU memory.</span></div>
-          <label>Max context<Input type="number" required min="512" bind:value={t.maxCtx} /></label>
+          <label>Max context<Input type="number" required min="512" bind:value={t.maxCtx} oninput={() => clampDefaultContext(t)} /></label>
         </div>
         <fieldset>
           <legend class="mb-2 text-xs">KV types</legend>

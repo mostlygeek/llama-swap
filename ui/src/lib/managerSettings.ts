@@ -76,6 +76,12 @@ export function draftFrom(settings: WireSettings) {
 }
 export type Draft = ReturnType<typeof draftFrom>;
 
+export function clampDefaultContext(template: Draft["templates"][number]) {
+  if (Number.isFinite(template.maxCtx) && template.defaultCtx > template.maxCtx) {
+    template.defaultCtx = template.maxCtx;
+  }
+}
+
 export function settingsFrom(draft: Draft): Settings {
   const { dirs, vramGiB, ramGiB, freeMarginPercent, flags, templates } = draft;
   return {
