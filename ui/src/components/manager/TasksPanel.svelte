@@ -13,7 +13,13 @@
         <strong class="min-w-32 flex-1">{kinds[task.kind]} · {task.title}</strong>
         {taskStates[task.state]}
         {#if active(task) && !task.committing}
+          {#if task.kind === "download"}
+            <Button size="sm" variant="outline" disabled={m.loading} onclick={() => m.pause(task.id)}>Pause</Button>
+          {/if}
           <Button size="sm" variant="outline" disabled={m.loading} onclick={() => m.cancel(task.id)}>Cancel</Button>
+        {/if}
+        {#if task.kind === "download" && (task.state === "paused" || task.state === "cancelled" || task.state === "failed")}
+          <Button size="sm" variant="outline" disabled={m.loading} onclick={() => m.resume(task.id)}>Resume</Button>
         {/if}
       </div>
       {#if task.bytesTotal > 0}

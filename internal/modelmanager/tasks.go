@@ -21,22 +21,26 @@ import (
 type TaskState string
 
 const (
-	TaskQueued    TaskState = "queued"
-	TaskRunning   TaskState = "running"
-	TaskDone      TaskState = "done"
-	TaskFailed    TaskState = "failed"
-	TaskCancelled TaskState = "cancelled"
+	TaskQueued      TaskState = "queued"
+	TaskRunning     TaskState = "running"
+	TaskDone        TaskState = "done"
+	TaskFailed      TaskState = "failed"
+	TaskCancelled   TaskState = "cancelled"
+	TaskPaused      TaskState = "paused"
+	TaskInterrupted TaskState = "interrupted"
 )
 
 // Task is one queued unit of work. One disk task runs at a time; configuration
 // tasks are also serialized and can wait for server idleness.
 type Task struct {
-	ID            string `json:"id"`
-	Kind          string `json:"kind"` // download
-	Title         string `json:"title"`
-	Path          string `json:"path,omitempty"` // the local file a move or delete works on
-	DiskPath      string `json:"-"`
-	ReservedBytes int64  `json:"-"`
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind"` // download
+	Title         string          `json:"title"`
+	Path          string          `json:"path,omitempty"` // the local file a move or delete works on
+	DiskPath      string          `json:"-"`
+	ReservedBytes int64           `json:"-"`
+	Resume        *DownloadResume `json:"resume,omitempty"`
+	Paused        bool            `json:"-"`
 	diskSlotHeld  bool
 	Actor         string    `json:"actor"`
 	Committing    bool      `json:"committing,omitempty"`
@@ -54,6 +58,16 @@ type Task struct {
 
 	run    func(ctx context.Context, t *Task) (any, error)
 	cancel context.CancelFunc
+}
+
+// DownloadResume contains only public model coordinates. Authentication is
+// resolved again from the current manager configuration when resumed.
+type DownloadResume struct {
+	Repo   string `json:"repo"`
+	SHA    string `json:"sha"`
+	Quant  string `json:"quant"`
+	MMProj string `json:"mmproj,omitempty"`
+	Dir    string `json:"dir"`
 }
 
 type taskQueue struct {
@@ -210,6 +224,44 @@ func (q *taskQueue) cancel(id string) bool {
 	return true
 }
 
+func (q *taskQueue) pause(id string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t, ok := q.tasks[id]
+	if !ok || t.Kind != "download" || t.Resume == nil {
+		return false
+	}
+	switch t.State {
+	case TaskQueued:
+		t.State, t.Finished = TaskPaused, time.Now()
+	case TaskRunning:
+		if t.Committing {
+			return false
+		}
+		t.Paused = true
+		t.cancel()
+	default:
+		return false
+	}
+	return true
+}
+
+func (q *taskQueue) resume(id string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t, ok := q.tasks[id]
+	if !ok || t.Kind != "download" || t.Resume == nil || t.run == nil ||
+		(t.State != TaskPaused && t.State != TaskCancelled && t.State != TaskFailed) {
+		return false
+	}
+	t.State, t.Error, t.Message = TaskQueued, "", ""
+	t.Finished = time.Time{}
+	t.BytesDone, t.Speed = 0, 0
+	t.Paused = false
+	q.signalDispatch()
+	return true
+}
+
 // commit makes t non-cancellable unless a cancellation already won.
 func (q *taskQueue) commit(ctx context.Context, t *Task) error {
 	q.mu.Lock()
@@ -265,10 +317,17 @@ func (q *taskQueue) runTask(ctx context.Context, cancel context.CancelFunc, t *T
 		res = t.Result
 	}
 	t.Finished, t.Result = time.Now(), res
-	t.run, t.cancel = nil, nil
+	if t.State == TaskDone || t.Resume == nil {
+		t.run = nil
+	}
+	t.cancel = nil
 	switch {
 	case cancelled && errors.Is(err, context.Canceled):
-		t.State, t.Error = TaskCancelled, "cancelled"
+		if t.Paused {
+			t.State, t.Error = TaskPaused, "paused"
+		} else {
+			t.State, t.Error = TaskCancelled, "cancelled"
+		}
 	case err != nil:
 		t.State, t.Error = TaskFailed, err.Error()
 	default:

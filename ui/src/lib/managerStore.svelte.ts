@@ -280,6 +280,18 @@ export class ManagerStore extends ManagerSession {
       await this.refresh();
     });
   }
+  pause(id: string) {
+    return this.run(async () => {
+      await this.api("tasks/" + encodeURIComponent(id) + "/pause", {});
+      await this.refresh();
+    });
+  }
+  resume(id: string) {
+    return this.run(async () => {
+      await this.api("tasks/" + encodeURIComponent(id) + "/resume", {});
+      await this.refresh();
+    });
+  }
 
   open(action: Action, file: Local, target = "") {
     this.close();

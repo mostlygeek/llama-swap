@@ -261,6 +261,20 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		m.audit(actor, "cancel", map[string]any{"task": id})
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/pause"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/pause")
+		if !m.queue.pause(id) {
+			writeErr(w, http.StatusConflict, errors.New("task cannot be paused"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/resume"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/resume")
+		if !m.queue.resume(id) {
+			writeErr(w, http.StatusConflict, errors.New("task cannot be resumed in this server session"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	case r.Method == http.MethodPost && path == "/download":
 		m.handleDownload(w, r, actor, mm)
 	case r.Method == http.MethodPost && path == "/local/delete":
@@ -560,6 +574,9 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 
 	title := fmt.Sprintf("%s · %s → %s", info.Repo, req.Quant, dir.ID)
 	t, err := m.queue.addDisk("", dir.Path, free, margin, need, "download", title, actor, func(ctx context.Context, t *Task) (any, error) {
+		m.queue.update(t, func(t *Task) {
+			t.Resume = &DownloadResume{Repo: req.Repo, SHA: info.SHA, Quant: req.Quant, MMProj: req.MMProj, Dir: req.Dir}
+		})
 		current, _ := m.state()
 		disk, ok := findDir(current.ModelManager, dir.ID)
 		if !ok || disk.Path != dir.Path {

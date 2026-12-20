@@ -70,7 +70,7 @@ export type Task = {
   kind: "move" | "download" | "delete" | "settings" | "routing" | "edit";
   path?: string;
   result?: { path: string; models?: string[] | null; backup?: string };
-  state: "queued" | "running" | "done" | "failed" | "cancelled";
+  state: "queued" | "running" | "done" | "failed" | "cancelled" | "paused" | "interrupted";
   bytesDone: number;
   bytesTotal: number;
   bytesPerSec: number;
@@ -172,6 +172,8 @@ export const taskStates = {
   done: "Completed",
   failed: "Failed",
   cancelled: "Cancelled",
+  paused: "Paused",
+  interrupted: "Interrupted",
 };
 
 export function progressLabel(task: Task) {

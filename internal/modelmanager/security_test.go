@@ -1066,6 +1066,60 @@ func TestTaskQueueReservesOnlyRemainingDiskWrites(t *testing.T) {
 	close(release)
 }
 
+func TestDownloadTaskCanPauseAndResume(t *testing.T) {
+	q := newTaskQueue(nil)
+	started := make(chan struct{}, 2)
+	firstRelease := make(chan struct{})
+	task, err := q.add("download", "model", "test", func(ctx context.Context, task *Task) (any, error) {
+		q.update(task, func(task *Task) {
+			task.Resume = &DownloadResume{Repo: "org/model", SHA: "abc", Quant: "Q4", Dir: "ssd"}
+		})
+		started <- struct{}{}
+		if task.BytesDone == 0 {
+			q.update(task, func(task *Task) { task.BytesDone = 10; task.BytesTotal = 100 })
+		}
+		select {
+		case <-firstRelease:
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if !q.pause(task.ID) {
+		t.Fatal("active download was not pausable")
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		for _, current := range q.list() {
+			if current.ID == task.ID && current.State == TaskPaused {
+				goto paused
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("download did not enter paused state")
+paused:
+	if !q.resume(task.ID) {
+		t.Fatal("paused download was not resumable")
+	}
+	<-started
+	close(firstRelease)
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		for _, current := range q.list() {
+			if current.ID == task.ID && current.State == TaskDone {
+				return
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("resumed download did not finish")
+}
+
 func TestTaskQueueReservesSpaceForQueuedDiskWrites(t *testing.T) {
 	q := newTaskQueue(nil)
 	release := make(chan struct{})
