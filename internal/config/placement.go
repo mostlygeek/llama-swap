@@ -314,10 +314,11 @@ func validatePlacementBudget(p *PlacementConfig) (map[string]int64, error) {
 		if gpu.ExternalMiB > maxPlacementMiB {
 			return nil, fmt.Errorf("GPU %q externalMiB overflows byte conversion", gpu.UUID)
 		}
-		if gpu.MarginMiB >= gpu.CapacityMiB || gpu.ExternalMiB >= gpu.CapacityMiB {
-			return nil, fmt.Errorf("GPU %q has an invalid budget: marginMiB and externalMiB must each be less than capacityMiB", gpu.UUID)
+		overhead := gpu.MarginMiB + gpu.ExternalMiB
+		if overhead >= gpu.CapacityMiB {
+			return nil, fmt.Errorf("GPU %q has an invalid budget: marginMiB + externalMiB must be less than capacityMiB", gpu.UUID)
 		}
-		budgets[gpu.UUID] = gpu.CapacityMiB - gpu.ExternalMiB
+		budgets[gpu.UUID] = gpu.CapacityMiB - overhead
 	}
 	return budgets, nil
 }

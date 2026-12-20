@@ -27,8 +27,8 @@ func TestPlacementMemoryMargin_IndependentOfDiskMargin(t *testing.T) {
 func TestPlacementReservationUsesOneMarginWithinUsableCapacity(t *testing.T) {
 	cfg := config.Config{Routing: config.RoutingConfig{Router: config.RouterConfig{Use: "capacity", Settings: config.RouterSettings{Capacity: &config.CapacityConfig{Placement: &config.PlacementConfig{GPUs: []config.PlacementGPU{{UUID: "GPU-11111111-1111-1111-1111-111111111111", CapacityMiB: 24576, MarginMiB: 512}}}}}}}}
 	cost := placementReservationMiB(23501, placementMarginMiB(cfg, ""))
-	if cost != 24207 {
-		t.Fatalf("reservation=%d MiB, want estimate plus the greater of the configured and estimated margins (24207)", cost)
+	if cost != 23695 {
+		t.Fatalf("reservation=%d MiB, want estimate plus the difference between estimated and configured margins (23695)", cost)
 	}
 	if cost > int64(placementVRAMBudget(cfg, "", 0)*1024) {
 		t.Fatalf("reservation %d exceeds usable GPU capacity %d", cost, int64(placementVRAMBudget(cfg, "", 0)*1024))
@@ -179,8 +179,14 @@ func TestRegister_AutomaticContextUsesKVAndSmallestGPU(t *testing.T) {
 
 func TestContextCandidatesIncludeConfiguredPerRequestMaximum(t *testing.T) {
 	candidates := contextCandidates(196608)
-	if len(candidates) == 0 || candidates[len(candidates)-1] != 196608 {
-		t.Fatalf("context candidates omit non-power-of-two template maximum: %v", candidates)
+	want := []int{8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608}
+	if len(candidates) != len(want) {
+		t.Fatalf("context candidates=%v, want %v", candidates, want)
+	}
+	for i := range want {
+		if candidates[i] != want[i] {
+			t.Fatalf("context candidates=%v, want %v", candidates, want)
+		}
 	}
 	if total := candidates[len(candidates)-1] * 2; total != 393216 {
 		t.Fatalf("two slots at 196608 per request produce context %d, want 393216", total)

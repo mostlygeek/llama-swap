@@ -403,7 +403,7 @@ func TestConfig_PlacementValidation(t *testing.T) {
 		{
 			"invalid GPU budget",
 			"capacityMiB: 24000",
-			"capacityMiB: 1000",
+			"capacityMiB: 2000",
 			"invalid budget",
 		},
 		{
@@ -511,13 +511,13 @@ func TestConfig_PlacementValidation(t *testing.T) {
 		{
 			"no viable single plan",
 			dualPlacementBlock,
-			"    placement:\n      singleMiB: 23001\n",
+			"    placement:\n      singleMiB: 23000\n",
 			"no viable plan",
 		},
 		{
 			"no viable split plan",
 			"GPU-11111111-1111-1111-1111-111111111111: 18000\n",
-			"GPU-11111111-1111-1111-1111-111111111111: 23001\n",
+			"GPU-11111111-1111-1111-1111-111111111111: 23000\n",
 			"no viable plan",
 		},
 		{

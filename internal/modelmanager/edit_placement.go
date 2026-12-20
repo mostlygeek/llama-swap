@@ -118,7 +118,7 @@ func gpuBudget(cfg config.Config, uuid string) (int64, bool) {
 	}
 	for _, gpu := range c.Placement.GPUs {
 		if gpu.UUID == uuid {
-			return gpu.CapacityMiB - gpu.ExternalMiB, true
+			return gpu.CapacityMiB - gpu.MarginMiB - gpu.ExternalMiB, true
 		}
 	}
 	return 0, false

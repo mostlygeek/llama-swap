@@ -126,9 +126,7 @@ func placementGPUList(placement *config.PlacementConfig) []scheduler.GPU {
 			UUID:     gpu.UUID,
 			Rank:     i,
 			Capacity: gpu.CapacityMiB * placementBytesPerMiB,
-			// The model reservation includes the larger of this configured
-			// margin and its own estimate-based margin. Do not subtract it again.
-			Margin:   0,
+			Margin:   gpu.MarginMiB * placementBytesPerMiB,
 			External: gpu.ExternalMiB * placementBytesPerMiB,
 		}
 	}

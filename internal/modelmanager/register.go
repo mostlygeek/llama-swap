@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -162,7 +163,7 @@ func placementMarginMiB(cfg config.Config, selectedGPU string) int64 {
 }
 
 func placementReservationMiB(estimateMiB float64, configuredMarginMiB int64) int64 {
-	return int64(math.Ceil(estimateMiB)) + max(placementMemoryMarginMiB(estimateMiB), configuredMarginMiB)
+	return int64(math.Ceil(estimateMiB)) + max(0, placementMemoryMarginMiB(estimateMiB)-configuredMarginMiB)
 }
 
 type registerInspectRequest struct {
@@ -519,16 +520,24 @@ func contextCandidates(maxPerRequest int, minimum ...int) []int {
 	if maxPerRequest < minPerRequest {
 		return nil
 	}
-	var candidates []int
-	for n := minPerRequest; n <= maxPerRequest; n *= 2 {
-		candidates = append(candidates, n)
+	set := map[int]bool{}
+	for n := minPerRequest; n <= maxPerRequest; {
+		set[n] = true
+		intermediate := n + n/2
+		if intermediate <= maxPerRequest {
+			set[intermediate] = true
+		}
 		if n > maxPerRequest/2 {
 			break
 		}
+		n *= 2
 	}
-	if candidates[len(candidates)-1] != maxPerRequest {
-		candidates = append(candidates, maxPerRequest)
+	set[maxPerRequest] = true
+	candidates := make([]int, 0, len(set))
+	for value := range set {
+		candidates = append(candidates, value)
 	}
+	sort.Ints(candidates)
 	return candidates
 }
 
@@ -542,7 +551,7 @@ func placementVRAMBudget(cfg config.Config, selectedGPU string, fallback float64
 		if selectedGPU != "" && selectedGPU != "single" && normalizedGPUUUID(selectedGPU) != normalizedGPUUUID(gpu.UUID) {
 			continue
 		}
-		usable := gpu.CapacityMiB - gpu.ExternalMiB
+		usable := gpu.CapacityMiB - gpu.MarginMiB - gpu.ExternalMiB
 		if usable > 0 && (budget == 0 || float64(usable)/1024 < budget) {
 			budget = float64(usable) / 1024
 		}
