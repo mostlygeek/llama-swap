@@ -56,11 +56,11 @@ export class ManagerStore extends ManagerSession {
       reviewed(await this.api<EditReview>("edit/preview", { id, base, changes, confirmDivergent }));
     });
   }
-  calculateEditContext(changes: Record<string, string>, updated: (context: number) => void) {
+  calculateEditContext(changes: Record<string, string>, updated: (context: number, singleMiB?: number) => void) {
     const { id, base } = this.editor!;
     return this.run(async () => {
-      const result = await this.api<{ context: number }>("edit/context", { id, base, changes });
-      updated(result.context);
+      const result = await this.api<{ context: number; placementSingleMiB?: number }>("edit/context", { id, base, changes });
+      updated(result.context, result.placementSingleMiB);
     });
   }
   applyEdit(changes: Record<string, string>, preview: string, confirmDivergent: boolean) {

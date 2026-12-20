@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -129,7 +131,33 @@ func (m *Manager) editContext(w http.ResponseWriter, r *http.Request, cfg config
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"context": ctx})
+	result := map[string]any{"context": ctx}
+	if modelCfg.Placement != nil {
+		cmd := commandWithContext(modelCfg.Cmd, ctx)
+		vram, ram, _, _ := m.limits(cfg.ModelManager)
+		e, estimateErr := estimate(parts, projSize, ctx, kv, vram, ram, cmd)
+		if estimateErr != nil {
+			writeErr(w, http.StatusBadRequest, estimateErr)
+			return
+		}
+		estimateMiB := e.VRAMGiB * 1024
+		result["placementSingleMiB"] = int64(math.Ceil(estimateMiB)) + placementMemoryMarginMiB(estimateMiB)
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func commandWithContext(cmd string, ctx int) string {
+	args, err := config.SanitizeCommand(cmd)
+	if err != nil {
+		return cmd
+	}
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-c" || args[i] == "--ctx-size" {
+			args[i+1] = strconv.Itoa(ctx)
+			return strings.Join(args, " ")
+		}
+	}
+	return strings.Join(append(args, "-c", strconv.Itoa(ctx)), " ")
 }
 
 var errStaleEdit = errors.New("configuration changed since the edit was opened")

@@ -77,7 +77,7 @@
                 {#if key === "context"}
                   <div class="flex items-end gap-2">
                     <label class="grid min-w-0 flex-1 gap-1 text-xs">{fieldLabel(key)}<Input bind:value={draft[key]} placeholder="Default" /></label>
-                    <Button type="button" variant="outline" disabled={m.loading} onclick={() => m.calculateEditContext(changes, (context) => draft[key] = String(context))}>Calculate</Button>
+                    <Button type="button" variant="outline" disabled={m.loading} onclick={() => m.calculateEditContext(changes, (context, singleMiB) => { draft[key] = String(context); if (singleMiB !== undefined && placement.single in draft) draft[placement.single] = String(singleMiB); })}>Calculate</Button>
                   </div>
                 {:else}
                 <label class={["grid min-w-0 gap-1 text-xs", key === "projector" && "sm:col-span-2"]}>
