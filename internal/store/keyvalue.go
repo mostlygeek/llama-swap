@@ -10,7 +10,4 @@ type KeyValueRepository interface {
 
 	// Set inserts or replaces the JSON-encoded value under key.
 	Set(ctx context.Context, key string, value any) error
-
-	// Delete removes key. Deleting a missing key is not an error.
-	Delete(ctx context.Context, key string) error
 }

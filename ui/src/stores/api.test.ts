@@ -15,12 +15,10 @@ import {
   pausedModels,
   inflightRequestEntries,
   models,
-  pauseInference,
   playgroundModels,
   profileModels,
   profiles,
-  resumeInference,
-  setModelPaused,
+  setInferencePaused,
   selectorModels,
   setActiveProfile,
   pendingProfileSwitch,
@@ -231,12 +229,12 @@ describe("api store event handling", () => {
     inferencePaused.set(false);
     handleAPIEventMessage(JSON.stringify({
       type: "pauseChanged",
-      data: JSON.stringify({ paused: true }),
+      data: JSON.stringify({ paused: true, models: {} }),
     }));
     expect(get(inferencePaused)).toBe(true);
     handleAPIEventMessage(JSON.stringify({
       type: "pauseChanged",
-      data: JSON.stringify({ paused: false }),
+      data: JSON.stringify({ paused: false, models: {} }),
     }));
     expect(get(inferencePaused)).toBe(false);
   });
@@ -255,37 +253,16 @@ describe("api store event handling", () => {
     expect(get(pausedModels)).toEqual({});
   });
 
-  it("sets per-model pause through the pause API", async () => {
-    const mockFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ paused: true, model: "m1" }),
-    });
+  it("pauses through the API and leaves the state to the event", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true });
     vi.stubGlobal("fetch", mockFetch);
 
-    await setModelPaused("m1", true);
-    expect(mockFetch).toHaveBeenCalledWith("/api/models/pause", expect.objectContaining({
-      method: "POST",
-      body: JSON.stringify({ model: "m1" }),
-    }));
-    expect(get(pausedModels)).toEqual({ m1: true });
-  });
-
-  it("ignores a pause response that arrives after a newer resume", async () => {
-    let finishPause: (value: unknown) => void = () => {};
-    const mockFetch = vi.fn()
-      .mockReturnValueOnce(new Promise((resolve) => { finishPause = resolve; }))
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ paused: false }) });
-    vi.stubGlobal("fetch", mockFetch);
-    inferencePaused.set(false);
-
-    const pausing = pauseInference();
-    // The pause event arrives while the pause request waits for models to stop.
-    handleAPIEventMessage(JSON.stringify({ type: "pauseChanged", data: JSON.stringify({ paused: true }) }));
-    await resumeInference();
-    expect(get(inferencePaused)).toBe(false);
-
-    finishPause({ ok: true, json: async () => ({ paused: true }) });
-    await pausing;
+    await setInferencePaused(true);
+    await setInferencePaused(false, "org/m 1");
+    expect(mockFetch.mock.calls).toEqual([
+      ["/api/models/pause", { method: "POST" }],
+      ["/api/models/resume/org/m%201", { method: "POST" }],
+    ]);
     expect(get(inferencePaused)).toBe(false);
   });
 

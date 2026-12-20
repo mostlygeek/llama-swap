@@ -24,9 +24,7 @@ func newModelPauseTestServer(t *testing.T) (*Server, *stubRouter) {
 func modelPauseRequest(t *testing.T, s *Server, action, model string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/models/"+action, strings.NewReader(`{"model":"`+model+`"}`))
-	req.Header.Set("Content-Type", "application/json")
-	s.ServeHTTP(w, req)
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/models/"+action+"/"+model, nil))
 	return w
 }
 
@@ -73,6 +71,9 @@ models:
   other:
     cmd: echo ready
     proxy: http://localhost:8081
+  moved:
+    cmd: echo ready
+    proxy: http://localhost:8082
 selectors:
   sel:
     strategy: pin
@@ -81,6 +82,7 @@ profiles:
   p:
     pins:
       pinned: m1
+      moved: other
 `
 
 // TestServer_PauseAppliesToEveryName checks a lock set through an alias holds
@@ -107,7 +109,7 @@ func TestServer_PauseAppliesToEveryName(t *testing.T) {
 		{"granted", grant.FullAccess, http.StatusServiceUnavailable},
 		{"not granted", []grant.Grant{grant.Inference, grant.Upstream, grant.Operator, grant.Model("other")}, http.StatusForbidden},
 	} {
-		s := grantServer(t, cfg, newStubRouter([]string{"m1", "other"}, "ok"), tc.grants...)
+		s := grantServer(t, cfg, newStubRouter([]string{"m1", "other", "moved"}, "ok"), tc.grants...)
 		_, err := s.setActiveProfile("p")
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, modelPauseRequest(t, s, "pause", "nick").Code)
@@ -118,29 +120,21 @@ func TestServer_PauseAppliesToEveryName(t *testing.T) {
 				assert.Equal(t, tc.want, w.Code, w.Body.String())
 			})
 		}
+
+		// The lock is on the model a request resolves to, not the name it used.
+		require.Equal(t, http.StatusOK, modelPauseRequest(t, s, "pause", "moved").Code)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, chatRequest("moved"))
+		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	}
 }
 
-// TestServer_PauseRefusesUnclearTarget checks a request that fails to name a
-// model is refused rather than read as a pause of every model.
-func TestServer_PauseRefusesUnclearTarget(t *testing.T) {
-	for _, tc := range []struct {
-		query, body string
-		want        int
-	}{
-		{"", `{"modle":"m1"}`, http.StatusBadRequest},
-		{"", `{"model":" "}`, http.StatusBadRequest},
-		{"", `{"model":null}`, http.StatusBadRequest},
-		{"", `{"model":7}`, http.StatusBadRequest},
-		{"", `null`, http.StatusBadRequest},
-		{"?model=m1", `{"model":null}`, http.StatusBadRequest},
-		{"", `{"model":"missing"}`, http.StatusNotFound},
-		{"?model=", "", http.StatusBadRequest},
-	} {
+// TestServer_PauseUnknownModel checks a path that names no model is refused
+// rather than read as a pause of every model.
+func TestServer_PauseUnknownModel(t *testing.T) {
+	for _, model := range []string{"", "missing"} {
 		s, local := newModelPauseTestServer(t)
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/models/pause"+tc.query, strings.NewReader(tc.body)))
-		assert.Equal(t, tc.want, w.Code, "%s %s", tc.query, tc.body)
+		assert.Equal(t, http.StatusNotFound, modelPauseRequest(t, s, "pause", model).Code)
 		assert.NoError(t, s.locks.Check("m1"))
 		assert.Zero(t, local.unloadCalls.Load())
 	}

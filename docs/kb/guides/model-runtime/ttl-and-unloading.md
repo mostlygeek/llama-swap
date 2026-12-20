@@ -97,18 +97,14 @@ $ curl -X POST http://localhost:8080/api/models/pause    # unload all, reject re
 $ curl -X POST http://localhost:8080/api/models/resume
 
 # Pause or resume only one model
-$ curl -X POST http://localhost:8080/api/models/pause \
-    -H 'Content-Type: application/json' -d '{"model":"qwen-coder"}'
-$ curl -X POST http://localhost:8080/api/models/resume \
-    -H 'Content-Type: application/json' -d '{"model":"qwen-coder"}'
+$ curl -X POST http://localhost:8080/api/models/pause/qwen-coder
+$ curl -X POST http://localhost:8080/api/models/resume/qwen-coder
 ```
 
-`model` can be an alias; the lock is on the model it resolves to, so it also
-applies through every other alias, selector or profile that leads there. Omit
-`model` to pause or resume everything; a misspelled field, or an empty or
-`null` name, is a `400`. The Models page has per-model Lock / Unlock buttons
-and a global Lock / Unlock button; a banner across the top shows while global
-inference is locked.
+The model can be named by an alias; the lock is on the model it resolves to, so
+it also applies through every other alias, selector or profile that leads there.
+The Models page has per-model Lock / Unlock buttons and a global Lock / Unlock
+button; a banner across the top shows while global inference is locked.
 
 While paused, requests for an affected local model (`/v1/...`, `/upstream/...`,
 `/comfyui/...`, `/audiocpp/...`) get a `503`, and startup preloading is skipped.

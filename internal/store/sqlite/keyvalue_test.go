@@ -50,10 +50,4 @@ func TestStore_KeyValueRoundTripAndPersistence(t *testing.T) {
 	if !got.Paused || !got.Models["m1"] {
 		t.Fatalf("reopened Get = %+v", got)
 	}
-	if err := st.KeyValue().Delete(ctx, "pause"); err != nil {
-		t.Fatal(err)
-	}
-	if found, err := st.KeyValue().Get(ctx, "pause", &got); err != nil || found {
-		t.Fatalf("deleted Get found=%v err=%v", found, err)
-	}
 }

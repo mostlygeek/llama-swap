@@ -46,10 +46,3 @@ func (r *keyValueRepository) Set(ctx context.Context, key string, value any) err
 	}
 	return nil
 }
-
-func (r *keyValueRepository) Delete(ctx context.Context, key string) error {
-	if _, err := r.db.ExecContext(ctx, `DELETE FROM key_values WHERE key = ?`, key); err != nil {
-		return fmt.Errorf("delete key/value %q: %w", key, err)
-	}
-	return nil
-}

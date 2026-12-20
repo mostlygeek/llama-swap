@@ -71,10 +71,6 @@ export const versionInfo = writable<VersionInfo>({
 
 let closeAPIEvents: (() => void) | undefined;
 let profileRevision = 0;
-// Bumped by global pause/resume requests and pauseChanged events, so an HTTP
-// response that arrives after newer state cannot overwrite it.
-let pauseRevision = 0;
-const modelPauseRevisions = new Map<string, number>();
 let playgroundModelsRequest = 0;
 let playgroundModelsFetch: Promise<Model[]> | null = null;
 let playgroundModelsRefreshQueued = false;
@@ -95,8 +91,6 @@ export function enableAPIEvents(enabled: boolean): void {
     profiles.set([]);
     activeProfile.set(null);
     profileRevision++;
-    pauseRevision++;
-    modelPauseRevisions.clear();
     inferencePaused.set(false);
     pausedModels.set({});
     return;
@@ -116,8 +110,6 @@ export function enableAPIEvents(enabled: boolean): void {
     profiles.set([]);
     activeProfile.set(null);
     profileRevision++;
-    pauseRevision++;
-    modelPauseRevisions.clear();
     inferencePaused.set(false);
     pausedModels.set({});
     connectionState.set("connected");
@@ -201,10 +193,9 @@ export function handleAPIEventMessage(data: string): void {
     }
 
     case "pauseChanged": {
-      const state = JSON.parse(message.data) as { paused: boolean; models?: Record<string, boolean> };
-      pauseRevision++;
+      const state = JSON.parse(message.data) as { paused: boolean; models: Record<string, boolean> };
       inferencePaused.set(state.paused);
-      if (state.models) pausedModels.set(state.models);
+      pausedModels.set(state.models);
       break;
     }
   }
@@ -463,53 +454,16 @@ export async function unloadAllModels(): Promise<void> {
   }
 }
 
-/** Pauses inference and unloads every local model. */
-export async function pauseInference(): Promise<void> {
-  await setInferencePaused(true);
-}
-
-export async function resumeInference(): Promise<void> {
-  await setInferencePaused(false);
-}
-
-async function setInferencePaused(paused: boolean): Promise<void> {
+/**
+ * Pauses or resumes inference for one local model, or for all of them without a
+ * modelID. The stores are updated by the pauseChanged event the server sends.
+ */
+export async function setInferencePaused(paused: boolean, modelID?: string): Promise<void> {
   const action = paused ? "pause" : "resume";
-  const revision = ++pauseRevision;
-  const response = await apiFetch(`/api/models/${action}`, { method: "POST" });
+  const target = modelID === undefined ? "" : `/${modelID.split("/").map(encodeURIComponent).join("/")}`;
+  const response = await apiFetch(`/api/models/${action}${target}`, { method: "POST" });
   if (!response.ok) {
-    throw new Error(`Failed to ${paused ? "lock" : "unlock"} inference: ${response.status}`);
-  }
-  const state = await response.json() as { paused: boolean; models?: Record<string, boolean> };
-  // A pause blocks until every model stops, so a resume can be sent and
-  // answered, and its event delivered, before the pause returns.
-  if (pauseRevision === revision) {
-    inferencePaused.set(state.paused);
-    if (state.models) pausedModels.set(state.models);
-  }
-}
-
-/** Pauses or resumes inference for one local model. */
-export async function setModelPaused(modelID: string, paused: boolean): Promise<void> {
-  const action = paused ? "pause" : "resume";
-  const revision = (modelPauseRevisions.get(modelID) ?? 0) + 1;
-  modelPauseRevisions.set(modelID, revision);
-  const eventRevision = pauseRevision;
-  const response = await apiFetch(`/api/models/${action}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model: modelID }),
-  });
-  if (!response.ok) {
-    throw new Error(`Failed to ${paused ? "lock" : "unlock"} model ${modelID}: ${response.status}`);
-  }
-  const state = await response.json() as { paused: boolean };
-  if (pauseRevision === eventRevision && modelPauseRevisions.get(modelID) === revision) {
-    pausedModels.update((current) => {
-      const next = { ...current };
-      if (state.paused) next[modelID] = true;
-      else delete next[modelID];
-      return next;
-    });
+    throw new Error(`Failed to ${paused ? "lock" : "unlock"} ${modelID ?? "inference"}: ${response.status}`);
   }
 }
 

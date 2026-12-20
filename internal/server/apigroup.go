@@ -210,19 +210,28 @@ func (s *Server) handleAPIUnloadAll(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIUnloadModel stops a single named local process.
 func (s *Server) handleAPIUnloadModel(w http.ResponseWriter, r *http.Request) {
-	requested := strings.TrimPrefix(r.PathValue("model"), "/")
-	realName, found := s.cfg.RealModelName(requested)
-	if !found {
-		swaputil.SendResponse(w, r, http.StatusNotFound, "model not found")
-		return
-	}
-	if !s.local.Handles(realName) {
-		swaputil.SendResponse(w, r, http.StatusNotFound, "no local server found for requested model")
+	realName, ok := s.localModelFromPath(w, r)
+	if !ok {
 		return
 	}
 	s.local.Unload(0, realName)
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
+}
+
+// localModelFromPath returns the real ID of the local model named by the
+// route's {model...} wildcard. It writes a 404 when it returns false.
+func (s *Server) localModelFromPath(w http.ResponseWriter, r *http.Request) (string, bool) {
+	realName, found := s.cfg.RealModelName(strings.TrimPrefix(r.PathValue("model"), "/"))
+	if !found {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "model not found")
+		return "", false
+	}
+	if !s.local.Handles(realName) {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "no local server found for requested model")
+		return "", false
+	}
+	return realName, true
 }
 
 // handleAPIActivity serves paginated activity table rows.

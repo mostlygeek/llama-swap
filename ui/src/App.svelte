@@ -19,7 +19,7 @@
     helpAgentEnabled,
     inferencePaused,
     profiles,
-    resumeInference,
+    setInferencePaused,
     setActiveProfile,
     pendingProfileSwitch,
   } from "./stores/api";
@@ -96,7 +96,7 @@
   async function handleResume(): Promise<void> {
     resuming = true;
     try {
-      await resumeInference();
+      await setInferencePaused(false);
     } catch (error) {
       console.error(error);
     } finally {

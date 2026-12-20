@@ -1,14 +1,15 @@
 <script lang="ts">
   import { params } from "svelte-spa-router";
-  import { models, pausedModels, setModelPaused } from "../stores/api";
+  import { models, pausedModels } from "../stores/api";
   import { loadingMessage, loadingPercent, statusDotColor } from "../stores/modelLoad";
   import type { Model } from "../lib/types";
   import ModelLoadButton from "../components/ModelLoadButton.svelte";
+  import ModelLockButton from "../components/ModelLockButton.svelte";
   import CopyableId from "../components/CopyableId.svelte";
   import Tag from "../components/Tag.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import { Tabs, TabsList, TabsTrigger, TabsContent } from "$lib/components/ui/tabs/index.js";
-  import { ExternalLink, Loader2, Lock, LockOpen } from "@lucide/svelte";
+  import { ExternalLink, Lock } from "@lucide/svelte";
   import ActivityView from "../components/ActivityView.svelte";
   import ModelLogsTab from "../components/model/ModelLogsTab.svelte";
   import ModelDetailsTab from "../components/model/ModelDetailsTab.svelte";
@@ -25,19 +26,6 @@
   );
   let resolvedId = $derived(model?.id ?? modelId);
   let isLocked = $derived(!!model && $pausedModels[model.id] === true);
-  let pausePending = $state(false);
-
-  async function handleTogglePause(): Promise<void> {
-    if (!model) return;
-    pausePending = true;
-    try {
-      await setModelPaused(model.id, $pausedModels[model.id] !== true);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      pausePending = false;
-    }
-  }
   // Only show a separate name when it differs from the ID, so the ID isn't
   // displayed twice.
   let hasName = $derived(!!model?.name && model.name !== model.id);
@@ -119,22 +107,7 @@
               >
                 <ExternalLink class="size-4" />
               </a>
-              <button
-                type="button"
-                class="text-muted-foreground hover:bg-accent hover:text-accent-foreground flex size-7 shrink-0 items-center justify-center rounded-md disabled:opacity-50"
-                onclick={handleTogglePause}
-                disabled={pausePending}
-                title={isLocked ? "Unlock inference for this model" : "Lock inference for this model"}
-                aria-label={isLocked ? "Unlock model" : "Lock model"}
-              >
-                {#if pausePending}
-                  <Loader2 class="size-4 animate-spin" />
-                {:else if isLocked}
-                  <Lock class="size-4" />
-                {:else}
-                  <LockOpen class="size-4" />
-                {/if}
-              </button>
+              <ModelLockButton {model} />
               <ModelLoadButton {model} size="sm" />
             {/if}
           </div>
@@ -154,7 +127,7 @@
           </div>
         {/if}
       </Card.Header>
-      <!-- Load status bar; the loading percentage in the header carries it for screen readers. -->
+      <!-- Load status bar; the state text in the header carries it for screen readers. -->
       {#if percent !== undefined}
         <!-- The upstream reports progress, so fill the bar to it instead of pulsing. -->
         <div aria-hidden="true" class="bg-muted h-1 w-full shrink-0">

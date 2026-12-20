@@ -2,8 +2,6 @@ package server
 
 import (
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strings"
 
@@ -50,54 +48,14 @@ func (s *Server) handleAPIResume(w http.ResponseWriter, r *http.Request) {
 	s.sendPauseResult(w, r, modelID, false, err)
 }
 
-// pauseTarget returns the real ID of the local model named by the request's
-// JSON body or model query parameter, or lock.All when it names none. A
-// request that tries to name a model and gets it wrong is refused, because
-// reading it as lock.All would stop every model. It writes the error response
-// when it returns false.
+// pauseTarget returns the real ID of the model in the request's path, or
+// lock.All on the routes without one. It writes the error response when it
+// returns false.
 func (s *Server) pauseTarget(w http.ResponseWriter, r *http.Request) (string, bool) {
-	// A null body or model must not read as an omitted one: null leaves body
-	// nil, and a RawMessage keeps it apart from a missing field.
-	body := &struct {
-		Model json.RawMessage `json:"model"`
-	}{}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.cfg.MaxRequestBodyBytes()))
-	dec.DisallowUnknownFields()
-	err := dec.Decode(&body)
-	if errors.Is(err, io.EOF) {
-		err = nil
+	if !strings.HasSuffix(r.Pattern, "/{model...}") {
+		return lock.All, true
 	}
-	query := r.URL.Query()
-	requested := query.Get("model")
-	if err == nil && body != nil {
-		if body.Model == nil && !query.Has("model") {
-			return lock.All, true
-		}
-		if body.Model != nil {
-			requested = ""
-			err = json.Unmarshal(body.Model, &requested)
-		}
-	}
-	if err != nil {
-		if bodyErr := bodyTooLargeFrom(err); bodyErr != nil {
-			swaputil.SendResponse(w, r, bodyErr.status, bodyErr.message)
-			return "", false
-		}
-		swaputil.SendResponse(w, r, http.StatusBadRequest, "invalid request body: "+err.Error())
-		return "", false
-	}
-
-	requested = strings.TrimSpace(requested)
-	if body == nil || requested == "" {
-		swaputil.SendResponse(w, r, http.StatusBadRequest, "model is empty; omit it to apply to every model")
-		return "", false
-	}
-	modelID, found := s.cfg.RealModelName(requested)
-	if !found || !s.local.Handles(modelID) {
-		swaputil.SendError(w, r, swaputil.ErrNoLocalModelFound)
-		return "", false
-	}
-	return modelID, true
+	return s.localModelFromPath(w, r)
 }
 
 func (s *Server) sendPauseResult(w http.ResponseWriter, r *http.Request, modelID string, paused bool, err error) {
