@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
 import { renderMarkdown, escapeHtml, splitCompleteBlocks, closePendingBlock, normalizeLatexDelimiters, renderStreamingMarkdown, createStreamingCache } from "./markdown";
 
 describe("renderMarkdown", () => {
@@ -38,6 +39,15 @@ describe("renderMarkdown", () => {
   });
 
   describe("KaTeX math rendering", () => {
+    it("only emits KaTeX classes provided by the imported stylesheet", () => {
+      const html = renderMarkdown("$$\\frac{a_1}{b^2} + \\sqrt{x}$$");
+      const css = readFileSync(new URL("../../node_modules/katex/dist/katex.min.css", import.meta.url), "utf8");
+      const styledClasses = ["katex", "katex-display", "katex-html", "base", "strut"];
+      const htmlClasses = new Set([...html.matchAll(/class=\"([^\"]+)\"/g)].flatMap((match) => match[1].split(/\s+/)));
+      const missing = styledClasses.filter((name) => htmlClasses.has(name) && !css.includes(`.${name}`));
+      expect(missing).toEqual([]);
+    });
+
     it("renders inline math with $...$ syntax", () => {
       const result = renderMarkdown("The equation $E = mc^2$ is famous.");
       // KaTeX should convert this to HTML with katex class
