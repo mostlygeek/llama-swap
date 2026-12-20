@@ -144,8 +144,12 @@ func TestModelManager_ParseGGUFAndEstimate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := defaultSpec.VRAMGiB - e.VRAMGiB; got != 0.75 {
-		t.Fatalf("draft MTP default overhead %.3f GiB, want 0.75 GiB for three draft tokens", got)
+	baseSpec, err := estimate([]*ggufHeader{h}, 0, 1000, "f16", 24, 10, "llama-server -ngl all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultSpec.VRAMGiB - baseSpec.VRAMGiB; got != 3 {
+		t.Fatalf("draft MTP default overhead %.3f GiB, want 3 GiB for three draft tokens and four default slots", got)
 	}
 	// Input layer (token_embd + per_layer_token_embd) on the CPU; no
 	// output.weight, so a tied copy of token_embd sits on the GPU.
