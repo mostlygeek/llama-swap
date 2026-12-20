@@ -30,6 +30,24 @@ test("registration asks for a pool only when the GPU mapping is ambiguous", asyn
   await expect(page.getByLabel("Capacity pool for GPU 1")).toBeVisible();
 });
 
+test("registration sends reasoning aliases as one shared model", async ({ page }) => {
+  let body: Record<string, unknown> | undefined;
+  await page.route("**/api/manager/register/context", async (route) => {
+    await route.fulfill({ json: { name: "q35", ctx: 32768, ctxPerSlot: 32768, sequences: 1 } });
+  });
+  await page.route("**/api/manager/register/preview", async (route) => {
+    body = route.request().postDataJSON();
+    await route.fulfill({ json: { name: "q35", diff: "+aliases", configSha: "cfg", planSha: "plan", ctx: 32768, ctxPerSlot: 32768, sequences: 1 } });
+  });
+  await page.goto("/browser-tests/gpu-register.html?one");
+  await page.getByLabel("Additional names (comma-separated)").fill("q35-no-thinking");
+  await page.getByLabel("Names with reasoning off").fill("q35-no-thinking");
+  await page.getByRole("button", { name: "Validate and preview" }).click();
+  await expect(page.getByRole("heading", { name: "Review registration" })).toBeVisible();
+  expect(body?.aliases).toEqual(["q35-no-thinking"]);
+  expect(body?.reasoningOffAliases).toEqual(["q35-no-thinking"]);
+});
+
 test("placement registration offers one unpinned Fulcro entry", async ({ page }) => {
   await page.route("**/api/manager/register/context", async (route) => {
     await route.fulfill({ json: { name: "q35", ctx: 32768, ctxPerSlot: 32768, sequences: 1 } });

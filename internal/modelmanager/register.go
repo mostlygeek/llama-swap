@@ -76,21 +76,23 @@ func metaStringValue(value any) string {
 }
 
 type RegisterRequest struct {
-	Policy       string            `json:"policy"`
-	Reserve      int               `json:"reserve"`
-	Name         string            `json:"name"`
-	Template     string            `json:"template"`
-	Dir          string            `json:"dir"`
-	Repo         string            `json:"repo"`
-	File         string            `json:"file"`   // first shard, path inside the repo
-	MMProj       string            `json:"mmproj"` // optional, path inside the repo
-	Ctx          int               `json:"ctx"`
-	CtxAuto      bool              `json:"ctxAuto,omitempty"`
-	KVType       string            `json:"kvType"`
-	Extra        []string          `json:"extra"`
-	GPU          string            `json:"gpu,omitempty"`          // empty/single, one UUID, or "auto"
-	GPUPools     map[string]string `json:"gpuPools,omitempty"`     // UUID -> capacity pool
-	GPUPoolUnits map[string]string `json:"gpuPoolUnits,omitempty"` // UUID -> explicit MiB or GiB when the pool total is ambiguous
+	Policy              string            `json:"policy"`
+	Reserve             int               `json:"reserve"`
+	Name                string            `json:"name"`
+	Template            string            `json:"template"`
+	Dir                 string            `json:"dir"`
+	Repo                string            `json:"repo"`
+	File                string            `json:"file"`   // first shard, path inside the repo
+	MMProj              string            `json:"mmproj"` // optional, path inside the repo
+	Ctx                 int               `json:"ctx"`
+	CtxAuto             bool              `json:"ctxAuto,omitempty"`
+	KVType              string            `json:"kvType"`
+	Extra               []string          `json:"extra"`
+	Aliases             []string          `json:"aliases,omitempty"`
+	ReasoningOffAliases []string          `json:"reasoningOffAliases,omitempty"`
+	GPU                 string            `json:"gpu,omitempty"`          // empty/single, one UUID, or "auto"
+	GPUPools            map[string]string `json:"gpuPools,omitempty"`     // UUID -> capacity pool
+	GPUPoolUnits        map[string]string `json:"gpuPoolUnits,omitempty"` // UUID -> explicit MiB or GiB when the pool total is ambiguous
 	// ConfigSHA is the sha256 of the config file the preview was made from;
 	// apply refuses if the file changed since.
 	ConfigSHA string `json:"configSha"`
@@ -108,24 +110,26 @@ func (e registerAPIError) Error() string     { return e.msg }
 func (e registerAPIError) ErrorCode() string { return e.code }
 
 type RegisterPlan struct {
-	Estimate           *Estimate        `json:"estimate,omitempty"`
-	Name               string           `json:"name"`
-	Group              string           `json:"group"`
-	Cmd                string           `json:"cmd"`
-	TTL                int              `json:"ttl"`
-	Ctx                int              `json:"ctx"`
-	CtxPerSlot         int              `json:"ctxPerSlot"`
-	Sequences          int              `json:"sequences"`
-	PlacementSingleMiB int64            `json:"placementSingleMiB,omitempty"`
-	GPUModels          []GPUModelPlan   `json:"gpuModels,omitempty"`
-	GPUUUID            string           `json:"-"`
-	Capacities         map[string]int64 `json:"-"`
-	EvictCost          int64            `json:"-"`
-	Unlisted           bool             `json:"-"`
-	Diff               string           `json:"diff"`
-	ConfigSHA          string           `json:"configSha"`
-	PlanSHA            string           `json:"planSha"` // the config the plan would write
-	newRaw             []byte
+	Estimate            *Estimate        `json:"estimate,omitempty"`
+	Name                string           `json:"name"`
+	Group               string           `json:"group"`
+	Cmd                 string           `json:"cmd"`
+	TTL                 int              `json:"ttl"`
+	Aliases             []string         `json:"aliases,omitempty"`
+	ReasoningOffAliases []string         `json:"reasoningOffAliases,omitempty"`
+	Ctx                 int              `json:"ctx"`
+	CtxPerSlot          int              `json:"ctxPerSlot"`
+	Sequences           int              `json:"sequences"`
+	PlacementSingleMiB  int64            `json:"placementSingleMiB,omitempty"`
+	GPUModels           []GPUModelPlan   `json:"gpuModels,omitempty"`
+	GPUUUID             string           `json:"-"`
+	Capacities          map[string]int64 `json:"-"`
+	EvictCost           int64            `json:"-"`
+	Unlisted            bool             `json:"-"`
+	Diff                string           `json:"diff"`
+	ConfigSHA           string           `json:"configSha"`
+	PlanSHA             string           `json:"planSha"` // the config the plan would write
+	newRaw              []byte
 }
 
 type GPUModelPlan struct {
@@ -326,6 +330,27 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 	if real, found := cfg.RealModelName(req.Name); found && real != "" {
 		return nil, fmt.Errorf("%q is already used by model %q", req.Name, real)
 	}
+	seenAliases := map[string]bool{}
+	for _, alias := range req.Aliases {
+		if !modelNameRe.MatchString(alias) || alias == req.Name || seenAliases[alias] {
+			return nil, fmt.Errorf("invalid or duplicate alias %q", alias)
+		}
+		if _, exists := cfg.Models[alias]; exists {
+			return nil, fmt.Errorf("alias %q is already a model", alias)
+		}
+		if _, exists := cfg.Selectors[alias]; exists {
+			return nil, fmt.Errorf("alias %q is already a selector", alias)
+		}
+		if real, found := cfg.RealModelName(alias); found && real != req.Name {
+			return nil, fmt.Errorf("alias %q is already used by model %q", alias, real)
+		}
+		seenAliases[alias] = true
+	}
+	for _, alias := range req.ReasoningOffAliases {
+		if !seenAliases[alias] {
+			return nil, fmt.Errorf("reasoning-off name %q must also be an alias", alias)
+		}
+	}
 	if cfg.Routing.Router.Use != "capacity" && !slices.Contains(fileGroups(raw), tpl.Group) {
 		return nil, fmt.Errorf("template group %q does not exist in config", tpl.Group)
 	}
@@ -410,7 +435,7 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 		}
 		args = append(args, flags...)
 	}
-	p := &RegisterPlan{Estimate: preview, Name: req.Name, Group: tpl.Group, Cmd: strings.Join(args, " "), TTL: tpl.TTL, Ctx: ctx, ConfigSHA: sha(raw)}
+	p := &RegisterPlan{Estimate: preview, Name: req.Name, Group: tpl.Group, Cmd: strings.Join(args, " "), TTL: tpl.TTL, Aliases: slices.Clone(req.Aliases), ReasoningOffAliases: slices.Clone(req.ReasoningOffAliases), Ctx: ctx, ConfigSHA: sha(raw)}
 	p.Sequences = max(1, parsePlacement(p.Cmd).seqs)
 	p.CtxPerSlot = (ctx + p.Sequences - 1) / p.Sequences
 	if cp := cfg.Routing.Router.Settings.Capacity; cfg.Routing.Router.Use == "capacity" && cp != nil && cp.Placement != nil {
@@ -664,6 +689,15 @@ func insertModel(raw []byte, p *RegisterPlan, note string) ([]byte, string, erro
 		mi + quote(p.Name) + ":\n" +
 		mi + "  cmd: " + quote(p.Cmd) + "\n" +
 		mi + "  ttl: " + strconv.Itoa(p.TTL) + "\n"
+	if len(p.Aliases) > 0 {
+		modelText += mi + "  aliases: " + inlineJSON(p.Aliases) + "\n"
+	}
+	if len(p.ReasoningOffAliases) > 0 {
+		modelText += mi + "  filters:\n" + mi + "    setParamsByID:\n"
+		for _, alias := range p.ReasoningOffAliases {
+			modelText += mi + "      " + quote(alias) + ":\n" + mi + "        chat_template_kwargs:\n" + mi + "          enable_thinking: false\n"
+		}
+	}
 	if p.PlacementSingleMiB > 0 {
 		modelText += mi + "  placement:\n" + mi + "    singleMiB: " + strconv.FormatInt(p.PlacementSingleMiB, 10) + "\n"
 	}
@@ -729,6 +763,20 @@ func insertModel(raw []byte, p *RegisterPlan, note string) ([]byte, string, erro
 		before["models"] = map[string]any{}
 	}
 	wantModel := map[string]any{"cmd": p.Cmd, "ttl": p.TTL}
+	if len(p.Aliases) > 0 {
+		aliases := make([]any, len(p.Aliases))
+		for i, alias := range p.Aliases {
+			aliases[i] = alias
+		}
+		wantModel["aliases"] = aliases
+	}
+	if len(p.ReasoningOffAliases) > 0 {
+		set := map[string]any{}
+		for _, alias := range p.ReasoningOffAliases {
+			set[alias] = map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": false}}
+		}
+		wantModel["filters"] = map[string]any{"setParamsByID": set}
+	}
 	if p.PlacementSingleMiB > 0 {
 		wantModel["placement"] = map[string]any{"singleMiB": int(p.PlacementSingleMiB)}
 	}

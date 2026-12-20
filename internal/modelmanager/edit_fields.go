@@ -56,6 +56,14 @@ func newEditForm(id string, raw []byte, n *yaml.Node, cfg config.Config, groups 
 			v["aliases"] = strings.Join(aliases, ", ")
 		}
 	}
+	var reasoningOff []string
+	for alias, params := range cfg.Models[id].Filters.SetParamsByID {
+		if kwargs, ok := params["chat_template_kwargs"].(map[string]any); ok && kwargs["enable_thinking"] == false {
+			reasoningOff = append(reasoningOff, alias)
+		}
+	}
+	slices.Sort(reasoningOff)
+	v["reasoningOffAliases"] = strings.Join(reasoningOff, ", ")
 	if len(groups) > 0 {
 		choices["group"] = append([]string{""}, slices.Sorted(maps.Keys(groups))...)
 		v["group"] = ""
@@ -151,6 +159,7 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 	fields := map[string]string{}
 	req := routingRequest{fields: map[string]map[string]string{f.ID: fields}}
 	placementChanges := map[string]string{}
+	rewriteAliasFilters := false
 	cmd := ""
 	if c := child(n, "cmd"); c != nil {
 		cmd = strings.TrimSpace(c.Value)
@@ -215,6 +224,23 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 				}
 			}
 			fields[k] = inlineJSON(list)
+			rewriteAliasFilters = true
+		case "reasoningOffAliases":
+			aliases := strings.Split(f.Values["aliases"], ",")
+			if changed, ok := changes["aliases"]; ok {
+				aliases = strings.Split(changed, ",")
+			}
+			seen := map[string]bool{}
+			if value != "" {
+				for _, alias := range strings.Split(value, ",") {
+					alias = strings.TrimSpace(alias)
+					if !editAlias.MatchString(alias) || !slices.ContainsFunc(aliases, func(existing string) bool { return strings.TrimSpace(existing) == alias }) || seen[alias] {
+						return nil, errors.New("reasoning-off names must be distinct aliases of this model")
+					}
+					seen[alias] = true
+				}
+			}
+			rewriteAliasFilters = true
 		case "threads":
 			var env []string
 			if a := child(n, "env"); a != nil && a.Decode(&env) != nil {
@@ -278,6 +304,78 @@ func (f editForm) patch(raw []byte, n *yaml.Node, cfg config.Config, groups map[
 			}
 			cmd = strings.Join(tokens, " ")
 		}
+	}
+	if rewriteAliasFilters {
+		aliasValue := f.Values["aliases"]
+		if changed, ok := changes["aliases"]; ok {
+			aliasValue = changed
+		}
+		reasoningValue := f.Values["reasoningOffAliases"]
+		if changed, ok := changes["reasoningOffAliases"]; ok {
+			reasoningValue = changed
+		}
+		aliases := map[string]bool{}
+		for _, alias := range strings.Split(aliasValue, ",") {
+			if alias = strings.TrimSpace(alias); alias != "" {
+				aliases[alias] = true
+			}
+		}
+		newOff := map[string]bool{}
+		for _, alias := range strings.Split(reasoningValue, ",") {
+			if alias = strings.TrimSpace(alias); alias != "" {
+				if !aliases[alias] || newOff[alias] {
+					return nil, errors.New("reasoning-off names must be distinct aliases of this model")
+				}
+				newOff[alias] = true
+			}
+		}
+		set := maps.Clone(cfg.Models[f.ID].Filters.SetParamsByID)
+		if set == nil {
+			set = map[string]map[string]any{}
+		}
+		for _, alias := range strings.Split(f.Values["reasoningOffAliases"], ",") {
+			alias = strings.TrimSpace(alias)
+			if alias == "" || newOff[alias] {
+				continue
+			}
+			params := mapsCloneAny(set[alias])
+			kwargs, ok := params["chat_template_kwargs"].(map[string]any)
+			if ok && kwargs["enable_thinking"] == false {
+				delete(kwargs, "enable_thinking")
+				if len(kwargs) == 0 {
+					delete(params, "chat_template_kwargs")
+				}
+				if len(params) == 0 {
+					delete(set, alias)
+				} else {
+					set[alias] = params
+				}
+			}
+		}
+		for alias := range newOff {
+			params := mapsCloneAny(set[alias])
+			kwargs, ok := params["chat_template_kwargs"].(map[string]any)
+			if params["chat_template_kwargs"] != nil && !ok {
+				return nil, errors.New("unsupported chat_template_kwargs in alias settings")
+			}
+			kwargs = mapsCloneAny(kwargs)
+			kwargs["enable_thinking"] = false
+			params["chat_template_kwargs"] = kwargs
+			set[alias] = params
+		}
+		filters := cfg.Models[f.ID].Filters
+		filters.SetParamsByID = set
+		filterValue := map[string]any{}
+		if filters.StripParams != "" {
+			filterValue["stripParams"] = filters.StripParams
+		}
+		if len(filters.SetParams) > 0 {
+			filterValue["setParams"] = filters.SetParams
+		}
+		if len(set) > 0 {
+			filterValue["setParamsByID"] = set
+		}
+		fields["filters"] = inlineJSON(filterValue)
 	}
 	if cmd != original {
 		if tpl != "" {

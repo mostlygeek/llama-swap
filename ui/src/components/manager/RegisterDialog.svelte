@@ -57,6 +57,12 @@
   >
     <fieldset disabled={m.loading} class="grid min-w-0 gap-4">
     <label class="grid gap-1.5">Model name<Input required minlength={2} maxlength={64} bind:value={m.name} /></label>
+    <label class="grid gap-1.5">Additional names (comma-separated)<Input bind:value={m.aliases} placeholder="model-no-thinking" /></label>
+    <p class="-mt-3 text-xs text-muted-foreground">All names use one server process. Clients can keep requesting their existing name.</p>
+    {#if m.aliases.trim()}
+      <label class="grid gap-1.5">Names with reasoning off<Input bind:value={m.reasoningOffAliases} placeholder="model-no-thinking" /></label>
+      <p class="-mt-3 text-xs text-muted-foreground">These names set chat_template_kwargs.enable_thinking to false for that request.</p>
+    {/if}
 
     {#if m.status?.placementActive}
       <div class="grid gap-1.5">

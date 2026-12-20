@@ -646,7 +646,7 @@ func setRouting(raw []byte, req routingRequest) ([]byte, error) {
 			end--
 		}
 		ind := strings.Repeat(" ", v.Content[0].Column-1)
-		for _, name := range []string{"capacities", "evict_cost", "ttl", "name", "description", "aliases", "env", "cmd", "capabilities", "unlisted", "concurrencyLimit"} {
+		for _, name := range []string{"capacities", "evict_cost", "ttl", "name", "description", "aliases", "filters", "env", "cmd", "capabilities", "unlisted", "concurrencyLimit"} {
 			if val := keys[name]; val != "" {
 				inserts[end] += ind + name + ": " + val + "\n"
 			}

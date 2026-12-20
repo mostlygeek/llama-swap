@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 
 func TestEditor(t *testing.T) {
 	m, path, _, rt := newTestManager(t, true, []string{"secret"})
-	raw := strings.Replace(sampleConfig, "ttl: 900", "ttl: 900\n    env: [TOKEN=private-value]\n    capabilities: {context: 4096, tools: true}", 1)
+	raw := strings.Replace(sampleConfig, "ttl: 900", "ttl: 900\n    aliases: [chat-off]\n    filters:\n      setParamsByID:\n        chat-off:\n          chat_template_kwargs:\n            enable_thinking: false\n    env: [TOKEN=private-value]\n    capabilities: {context: 4096, tools: true}", 1)
 	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +34,7 @@ func TestEditor(t *testing.T) {
 			t.Fatalf("%s: %d %s", k, w.Code, w.Body.String())
 		}
 	}
-	req.Changes = map[string]string{"context": "8192", "threads": "8", "aliases": "chat", "group": "other", "ttl": "42", "layers": "22", "reasoning": "off", "cacheK": "q8_0", "name": "Example"}
+	req.Changes = map[string]string{"context": "8192", "threads": "8", "aliases": "chat", "reasoningOffAliases": "chat", "group": "other", "ttl": "42", "layers": "22", "reasoning": "off", "cacheK": "q8_0", "name": "Example"}
 	w := call(m, "POST", endpoint+"/preview", "secret", req, nil)
 	if w.Code != 200 || strings.Contains(w.Body.String(), "private-value") {
 		t.Fatal(w.Body.String())
@@ -78,8 +79,12 @@ func TestEditor(t *testing.T) {
 	}
 	cfg, _ := m.state()
 	a := cfg.Models["a"]
-	if a.Name != "Example" || a.UnloadAfter != 42 || a.Capabilities.Context != 8192 || !a.Capabilities.Tools || !strings.Contains(a.Cmd, "-ngl 22") || a.Env[0] != "TOKEN=private-value" {
+	if a.Name != "Example" || a.UnloadAfter != 42 || a.Capabilities.Context != 8192 || !a.Capabilities.Tools || !strings.Contains(a.Cmd, "-ngl 22") || a.Env[0] != "TOKEN=private-value" || !slices.Contains(a.Aliases, "chat") {
 		t.Fatalf("bad edit %+v", a)
+	}
+	params, _, _ := a.Filters.SanitizedSetParamsByID("chat")
+	if kwargs, ok := params["chat_template_kwargs"].(map[string]any); !ok || kwargs["enable_thinking"] != false {
+		t.Fatalf("reasoning-off alias params = %#v", params)
 	}
 	backups, _ := filepath.Glob(path + ".bak-manager-*")
 	if len(backups) != 1 {

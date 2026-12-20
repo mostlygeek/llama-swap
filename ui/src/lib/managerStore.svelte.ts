@@ -27,6 +27,7 @@ import {
 type Action = "register" | "move" | "delete";
 type Plan = { estimate?: Estimate; diff: string; configSha: string; planSha: string; ctx: number; ctxPerSlot: number; sequences: number; placementSingleMiB?: number; gpuModels?: { id: string; uuid: string; pool: string; capacityMiB: number; fits: boolean }[] };
 type LocalModelInfo = { contextLength: number; reasoning: boolean; reasoningDefault: string; projectors: string[]; projectorDefault?: string; repo: string };
+type MergePreview = { canonical: string; aliases: string[]; removed: string[]; diff: string; configSha: string; planSha: string };
 
 const [getManager, setManager] = createContext<ManagerStore>();
 export const useManager = getManager;
@@ -38,6 +39,8 @@ export function provideManager(store: ManagerStore) {
 export class ManagerStore extends ManagerSession {
   status = $state<Status>();
   tasks = $state<Task[]>([]);
+  mergePreview = $state<MergePreview>();
+  private mergeRequest = $state<{ canonical: string; others: string[] }>();
   orphans = $state<OrphanPart[]>([]);
   revisionPrompt = $state<{ id: string; sha: string }>();
   files = $state<Local[]>([]);
@@ -117,6 +120,8 @@ export class ManagerStore extends ManagerSession {
   target = $state("");
   name = $state("");
   reasoning = $state("");
+  aliases = $state("");
+  reasoningOffAliases = $state("");
   modelInfo = $state<LocalModelInfo>();
   compatibleProjectors = $state<string[]>([]);
   projector = $state("");
@@ -154,6 +159,8 @@ export class ManagerStore extends ManagerSession {
       gpuPoolUnits: this.gpuPoolUnits[this.gpu] ? { [this.gpu]: this.gpuPoolUnits[this.gpu] } : {},
     } : {}),
     name: this.name,
+    aliases: this.aliases.split(",").map((name) => name.trim()).filter(Boolean),
+    reasoningOffAliases: this.reasoningOffAliases.split(",").map((name) => name.trim()).filter(Boolean),
     template: this.template,
     ctx: this.contextAutomatic ? 0 : this.ctx,
     ctxAuto: this.contextAutomatic,
@@ -316,6 +323,23 @@ export class ManagerStore extends ManagerSession {
   finishMove(id: string) {
     return this.run(async () => { await this.api("tasks/" + encodeURIComponent(id) + "/finish-move", {}); await this.refresh(); });
   }
+  previewMerge(canonical: string, others: string[]) {
+    return this.run(async () => {
+      this.mergeRequest = { canonical, others };
+      this.mergePreview = await this.api<MergePreview>("merge/preview", this.mergeRequest);
+    });
+  }
+  applyMerge() {
+    if (!this.mergeRequest || !this.mergePreview) return;
+    return this.run(async () => {
+      const task = await this.api<Task>("merge/apply", { ...this.mergeRequest, configSha: this.mergePreview!.configSha, planSha: this.mergePreview!.planSha });
+      this.mergePreview = undefined;
+      this.mergeRequest = undefined;
+      this.tab = "tasks";
+      this.updateTasks([task, ...this.tasks.filter((item) => item.id !== task.id)]);
+      await this.refresh();
+    });
+  }
 
   open(action: Action, file: Local, target = "") {
     this.close();
@@ -324,7 +348,7 @@ export class ManagerStore extends ManagerSession {
     this.action = action;
     this.target = target;
     this.name = suggestedName(file.path);
-    this.projector = this.reasoning = "";
+    this.projector = this.reasoning = this.aliases = this.reasoningOffAliases = "";
     this.modelInfo = undefined;
     this.compatibleProjectors = [];
     this.contextAutomatic = true;

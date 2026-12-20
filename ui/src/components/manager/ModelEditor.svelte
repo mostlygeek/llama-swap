@@ -94,6 +94,8 @@
                   {:else}
                     <Input bind:value={draft[key]} placeholder="Default" />
                   {/if}
+                  {#if key === "aliases"}<span class="text-muted-foreground">Aliases route to the same process, so clients can keep their existing model names.</span>{/if}
+                  {#if key === "reasoningOffAliases"}<span class="text-muted-foreground">Each name must also appear in Aliases. It sets chat_template_kwargs.enable_thinking to false for that request.</span>{/if}
                 </label>
                 {/if}
               {/if}

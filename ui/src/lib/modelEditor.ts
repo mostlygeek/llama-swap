@@ -12,7 +12,7 @@ export type EditReview = {
 };
 
 export const sections = [
-  ["Details", ["name", "unlisted", "description", "aliases"]],
+  ["Details", ["name", "unlisted", "description", "aliases", "reasoningOffAliases"]],
   ["Routing and limits", ["group", "ttl", "evictCost", "concurrencyLimit", "threads"]],
   ["Startup flags", ["template", "context", "cacheK", "cacheV", "layers", "reasoning", "projector"]],
 ] as const;
@@ -21,6 +21,7 @@ export const labels: Record<string, string> = {
   name: "Display name",
   description: "Description",
   aliases: "Aliases (comma-separated)",
+  reasoningOffAliases: "Names with reasoning off (comma-separated)",
   unlisted: "Visibility",
   group: "Group",
   ttl: "Idle timeout (seconds)",

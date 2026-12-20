@@ -538,7 +538,7 @@ func TestModelManager_RegisterPreviewApply(t *testing.T) {
 	file := filepath.Join(models, "org", "repo", "m-Q4_K_M.gguf")
 	_ = os.MkdirAll(filepath.Dir(file), 0o755)
 	_ = os.WriteFile(file, []byte("x"), 0o644)
-	req := RegisterRequest{Name: "new-model", Template: "p40", Dir: "cold", Repo: "org/repo", File: "m-Q4_K_M.gguf", Ctx: 8192}
+	req := RegisterRequest{Name: "new-model", Template: "p40", Dir: "cold", Repo: "org/repo", File: "m-Q4_K_M.gguf", Ctx: 8192, Aliases: []string{"new-model-thinking-off"}, ReasoningOffAliases: []string{"new-model-thinking-off"}}
 
 	w := call(m, "POST", "/api/manager/register/preview", "secret", req, nil)
 	if w.Code != http.StatusOK {
@@ -576,6 +576,19 @@ func TestModelManager_RegisterPreviewApply(t *testing.T) {
 	}
 	if _, err := config.LoadConfig(cfgPath); err != nil {
 		t.Fatalf("written config invalid: %v", err)
+	}
+	loaded, err := config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := loaded.Models["new-model"]
+	if !slices.Equal(model.Aliases, []string{"new-model-thinking-off"}) {
+		t.Fatalf("aliases=%v", model.Aliases)
+	}
+	params, _, _ := model.Filters.SanitizedSetParamsByID("new-model-thinking-off")
+	kwargs, ok := params["chat_template_kwargs"].(map[string]any)
+	if !ok || kwargs["enable_thinking"] != false {
+		t.Fatalf("reasoning override missing: %#v", params)
 	}
 	backups, _ := filepath.Glob(cfgPath + ".bak-manager-*")
 	if len(backups) != 1 {
@@ -623,6 +636,119 @@ func TestModelManager_RegisterPreviewApply(t *testing.T) {
 	}
 	if audit, _ := os.ReadFile(filepath.Join(filepath.Dir(cfgPath), "audit.jsonl")); !bytes.Contains(audit, []byte(`"register"`)) || bytes.Contains(audit, []byte("secret")) {
 		t.Fatalf("audit log: %s", audit)
+	}
+}
+
+func TestModelManager_MergeReasoningRegistrationsKeepsOneProcess(t *testing.T) {
+	configText := `modelManager:
+  enabled: true
+  apiKeys: [secret]
+groups:
+  large:
+    members:
+      - qwen-on
+      - qwen-off
+models:
+  qwen-on:
+    cmd: "/bin/llama-server --model /models/qwen.gguf -c 8192 --port 6001 --reasoning on"
+    proxy: http://localhost:6001
+    ttl: 60
+  qwen-off:
+    cmd: "/bin/llama-server --model /models/qwen.gguf -c 8192 --port 6002 --reasoning off"
+    proxy: http://localhost:6002
+    ttl: 60
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(configText), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(path, "", nil)
+	defer m.queue.closePersistence()
+	rt := &fakeRuntime{}
+	m.Attach(cfg, rt)
+	m.reload = func() {
+		loaded, err := config.LoadConfig(path)
+		if err == nil {
+			m.Attach(loaded, rt)
+		}
+	}
+	plan, err := m.planMerge([]byte(configText), cfg, mergeRequest{Canonical: "qwen-on", Others: []string{"qwen-off"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, err := m.loadCandidate(path, plan.raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(merged.Models) != 1 || merged.Models["qwen-on"].Cmd != "/bin/llama-server --model /models/qwen.gguf -c 8192 --port 6001" || !slices.Contains(merged.Models["qwen-on"].Aliases, "qwen-off") {
+		t.Fatalf("merged models: %+v", merged.Models)
+	}
+	params, _, _ := merged.Models["qwen-on"].Filters.SanitizedSetParamsByID("qwen-off")
+	kwargs, ok := params["chat_template_kwargs"].(map[string]any)
+	if !ok || kwargs["enable_thinking"] != false {
+		t.Fatalf("reasoning off params: %#v", params)
+	}
+	if owner, ok := merged.RealModelName("qwen-off"); !ok || owner != "qwen-on" {
+		t.Fatalf("alias owner=%q found=%v", owner, ok)
+	}
+	request := mergeRequest{Canonical: "qwen-on", Others: []string{"qwen-off"}}
+	previewResponse := call(m, http.MethodPost, "/api/manager/merge/preview", "secret", request, nil)
+	if previewResponse.Code != http.StatusOK {
+		t.Fatalf("merge preview %d %s", previewResponse.Code, previewResponse.Body)
+	}
+	var reviewed mergePreview
+	if err := json.Unmarshal(previewResponse.Body.Bytes(), &reviewed); err != nil {
+		t.Fatal(err)
+	}
+	request.ConfigSHA, request.PlanSHA = reviewed.ConfigSHA, reviewed.PlanSHA
+	applyResponse := call(m, http.MethodPost, "/api/manager/merge/apply", "secret", request, nil)
+	if applyResponse.Code != http.StatusAccepted {
+		t.Fatalf("merge apply %d %s", applyResponse.Code, applyResponse.Body)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		tasks := m.queue.list()
+		if len(tasks) > 0 && tasks[0].State == TaskDone {
+			break
+		}
+		if len(tasks) > 0 && tasks[0].State == TaskFailed {
+			t.Fatalf("merge task failed: %+v", tasks[0])
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if tasks := m.queue.list(); len(tasks) == 0 || tasks[0].State != TaskDone {
+		t.Fatalf("merge task did not finish: %+v", tasks)
+	}
+}
+
+func TestModelManager_MergeRejectsProcessSettingsDifference(t *testing.T) {
+	configText := `groups:
+  large:
+    members: [a, b]
+models:
+  a:
+    cmd: "/bin/llama --model /models/q.gguf -c 8192 --reasoning on"
+    proxy: http://127.0.0.1:8080
+  b:
+    cmd: "/bin/llama --model /models/q.gguf -c 4096 --reasoning off"
+    proxy: http://127.0.0.1:8080
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(configText), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(path, "", nil)
+	defer m.queue.closePersistence()
+	if _, err := m.planMerge([]byte(configText), cfg, mergeRequest{Canonical: "a", Others: []string{"b"}}); err == nil || !strings.Contains(err.Error(), "process settings differ") {
+		t.Fatalf("different context accepted: %v", err)
 	}
 }
 
