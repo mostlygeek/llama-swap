@@ -787,6 +787,25 @@ func (b *baseRouter) PlacementStatus(ctx context.Context) (status scheduler.Manu
 	return
 }
 
+func (b *baseRouter) UnloadModelsIfIdle(ctx context.Context, targets []string) ([]string, error) {
+	var blockers []string
+	var resultErr error
+	err := b.runControl(ctx, func() {
+		controller, ok := b.schedule.(interface {
+			UnloadIfIdle([]string, time.Duration) []string
+		})
+		if !ok {
+			resultErr = fmt.Errorf("scheduler cannot unload models atomically")
+			return
+		}
+		blockers = controller.UnloadIfIdle(targets, 0)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return blockers, resultErr
+}
+
 func (b *baseRouter) UpdatePlacementPolicy(ctx context.Context, model string, policy scheduler.PlacementPolicy) error {
 	var resultErr error
 	runErr := b.runControl(ctx, func() {

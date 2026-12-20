@@ -49,34 +49,25 @@ func (s *Server) InflightCount() int {
 // requested local models, so no active request is cancelled and new requests
 // cannot race model shutdown.
 func (s *Server) UnloadModelsWhenIdle(models []string) error {
-	s.inflight.mu.Lock()
-	defer s.inflight.mu.Unlock()
-	for _, req := range s.inflight.requests {
-		if req.entry.Model != "" {
-			return errors.New("active inference requests are still running; wait for them before unloading models")
-		}
-	}
 	if len(models) == 0 {
 		return errors.New("no loaded models to unload")
 	}
-	s.local.Unload(0, models...)
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		running := s.local.RunningModels()
-		var remaining []string
-		for _, id := range models {
-			if _, ok := running[id]; ok {
-				remaining = append(remaining, id)
-			}
-		}
-		if len(remaining) == 0 {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return errors.New("models did not stop in time: " + strings.Join(remaining, ", "))
-		}
-		time.Sleep(25 * time.Millisecond)
+	placement, ok := s.local.(interface {
+		UnloadModelsIfIdle(context.Context, []string) ([]string, error)
+	})
+	if !ok {
+		return errors.New("router does not support safe per-model unload")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	blockers, err := placement.UnloadModelsIfIdle(ctx, models)
+	if err != nil {
+		return err
+	}
+	if len(blockers) > 0 {
+		return errors.New("active requests prevent unloading: " + strings.Join(blockers, ", "))
+	}
+	return nil
 }
 
 func (s *Server) ModelManagerPlacementStatus() (map[string]any, bool) {

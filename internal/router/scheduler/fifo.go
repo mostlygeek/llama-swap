@@ -2,6 +2,8 @@ package scheduler
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -311,6 +313,66 @@ func (s *FIFO) OnUnload(targets []string, timeout time.Duration) {
 	// Removing entries from active above may have unblocked queued requests
 	// that previously collided with the now-cancelled swaps.
 	s.drainQueue()
+}
+
+// UnloadIfIdle checks and stops only the requested logical models in one
+// scheduler turn. A request cannot enter between the in-flight check and stop.
+func (s *FIFO) UnloadIfIdle(targets []string, timeout time.Duration) []string {
+	set := make(map[string]bool, len(targets))
+	for _, id := range targets {
+		canonical := id
+		if s.placement != nil {
+			if found := s.placement.canonical(id); found != "" {
+				canonical = found
+			}
+		}
+		set[canonical] = true
+		if s.placement != nil && s.placement.cfg.Models[canonical].MaxReplicas >= 2 {
+			set[ReplicaKey(canonical)] = true
+		}
+	}
+	blockers := map[string]bool{}
+	for id, count := range s.inFlight {
+		if count <= 0 {
+			continue
+		}
+		logical := id
+		if s.placement != nil {
+			if canonical := s.placement.canonical(id); canonical != "" {
+				logical = canonical
+			}
+		}
+		if set[logical] {
+			blockers[logical] = true
+		}
+	}
+	for id, swap := range s.active {
+		logical := id
+		if s.placement != nil {
+			if canonical := s.placement.canonical(id); canonical != "" {
+				logical = canonical
+			}
+		}
+		if set[logical] && swap != nil && len(swap.waiters) > 0 {
+			blockers[logical] = true
+		}
+	}
+	for _, waiter := range s.queued {
+		logical := waiter.Model
+		if s.placement != nil {
+			if canonical := s.placement.canonical(waiter.Model); canonical != "" {
+				logical = canonical
+			}
+		}
+		if set[logical] {
+			blockers[logical] = true
+		}
+	}
+	if len(blockers) > 0 {
+		return slices.Sorted(maps.Keys(blockers))
+	}
+	s.OnUnload(targets, timeout)
+	return nil
 }
 
 // Evictions plans each target with the same inputs as OnRequest.
