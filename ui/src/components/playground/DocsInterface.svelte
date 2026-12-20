@@ -25,6 +25,7 @@
   import { createChatHistory } from "../../stores/chatHistory";
   import { useConversation } from "../../lib/hooks/conversation.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
+  import { supportChatOpen, supportChatUnread } from "../../stores/supportChat";
 
   /**
    * The Docs Agent: a fixed agentic client for llama-swap's own documentation
@@ -80,6 +81,11 @@
   let toolsLoaded = $state(false);
   let agentNotice = $state<string | null>(null);
   let showJinjaHint = $state(false);
+  let announcement = $derived.by(() => {
+    if (isStreaming) return "";
+    const last = messages.at(-1);
+    return last?.role === "assistant" ? `Support reply: ${getTextContent(last.content).slice(0, 240)}` : "";
+  });
 
   type DisplayMessage =
     | { kind: "message"; message: ChatMessage & { role: "user" | "system" }; idx: number }
@@ -368,6 +374,7 @@
       isStreaming = false;
       isReasoning = false;
       abortController = null;
+      if (!$supportChatOpen) supportChatUnread.set(true);
     }
   }
 
@@ -499,6 +506,7 @@
 </script>
 
 <div class="flex h-full flex-col">
+  <div class="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
   <!-- Model selector and controls -->
   <div class="mb-3 shrink-0">
     <div class="flex gap-2">

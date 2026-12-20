@@ -18,6 +18,7 @@
   import { groupModelsByPeer, peerLocalModelID } from "../lib/modelUtils";
   import ConnectionStatus from "./ConnectionStatus.svelte";
   import MiddleTruncate from "./MiddleTruncate.svelte";
+  import { openSupportChat } from "../stores/supportChat";
 
   function handleTitleChange(newTitle: string): void {
     const sanitized = newTitle.replace(/\n/g, "").trim().substring(0, 64) || "llama-swap";
@@ -419,10 +420,10 @@
         <Sidebar.MenuItem>
           <Sidebar.MenuButton isActive={isActive("/help", $currentRoute)} tooltipContent="Help">
             {#snippet child({ props })}
-              <a href="/help" use:link {...props}>
+              <button type="button" onclick={openSupportChat} {...props}>
                 <CircleQuestionMark />
                 <span class={$docsAgentStreaming ? "activity-link" : ""}>Help</span>
-              </a>
+              </button>
             {/snippet}
           </Sidebar.MenuButton>
         </Sidebar.MenuItem>
