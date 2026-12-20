@@ -72,7 +72,7 @@ it("polls a queued settings save until completion and refreshes the cards once",
   calls.length = 0;
   await store.savePart("router");
   await vi.advanceTimersByTimeAsync(4000);
-  expect(calls).toEqual(["routing", "tasks", "settings", "routing?suggest=gpu"]);
+  expect(calls).toEqual(["routing", "tasks", "settings", "routing?suggest=gpu", "storage", "leftovers"]);
   expect(store.notice).toBe("Router saved.");
   expect(store.routingDraft!.groups[0].name).toBe("pending");
   expect(store.draft!.vramGiB).toBe(24);

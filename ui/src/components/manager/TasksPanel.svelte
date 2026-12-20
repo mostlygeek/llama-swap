@@ -4,7 +4,7 @@
   import { active, bytes, progressLabel, taskStates } from "$lib/manager";
   import { useManager } from "$lib/managerStore.svelte";
   const m = useManager();
-  const kinds = { edit: "Edit", move: "Move", download: "Download", delete: "Delete", settings: "Settings", routing: "Routing", "queue-error": "Task queue" };
+  const kinds = { edit: "Edit", move: "Move", download: "Download", delete: "Delete", "storage-scan": "Storage scan", settings: "Settings", routing: "Routing", "queue-error": "Task queue" };
   let cancelTaskId = $state("");
   let deleteOrphanPath = $state("");
 </script>

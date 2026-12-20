@@ -14,6 +14,7 @@
   import RouterCard from "./RouterCard.svelte";
   import StartupFlags from "./StartupFlags.svelte";
   import Message from "./Message.svelte";
+  import StoragePanel from "./StoragePanel.svelte";
 
   const m = new SettingsStore();
   provideManagerSession(m);
@@ -117,6 +118,7 @@
   <RouterCard {m} />
 {/if}
 </div>
+<StoragePanel {m} />
 {#if m.response && m.draft}
   <section class="min-w-0 space-y-3 rounded-lg border p-4 text-sm" aria-label="Advanced Model Manager settings">
     <h4 class="text-sm font-semibold text-muted-foreground">Advanced</h4>

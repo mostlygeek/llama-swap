@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Storage test</title></head>
+  <body>
+    <main class="mx-auto max-w-6xl p-4"></main>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import StorageHarness from "./storage-harness.svelte";
+      mount(StorageHarness, { target: document.querySelector("main") });
+    </script>
+  </body>
+</html>

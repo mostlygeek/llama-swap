@@ -1,6 +1,6 @@
 import { mergeRouting, mergeSettings } from "./managerDraft";
 import { ManagerSession } from "./managerSession.svelte";
-import { active, ManagerError, type Task } from "./manager";
+import { active, ManagerError, type StorageDevice, type StorageItem, type Task } from "./manager";
 import { draftFrom, settingsFrom, validationError, type Draft, type SettingsResponse } from "./managerSettings";
 import {
   modelsDirty,
@@ -38,6 +38,14 @@ export class SettingsStore extends ManagerSession {
     router: this.routingDraft ? routerError(this.routingDraft) : "",
   });
   confirmingPart = $state<Part | "">("");
+  storageDevices = $state<StorageDevice[]>([]);
+  storageItems = $state<StorageItem[]>([]);
+  storageLoaded = $state(false);
+  storageLoading = $state(false);
+  storageError = $state("");
+  storageTask = $state<Task>();
+  storageTaskAction = $state<"scan" | "delete">();
+  private storagePollTimer?: ReturnType<typeof setTimeout>;
   // Which card shows the error or notice of the last save.
   scope = $state<"settings" | Part>("settings");
 
@@ -48,10 +56,23 @@ export class SettingsStore extends ManagerSession {
 
   override lock() {
     super.lock();
+    clearTimeout(this.storagePollTimer);
+    this.storagePollTimer = undefined;
     this.response = this.draft = this.task = this.routing = this.routingDraft = undefined;
     this.confirming = false;
     this.confirmingPart = "";
+    this.storageDevices = [];
+    this.storageItems = [];
+    this.storageLoaded = false;
+    this.storageTask = undefined;
+    this.storageTaskAction = undefined;
     this.login = false;
+  }
+
+  override dispose() {
+    super.dispose();
+    clearTimeout(this.storagePollTimer);
+    this.storagePollTimer = undefined;
   }
 
   // After a completed save, a card whose unsaved edits conflict keeps its old
@@ -90,6 +111,99 @@ export class SettingsStore extends ManagerSession {
       this.routingDraft = next;
     }
     this.conflict = settingsConflict || routingConflict;
+    void this.loadStorage();
+  }
+
+  async loadStorage() {
+    if (this.storageLoading) return;
+    this.storageLoading = true;
+    this.storageError = "";
+    try {
+      const [devices, items] = await Promise.all([
+        this.api<{ devices: StorageDevice[] }>("storage"),
+        this.api<{ items: StorageItem[] }>("storage/leftovers"),
+      ]);
+      this.storageDevices = devices.devices ?? [];
+      this.storageItems = items.items ?? [];
+      this.storageLoaded = true;
+    } catch (error) {
+      this.storageError = error instanceof Error ? error.message : "Could not load storage.";
+      if (error instanceof ManagerError && [401, 403].includes(error.status)) this.fail(error);
+    } finally {
+      this.storageLoading = false;
+    }
+  }
+
+  async findStorageDuplicates() {
+    if (this.storageLoading) return;
+    this.storageLoading = true;
+    this.storageError = "";
+    try {
+      this.trackStorageTask(await this.api<Task>("storage/duplicates", {}), "scan");
+    } catch (error) {
+      this.storageError = error instanceof Error ? error.message : "Could not start duplicate scan.";
+      if (error instanceof ManagerError && [401, 403].includes(error.status)) this.fail(error);
+    } finally {
+      this.storageLoading = false;
+    }
+  }
+
+  async deleteStorage(identities: string[]) {
+    if (!identities.length || this.storageLoading) return false;
+    this.storageLoading = true;
+    this.storageError = "";
+    try {
+      this.trackStorageTask(await this.api<Task>("storage/delete", { identities }), "delete");
+      return true;
+    } catch (error) {
+      this.storageError = error instanceof Error ? error.message : "Could not start deletion.";
+      if (error instanceof ManagerError && [401, 403].includes(error.status)) this.fail(error);
+      return false;
+    } finally {
+      this.storageLoading = false;
+    }
+  }
+
+  async cancelStorageTask() {
+    if (!this.storageTask || !active(this.storageTask)) return;
+    try {
+      await this.api("tasks/" + encodeURIComponent(this.storageTask.id) + "/cancel", {});
+      await this.pollStorageTask();
+    } catch (error) {
+      this.storageError = error instanceof Error ? error.message : "Could not cancel task.";
+    }
+  }
+
+  private trackStorageTask(task: Task, action: "scan" | "delete") {
+    this.storageTask = task;
+    this.storageTaskAction = action;
+    if (active(task)) this.scheduleStoragePoll();
+    else void this.loadStorage();
+  }
+
+  private scheduleStoragePoll() {
+    clearTimeout(this.storagePollTimer);
+    this.storagePollTimer = setTimeout(() => void this.pollStorageTask(), 1000);
+  }
+
+  private async pollStorageTask() {
+    const task = this.storageTask;
+    if (!task || !active(task)) return;
+    try {
+      const tasks = await this.api<Task[]>("tasks");
+      const current = tasks.find((item) => item.id === task.id);
+      if (!current) {
+        this.storageError = "The storage task is no longer available.";
+        this.storageTask = undefined;
+        return;
+      }
+      this.storageTask = current;
+      if (active(current)) this.scheduleStoragePoll();
+      else await this.loadStorage();
+    } catch (error) {
+      this.storageError = error instanceof Error ? error.message : "Could not update storage task.";
+      if (error instanceof ManagerError && [401, 403].includes(error.status)) this.fail(error);
+    }
   }
 
   // Discarding one card keeps the other card's unsaved edits.

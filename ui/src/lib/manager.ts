@@ -75,7 +75,7 @@ export type Task = {
   moveTargetDir?: string;
   moveFinishAvailable?: boolean;
   resume?: { dir: string };
-  result?: { path: string; models?: string[] | null; backup?: string };
+  result?: { path?: string; models?: string[] | null; backup?: string; entries?: StorageDeleteEntry[] };
   state: "queued" | "running" | "done" | "failed" | "cancelled" | "paused" | "interrupted";
   bytesDone: number;
   bytesTotal: number;
@@ -85,6 +85,30 @@ export type Task = {
   error?: string;
 };
 export type OrphanPart = { path: string; dir: string; size: number; taskId?: string; resumable: boolean };
+export type StorageDevice = {
+  identity: string;
+  paths: string[];
+  totalBytes: number;
+  freeBytes: number;
+  inUseBytes: number;
+  unconfiguredBytes: number;
+  leftoverBytes: number;
+  otherBytes: number;
+  error?: string;
+};
+export type StorageItem = {
+  kind: string;
+  path: string;
+  size: number;
+  modifiedAt: string;
+  identity: string;
+  duplicateOf?: string;
+  duplicateInUse?: boolean;
+  role?: string;
+  folderModelInUse?: boolean;
+  group?: string;
+};
+export type StorageDeleteEntry = { identity: string; path: string; status: "deleted" | "skipped"; code?: string };
 export function gpuVramSummary(count: number, vramGiB: number, source: string) {
   const cards = Math.max(1, count);
   return `${cards > 1 ? `${cards} × ` : ""}${vramGiB} GiB VRAM (${source}, per card)`;
