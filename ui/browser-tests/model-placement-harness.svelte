@@ -11,7 +11,7 @@
     loading: false,
     error: "",
     editor: undefined,
-    reviewEdit(next: Record<string, string>, reviewed: (value: EditReview) => void) {
+    reviewEdit(next: Record<string, string>, _confirmDivergent: boolean, reviewed: (value: EditReview) => void) {
       changes = next;
       reviewed(result);
     },

@@ -65,7 +65,7 @@ test("edits and review keep placement values as strings", async ({ page }) => {
   await page.getByRole("button", { name: /Review changes/ }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("Review changes")).toBeVisible();
-  await expect(dialog.getByText("8,192 MiB")).toBeVisible();
+  await expect(dialog.getByText("8,192 MiB", { exact: true })).toBeVisible();
   await expect(dialog.getByText("Up to two copies")).toBeVisible();
   await expect(dialog.getByText("Protected", { exact: true })).toBeVisible();
   await expect(dialog.getByText(`GPU ${gpu0}`)).toBeVisible();

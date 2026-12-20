@@ -675,6 +675,93 @@ func TestModelManager_DownloadResumesAndVerifies(t *testing.T) {
 	}
 }
 
+func TestDownloadRetriesPrematureEOFWithRangeFromSavedBytes(t *testing.T) {
+	data := bytes.Repeat([]byte("x"), 1000)
+	sum := sha256.Sum256(data)
+	var ranges []string
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ranges = append(ranges, r.Header.Get("Range"))
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data[:400])
+			return
+		}
+		if r.Header.Get("Range") != "bytes=400-" {
+			t.Errorf("retry range = %q", r.Header.Get("Range"))
+		}
+		w.Header().Set("Content-Range", "bytes 400-999/1000")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[400:])
+	}))
+	defer srv.Close()
+	client := &hfClient{base: srv.URL, token: func() string { return "" }, http: srv.Client()}
+	dest := filepath.Join(t.TempDir(), "model.gguf")
+	if err := downloadFile(context.Background(), client, srv.URL+"/model", dest, int64(len(data)), hex.EncodeToString(sum[:]), func(int64) {}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || !slices.Equal(ranges, []string{"bytes=0-", "bytes=400-"}) {
+		t.Fatalf("calls=%d ranges=%v", calls, ranges)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("download differs: %v", err)
+	}
+}
+
+func TestDownloadRestartsWhenServerIgnoresRange(t *testing.T) {
+	data := []byte("correct-payload")
+	sum := sha256.Sum256(data)
+	var ranges []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ranges = append(ranges, r.Header.Get("Range"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+	client := &hfClient{base: srv.URL, token: func() string { return "" }, http: srv.Client()}
+	dest := filepath.Join(t.TempDir(), "model.gguf")
+	part := partialPath(dest, srv.URL+"/model")
+	if err := os.WriteFile(part, []byte("stale"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadFile(context.Background(), client, srv.URL+"/model", dest, int64(len(data)), hex.EncodeToString(sum[:]), func(int64) {}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, data) || !slices.Equal(ranges, []string{"bytes=5-"}) {
+		t.Fatalf("download=%q ranges=%v err=%v", got, ranges, err)
+	}
+}
+
+func TestDownloadQuarantinesCorruptPartial(t *testing.T) {
+	data := []byte("correct-payload")
+	sum := sha256.Sum256(data)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "bytes=5-" {
+			t.Errorf("Range=%q", r.Header.Get("Range"))
+		}
+		w.Header().Set("Content-Range", "bytes 5-14/15")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[5:])
+	}))
+	defer srv.Close()
+	client := &hfClient{base: srv.URL, token: func() string { return "" }, http: srv.Client()}
+	dest := filepath.Join(t.TempDir(), "model.gguf")
+	part := partialPath(dest, srv.URL+"/model")
+	if err := os.WriteFile(part, []byte("wrong"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := downloadFile(context.Background(), client, srv.URL+"/model", dest, int64(len(data)), hex.EncodeToString(sum[:]), func(int64) {})
+	if err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Fatalf("corrupt partial accepted: %v", err)
+	}
+	if matches, _ := filepath.Glob(part + ".bad-*"); len(matches) != 1 {
+		t.Fatalf("corrupt partial was not quarantined: %v", matches)
+	}
+}
+
 func TestModelManager_RemoteHeaderUsesRanges(t *testing.T) {
 	data := fixtureModel(t)
 	data = append(data, make([]byte, 4<<20)...) // big body that must not be fetched

@@ -380,6 +380,11 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 				return nil, err
 			}
 			copied = append(copied, rel)
+			m.queue.updateID(t.ID, func(t *Task) {
+				if !slices.Contains(t.MoveInstalledPaths, rel) {
+					t.MoveInstalledPaths = append(t.MoveInstalledPaths, rel)
+				}
+			})
 			fi, err := root.Lstat(rel)
 			if err != nil {
 				undo()

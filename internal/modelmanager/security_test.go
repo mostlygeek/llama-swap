@@ -3,7 +3,9 @@ package modelmanager
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,10 +62,10 @@ func TestTaskQueue_PersistsInterruptedDownloadWithoutSecrets(t *testing.T) {
 	if err := q.flushPersist(); err != nil {
 		t.Fatal(err)
 	}
-	close(q.persistCh)
+	q.closePersistence()
 
 	restored := newTaskQueueAt(path, nil)
-	defer close(restored.persistCh)
+	defer restored.closePersistence()
 	got := restored.list()
 	if len(got) != 1 || got[0].State != TaskInterrupted || got[0].BytesDone != 17 || got[0].Resume == nil || got[0].Resume.SHA != "abc" {
 		t.Fatalf("restored task = %+v", got)
@@ -110,14 +112,62 @@ func TestDownloadReuseRequiresMatchingSizeAndChecksum(t *testing.T) {
 		t.Fatal(err)
 	}
 	mm := config.ModelManagerConfig{Dirs: []config.ModelManagerDir{{ID: "ssd", Path: target}, coldDir}}
-	if got := reusableSource(mm, "ssd", "org/model", file, int64(len(data)), sha(data)); got != source {
+	if got, err := reusableSource(context.Background(), mm, "ssd", "org/model", file, int64(len(data)), sha(data), nil); err != nil || got != source {
 		t.Fatalf("matching file not reused: %q", got)
 	}
-	if got := reusableSource(mm, "ssd", "org/model", file, int64(len(data)+1), sha(data)); got != "" {
+	if got, err := reusableSource(context.Background(), mm, "ssd", "org/model", file, int64(len(data)+1), sha(data), nil); err != nil || got != "" {
 		t.Fatalf("wrong-sized file reused: %q", got)
 	}
-	if got := reusableSource(mm, "ssd", "org/model", file, int64(len(data)), strings.Repeat("0", 64)); got != "" {
+	if got, err := reusableSource(context.Background(), mm, "ssd", "org/model", file, int64(len(data)), strings.Repeat("0", 64), nil); err != nil || got != "" {
 		t.Fatalf("wrong-checksum file reused: %q", got)
+	}
+}
+
+func TestDownloadRunKeepsCompletePartAndFetchesMissingPart(t *testing.T) {
+	first, second := []byte("already complete"), []byte("download the rest")
+	sum := func(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
+	root := t.TempDir()
+	firstPath := filepath.Join(root, "org", "repo", "first.gguf")
+	if err := os.MkdirAll(filepath.Dir(firstPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(firstPath, first, 0600); err != nil {
+		t.Fatal(err)
+	}
+	requests := []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		if r.URL.Path != "/second" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(second)
+	}))
+	defer srv.Close()
+	m := New("", "", nil)
+	defer m.queue.closePersistence()
+	m.hf = &hfClient{base: srv.URL, token: func() string { return "" }, http: srv.Client()}
+	dir := config.ModelManagerDir{ID: "ssd", Label: "SSD", Path: root}
+	cfg := config.Config{}
+	cfg.ModelManager.Dirs = []config.ModelManagerDir{dir}
+	m.Attach(cfg, &fakeRuntime{})
+	resume := &DownloadResume{Repo: "org/repo", Files: []DownloadPart{
+		{File: "first.gguf", Dest: firstPath, URL: srv.URL + "/first", Size: int64(len(first)), SHA256: sum(first)},
+		{File: "second.gguf", Dest: filepath.Join(root, "org", "repo", "second.gguf"), URL: srv.URL + "/second", Size: int64(len(second)), SHA256: sum(second)},
+	}}
+	_, err := m.runDownload(context.Background(), &Task{ID: "1", Kind: "download", State: TaskRunning, Resume: resume}, dir, resume, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 1 || requests[0] != "/second" {
+		t.Fatalf("requests=%v", requests)
+	}
+	for path, want := range map[string][]byte{firstPath: first, filepath.Join(root, "org", "repo", "second.gguf"): second} {
+		got, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s: %q err=%v", path, got, err)
+		}
 	}
 }
 
@@ -132,7 +182,7 @@ func TestInterruptedMoveCleanupKeepsOriginalAndRemovesRecordedPart(t *testing.T)
 	}
 	m := New("", "", nil)
 	m.queue.mu.Lock()
-	m.queue.tasks["9"] = &Task{ID: "9", Kind: "move", State: TaskInterrupted, MoveTargetDir: "ssd", MoveSourceDir: "hdd", MovePath: "model.gguf", MovePartPaths: []string{"model.gguf.part"}}
+	m.queue.tasks["9"] = &Task{ID: "9", Kind: "move", State: TaskInterrupted, MoveTargetDir: "ssd", MoveSourceDir: "hdd", MovePath: source, MovePartPaths: []string{"model.gguf.part"}}
 	m.queue.order = []string{"9"}
 	m.queue.mu.Unlock()
 	cfg := config.Config{}
@@ -161,13 +211,108 @@ func TestDownloadRetryDoesNotRetryPermanentHTTPFailure(t *testing.T) {
 	}
 }
 
+func TestTaskQueue_FlushNeverDropsWaitersUnderSnapshotPressure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	q := newTaskQueueAt(path, nil)
+	q.persistWriter = func(data []byte) error { time.Sleep(3 * time.Millisecond); return q.writeSnapshot(data) }
+	defer q.closePersistence()
+	q.mu.Lock()
+	q.next = 1
+	q.tasks["1"] = &Task{ID: "1", Kind: "download", State: TaskRunning, BytesTotal: 1000}
+	q.order = []string{"1"}
+	q.mu.Unlock()
+	for round := 0; round < 20; round++ {
+		q.updateID("1", func(t *Task) { t.BytesDone = int64(round * 50) })
+		if round%3 == 0 {
+			_ = q.flushPersist()
+		}
+	}
+	q.updateID("1", func(t *Task) { t.BytesDone = 999 })
+	done := make(chan error, 1)
+	go func() { done <- q.flushPersist() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("flush waiter was dropped")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Tasks []Task `json:"tasks"`
+	}
+	if err = json.Unmarshal(b, &saved); err != nil || len(saved.Tasks) != 1 || saved.Tasks[0].BytesDone != 999 {
+		t.Fatalf("final snapshot=%+v err=%v", saved, err)
+	}
+}
+
+func TestOrphanPartsProtectLiveDownloadAndMoveAcrossSymlinkRoots(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "models-link")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skip(err)
+	}
+	dir := config.ModelManagerDir{ID: "ssd", Path: alias}
+	dest, err := targetPath(dir, "org/repo", "m.gguf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "https://huggingface.co/org/repo/resolve/abc/m.gguf"
+	downloadPart := partialPath(dest, url)
+	if err := os.MkdirAll(filepath.Dir(downloadPart), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(downloadPart, []byte("download"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	moveRel := "move/part.gguf.part"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, moveRel)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, moveRel), []byte("move"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := New("", "", nil)
+	defer m.queue.closePersistence()
+	m.queue.mu.Lock()
+	m.queue.tasks["1"] = &Task{ID: "1", Kind: "download", State: TaskRunning, Resume: &DownloadResume{Dir: "ssd", Repo: "org/repo", Files: []DownloadPart{{File: "m.gguf", Dest: dest, URL: url}}}}
+	m.queue.tasks["2"] = &Task{ID: "2", Kind: "move", State: TaskRunning, MoveTargetDir: "ssd", MovePartPaths: []string{moveRel}}
+	m.queue.order = []string{"1", "2"}
+	m.queue.mu.Unlock()
+	cfg := config.Config{}
+	cfg.ModelManager.Dirs = []config.ModelManagerDir{dir}
+	if got := m.orphanParts(cfg); len(got) != 0 {
+		t.Fatalf("active files shown as orphan: %+v", got)
+	}
+	unknown := filepath.Join(root, "stray.part")
+	_ = os.WriteFile(unknown, []byte("stray"), 0600)
+	listed := m.orphanParts(cfg)
+	if len(listed) != 1 || listed[0].Path != unknown {
+		t.Fatalf("orphan listing=%+v", listed)
+	}
+	m.queue.mu.Lock()
+	m.queue.tasks["3"] = &Task{ID: "3", Kind: "move", State: TaskRunning, MoveTargetDir: "ssd", MovePartPaths: []string{"stray.part"}}
+	m.queue.order = append(m.queue.order, "3")
+	m.queue.mu.Unlock()
+	if err := m.deleteOrphan(cfg, unknown); err == nil {
+		t.Fatal("deleted a part that became live after listing")
+	}
+	if _, err := os.Stat(unknown); err != nil {
+		t.Fatalf("live part was removed: %v", err)
+	}
+}
+
 func TestTaskQueue_QuarantinesCorruptState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tasks.json")
 	if err := os.WriteFile(path, []byte("{bad json"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	q := newTaskQueueAt(path, nil)
-	defer close(q.persistCh)
+	defer q.closePersistence()
 	if got := q.list(); len(got) != 1 || got[0].Kind != "queue-error" {
 		t.Fatalf("queue warning = %+v", got)
 	}

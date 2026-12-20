@@ -35,7 +35,7 @@ test("placement registration offers one unpinned Fulcro entry", async ({ page })
     await route.fulfill({ json: { name: "q35", ctx: 32768, ctxPerSlot: 32768, sequences: 1 } });
   });
   await page.goto("/browser-tests/gpu-register.html?placement");
-  await expect(page.getByText(/Automática \(Fulcro\)/)).toBeVisible();
+  await expect(page.getByText(/Automatic \(Fulcro\)/)).toBeVisible();
   await expect(page.getByRole("combobox", { name: "GPU" })).toHaveCount(0);
 });
 

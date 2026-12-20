@@ -83,12 +83,31 @@ type OrphanPart struct {
 
 func (m *Manager) orphanParts(cfg config.Config) []OrphanPart {
 	known := map[string]Task{}
-	for _, task := range m.queue.list() {
-		if task.Resume == nil {
-			continue
+	canonical := func(path string) string {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			return resolved
 		}
-		for _, part := range task.Resume.Files {
-			known[partialPath(part.Dest, part.URL)] = task
+		return filepath.Clean(path)
+	}
+	for _, task := range m.queue.list() {
+		if task.Resume != nil {
+			for _, part := range task.Resume.Files {
+				known[canonical(partialPath(part.Dest, part.URL))] = task
+			}
+		}
+		if task.Kind == "move" {
+			if dir, ok := findDir(cfg.ModelManager, task.MoveTargetDir); ok {
+				root, err := filepath.EvalSymlinks(dir.Path)
+				if err == nil {
+					for _, rel := range task.MovePartPaths {
+						known[canonical(filepath.Join(root, rel))] = task
+					}
+					for _, rel := range task.MoveInstalledPaths {
+						known[canonical(filepath.Join(root, rel))] = task
+					}
+				}
+			}
 		}
 	}
 	var out []OrphanPart
@@ -107,7 +126,7 @@ func (m *Manager) orphanParts(cfg config.Config) []OrphanPart {
 			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".part") {
 				return nil
 			}
-			if task, ok := known[path]; ok {
+			if task, ok := known[canonical(path)]; ok {
 				if task.State == TaskQueued || task.State == TaskRunning || task.State == TaskPaused || task.State == TaskInterrupted {
 					return nil
 				}
@@ -217,11 +236,14 @@ func totalDownloadSize(items []downloadItem) int64 {
 	return total
 }
 
-func reusableSource(mm config.ModelManagerConfig, targetID, repo, file string, size int64, sum string) string {
+func reusableSource(ctx context.Context, mm config.ModelManagerConfig, targetID, repo, file string, size int64, sum string, progress func(int64)) (string, error) {
 	if size <= 0 || sum == "" {
-		return ""
+		return "", nil
 	}
 	for _, dir := range mm.Dirs {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if dir.ID == targetID {
 			continue
 		}
@@ -238,13 +260,40 @@ func reusableSource(mm config.ModelManagerConfig, targetID, repo, file string, s
 			continue
 		}
 		h := sha256.New()
-		_, copyErr := io.Copy(h, f)
+		var copied int64
+		copyErr := func() error {
+			buf := make([]byte, 1<<20)
+			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				n, readErr := f.Read(buf)
+				if n > 0 {
+					if _, err := h.Write(buf[:n]); err != nil {
+						return err
+					}
+					copied += int64(n)
+					if progress != nil {
+						progress(copied)
+					}
+				}
+				if readErr == io.EOF {
+					return nil
+				}
+				if readErr != nil {
+					return readErr
+				}
+			}
+		}()
 		closeErr := f.Close()
-		if copyErr == nil && closeErr == nil && checkSum(h, sum) == nil {
-			return path
+		if copyErr != nil {
+			return "", copyErr
+		}
+		if closeErr == nil && checkSum(h, sum) == nil {
+			return path, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // New creates the manager shared by every Server a config reload creates.
@@ -279,7 +328,7 @@ func (m *Manager) AttachRetiring(cfg config.Config, rt, old Runtime) {
 
 func (m *Manager) cleanupInterruptedMoves(cfg config.Config) {
 	for _, task := range m.queue.list() {
-		if task.Kind != "move" || task.State != TaskInterrupted || len(task.MovePartPaths) == 0 {
+		if task.Kind != "move" || task.State != TaskInterrupted || (len(task.MovePartPaths) == 0 && len(task.MoveInstalledPaths) == 0) {
 			continue
 		}
 		dir, ok := findDir(cfg.ModelManager, task.MoveTargetDir)
@@ -294,7 +343,18 @@ func (m *Manager) cleanupInterruptedMoves(cfg config.Config) {
 		if err != nil {
 			continue
 		}
+		source, sourceErr := resolveLocal(cfg.ModelManager, task.MoveSourceDir, task.MovePath)
+		if sourceErr != nil || source.unchanged() != nil {
+			_ = root.Close()
+			m.queue.updateID(task.ID, func(t *Task) { t.Error = "interrupted; source changed, partial destination kept for review" })
+			continue
+		}
 		for _, part := range task.MovePartPaths {
+			if filepath.IsLocal(part) {
+				_ = root.Remove(part)
+			}
+		}
+		for _, part := range task.MoveInstalledPaths {
 			if filepath.IsLocal(part) {
 				_ = root.Remove(part)
 			}
@@ -303,6 +363,7 @@ func (m *Manager) cleanupInterruptedMoves(cfg config.Config) {
 		m.queue.updateID(task.ID, func(t *Task) {
 			t.Error = "interrupted; partial copies discarded; retry is available"
 			t.MovePartPaths = nil
+			t.MoveInstalledPaths = nil
 		})
 	}
 }
@@ -588,6 +649,13 @@ func (m *Manager) deleteOrphan(cfg config.Config, path string) error {
 	if found == nil {
 		return errors.New("partial file is no longer an orphan")
 	}
+	m.queue.mu.Lock()
+	defer m.queue.mu.Unlock()
+	for _, task := range m.queue.tasks {
+		if taskUsesPath(cfg, *task, path) {
+			return errors.New("partial file belongs to a task that is still active")
+		}
+	}
 	dir, ok := findDir(cfg.ModelManager, found.Dir)
 	if !ok {
 		return errOutside
@@ -606,6 +674,38 @@ func (m *Manager) deleteOrphan(cfg config.Config, path string) error {
 		return errOutside
 	}
 	return root.Remove(rel)
+}
+
+func taskUsesPath(cfg config.Config, task Task, path string) bool {
+	if task.State != TaskQueued && task.State != TaskRunning && task.State != TaskPaused && task.State != TaskInterrupted {
+		return false
+	}
+	clean := func(p string) string {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return resolved
+		}
+		return filepath.Clean(p)
+	}
+	path = clean(path)
+	if task.Resume != nil {
+		for _, part := range task.Resume.Files {
+			if clean(partialPath(part.Dest, part.URL)) == path {
+				return true
+			}
+		}
+	}
+	if task.Kind == "move" {
+		if dir, ok := findDir(cfg.ModelManager, task.MoveTargetDir); ok {
+			if root, err := filepath.EvalSymlinks(dir.Path); err == nil {
+				for _, rel := range append(slices.Clone(task.MovePartPaths), task.MoveInstalledPaths...) {
+					if clean(filepath.Join(root, rel)) == path {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (m *Manager) discardDownloadParts(cfg config.Config, task Task) {
@@ -896,9 +996,6 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 			writeErr(w, 400, err)
 			return
 		}
-		if it.have == 0 {
-			it.source = reusableSource(mm, dir.ID, info.Repo, f, it.size, info.SHA256[f])
-		}
 		need += max(it.size-it.have, 0)
 		total += it.size
 		items = append(items, it)
@@ -978,7 +1075,16 @@ func (m *Manager) runDownload(ctx context.Context, task *Task, dir config.ModelM
 			return nil, err
 		}
 		if it.have == 0 {
-			it.source = reusableSource(current.ModelManager, dir.ID, resume.Repo, part.File, it.size, part.SHA256)
+			m.queue.update(task, func(t *Task) { t.Message = "Checking existing copy: " + filepath.Base(part.File) })
+			source, err := reusableSource(ctx, current.ModelManager, dir.ID, resume.Repo, part.File, it.size, part.SHA256, func(n int64) {
+				m.queue.update(task, func(t *Task) {
+					t.Message = fmt.Sprintf("Checking existing copy: %s (%d bytes scanned)", filepath.Base(part.File), n)
+				})
+			})
+			if err != nil {
+				return nil, err
+			}
+			it.source = source
 		}
 		if it.source != "" {
 			remaining += it.size
@@ -994,6 +1100,18 @@ func (m *Manager) runDownload(ctx context.Context, task *Task, dir config.ModelM
 	m.queue.update(task, func(t *Task) { t.BytesTotal = total })
 	var base int64
 	var warnings []string
+	var reusedInstalled []string
+	keepReused := false
+	defer func() {
+		if !keepReused {
+			if dstRoot, err := os.OpenRoot(root); err == nil {
+				for _, rel := range reusedInstalled {
+					_ = dstRoot.Remove(rel)
+				}
+				_ = dstRoot.Close()
+			}
+		}
+	}()
 	start, last, lastBytes := time.Now(), time.Now(), int64(0)
 	for i, it := range items {
 		m.queue.update(task, func(t *Task) { t.Message = filepath.Base(it.dest) })
@@ -1002,11 +1120,6 @@ func (m *Manager) runDownload(ctx context.Context, task *Task, dir config.ModelM
 			commit = func() error { return m.queue.commit(ctx, task) }
 		}
 		if it.source != "" {
-			if i == len(items)-1 {
-				if err := m.queue.commit(ctx, task); err != nil {
-					return nil, err
-				}
-			}
 			rel, err := filepath.Rel(root, it.dest)
 			if err != nil || !filepath.IsLocal(rel) {
 				return nil, errOutside
@@ -1015,7 +1128,15 @@ func (m *Manager) runDownload(ctx context.Context, task *Task, dir config.ModelM
 			if err != nil {
 				return nil, err
 			}
-			err = copyFile(ctx, dstRoot, it.source, rel, func(n int64) { m.queue.update(task, func(t *Task) { t.BytesDone = base + n }) })
+			err = copyFile(ctx, dstRoot, it.source, rel, func(n int64) {
+				m.queue.update(task, func(t *Task) {
+					t.BytesDone = base + n
+					t.ReservedBytes = max(it.size-n, 0)
+					for _, later := range items[i+1:] {
+						t.ReservedBytes += max(later.size-later.have, 0)
+					}
+				})
+			})
 			if err != nil {
 				dstRoot.Close()
 				return nil, err
@@ -1032,6 +1153,21 @@ func (m *Manager) runDownload(ctx context.Context, task *Task, dir config.ModelM
 				_ = dstRoot.Remove(rel)
 				dstRoot.Close()
 				return nil, errors.New("reused file failed checksum verification")
+			}
+			fi, err := dstRoot.Lstat(rel)
+			if err != nil {
+				dstRoot.Close()
+				return nil, err
+			}
+			reusedInstalled = append(reusedInstalled, rel)
+			if i == len(items)-1 {
+				if err := m.queue.commit(ctx, task); err != nil {
+					if cur, e := dstRoot.Lstat(rel); e == nil && os.SameFile(cur, fi) {
+						_ = dstRoot.Remove(rel)
+					}
+					dstRoot.Close()
+					return nil, err
+				}
 			}
 			_ = dstRoot.Close()
 			base += it.size
@@ -1067,6 +1203,7 @@ func (m *Manager) runDownload(ctx context.Context, task *Task, dir config.ModelM
 		}
 		base += it.size
 	}
+	keepReused = true
 	if len(warnings) > 0 {
 		m.queue.update(task, func(t *Task) { t.Warning = strings.Join(warnings, "; ") })
 	}
