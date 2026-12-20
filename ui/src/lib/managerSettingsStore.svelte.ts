@@ -178,7 +178,7 @@ export class SettingsStore extends ManagerSession {
     this.storageTask = task;
     this.storageTaskAction = action;
     if (active(task)) this.scheduleStoragePoll();
-    else void this.loadStorage();
+    else queueMicrotask(() => void this.loadStorage());
   }
 
   private scheduleStoragePoll() {

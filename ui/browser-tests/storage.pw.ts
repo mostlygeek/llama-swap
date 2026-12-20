@@ -4,7 +4,9 @@ import { resolve } from "node:path";
 
 test("storage leftovers can be selected, cancelled, and deleted", async ({ page }) => {
   const unusedPath = "/models/unused/model-Q4.gguf";
+  const primaryPath = "/models/owner/primary.gguf";
   const duplicatePath = "/models/owner/duplicate.gguf";
+  const partialPath = "/models/owner/download.gguf.part";
   const firstShard = "/models/owner/large-00001-of-00002.gguf";
   const secondShard = "/models/owner/large-00002-of-00002.gguf";
   const group = "/models/owner/large.gguf";
@@ -16,23 +18,22 @@ test("storage leftovers can be selected, cancelled, and deleted", async ({ page 
     identity,
     ...extra,
   });
-  const normalItems = [
-    makeItem(duplicatePath, "dev:1:ino:20:size:1024:mtime:1", { kind: "duplicate", duplicateOf: "/models/owner/primary.gguf" }),
+  const initialItems = [
+    makeItem(primaryPath, "dev:1:ino:20:size:1024:mtime:1", { kind: "unused_model" }),
+    makeItem(duplicatePath, "dev:1:ino:24:size:1024:mtime:1", { kind: "unused_model" }),
     makeItem(firstShard, "dev:1:ino:21:size:1024:mtime:1", { kind: "unused_model", group }),
     makeItem(secondShard, "dev:1:ino:22:size:1024:mtime:1", { kind: "unused_model", group }),
     makeItem(unusedPath, "dev:1:ino:23:size:1024:mtime:1", { kind: "unused_model", role: "model" }),
+    makeItem(partialPath, "dev:1:ino:25:size:1024:mtime:1", { kind: "partial_download" }),
   ];
-  let duplicateScanFinished = false;
+  let visibleItems = initialItems;
+  let duplicateScanCount = 0;
   let deleteRequest: { identities: string[] } | undefined;
-  const completedScan = {
-    id: "scan-1", title: "Find exact duplicate model files", kind: "storage-scan", state: "done",
-    bytesDone: 10, bytesTotal: 10, bytesPerSec: 0, message: "", result: { duplicates: [] },
-  };
   const storageTask = {
     id: "delete-1", title: "Delete selected storage leftovers", kind: "delete", state: "done",
     bytesDone: 4, bytesTotal: 4, bytesPerSec: 0, message: "",
     result: { entries: [
-      { identity: "dev:1:ino:20:size:1024:mtime:1", path: duplicatePath, status: "deleted" },
+      { identity: "dev:1:ino:25:size:1024:mtime:1", path: partialPath, status: "deleted" },
       { identity: "dev:1:ino:21:size:1024:mtime:1", path: firstShard, status: "skipped", code: "changed" },
       { identity: "dev:1:ino:22:size:1024:mtime:1", path: secondShard, status: "deleted" },
       { identity: "dev:1:ino:23:size:1024:mtime:1", path: unusedPath, status: "deleted" },
@@ -51,10 +52,18 @@ test("storage leftovers can be selected, cancelled, and deleted", async ({ page 
     identity: "dev:1", paths: ["/models"], totalBytes: 10000, freeBytes: 4000, inUseBytes: 2000,
     unconfiguredBytes: 1000, leftoverBytes: 1500, otherBytes: 1500,
   }] } }));
-  await page.route("**/api/manager/storage/leftovers", (route) => route.fulfill({ json: { items: normalItems } }));
+  await page.route("**/api/manager/storage/leftovers", (route) => route.fulfill({ json: { items: visibleItems } }));
   await page.route("**/api/manager/storage/duplicates", async (route) => {
-    duplicateScanFinished = true;
-    await route.fulfill({ json: completedScan });
+    duplicateScanCount++;
+    const found = duplicateScanCount === 1;
+    visibleItems = found
+      ? initialItems.map((item) => item.path === duplicatePath ? { ...item, duplicateOf: primaryPath } : item)
+      : initialItems;
+    await route.fulfill({ json: {
+      id: `scan-${duplicateScanCount}`, title: "Find exact duplicate model files", kind: "storage-scan", state: "done",
+      bytesDone: found ? 2048 : 1024, bytesTotal: found ? 2048 : 1024, bytesPerSec: 0, message: "",
+      result: { duplicates: found ? [{ path: duplicatePath, duplicateOf: primaryPath, size: 1024, identity: "dev:1:ino:24:size:1024:mtime:1", inUse: false }] : [] },
+    } });
   });
   await page.route("**/api/manager/storage/delete", async (route) => {
     deleteRequest = route.request().postDataJSON();
@@ -67,7 +76,11 @@ test("storage leftovers can be selected, cancelled, and deleted", async ({ page 
   await expect(page.getByText("/models", { exact: true }).first()).toBeVisible();
   await page.getByRole("button", { name: "Find duplicates" }).click();
   await expect(page.getByText("Duplicate scan: done")).toBeVisible();
-  expect(duplicateScanFinished).toBe(true);
+  await expect(page.getByText(`Duplicate of ${primaryPath}`)).toBeVisible();
+  expect(duplicateScanCount).toBe(1);
+  await page.getByRole("button", { name: "Find duplicates" }).click();
+  await expect(page.getByText("No exact duplicates found.")).toBeVisible();
+  expect(duplicateScanCount).toBe(2);
 
   const selectUnused = page.getByRole("checkbox", { name: "Select unused model model-Q4.gguf" });
   const selectShardModel = page.getByRole("checkbox", { name: "Select unused model large.gguf" });
@@ -80,6 +93,7 @@ test("storage leftovers can be selected, cancelled, and deleted", async ({ page 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText(/This cannot be undone/)).toBeVisible();
   await expect(dialog.getByText(/3 items, 4 files, totaling 4 KiB/)).toBeVisible();
+  await expect(dialog.getByText(/2 unused models: large\.gguf, model-Q4\.gguf/)).toBeVisible();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
   await expect(selectUnused).toBeChecked();
@@ -95,4 +109,6 @@ test("storage leftovers can be selected, cancelled, and deleted", async ({ page 
   await expect(page.getByText("3 files removed.")).toBeVisible();
   await expect(page.getByText(/large-00001-of-00002\.gguf.*file changed after the list was loaded/i)).toBeVisible();
   expect(deleteRequest?.identities).toHaveLength(4);
+  await expect(page.getByText("dev:1", { exact: true })).toHaveCount(0);
+  await expect(page.locator('[title="dev:1"]')).toHaveCount(1);
 });

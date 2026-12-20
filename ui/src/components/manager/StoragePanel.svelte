@@ -24,6 +24,7 @@
   let selectedItems = $derived(m.storageItems.filter((item) => selected.includes(item.identity)));
   let selectedBytes = $derived(selectedItems.reduce((sum, item) => sum + item.size, 0));
   let selectedRows = $derived([...leftoverRows, ...unusedRows].filter((row) => row.items.some((item) => selected.includes(item.identity))).length);
+  let selectedUnusedRows = $derived(unusedRows.filter((row) => row.items.some((item) => selected.includes(item.identity))));
 
   const kindLabels: Record<string, string> = {
     duplicate: "Duplicate model file",
@@ -111,8 +112,7 @@
       {#each m.storageDevices as device (device.identity)}
         {@const total = Math.max(1, device.totalBytes)}
         <article class="min-w-0 space-y-2 rounded-md border p-3">
-          <div class="flex items-center gap-2 font-medium"><HardDrive class="size-4 shrink-0" />{device.paths[0] ?? device.identity}</div>
-          <p class="break-all text-xs text-muted-foreground">{device.identity}</p>
+          <div class="flex items-center gap-2 font-medium" title={device.identity}><HardDrive class="size-4 shrink-0" />{device.paths[0] ?? "Local storage"}</div>
           {#if device.error}
             <p class="text-destructive">{device.error}</p>
           {:else}
@@ -148,6 +148,9 @@
           <progress class="w-full accent-primary" aria-label="Storage task progress" value={m.storageTask.bytesDone} max={m.storageTask.bytesTotal}></progress>
         {/if}
         {#if m.storageTask.error}<p role="alert" class="text-destructive">{m.storageTask.error}</p>{/if}
+        {#if m.storageTaskAction === "scan" && m.storageTask.state === "done" && m.storageTask.result?.duplicates?.length === 0}
+          <p>No exact duplicates found.</p>
+        {/if}
         {#if m.storageTaskAction === "delete" && m.storageTask.result?.entries}
           {@const removed = m.storageTask.result.entries.filter((entry) => entry.status === "deleted").length}
           <p>{removed} file{removed === 1 ? "" : "s"} removed.</p>
@@ -209,6 +212,7 @@
                   {#each row.items as item (item.identity)}
                     <p class="mt-1 break-all text-xs"><code>{item.path}</code><span class="ml-2 text-muted-foreground">{bytes(item.size)}</span></p>
                     {#if item.folderModelInUse}<p class="text-xs text-muted-foreground">Another model in this folder is in use.</p>{/if}
+                    {#if item.duplicateOf}<p class="break-all text-xs text-muted-foreground">Duplicate of <code>{item.duplicateOf}</code></p>{/if}
                   {/each}
                 </div>
               </div>
@@ -228,6 +232,9 @@
       <Dialog.Title>Delete selected files?</Dialog.Title>
       <Dialog.Description>
         This cannot be undone. This selection includes {selectedRows} item{selectedRows === 1 ? "" : "s"}, {selectedItems.length} file{selectedItems.length === 1 ? "" : "s"}, totaling {bytes(selectedBytes)}.
+        {#if selectedUnusedRows.length}
+          It includes {selectedUnusedRows.length} unused model{selectedUnusedRows.length === 1 ? "" : "s"}: {selectedUnusedRows.map(rowName).join(", ")}.
+        {:else}It includes no unused models.{/if}
       </Dialog.Description>
     </Dialog.Header>
     <Dialog.Footer>
