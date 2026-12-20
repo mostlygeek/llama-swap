@@ -1222,6 +1222,13 @@ func TestTaskQueueReservesSpaceAcrossDirectoriesOnSameDisk(t *testing.T) {
 	close(release)
 }
 
+func TestPlacementParsesDraftMTPFromSpecTypeList(t *testing.T) {
+	p := parsePlacement("llama-server -np 2 --spec-type draft,ngram,draft-mtp --spec-draft-n-max 3")
+	if !p.specMTP || p.specNMax != 3 || p.seqs != 2 {
+		t.Fatalf("draft MTP list was not parsed: %+v", p)
+	}
+}
+
 func TestWaitIdleConfigTurnCanBeCancelled(t *testing.T) {
 	m := New("", "", nil)
 	owner := &Task{Title: "earlier settings"}

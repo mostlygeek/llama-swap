@@ -155,7 +155,11 @@ func parsePlacement(cmd string) placement {
 			p.lazyMode = next()
 			p.flags = append(p.flags, "--lazy-mode "+p.lazyMode)
 		case "--spec-type":
-			p.specMTP = next() == "draft-mtp"
+			for _, spec := range strings.Split(next(), ",") {
+				if strings.TrimSpace(spec) == "draft-mtp" {
+					p.specMTP = true
+				}
+			}
 		case "--spec-draft-n-max":
 			if n, err := strconv.Atoi(next()); err == nil && n >= 0 && n <= 1024 {
 				p.specNMax = n

@@ -236,7 +236,7 @@ func estimate(parts []*ggufHeader, mmprojBytes int64, ctx int, kvType string, vr
 	if pl.specMTP {
 		draftTokens := pl.specNMax
 		if draftTokens == 0 {
-			draftTokens = 16 // llama-server's default n_max
+			draftTokens = 3 // llama-server's default n_max
 		}
 		e.VRAMGiB += float64(mtpScratchMiB*draftTokens*pl.seqs) / 1024
 		e.Reasons = append(e.Reasons, fmt.Sprintf("draft MTP reserves %d MiB per draft token and sequence for speculative buffers", mtpScratchMiB))
