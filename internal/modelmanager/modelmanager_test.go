@@ -313,6 +313,48 @@ func TestModelManager_RemoveModelsKeepsRestOfFile(t *testing.T) {
 	}
 }
 
+func TestModelManager_RemoveModelsPreservesEmptySelectors(t *testing.T) {
+	raw := []byte("models:\n  a:\n    cmd: llama-server ${PORT} -m /m/a.gguf\nselectors: {}\n")
+	out, err := removeModels(raw, []string{"a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "selectors: {}") {
+		t.Fatalf("pre-existing empty selectors mapping was lost:\n%s", out)
+	}
+}
+
+func TestModelManager_RemoveModelsDropsSelectorEmptiedByRemoval(t *testing.T) {
+	raw := []byte("models:\n  a:\n    cmd: llama-server ${PORT} -m /m/a.gguf\nselectors:\n  fit-a:\n    strategy: fit\n    targets:\n      - a\n")
+	out, err := removeModels(raw, []string{"a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "fit-a:") {
+		t.Fatalf("selector emptied by removal remains:\n%s", out)
+	}
+}
+
+func TestModelManager_SetRoutingQuotesPoolNamesConsistently(t *testing.T) {
+	raw := []byte("models:\n  a:\n    cmd: llama-server ${PORT} -m /m/a.gguf\n    capacities: {vram: 100}\n  b:\n    cmd: llama-server ${PORT} -m /m/b.gguf\n")
+	out, err := setRouting(raw, routingRequest{Models: map[string]map[string]int64{
+		"a": {"gpu,0": 12000},
+		"b": {"gpu,0": 8000},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfigFromReader(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("invalid generated capacity YAML: %v\n%s", err, out)
+	}
+	for id, want := range map[string]int64{"a": 12000, "b": 8000} {
+		if got := cfg.Models[id].Capacities["gpu,0"]; got != want {
+			t.Errorf("model %s capacity gpu,0=%d, want %d\n%s", id, got, want, out)
+		}
+	}
+}
+
 func TestModelManager_InsertKeepsRestOfFile(t *testing.T) {
 	p := &RegisterPlan{Name: "new-model", Group: "large", Cmd: "${server-p40} --model /m/n.gguf -c 8192", TTL: 600}
 	out, diff, err := insertModel([]byte(sampleConfig), p, "note")

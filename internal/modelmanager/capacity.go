@@ -684,7 +684,9 @@ func setRouting(raw []byte, req routingRequest) ([]byte, error) {
 // key (ttl -1 falls back to globalTTL).
 func modelKeys(caps map[string]int64, ttls map[string]int, id string) map[string]string {
 	keys := map[string]string{}
-	var pools []string
+	var poolMap yaml.Node
+	poolMap.Kind = yaml.MappingNode
+	poolMap.Style = yaml.FlowStyle
 	poolNames := make([]string, 0, len(caps))
 	for _, pool := range []string{poolVRAM, poolRAM} {
 		if _, ok := caps[pool]; ok {
@@ -700,10 +702,13 @@ func modelKeys(caps map[string]int64, ttls map[string]int, id string) map[string
 	slices.Sort(extra)
 	poolNames = append(poolNames, extra...)
 	for _, p := range poolNames {
-		pools = append(pools, fmt.Sprintf("%s: %d", p, caps[p]))
+		poolMap.Content = append(poolMap.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: p},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.FormatInt(caps[p], 10)})
 	}
-	if len(pools) > 0 {
-		keys["capacities"] = "{" + strings.Join(pools, ", ") + "}"
+	if len(poolMap.Content) > 0 {
+		encoded, _ := yaml.Marshal(&poolMap)
+		keys["capacities"] = strings.TrimSpace(string(encoded))
 	}
 	if v, ok := caps["evictCost"]; ok {
 		keys["evict_cost"] = strconv.FormatInt(v, 10)

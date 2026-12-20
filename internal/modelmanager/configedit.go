@@ -299,6 +299,7 @@ func removeModels(raw []byte, ids []string) ([]byte, error) {
 		}
 	}
 	if selectors, ok := want["selectors"].(map[string]any); ok {
+		originallyPopulated := len(selectors) > 0
 		for name, rawSelector := range selectors {
 			selector, ok := rawSelector.(map[string]any)
 			if !ok || selector["strategy"] != config.SelectorStrategyFit {
@@ -315,7 +316,7 @@ func removeModels(raw []byte, ids []string) ([]byte, error) {
 				selector["targets"] = targets
 			}
 		}
-		if len(selectors) == 0 {
+		if len(selectors) == 0 && originallyPopulated {
 			want["selectors"] = nil
 		}
 	}
