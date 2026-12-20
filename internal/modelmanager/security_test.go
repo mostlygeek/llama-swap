@@ -995,6 +995,7 @@ func TestTaskQueueSerializesDiskTasksWhileConfigTaskWaits(t *testing.T) {
 func TestDiskTaskYieldsTurnDuringConfigIdleWait(t *testing.T) {
 	q := newTaskQueue(nil)
 	waiting, diskTwoStarted, diskTwoRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	diskThreeStarted, firstReacquired, firstRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	resume := make(chan struct{})
 	first, err := q.addDisk("", "/disk", 100, 0, 10, "move", "move", "test", func(ctx context.Context, task *Task) (any, error) {
 		q.yieldDisk(task)
@@ -1007,6 +1008,8 @@ func TestDiskTaskYieldsTurnDuringConfigIdleWait(t *testing.T) {
 		if err := q.acquireDisk(ctx, task); err != nil {
 			return nil, err
 		}
+		close(firstReacquired)
+		<-firstRelease
 		return nil, nil
 	})
 	if err != nil {
@@ -1026,6 +1029,13 @@ func TestDiskTaskYieldsTurnDuringConfigIdleWait(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("later disk task did not run while move waited for config idleness")
 	}
+	third, err := q.addDisk("", "/disk", 100, 0, 10, "download", "third", "test", func(context.Context, *Task) (any, error) {
+		close(diskThreeStarted)
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	close(resume)
 	select {
 	case <-time.After(30 * time.Millisecond):
@@ -1033,12 +1043,23 @@ func TestDiskTaskYieldsTurnDuringConfigIdleWait(t *testing.T) {
 		t.Fatal("unexpected release")
 	}
 	close(diskTwoRelease)
+	select {
+	case <-firstReacquired:
+	case <-time.After(time.Second):
+		t.Fatal("yielded disk task did not get the next disk turn")
+	}
+	select {
+	case <-diskThreeStarted:
+		t.Fatal("later download overtook the yielded task's cleanup")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(firstRelease)
 	for i := 0; i < 100; i++ {
 		states := map[string]TaskState{}
 		for _, task := range q.list() {
 			states[task.ID] = task.State
 		}
-		if states[first.ID] == TaskDone && states[second.ID] == TaskDone {
+		if states[first.ID] == TaskDone && states[second.ID] == TaskDone && states[third.ID] == TaskDone {
 			return
 		}
 		time.Sleep(time.Millisecond)

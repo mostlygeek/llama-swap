@@ -80,6 +80,7 @@ type taskQueue struct {
 	diskRunning   bool
 	configRunning bool
 	diskChanged   chan struct{}
+	diskWaiters   []*Task
 }
 
 func newTaskQueue(notify func(Task)) *taskQueue {
@@ -292,7 +293,7 @@ func (q *taskQueue) dispatch() {
 	defer q.mu.Unlock()
 	for _, id := range q.order {
 		t := q.tasks[id]
-		if t.State != TaskQueued || diskTask(t.Kind) && q.diskRunning || !diskTask(t.Kind) && q.configRunning {
+		if t.State != TaskQueued || diskTask(t.Kind) && (q.diskRunning || len(q.diskWaiters) > 0) || !diskTask(t.Kind) && q.configRunning {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -378,20 +379,21 @@ func (q *taskQueue) yieldDisk(t *Task) {
 }
 
 func (q *taskQueue) acquireDisk(ctx context.Context, t *Task) error {
+	q.mu.Lock()
+	q.diskWaiters = append(q.diskWaiters, t)
+	q.mu.Unlock()
 	for {
 		if err := ctx.Err(); err != nil {
+			q.mu.Lock()
+			q.removeDiskWaiterLocked(t)
+			q.mu.Unlock()
+			q.signalDisk()
+			q.signalDispatch()
 			return err
 		}
 		q.mu.Lock()
-		queued := false
-		for _, id := range q.order {
-			candidate := q.tasks[id]
-			if candidate.State == TaskQueued && diskTask(candidate.Kind) {
-				queued = true
-				break
-			}
-		}
-		if !q.diskRunning && !queued {
+		if !q.diskRunning && len(q.diskWaiters) > 0 && q.diskWaiters[0] == t {
+			q.diskWaiters = q.diskWaiters[1:]
 			q.diskRunning, t.diskSlotHeld = true, true
 			q.mu.Unlock()
 			return nil
@@ -401,6 +403,15 @@ func (q *taskQueue) acquireDisk(ctx context.Context, t *Task) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-q.diskChanged:
+		}
+	}
+}
+
+func (q *taskQueue) removeDiskWaiterLocked(t *Task) {
+	for i, waiter := range q.diskWaiters {
+		if waiter == t {
+			q.diskWaiters = append(q.diskWaiters[:i], q.diskWaiters[i+1:]...)
+			return
 		}
 	}
 }
