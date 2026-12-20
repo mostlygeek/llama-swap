@@ -1103,3 +1103,24 @@ func TestFIFO_Evictions(t *testing.T) {
 		t.Errorf("Evictions must not start or stop anything")
 	}
 }
+
+func TestFIFO_UnloadIfIdleChecksOnlyRequestedModels(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	eff.states["b"] = process.StateReady
+	s := newFIFO(&stubPlanner{}, eff)
+	s.inFlight["b"] = 1
+	if blockers := s.UnloadIfIdle([]string{"a"}, 0); len(blockers) != 0 {
+		t.Fatalf("unrelated request blocked unload: %v", blockers)
+	}
+	if len(eff.stops) != 1 || len(eff.stops[0].ids) != 1 || eff.stops[0].ids[0] != "a" {
+		t.Fatalf("wrong model stop after targeted idle check: %+v", eff.stops)
+	}
+	s.inFlight["a"] = 1
+	if blockers := s.UnloadIfIdle([]string{"a"}, 0); len(blockers) != 1 || blockers[0] != "a" {
+		t.Fatalf("active target request did not block unload: %v", blockers)
+	}
+	if len(eff.stops) != 1 {
+		t.Fatalf("blocked target was stopped: %+v", eff.stops)
+	}
+}
