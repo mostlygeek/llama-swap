@@ -75,11 +75,14 @@ func (s *FIFO) nextPlacementDelay(now time.Time) (time.Duration, bool) {
 	}
 	if s.placement.cfg.EvictionPolicy == "demand" {
 		for _, req := range s.queued {
-			deadline, ok := s.placementDeadlineFor(req)
-			if !ok || deadline.timeout <= 0 {
+			if req.Respond == nil {
 				continue
 			}
-			release := deadline.at.Add(-deadline.timeout).Add(placementDemandRetentionWindow)
+			arrival, ok := s.placement.arrivals[req.Respond]
+			if !ok {
+				continue
+			}
+			release := arrival.Add(placementDemandRetentionWindow)
 			if now.Before(release) {
 				consider(release)
 			}
@@ -123,6 +126,9 @@ func (s *FIFO) OnPlacementTimer() {
 // gets. It is a no-op when deadlines are disabled or the request has no reply
 // channel to identify it by.
 func (s *FIFO) recordPlacementDeadline(req HandlerReq, now time.Time) {
+	if req.Respond != nil {
+		s.placement.arrivals[req.Respond] = now
+	}
 	timeout := s.placement.cfg.QueueTimeout
 	if timeout <= 0 || req.Respond == nil {
 		return
@@ -145,6 +151,7 @@ func (s *FIFO) forgetPlacementDeadline(req HandlerReq) {
 		return
 	}
 	delete(s.placement.deadlines, req.Respond)
+	delete(s.placement.arrivals, req.Respond)
 }
 
 // expiredPlacementWaiter resolves req with PlacementTimeoutError when its

@@ -390,9 +390,23 @@ func (b *baseRouter) StartPlacement(modelID string, generation uint64, plan sche
 				go b.handleGPUInventoryChange()
 			}
 			for _, uuid := range plan.GPUs {
-				if monitor.Suspect(uuid) {
-					b.reportSwapDone(ctx, modelID, generation, scheduler.PlacementDecisionError{Model: b.logicalPlacementID(modelID), Reason: scheduler.ReasonTemporaryCapacity, Detail: "assigned GPU " + uuid + " is being probed"})
-					return
+				for monitor.Suspect(uuid) {
+					timer := time.NewTimer(time.Second)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+					probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
+					changed, probeErr := monitor.Poll(probeCtx)
+					probeCancel()
+					if probeErr != nil {
+						b.logger.Warnf("%s: GPU inventory probe failed while waiting for %s: %v", b.name, uuid, probeErr)
+					}
+					if changed {
+						go b.handleGPUInventoryChange()
+					}
 				}
 				if known, online := monitor.Online(uuid); known && !online {
 					b.reportSwapDone(ctx, modelID, generation, scheduler.PlacementDecisionError{Model: b.logicalPlacementID(modelID), Reason: scheduler.ReasonGPUOffline, Detail: "assigned GPU " + uuid + " is offline"})

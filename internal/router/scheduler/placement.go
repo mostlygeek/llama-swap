@@ -638,7 +638,6 @@ type victimPlan struct {
 func (p PhysicalPlanner) evictSingle(snapshot Snapshot, avail []int64, order []int, req Request) (victimPlan, bool, bool) {
 	var best victimPlan
 	found := false
-	retained := false
 	for _, gi := range order {
 		deficit := deficitBytes(req.Single, avail[gi])
 		if deficit <= 0 {
@@ -648,16 +647,15 @@ func (p PhysicalPlanner) evictSingle(snapshot Snapshot, avail []int64, order []i
 		if !ok {
 			continue
 		}
-		if p.EvictionPolicy == "demand" && snapshot.WaitAge < 60*time.Second && retainedByDemand(snapshot, plan, req.LogicalID) {
-			retained = true
-			continue
-		}
 		if !found || betterSinglePlan(snapshot, plan, best, p.EvictionPolicy == "demand") {
 			best = plan
 			found = true
 		}
 	}
-	return best, found, !found && retained
+	if found && p.EvictionPolicy == "demand" && snapshot.WaitAge < 60*time.Second && retainedByDemand(snapshot, best, req) {
+		return victimPlan{}, false, true
+	}
+	return best, found, false
 }
 
 func singleVictims(snapshot Snapshot, gpu int, deficit int64) (victimPlan, bool) {
@@ -721,24 +719,45 @@ func planDemand(snapshot Snapshot, victims []int) float64 {
 	return demand
 }
 
-func retainedByDemand(snapshot Snapshot, plan victimPlan, requested string) bool {
+func retainedByDemand(snapshot Snapshot, plan victimPlan, request Request) bool {
 	victims := make(map[int]bool, len(plan.victims))
 	for _, index := range plan.victims {
 		victims[index] = true
 	}
 	for _, victimIndex := range plan.victims {
 		victim := snapshot.Instances[victimIndex]
-		if victim.Protected || victim.LogicalID == requested {
+		if victim.Protected || victim.LogicalID == request.LogicalID {
 			continue
 		}
 		for residentIndex, resident := range snapshot.Instances {
-			if victims[residentIndex] || resident.Protected || resident.LogicalID == victim.LogicalID || resident.LogicalID == requested ||
-				resident.Active <= 0 && resident.State == InstanceReady || plan.gpu < 0 || plan.gpu >= len(resident.Vector) || resident.Vector[plan.gpu] <= 0 {
+			if victims[residentIndex] || resident.Protected || resident.LogicalID == victim.LogicalID || resident.LogicalID == request.LogicalID ||
+				resident.Active <= 0 && resident.State == InstanceReady {
 				continue
 			}
-			if victim.Demand > resident.Demand*1.5 {
+			if victim.Demand > resident.Demand*1.5 && requestFitsWithoutInstance(snapshot, residentIndex, request.Single) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+func requestFitsWithoutInstance(snapshot Snapshot, instanceIndex int, bytes int64) bool {
+	if instanceIndex < 0 || instanceIndex >= len(snapshot.Instances) || bytes <= 0 {
+		return false
+	}
+	for gpuIndex, gpu := range snapshot.GPUs {
+		vectors := make([][]int64, 0, len(snapshot.Instances))
+		for i, instance := range snapshot.Instances {
+			if i != instanceIndex {
+				vectors = append(vectors, instance.Vector)
+			}
+		}
+		for _, reservation := range snapshot.Reservations {
+			vectors = append(vectors, reservation.Vector)
+		}
+		if availableFromCapacity(gpu, gpuIndex, gpu.External, vectors...) >= bytes {
+			return true
 		}
 	}
 	return false

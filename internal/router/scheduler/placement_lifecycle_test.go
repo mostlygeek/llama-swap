@@ -96,6 +96,29 @@ func TestFIFO_PlacementQueueDeadline_TimesOutQueuedWaiter(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementDemandRetentionAgesWithoutQueueDeadline(t *testing.T) {
+	now := placementNow
+	f := newFakePlacementEffects(oneGPU(24))
+	cfg := lifecycleConfig(f, &now, map[string]PlacementModel{"m": placementModel(8 * placementGiB)}, 0)
+	cfg.EvictionPolicy = "demand"
+	s := newPlacementFIFO(t, cfg, f)
+	req := reqCh("m")
+	s.placement.arrivals[req.Respond] = now
+	s.queued = []HandlerReq{req}
+
+	now = now.Add(59 * time.Second)
+	if age := s.placementWaitAge(req, now); age != 59*time.Second {
+		t.Fatalf("wait age=%s, want 59s", age)
+	}
+	if delay, ok := s.NextPlacementDelay(); !ok || delay != time.Second {
+		t.Fatalf("next delay=%s/%t, want 1s", delay, ok)
+	}
+	now = now.Add(time.Second)
+	if age := s.placementWaitAge(req, now); age != placementDemandRetentionWindow {
+		t.Fatalf("wait age=%s, want 60s", age)
+	}
+}
+
 // The deadline covers loading: a waiter that is already part of an active load
 // times out there, but the load and its committed resident survive.
 func TestFIFO_PlacementQueueDeadline_SpansLoading(t *testing.T) {

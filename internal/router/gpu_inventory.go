@@ -10,7 +10,6 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/hw"
 )
 
-type gpuInventoryProbe func(context.Context) (map[string]bool, bool, error)
 type gpuProbeStatus uint8
 
 const (
@@ -19,7 +18,7 @@ const (
 	gpuProbeTimeout
 )
 
-type gpuInventoryDetailedProbe func(context.Context) (map[string]gpuProbeStatus, bool, error)
+type gpuInventoryProbe func(context.Context) (map[string]gpuProbeStatus, bool, error)
 
 type gpuInventoryState struct {
 	known         bool
@@ -33,15 +32,10 @@ type gpuInventoryState struct {
 type gpuInventoryMonitor struct {
 	uuids         []string
 	probe         gpuInventoryProbe
-	detailedProbe gpuInventoryDetailedProbe
 	probeMu       sync.Mutex
 	mu            sync.RWMutex
 	states        map[string]gpuInventoryState
 	everAvailable bool
-}
-
-func newDetailedGPUInventoryMonitor(uuids []string, probe gpuInventoryDetailedProbe) *gpuInventoryMonitor {
-	return &gpuInventoryMonitor{uuids: append([]string(nil), uuids...), detailedProbe: probe, states: make(map[string]gpuInventoryState, len(uuids))}
 }
 
 func probeConfiguredNvidiaDetailed(ctx context.Context, uuids []string) (map[string]gpuProbeStatus, bool, error) {
@@ -107,69 +101,13 @@ func newGPUInventoryMonitor(uuids []string, probe gpuInventoryProbe) *gpuInvento
 	return &gpuInventoryMonitor{uuids: append([]string(nil), uuids...), probe: probe, states: make(map[string]gpuInventoryState, len(uuids))}
 }
 
-func probeConfiguredNvidia(ctx context.Context, uuids []string) (map[string]bool, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	globalCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	present, err := hw.DetectNvidiaGPUUUIDs(globalCtx)
-	cancel()
-	if err == nil {
-		found := make(map[string]bool, len(present))
-		for _, uuid := range present {
-			found[uuid] = true
-		}
-		return found, true, nil
-	}
-	if hw.IsNvidiaSMIUnavailable(err) {
-		return nil, false, nil
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return nil, false, context.DeadlineExceeded
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	// A global query may fail because one GPU is gone. Probe every configured
-	// UUID independently so the surviving cards remain schedulable.
-	type result struct {
-		uuid string
-		err  error
-	}
-	results := make(chan result, len(uuids))
-	for _, uuid := range uuids {
-		go func(uuid string) {
-			probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
-			defer probeCancel()
-			results <- result{uuid: uuid, err: hw.ProbeNvidiaGPUUUID(probeCtx, uuid)}
-		}(uuid)
-	}
-	found := make(map[string]bool, len(uuids))
-	for range uuids {
-		result := <-results
-		found[result.uuid] = result.err == nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	return found, true, nil
-}
-
 func (m *gpuInventoryMonitor) Poll(ctx context.Context) (bool, error) {
 	m.probeMu.Lock()
 	defer m.probeMu.Unlock()
-	if m.probe == nil && m.detailedProbe == nil {
+	if m.probe == nil {
 		return false, errors.New("GPU inventory probe is not configured")
 	}
-	var present map[string]bool
-	var detailed map[string]gpuProbeStatus
-	var available bool
-	var err error
-	if m.detailedProbe != nil {
-		detailed, available, err = m.detailedProbe(ctx)
-	} else {
-		present, available, err = m.probe(ctx)
-	}
+	detailed, available, err := m.probe(ctx)
 	timedOut := errors.Is(err, context.DeadlineExceeded)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -180,7 +118,10 @@ func (m *gpuInventoryMonitor) Poll(ctx context.Context) (bool, error) {
 		if !m.everAvailable {
 			return false, nil
 		}
-		present = map[string]bool{}
+		detailed = make(map[string]gpuProbeStatus, len(m.uuids))
+		for _, uuid := range m.uuids {
+			detailed[uuid] = gpuProbeExplicitError
+		}
 	} else {
 		m.everAvailable = true
 	}
@@ -188,7 +129,10 @@ func (m *gpuInventoryMonitor) Poll(ctx context.Context) (bool, error) {
 	for _, uuid := range m.uuids {
 		state := m.states[uuid]
 		status, hasStatus := detailed[uuid]
-		failed := timedOut || (hasStatus && status != gpuProbeOnline) || (!hasStatus && !present[uuid])
+		if !hasStatus {
+			status = gpuProbeExplicitError
+		}
+		failed := timedOut || status != gpuProbeOnline
 		if failed {
 			if !state.suspect {
 				changed = true
@@ -298,7 +242,7 @@ func (b *baseRouter) startGPUInventoryMonitor() {
 	if len(uuids) == 0 {
 		return
 	}
-	monitor := newDetailedGPUInventoryMonitor(uuids, func(ctx context.Context) (map[string]gpuProbeStatus, bool, error) {
+	monitor := newGPUInventoryMonitor(uuids, func(ctx context.Context) (map[string]gpuProbeStatus, bool, error) {
 		return probeConfiguredNvidiaDetailed(ctx, uuids)
 	})
 	b.gpuMonitor.Store(monitor)

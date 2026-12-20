@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,8 +183,8 @@ exit 2
 	t.Setenv("NVIDIA_FAKE_STATE", statePath)
 	t.Setenv("NVIDIA_GPU0", testGPU0)
 	t.Setenv("NVIDIA_GPU1", testGPU1)
-	monitor := newGPUInventoryMonitor([]string{testGPU0, testGPU1}, func(ctx context.Context) (map[string]bool, bool, error) {
-		return probeConfiguredNvidia(ctx, []string{testGPU0, testGPU1})
+	monitor := newGPUInventoryMonitor([]string{testGPU0, testGPU1}, func(ctx context.Context) (map[string]gpuProbeStatus, bool, error) {
+		return probeConfiguredNvidiaDetailed(ctx, []string{testGPU0, testGPU1})
 	})
 	r.gpuMonitor.Store(monitor)
 	_, err := monitor.Poll(context.Background())
@@ -233,13 +234,14 @@ func TestRouterPlacement_SuspectDuringStateStartingLetsLoadFinish(t *testing.T) 
 			return nil
 		}
 	}
-	probeOnline := true
-	monitor := newGPUInventoryMonitor([]string{testGPU0, testGPU1}, func(context.Context) (map[string]bool, bool, error) {
+	var probeOnline atomic.Bool
+	probeOnline.Store(true)
+	monitor := newGPUInventoryMonitor([]string{testGPU0, testGPU1}, func(context.Context) (map[string]gpuProbeStatus, bool, error) {
 		present := map[string]bool{testGPU1: true}
-		if probeOnline {
+		if probeOnline.Load() {
 			present[testGPU0] = true
 		}
-		return present, true, nil
+		return gpuProbeStatuses(present), true, nil
 	})
 	r.gpuMonitor.Store(monitor)
 	_, err := monitor.Poll(context.Background())
@@ -247,7 +249,7 @@ func TestRouterPlacement_SuspectDuringStateStartingLetsLoadFinish(t *testing.T) 
 	done := servePlacementAsync(r, newRequest("lost"))
 	require.Equal(t, []string{testGPU0}, waitPlacementPlan(t, lost).UUIDs)
 	require.Eventually(t, func() bool { return lost.State() == process.StateStarting }, time.Second, time.Millisecond)
-	probeOnline = false
+	probeOnline.Store(false)
 	changed, err := monitor.Poll(context.Background())
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -256,6 +258,44 @@ func TestRouterPlacement_SuspectDuringStateStartingLetsLoadFinish(t *testing.T) 
 	require.Equal(t, process.StateStarting, lost.State(), "a SUSPECT GPU must not cancel an in-flight load")
 	lost.fakeProcess.setState(process.StateReady)
 	close(loadRelease)
+	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)
+}
+
+func TestRouterPlacement_SuspectAtStartRequeuesUntilProbeRecovers(t *testing.T) {
+	models := map[string]config.ModelConfig{
+		"forced": {Placement: &config.ModelPlacement{SingleMiB: testPlacementDemandMiB, Policy: &config.ManualPlacementPolicy{Mode: "force", GPUs: []string{testGPU0}}}},
+	}
+	r, processes := newControlledPlacementCapacity(t, models, 2, testPlacementCapacityMiB)
+	p := processes["forced"]
+	var probeOnline atomic.Bool
+	probeOnline.Store(true)
+	monitor := newGPUInventoryMonitor([]string{testGPU0, testGPU1}, func(context.Context) (map[string]gpuProbeStatus, bool, error) {
+		present := map[string]bool{testGPU1: true}
+		if probeOnline.Load() {
+			present[testGPU0] = true
+		}
+		statuses := gpuProbeStatuses(present)
+		if !probeOnline.Load() {
+			statuses[testGPU0] = gpuProbeTimeout
+		}
+		return statuses, true, nil
+	})
+	r.gpuMonitor.Store(monitor)
+	_, err := monitor.Poll(context.Background())
+	require.NoError(t, err)
+
+	probeOnline.Store(false)
+	done := servePlacementAsync(r, newRequest("forced"))
+	select {
+	case result := <-done:
+		known, online := monitor.Online(testGPU0)
+		t.Fatalf("SUSPECT GPU failed request with HTTP %d (suspect=%t known=%t online=%t)", result.code, monitor.Suspect(testGPU0), known, online)
+	case <-time.After(50 * time.Millisecond):
+	}
+	require.Eventually(t, func() bool { return monitor.Suspect(testGPU0) }, time.Second, time.Millisecond)
+	probeOnline.Store(true)
+	require.Equal(t, []string{testGPU0}, waitPlacementPlan(t, p).UUIDs)
+	p.markReady()
 	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)
 }
 

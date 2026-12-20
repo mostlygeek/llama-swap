@@ -8,14 +8,26 @@ import (
 	"testing"
 )
 
+func gpuProbeStatuses(present map[string]bool) map[string]gpuProbeStatus {
+	statuses := make(map[string]gpuProbeStatus, len(present))
+	for uuid, online := range present {
+		if online {
+			statuses[uuid] = gpuProbeOnline
+		} else {
+			statuses[uuid] = gpuProbeExplicitError
+		}
+	}
+	return statuses
+}
+
 func TestGPUInventory_OfflineIsolatedRecoveryRequiresThreePolls(t *testing.T) {
 	online := map[string]bool{"GPU-A": true, "GPU-B": true}
-	m := newGPUInventoryMonitor([]string{"GPU-A", "GPU-B"}, func(context.Context) (map[string]bool, bool, error) {
+	m := newGPUInventoryMonitor([]string{"GPU-A", "GPU-B"}, func(context.Context) (map[string]gpuProbeStatus, bool, error) {
 		copy := map[string]bool{}
 		for id, present := range online {
 			copy[id] = present
 		}
-		return copy, true, nil
+		return gpuProbeStatuses(copy), true, nil
 	})
 	ctx := context.Background()
 	if _, err := m.Poll(ctx); err != nil {
@@ -52,11 +64,11 @@ func TestGPUInventory_OfflineIsolatedRecoveryRequiresThreePolls(t *testing.T) {
 
 func TestGPUInventory_UnavailableProbePreservesUnknownBehavior(t *testing.T) {
 	available := false
-	m := newGPUInventoryMonitor([]string{"GPU-A"}, func(context.Context) (map[string]bool, bool, error) {
+	m := newGPUInventoryMonitor([]string{"GPU-A"}, func(context.Context) (map[string]gpuProbeStatus, bool, error) {
 		if !available {
 			return nil, false, nil
 		}
-		return map[string]bool{"GPU-A": true}, true, nil
+		return map[string]gpuProbeStatus{"GPU-A": gpuProbeOnline}, true, nil
 	})
 	if changed, err := m.Poll(context.Background()); err != nil || changed {
 		t.Fatalf("unavailable inventory changed=%t err=%v", changed, err)
@@ -79,7 +91,7 @@ func TestGPUInventory_UnavailableProbePreservesUnknownBehavior(t *testing.T) {
 }
 
 func TestGPUInventory_TimeoutRequiresFourConsecutiveProbes(t *testing.T) {
-	m := newDetailedGPUInventoryMonitor([]string{"GPU-A"}, func(context.Context) (map[string]gpuProbeStatus, bool, error) {
+	m := newGPUInventoryMonitor([]string{"GPU-A"}, func(context.Context) (map[string]gpuProbeStatus, bool, error) {
 		return map[string]gpuProbeStatus{"GPU-A": gpuProbeTimeout}, true, nil
 	})
 	for i := 1; i <= 3; i++ {
@@ -144,8 +156,8 @@ exit 2
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("NVIDIA_FAKE_STATE", statePath)
-	monitor := newGPUInventoryMonitor([]string{"GPU-A", "GPU-B"}, func(ctx context.Context) (map[string]bool, bool, error) {
-		return probeConfiguredNvidia(ctx, []string{"GPU-A", "GPU-B"})
+	monitor := newGPUInventoryMonitor([]string{"GPU-A", "GPU-B"}, func(ctx context.Context) (map[string]gpuProbeStatus, bool, error) {
+		return probeConfiguredNvidiaDetailed(ctx, []string{"GPU-A", "GPU-B"})
 	})
 	for i, phase := range []string{"while model is loading", "while idle"} {
 		if _, err := monitor.Poll(context.Background()); err != nil {
@@ -189,8 +201,8 @@ func TestGPUInventory_GlobalAndEveryPerGPUQueryFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	monitor := newGPUInventoryMonitor([]string{"GPU-A", "GPU-B"}, func(ctx context.Context) (map[string]bool, bool, error) {
-		return probeConfiguredNvidia(ctx, []string{"GPU-A", "GPU-B"})
+	monitor := newGPUInventoryMonitor([]string{"GPU-A", "GPU-B"}, func(ctx context.Context) (map[string]gpuProbeStatus, bool, error) {
+		return probeConfiguredNvidiaDetailed(ctx, []string{"GPU-A", "GPU-B"})
 	})
 	changed, err := monitor.Poll(context.Background())
 	if err != nil || !changed {

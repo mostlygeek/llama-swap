@@ -169,6 +169,7 @@ type placementState struct {
 	// placement deadline. Entries are deleted as soon as the request is
 	// granted, errored or cancelled, so no waiter outlives its queue entry.
 	deadlines          map[chan HandlerResp]placementDeadline
+	arrivals           map[chan HandlerResp]time.Time
 	contextTransitions map[string]contextTransition
 	timings            map[string]replicaTiming
 	serviceStarts      map[string]placementServiceStart
@@ -300,6 +301,7 @@ func (s *FIFO) EnablePlacement(cfg PlacementConfig) error {
 		logicalByPhysical:  make(map[string]string),
 		gpuOrder:           gpuOrder,
 		deadlines:          make(map[chan HandlerResp]placementDeadline),
+		arrivals:           make(map[chan HandlerResp]time.Time),
 		contextTransitions: make(map[string]contextTransition),
 		timings:            make(map[string]replicaTiming),
 		serviceStarts:      make(map[string]placementServiceStart),
@@ -452,7 +454,12 @@ func placementClaimNeed(req Request, decision Decision, snapshot Snapshot) map[s
 				viable[gpu.UUID] = true
 			}
 		}
-		for _, deficit := range decision.Deficit {
+		deficits := decision.Deficit
+		if decision.Reason == ReasonRetainedByDemand && len(deficits) == 0 {
+			_, avail := placementResources(snapshot)
+			deficits = requestDeficit(snapshot, avail, req)
+		}
+		for _, deficit := range deficits {
 			if deficit.Bytes > 0 && viable[deficit.GPU] {
 				need[deficit.GPU] = req.Single
 			}
@@ -480,7 +487,7 @@ func claimableWait(decision Decision) bool {
 		return false
 	}
 	switch decision.Reason {
-	case ReasonTemporaryCapacity, ReasonExternalPressure, ReasonReservationPressure:
+	case ReasonTemporaryCapacity, ReasonExternalPressure, ReasonReservationPressure, ReasonRetainedByDemand:
 		return true
 	default:
 		return false
@@ -1163,11 +1170,14 @@ func (p *placementState) modelDemand(modelID string, now time.Time) float64 {
 }
 
 func (s *FIFO) placementWaitAge(req HandlerReq, now time.Time) time.Duration {
-	deadline, ok := s.placementDeadlineFor(req)
-	if !ok || deadline.timeout <= 0 {
+	if s.placement == nil || req.Respond == nil {
 		return 0
 	}
-	age := now.Sub(deadline.at.Add(-deadline.timeout))
+	arrival, ok := s.placement.arrivals[req.Respond]
+	if !ok {
+		return 0
+	}
+	age := now.Sub(arrival)
 	if age < 0 {
 		return 0
 	}
@@ -2761,6 +2771,7 @@ func (s *FIFO) onShutdownPlacement(err error) {
 	s.placement.residents = make(map[string]*placementResident)
 	s.placement.logicalByPhysical = make(map[string]string)
 	s.placement.deadlines = make(map[chan HandlerResp]placementDeadline)
+	s.placement.arrivals = make(map[chan HandlerResp]time.Time)
 }
 
 // evictionsPlacement is advisory and read-only: it plans each target with the
