@@ -24,6 +24,17 @@ func TestPlacementMemoryMargin_IndependentOfDiskMargin(t *testing.T) {
 	}
 }
 
+func TestPlacementReservationUsesOneMarginWithinUsableCapacity(t *testing.T) {
+	cfg := config.Config{Routing: config.RoutingConfig{Router: config.RouterConfig{Use: "capacity", Settings: config.RouterSettings{Capacity: &config.CapacityConfig{Placement: &config.PlacementConfig{GPUs: []config.PlacementGPU{{UUID: "GPU-11111111-1111-1111-1111-111111111111", CapacityMiB: 24576, MarginMiB: 512}}}}}}}}
+	cost := placementReservationMiB(23501, placementMarginMiB(cfg, ""))
+	if cost != 24207 {
+		t.Fatalf("reservation=%d MiB, want estimate plus the greater of the configured and estimated margins (24207)", cost)
+	}
+	if cost > int64(placementVRAMBudget(cfg, "", 0)*1024) {
+		t.Fatalf("reservation %d exceeds usable GPU capacity %d", cost, int64(placementVRAMBudget(cfg, "", 0)*1024))
+	}
+}
+
 func gpuString(s string) *string { return &s }
 
 func TestRegister_SelectedGPUCreatesOneModel(t *testing.T) {

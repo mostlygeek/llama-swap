@@ -147,6 +147,24 @@ func placementMemoryMarginMiB(estimateMiB float64) int64 {
 	return max(placementMemoryMarginMinMiB, int64(math.Ceil(estimateMiB*placementMemoryMarginRate)))
 }
 
+func placementMarginMiB(cfg config.Config, selectedGPU string) int64 {
+	var margin int64
+	cp := cfg.Routing.Router.Settings.Capacity
+	if cp != nil && cp.Placement != nil {
+		for _, gpu := range cp.Placement.GPUs {
+			if selectedGPU != "" && selectedGPU != "single" && normalizedGPUUUID(selectedGPU) != normalizedGPUUUID(gpu.UUID) {
+				continue
+			}
+			margin = max(margin, gpu.MarginMiB)
+		}
+	}
+	return margin
+}
+
+func placementReservationMiB(estimateMiB float64, configuredMarginMiB int64) int64 {
+	return int64(math.Ceil(estimateMiB)) + max(placementMemoryMarginMiB(estimateMiB), configuredMarginMiB)
+}
+
 type registerInspectRequest struct {
 	Dir  string `json:"dir"`
 	Repo string `json:"repo"`
@@ -403,9 +421,12 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 			p.Estimate = preview
 		}
 		estimateMiB := preview.VRAMGiB * 1024
-		p.PlacementSingleMiB = int64(math.Ceil(estimateMiB)) + placementMemoryMarginMiB(estimateMiB)
+		p.PlacementSingleMiB = placementReservationMiB(estimateMiB, placementMarginMiB(cfg, req.GPU))
 		if p.PlacementSingleMiB <= 0 {
 			return nil, errors.New("cannot calculate placement.singleMiB without a GPU memory estimate")
+		}
+		if usable := int64(placementVRAMBudget(cfg, req.GPU, 0) * 1024); usable > 0 && p.PlacementSingleMiB > usable {
+			return nil, fmt.Errorf("estimated model requirement including safety margin (%d MiB) exceeds usable GPU capacity (%d MiB)", p.PlacementSingleMiB, usable)
 		}
 	}
 	if req.GPU != "" && req.GPU != "single" {
@@ -475,7 +496,7 @@ func (m *Manager) chooseContext(cfg config.Config, mm config.ModelManagerConfig,
 		if err != nil {
 			return 0, err
 		}
-		if e != nil && e.Fit != "no" && e.VRAMGiB*1024+float64(placementMemoryMarginMiB(e.VRAMGiB*1024)) <= budget*1024 {
+		if e != nil && e.Fit != "no" && float64(placementReservationMiB(e.VRAMGiB*1024, placementMarginMiB(cfg, selectedGPU))) <= budget*1024 {
 			best = ctx
 		}
 	}
@@ -495,7 +516,7 @@ func placementVRAMBudget(cfg config.Config, selectedGPU string, fallback float64
 		if selectedGPU != "" && selectedGPU != "single" && normalizedGPUUUID(selectedGPU) != normalizedGPUUUID(gpu.UUID) {
 			continue
 		}
-		usable := gpu.CapacityMiB - gpu.MarginMiB - gpu.ExternalMiB
+		usable := gpu.CapacityMiB - gpu.ExternalMiB
 		if usable > 0 && (budget == 0 || float64(usable)/1024 < budget) {
 			budget = float64(usable) / 1024
 		}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"math"
 	"net/http"
 	"os"
 	"reflect"
@@ -141,7 +140,7 @@ func (m *Manager) editContext(w http.ResponseWriter, r *http.Request, cfg config
 			return
 		}
 		estimateMiB := e.VRAMGiB * 1024
-		result["placementSingleMiB"] = int64(math.Ceil(estimateMiB)) + placementMemoryMarginMiB(estimateMiB)
+		result["placementSingleMiB"] = placementReservationMiB(estimateMiB, placementMarginMiB(cfg, ""))
 	}
 	writeJSON(w, http.StatusOK, result)
 }
