@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
+	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -184,6 +186,7 @@ models:
 	require.Equal(t, http.StatusNotFound, placementRoute.Code, "legacy capacity must not expose placement routes")
 	// Shutdown before closing the shared test store, including on failure.
 	defer s.Shutdown(3 * time.Second)
+	s.StartPreload()
 	require.Eventually(t, func() bool { return s.local.RunningModels()["a"] == process.StateReady }, 5*time.Second, 10*time.Millisecond)
 	request := func(id string) {
 		t.Helper()
@@ -232,4 +235,67 @@ models:
 	request("a")
 	request("b")
 	resident("b")
+}
+
+func TestServer_PreloadDoesNotLaunchOnOfflineGPU(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake nvidia-smi and llama-server use POSIX shell scripts")
+	}
+	const uuid = "GPU-11111111-1111-1111-1111-111111111111"
+	dir := t.TempDir()
+	probeLog := filepath.Join(dir, "nvidia.log")
+	launchLog := filepath.Join(dir, "llama.log")
+	nvidia := filepath.Join(dir, "nvidia-smi")
+	llama := filepath.Join(dir, "llama-server")
+	require.NoError(t, os.WriteFile(nvidia, []byte(fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %q\necho 'Unknown Error' >&2\nexit 1\n", probeLog)), 0755))
+	require.NoError(t, os.WriteFile(llama, []byte(fmt.Sprintf("#!/bin/sh\necho started >> %q\nwhile :; do sleep 1; done\n", launchLog)), 0755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(fmt.Sprintf(`
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        placement:
+          gpus:
+            - uuid: %s
+              capacityMiB: 24000
+hooks:
+  on_startup:
+    preload: [m]
+models:
+  m:
+    cmd: llama-server -m /models/m.gguf
+    proxy: http://127.0.0.1:50001
+    placement:
+      singleMiB: 1000
+`, uuid)))
+	require.NoError(t, err)
+	st, err := sqlite.New("", "")
+	require.NoError(t, err)
+	defer st.Close()
+	s, err := New(cfg, logmon.NewGroup(io.Discard, true, true, true), nil, st, BuildInfo{}, nil, nil, nil, nil)
+	require.NoError(t, err)
+	defer s.Shutdown(time.Second)
+
+	preloaded := make(chan swaputil.ModelPreloadedEvent, 1)
+	cancel := event.On(func(e swaputil.ModelPreloadedEvent) { preloaded <- e })
+	defer cancel()
+	s.StartPreload()
+	select {
+	case e := <-preloaded:
+		require.Equal(t, "m", e.ModelName)
+		require.False(t, e.Success, "offline GPU preload must fail")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for offline GPU preload result")
+	}
+	if _, err := os.Stat(launchLog); !os.IsNotExist(err) {
+		contents, _ := os.ReadFile(launchLog)
+		t.Fatalf("llama-server launched despite offline GPU; log=%s, stat err=%v", contents, err)
+	}
+	log, err := os.ReadFile(probeLog)
+	require.NoError(t, err)
+	require.Contains(t, string(log), "--query-gpu=uuid")
+	require.Contains(t, string(log), "-i "+uuid)
 }

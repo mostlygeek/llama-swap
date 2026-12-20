@@ -103,6 +103,9 @@ type Server struct {
 	shutdownCtx    context.Context
 	shutdownFn     context.CancelFunc
 	shuttingDown   atomic.Bool
+	preloadMu      sync.Mutex
+	preloadStarted bool
+	preloadWg      sync.WaitGroup
 	tailcatAddress atomic.Pointer[string]
 }
 
@@ -376,7 +379,6 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 	s.tools = tools
 
 	s.routes()
-	s.startPreload()
 	return s, nil
 }
 
@@ -774,6 +776,10 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 		return nil
 	}
 	s.shutdownFn()
+	// Synchronize with any concurrent StartPreload call so preloadWg.Add(1)
+	// happens-before preloadWg.Wait() below.
+	s.preloadMu.Lock()
+	s.preloadMu.Unlock()
 	if s.capcompatCancel != nil {
 		s.capcompatCancel()
 	}
@@ -805,6 +811,7 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 	}
 
 	wg.Wait()
+	s.preloadWg.Wait()
 
 	// Stop the capture prune goroutine before the caller closes the store.
 	// A request still finishing can store a capture after this; its prune

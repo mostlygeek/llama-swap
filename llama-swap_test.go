@@ -3,12 +3,17 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,6 +21,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/server"
+	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
+	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
 func TestConfigureTailcatListener_RequiresModels(t *testing.T) {
@@ -293,4 +303,165 @@ func TestListenURL(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, listenURL(tt.scheme, tt.addr), "addr %q", tt.addr)
 	}
+}
+
+type fakeReloadServer struct {
+	onShutdown func()
+	onPreload  func()
+}
+
+func (f *fakeReloadServer) Shutdown(_ time.Duration) error {
+	if f.onShutdown != nil {
+		f.onShutdown()
+	}
+	return nil
+}
+
+func (f *fakeReloadServer) StartPreload() {
+	if f.onPreload != nil {
+		f.onPreload()
+	}
+}
+
+type fakeCloser struct {
+	onClose func()
+}
+
+func (f *fakeCloser) Close() error {
+	if f.onClose != nil {
+		f.onClose()
+	}
+	return nil
+}
+
+func TestFinalizeReload_ShutsDownOldBeforePreloadingNew(t *testing.T) {
+	var mu sync.Mutex
+	var steps []string
+	record := func(step string) {
+		mu.Lock()
+		steps = append(steps, step)
+		mu.Unlock()
+	}
+
+	oldSrv := &fakeReloadServer{
+		onShutdown: func() {
+			record("old.shutdown.start")
+			time.Sleep(30 * time.Millisecond)
+			record("old.shutdown.end")
+		},
+	}
+	oldStore := &fakeCloser{
+		onClose: func() { record("old.store.close") },
+	}
+	newSrv := &fakeReloadServer{
+		onPreload: func() { record("new.preload.start") },
+	}
+
+	finalizeReload(oldSrv, newSrv, oldStore, time.Second, nil, func() { record("manager.retired") })
+
+	assert.Equal(t, []string{
+		"old.shutdown.start",
+		"old.shutdown.end",
+		"manager.retired",
+		"old.store.close",
+		"new.preload.start",
+	}, steps)
+}
+
+// TestFinalizeReload_SlowStoppingUpstreamHelper is invoked as a subprocess by
+// TestFinalizeReload_PreloadWaitsForSlowStoppingUpstreamPort to mimic a model
+// server that holds its TCP port briefly after receiving SIGTERM.
+func TestFinalizeReload_SlowStoppingUpstreamHelper(t *testing.T) {
+	port := os.Getenv("LLAMA_SWAP_TEST_SLOW_PORT")
+	if port == "" {
+		return
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen failed: %v\n", err)
+		os.Exit(1)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-sigCh
+		time.Sleep(300 * time.Millisecond)
+		_ = ln.Close()
+		os.Exit(0)
+	}()
+
+	_ = srv.Serve(ln)
+	os.Exit(0)
+}
+
+// TestFinalizeReload_PreloadWaitsForSlowStoppingUpstreamPort reproduces #1495:
+// a preloaded model whose old process takes a moment to release its port must
+// still preload cleanly on the replacement server after reload.
+func TestFinalizeReload_PreloadWaitsForSlowStoppingUpstreamPort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("relies on SIGTERM grace delay before port release")
+	}
+
+	// Reserve a free loopback port, then close it so the upstream can bind it.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := ln.Addr().(*net.TCPAddr).Port
+	require.NoError(t, ln.Close())
+
+	testBin, err := os.Executable()
+	require.NoError(t, err)
+
+	cmdStr := fmt.Sprintf("%q -test.run=^TestFinalizeReload_SlowStoppingUpstreamHelper$", testBin)
+	yamlCfg := fmt.Sprintf(`
+hooks:
+  on_startup:
+    preload: [web]
+models:
+  web:
+    cmd: %q
+    env:
+      - LLAMA_SWAP_TEST_SLOW_PORT=%s
+    proxy: http://127.0.0.1:%d
+    checkEndpoint: /
+`, cmdStr, strconv.Itoa(port), port)
+
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(yamlCfg))
+	require.NoError(t, err)
+
+	st, err := sqlite.New("", "")
+	require.NoError(t, err)
+	defer st.Close()
+
+	logs := logmon.NewGroup(io.Discard, true, true, true)
+	preloaded := make(chan swaputil.ModelPreloadedEvent, 4)
+	cancel := event.On(func(e swaputil.ModelPreloadedEvent) { preloaded <- e })
+	defer cancel()
+
+	waitPreload := func(label string) {
+		t.Helper()
+		select {
+		case e := <-preloaded:
+			require.Equal(t, "web", e.ModelName, label)
+			require.True(t, e.Success, "%s: expected preload success", label)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: timed out waiting for preload event", label)
+		}
+	}
+
+	oldSrv, err := server.New(cfg, logs, nil, st, server.BuildInfo{}, nil, nil, nil, nil)
+	require.NoError(t, err)
+	defer oldSrv.Shutdown(5 * time.Second)
+	oldSrv.StartPreload()
+	waitPreload("initial startup")
+
+	newSrv, err := server.New(cfg, logs, nil, st, server.BuildInfo{}, nil, nil, nil, nil)
+	require.NoError(t, err)
+	defer newSrv.Shutdown(5 * time.Second)
+
+	finalizeReload(oldSrv, newSrv, nil, 5*time.Second, logs.ProxyLogs, nil)
+	waitPreload("post-reload")
 }
