@@ -77,6 +77,17 @@ type GPUModelPlan struct {
 	PoolScale   int64  `json:"-"`
 }
 
+// Placement keeps a fixed floor plus a small fractional reserve for allocator
+// and runtime variation. This is intentionally independent of the disk margin.
+const (
+	placementMemoryMarginMinMiB = int64(512)
+	placementMemoryMarginRate   = 0.03
+)
+
+func placementMemoryMarginMiB(estimateMiB float64) int64 {
+	return max(placementMemoryMarginMinMiB, int64(math.Ceil(estimateMiB*placementMemoryMarginRate)))
+}
+
 type registerInspectRequest struct {
 	Dir  string `json:"dir"`
 	Repo string `json:"repo"`
@@ -108,11 +119,19 @@ func (m *Manager) handleRegisterInspect(w http.ResponseWriter, r *http.Request, 
 		for _, key := range keys {
 			switch value := h.Meta[key].(type) {
 			case string:
-				if strings.TrimSpace(value) != "" { return strings.TrimSpace(value) }
+				if strings.TrimSpace(value) != "" {
+					return strings.TrimSpace(value)
+				}
 			case []string:
-				if len(value) > 0 && strings.TrimSpace(value[0]) != "" { return strings.TrimSpace(value[0]) }
+				if len(value) > 0 && strings.TrimSpace(value[0]) != "" {
+					return strings.TrimSpace(value[0])
+				}
 			case []any:
-				if len(value) > 0 { if text, ok := value[0].(string); ok && strings.TrimSpace(text) != "" { return strings.TrimSpace(text) } }
+				if len(value) > 0 {
+					if text, ok := value[0].(string); ok && strings.TrimSpace(text) != "" {
+						return strings.TrimSpace(text)
+					}
+				}
 			}
 		}
 		return ""
@@ -322,11 +341,8 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 			}
 			p.Estimate = preview
 		}
-		margin := 100 + mm.FreeMarginPercent
-		if margin < 100 {
-			margin = 100
-		}
-		p.PlacementSingleMiB = int64(math.Ceil(preview.VRAMGiB * 1024 * float64(margin) / 100))
+		estimateMiB := preview.VRAMGiB * 1024
+		p.PlacementSingleMiB = int64(math.Ceil(estimateMiB)) + placementMemoryMarginMiB(estimateMiB)
 		if p.PlacementSingleMiB <= 0 {
 			return nil, errors.New("cannot calculate placement.singleMiB without a GPU memory estimate")
 		}
@@ -389,7 +405,6 @@ func (m *Manager) chooseContext(cfg config.Config, mm config.ModelManagerConfig,
 	if budget <= 0 {
 		return 0, errors.New("No cabe en una tarjeta: GPU memory is unavailable")
 	}
-	budget *= float64(100-mm.FreeMarginPercent) / 100
 	if mm.FreeMarginPercent < 0 || mm.FreeMarginPercent >= 100 {
 		return 0, errors.New("invalid modelManager.freeMarginPercent")
 	}
@@ -399,7 +414,7 @@ func (m *Manager) chooseContext(cfg config.Config, mm config.ModelManagerConfig,
 		if err != nil {
 			return 0, err
 		}
-		if e != nil && e.Fit != "no" && e.VRAMGiB <= budget {
+		if e != nil && e.Fit != "no" && e.VRAMGiB*1024+float64(placementMemoryMarginMiB(e.VRAMGiB*1024)) <= budget*1024 {
 			best = ctx
 		}
 	}
@@ -424,7 +439,9 @@ func placementVRAMBudget(cfg config.Config, selectedGPU string, fallback float64
 			budget = float64(usable) / 1024
 		}
 	}
-	if budget == 0 { return fallback }
+	if budget == 0 {
+		return fallback
+	}
 	return budget
 }
 

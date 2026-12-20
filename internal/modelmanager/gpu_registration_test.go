@@ -15,6 +15,15 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/hw"
 )
 
+func TestPlacementMemoryMargin_IndependentOfDiskMargin(t *testing.T) {
+	if got := placementMemoryMarginMiB(10000); got != 512 {
+		t.Fatalf("minimum memory margin=%d MiB, want 512", got)
+	}
+	if got := placementMemoryMarginMiB(30000); got != 900 {
+		t.Fatalf("3 percent memory margin=%d MiB, want 900", got)
+	}
+}
+
 func gpuString(s string) *string { return &s }
 
 func TestRegister_SelectedGPUCreatesOneModel(t *testing.T) {
