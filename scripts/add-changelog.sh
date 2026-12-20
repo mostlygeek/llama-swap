@@ -89,7 +89,7 @@ run_pi() {
   local prompt="$1"
 
   pi --print \
-    --model "${CHANGELOG_MODEL:-qwen-3.8-next-kyojin}" \
+    --model "${CHANGELOG_MODEL:-nemochonk}" \
     -- "$prompt" </dev/null
 }
 
