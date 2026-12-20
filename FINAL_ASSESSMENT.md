@@ -1,5 +1,103 @@
 # Fulcro GPU scheduler: final assessment
 
+## V5 update (2026-12-20), branch `fulcro/integracion` at `1e5b285`
+
+Local branch, not pushed and not deployed. It merges the scheduler, the test
+branch and the multi-GPU Model Manager with upstream `main` (`0ac22ea`) and
+upstream PRs #1475 and #1496. Where this section and the older text below
+disagree, this section is current.
+
+### Added
+
+- **Any existing command is accepted.** The 17 production models (text,
+  embeddings, image, video, music) validate after conversion to `placement`.
+  This checks configuration only; they have not all been served this way.
+- **GPU loss.** Each UUID is ONLINE, SUSPECT or OFFLINE. Two explicit probe
+  errors or four timeouts take it offline; three good probes bring it back.
+  A model that fails to load three times on a GPU is kept off it for 60 s.
+- **`serialLoads`** (FIFO setting, default off): one large load at a time. Two
+  simultaneous loads share the NVMe (1.3 GB/s alone, 0.7 GB/s each together).
+- **`evictionPolicy: demand`** (default `lru`): keeps the busier model loaded
+  for up to 60 s.
+
+### Verified by Claude at `1e5b285`
+
+| Check | Result |
+|---|---|
+| `make test-all` | exit 0 |
+| `go test -race -count=3` (router, process, server, config, modelmanager, hw) | exit 0 |
+| Matrix fixture structure (`check_matrix.py`) | 43 cases, 0 contradictions |
+| `svelte-check` | exit 0 |
+| Vitest | 669/670; `chatImages.test.ts` (upstream) needs `Promise.withResolvers`, missing in the local Node |
+| Simulated GPU loss during a load | load stopped in 3.2 s, the other GPU kept serving, the GPU was reused after recovery |
+
+### Simulated mean wait (real binary, stand-in `llama-server`, 15 min sessions, one slot)
+
+| Traffic | `fit` | `serialLoads` + `lru` | `serialLoads` + `demand` |
+|---|---|---|---|
+| One dominant model | 20.2 s | 15.5 s (prototype, other run) | 12.8 s |
+| Dominant model changes every 5 min | 21.2 s | 15.0 s | 14.0 s |
+| Agent sessions | 15.5 s | 9.5 s | 10.5 s |
+
+`fit` returned a few 429 responses when one model queued more than 10
+requests, the default concurrency limit, which applies to both.
+
+### Two physical P40, through LiteLLM
+
+Production binary with `fit` against `1e5b285` with `serialLoads` + `lru`. Same
+requests, alternating order, load time included, short contexts, one slot.
+
+| Mixed traffic, 9 paired runs | `fit` | `serialLoads` + `lru` |
+|---|---|---|
+| Errors | 0 of 158 | 0 of 158 |
+| Mean wait | 26.1 s | 24.3 s |
+| p50 | 22.3 s | 23.2 s |
+| p95 | 67.6 s | 56.7 s |
+| p99 | 103.0 s | 66.3 s |
+| Total time | 24 min 45 s | 25 min 19 s |
+
+Mean difference per run: -1.1 s, 95% interval about +/-3.1 s, better in 5 of 9.
+**This is a tie.** The long waits look shorter, but nine runs do not prove it.
+Agent sessions (4 runs, 59 requests each): 8.6 s against 7.6 s, also a tie;
+only two models appeared, so each had its own GPU. One aborted run, stopped by
+the watchdog when production loaded a model, was excluded and repeated. The
+simulated advantage was not confirmed on hardware.
+
+### Slots on one physical P40 (35B MoE, production flags, 4 agents, 12 tasks)
+
+| Context per agent | `-np 2` | `-np 4` | Correct |
+|---|---|---|---|
+| 10k tokens | 133 s, 134 s | 62 s, 61 s | 12/12 each |
+| 37k tokens (one run) | 655 s | 248 s | 12/12 each |
+
+Same total context, so the limit per agent drops from 196k to 98k tokens. All
+runs used `--ctx-checkpoints 1`. Each checkpoint takes about 68 MiB of host RAM;
+with the production default the process exceeded a 2.3 GB cap and was killed.
+
+### Recommendation
+
+1. Use four slots and limited context checkpoints for the 35B. This gives the
+   largest measured gain and does not need this branch.
+2. Speed does not justify replacing `fit`: they tie on hardware. The reasons to
+   deploy this branch are GPU loss handling, manual GPU control and one entry
+   per model. If deployed, use `serialLoads` with `lru`.
+   Keep `demand` off: in simulation it only helps when one model dominates
+   steadily, and slightly hurts agent traffic.
+3. Keep replicas, tensor split and unified KV off. Layer split gave no speed.
+   The others did not fit in the available host RAM.
+
+### Open
+
+- Production validation needs explicit authorization: backup, memory cap for
+  the container, install with placement disabled, then the 17 models.
+- The cause of the PCIe failure of 2026-12-19 is unknown. Logs show a fatal
+  Surprise Down error on the root port 76 s before memory ran out.
+- Upstream PR #1442 was left out because it changes the order `fit` uses.
+
+---
+
+# Previous assessment (V4)
+
 Date: 2026-12-19. Branch `fulcro/v4-main`, merged with `origin/main` at
 `14a4602` on top of `fulcro/v4-implementation` (`9aa5365`).
 Implementation: Codex. Design contracts, review and independent verification:
