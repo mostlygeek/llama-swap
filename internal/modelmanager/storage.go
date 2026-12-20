@@ -350,11 +350,14 @@ func (m *Manager) activeTaskFileIDs(cfg config.Config) map[fileIdentity]bool {
 		}
 	}
 	for _, task := range m.queue.list() {
-		if task.State != TaskQueued && task.State != TaskRunning && task.State != TaskPaused && task.State != TaskInterrupted {
+		canRetry := task.State == TaskFailed && (task.Resume != nil || task.Kind == "move" && task.MoveSourceDir != "" && task.MoveTargetDir != "")
+		canRetry = canRetry || task.State == TaskCancelled && task.Resume != nil
+		if task.State != TaskQueued && task.State != TaskRunning && task.State != TaskPaused && task.State != TaskInterrupted && !canRetry {
 			continue
 		}
 		if task.Resume != nil {
 			for _, part := range task.Resume.Files {
+				add(part.Dest)
 				add(partialPath(part.Dest, part.URL))
 			}
 		}

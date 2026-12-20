@@ -24,11 +24,12 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	partial := partialPath(partialDest, "https://example.test/download.gguf")
 	pausedDest := filepath.Join(disk, "paused.gguf")
 	pausedPartial := partialPath(pausedDest, "https://example.test/paused.gguf")
+	failedDest := filepath.Join(disk, "failed-retry.gguf")
 	incomplete := filepath.Join(disk, "incomplete-00001-of-00002.gguf")
 	temp := filepath.Join(disk, ".manager-candidate-stale.tmp")
 	empty := filepath.Join(disk, "owner", "repo")
 	duplicateA, duplicateB := filepath.Join(disk, "copy-a.safetensors"), filepath.Join(disk, "copy-b.safetensors")
-	for _, file := range []string{used, unused, listedUnused, partial, pausedPartial, incomplete, temp, duplicateA, duplicateB} {
+	for _, file := range []string{used, unused, listedUnused, partial, pausedDest, pausedPartial, failedDest, incomplete, temp, duplicateA, duplicateB} {
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +76,8 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	defer m.queue.closePersistence()
 	m.queue.mu.Lock()
 	m.queue.tasks["paused"] = &Task{ID: "paused", Kind: "download", State: TaskPaused, Resume: &DownloadResume{Files: []DownloadPart{{Dest: pausedDest, URL: "https://example.test/paused.gguf"}}}}
-	m.queue.order = []string{"paused"}
+	m.queue.tasks["failed"] = &Task{ID: "failed", Kind: "download", State: TaskFailed, Resume: &DownloadResume{Files: []DownloadPart{{Dest: failedDest, URL: "https://example.test/failed.gguf"}}}}
+	m.queue.order = []string{"paused", "failed"}
 	m.queue.mu.Unlock()
 	cfg, err := config.LoadConfig(cfgPath)
 	if err != nil {
@@ -122,7 +124,7 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 		}
 	}
 	if slices.ContainsFunc(response.Items, func(item StorageItem) bool {
-		return item.Path == recent || item.Path == used || item.Path == pausedPartial || runtime.GOOS == "linux" && item.Path == unused
+		return item.Path == recent || item.Path == used || item.Path == pausedDest || item.Path == pausedPartial || item.Path == failedDest || runtime.GOOS == "linux" && item.Path == unused
 	}) {
 		t.Fatal("recent, configured, paused-download, or process-open file was listed as a leftover")
 	}
