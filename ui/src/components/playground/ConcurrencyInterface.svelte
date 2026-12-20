@@ -305,8 +305,8 @@
       const placement = await fetchManualPlacement();
       if (!placement) return;
       for (const entry of $testListStore) {
-        const run = Object.values(runs).find((candidate) => candidate.model === entry.model && candidate.status === "queued");
-        if (!run) continue;
+        const runEntry = Object.entries(runs).find(([, candidate]) => candidate.model === entry.model && candidate.status === "queued");
+        if (!runEntry) continue;
         const request = placement.requests.find((item) => item.model === entry.model && (item.state === "pending" || item.state === "active"));
         if (!request) continue;
         const instance = placement.instances.find((item) => item.id === request.destination || item.model === entry.model);
@@ -314,9 +314,7 @@
         if (!assigned && instance?.state !== "loading") continue;
         const gpuIDs = instance?.gpus ?? (request.destination ?? "").split(",").filter((id) => id.startsWith("GPU-"));
         const gpu = gpuIDs.map((id) => placement.gpus.findIndex((item) => item.uuid === id)).filter((index) => index >= 0).map((index) => `GPU${index}`).join(", ");
-        for (const [runID, candidate] of Object.entries(runs)) {
-          if (candidate === run && candidate.status === "queued") runs[runID] = { ...candidate, status: "loading", gpu: gpu || undefined };
-        }
+        runs[runEntry[0]] = { ...runEntry[1], status: "loading", gpu: gpu || undefined };
       }
     } catch {
       // The control endpoint may be unavailable or require operator access.
