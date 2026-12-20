@@ -3,6 +3,7 @@ package scheduler
 import (
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/process"
@@ -23,12 +24,17 @@ type PlacementTimer interface {
 // before placement could serve it. It is an HTTPError so the client gets a
 // retryable 503 instead of a generic 500.
 type PlacementTimeoutError struct {
-	Model   string
-	Timeout time.Duration
+	Model     string
+	Timeout   time.Duration
+	Occupying []string
 }
 
 func (e PlacementTimeoutError) Error() string {
-	return "placement queue timeout for " + e.Model + " after " + e.Timeout.String()
+	message := "placement queue timeout for " + e.Model + " after " + e.Timeout.String()
+	if len(e.Occupying) > 0 {
+		message += "; GPU capacity was occupied by " + strings.Join(e.Occupying, ", ")
+	}
+	return message
 }
 
 func (e PlacementTimeoutError) StatusCode() int { return http.StatusServiceUnavailable }
@@ -180,7 +186,14 @@ func (s *FIFO) expiredPlacementWaiter(req HandlerReq, now time.Time) bool {
 		s.release(canonical)
 	}
 	s.updateManualRequest(req, "error", "", "placement queue timeout")
-	s.effects.GrantError(req, PlacementTimeoutError{Model: canonical, Timeout: deadline.timeout})
+	occupying := make([]string, 0, len(s.placement.residents))
+	for _, resident := range s.placement.residents {
+		if resident != nil && resident.committed && resident.logicalID != "" {
+			occupying = append(occupying, resident.logicalID)
+		}
+	}
+	sort.Strings(occupying)
+	s.effects.GrantError(req, PlacementTimeoutError{Model: canonical, Timeout: deadline.timeout, Occupying: occupying})
 	return true
 }
 

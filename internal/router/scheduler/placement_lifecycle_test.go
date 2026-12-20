@@ -96,6 +96,14 @@ func TestFIFO_PlacementQueueDeadline_TimesOutQueuedWaiter(t *testing.T) {
 	}
 }
 
+func TestPlacementTimeoutErrorNamesOccupyingModels(t *testing.T) {
+	err := PlacementTimeoutError{Model: "waiting", Timeout: 30 * time.Second, Occupying: []string{"busy-a", "busy-b"}}
+	want := "placement queue timeout for waiting after 30s; GPU capacity was occupied by busy-a, busy-b"
+	if got := err.Error(); got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+}
+
 func TestFIFO_PlacementDemandRetentionAgesWithoutQueueDeadline(t *testing.T) {
 	now := placementNow
 	f := newFakePlacementEffects(oneGPU(24))
