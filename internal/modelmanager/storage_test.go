@@ -32,12 +32,14 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 	failedDest := filepath.Join(disk, "failed-retry.gguf")
 	incomplete := filepath.Join(disk, "incomplete-00001-of-00002.gguf")
 	temp := filepath.Join(disk, ".manager-candidate-stale.tmp")
+	recentTemp := filepath.Join(disk, ".manager-write-recent.tmp")
+	foreignTemp := filepath.Join(disk, "service.manager-candidate-foreign.tmp")
 	empty := filepath.Join(disk, "owner", "repo")
 	usedFolder := filepath.Join(disk, "owner", "used")
 	activeFolder := filepath.Join(disk, "owner", "active")
 	configuredFolder := filepath.Join(disk, "owner", "configured")
 	duplicateA, duplicateB := filepath.Join(disk, "copy-a.gguf"), filepath.Join(disk, "copy-b.gguf")
-	for _, file := range []string{used, unused, listedUnused, vision, draft, partial, pausedDest, pausedPartial, failedDest, incomplete, temp, duplicateA, duplicateB} {
+	for _, file := range []string{used, unused, listedUnused, vision, draft, partial, pausedDest, pausedPartial, failedDest, incomplete, temp, recentTemp, foreignTemp, duplicateA, duplicateB} {
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -46,6 +48,12 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 			data = []byte(filepath.Base(duplicateA))
 		}
 		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTemp := time.Now().Add(-2 * time.Hour)
+	for _, old := range []string{temp, foreignTemp} {
+		if err := os.Chtimes(old, oldTemp, oldTemp); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -182,9 +190,9 @@ func TestModelManager_StorageInventoryIsReadOnlyAndListsAllLeftoverKinds(t *test
 		}
 	}
 	if slices.ContainsFunc(response.Items, func(item StorageItem) bool {
-		return item.Path == recent || item.Path == used || item.Path == pausedDest || item.Path == pausedPartial || item.Path == failedDest || runtime.GOOS == "linux" && item.Path == unused
+		return item.Path == recent || item.Path == used || item.Path == pausedDest || item.Path == pausedPartial || item.Path == failedDest || item.Path == recentTemp || item.Path == foreignTemp || runtime.GOOS == "linux" && item.Path == unused
 	}) {
-		t.Fatal("recent, configured, paused-download, or process-open file was listed as a leftover")
+		t.Fatal("recent, unrelated, configured, paused-download, or process-open file was listed as a leftover")
 	}
 	duplicate, ok := findStorageItem(response.Items, "unused_model", duplicateB)
 	if !ok || duplicate.DuplicateOf != duplicateA {

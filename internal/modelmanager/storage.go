@@ -153,7 +153,7 @@ func (m *Manager) storageSnapshot(ctx context.Context, cfg config.Config) storag
 		configDir := filepath.Dir(m.configPath)
 		if entries, err := os.ReadDir(configDir); err == nil {
 			for _, entry := range entries {
-				if strings.Contains(entry.Name(), ".manager-") && strings.HasSuffix(entry.Name(), ".tmp") {
+				if managerTempName(entry.Name()) {
 					addFile(filepath.Join(configDir, entry.Name()))
 				}
 			}
@@ -326,8 +326,7 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 		}
 	}
 	for _, file := range files {
-		name := filepath.Base(file.path)
-		if strings.Contains(name, ".manager-") && strings.HasSuffix(name, ".tmp") {
+		if managerTempFile(file) {
 			add(file, "manager_temp", "", false)
 		}
 	}
@@ -376,6 +375,22 @@ func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []s
 		return items[i].Kind < items[j].Kind
 	})
 	return items
+}
+
+func managerTempName(name string) bool {
+	if !strings.HasSuffix(name, ".tmp") {
+		return false
+	}
+	for _, prefix := range []string{".manager-tasks-", ".manager-candidate-", ".manager-write-"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func managerTempFile(file storageFile) bool {
+	return managerTempName(filepath.Base(file.path)) && time.Since(file.info.ModTime()) >= time.Hour
 }
 
 func (m *Manager) activeTaskFileIDs(cfg config.Config) map[fileIdentity]bool {
@@ -1092,7 +1107,7 @@ func (m *Manager) storageRootFor(path string, cfg config.Config) (string, string
 		root, err := filepath.EvalSymlinks(filepath.Dir(m.configPath))
 		if err == nil {
 			base := filepath.Base(path)
-			if strings.HasPrefix(path, m.configPath+".bak-manager-") || (strings.HasPrefix(base, ".manager-") && strings.HasSuffix(base, ".tmp")) {
+			if strings.HasPrefix(path, m.configPath+".bak-manager-") || managerTempName(base) {
 				best = root
 			}
 		}
