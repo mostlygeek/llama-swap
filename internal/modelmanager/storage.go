@@ -165,6 +165,47 @@ func (m *Manager) storageSnapshot(ctx context.Context, cfg config.Config) storag
 	return result
 }
 
+func (m *Manager) storageConfigs() ([]config.Config, error) {
+	cfg, _ := m.state()
+	configs := []config.Config{cfg}
+	if m.configPath == "" && m.configDir == "" {
+		return configs, nil
+	}
+	diskCfg, err := config.LoadConfigSources(m.configPath, m.configDir)
+	if err != nil {
+		return nil, err
+	}
+	configs = append(configs, diskCfg)
+	return configs, nil
+}
+
+func combinedStorageConfig(configs []config.Config) config.Config {
+	if len(configs) == 0 {
+		return config.Config{}
+	}
+	combined := configs[0]
+	combined.Models = make(map[string]config.ModelConfig)
+	combined.ModelManager.Dirs = nil
+	seenDirs := map[string]bool{}
+	for i, cfg := range configs {
+		for id, model := range cfg.Models {
+			combined.Models[fmt.Sprintf("storage-%d-%s", i, id)] = model
+		}
+		for _, dir := range cfg.ModelManager.Dirs {
+			key := filepath.Clean(dir.Path)
+			if !seenDirs[key] {
+				seenDirs[key] = true
+				combined.ModelManager.Dirs = append(combined.ModelManager.Dirs, dir)
+			}
+		}
+	}
+	return combined
+}
+
+func (m *Manager) storageSnapshotForConfigs(ctx context.Context, configs []config.Config) storageSnapshot {
+	return m.storageSnapshot(ctx, combinedStorageConfig(configs))
+}
+
 func (m *Manager) storageItems(ctx context.Context, cfg config.Config, files []storageFile) []StorageItem {
 	used, uncertain := filesInUse(cfg)
 	usedID := map[fileIdentity]bool{}
@@ -745,7 +786,11 @@ func (m *Manager) handleStorageDuplicateScan(w http.ResponseWriter, _ *http.Requ
 		if err := m.queue.acquireDisk(ctx, task); err != nil {
 			return nil, err
 		}
-		cfg, _ := m.state()
+		configs, err := m.storageConfigs()
+		if err != nil {
+			return nil, err
+		}
+		cfg := combinedStorageConfig(configs)
 		snapshot := m.storageSnapshot(ctx, cfg)
 		duplicates, err := m.scanStorageDuplicates(ctx, task, cfg, snapshot.files)
 		return map[string]any{"duplicates": duplicates}, err
@@ -877,7 +922,12 @@ func (m *Manager) handleStorageDelete(w http.ResponseWriter, r *http.Request, ac
 		}
 		selected[id] = true
 	}
-	cfg, _ := m.state()
+	configs, err := m.storageConfigs()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("cannot verify active model paths: %w", err))
+		return
+	}
+	cfg := combinedStorageConfig(configs)
 	snapshot := m.storageSnapshot(r.Context(), cfg)
 	items := make(map[string]StorageItem, len(snapshot.items))
 	for _, item := range snapshot.items {
@@ -920,7 +970,7 @@ func (m *Manager) handleStorageDelete(w http.ResponseWriter, r *http.Request, ac
 				})
 				continue
 			}
-			code := m.deleteStorageCandidate(ctx, item, cfg)
+			code := m.deleteStorageCandidate(ctx, item)
 			status := "skipped"
 			if code == "" {
 				status = "deleted"
@@ -942,23 +992,26 @@ func (m *Manager) handleStorageDelete(w http.ResponseWriter, r *http.Request, ac
 	writeJSON(w, http.StatusAccepted, task)
 }
 
-func (m *Manager) deleteStorageCandidate(ctx context.Context, candidate StorageItem, _ config.Config) string {
+func (m *Manager) deleteStorageCandidate(ctx context.Context, candidate StorageItem) string {
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return "cancelled"
 	}
-	currentCfg, _ := m.state()
-	if m.configPath != "" || m.configDir != "" {
-		diskCfg, err := config.LoadConfigSources(m.configPath, m.configDir)
-		if err != nil {
+	configs, err := m.storageConfigs()
+	if err != nil {
+		return "usage_unverified"
+	}
+	currentCfg := combinedStorageConfig(configs)
+	used := map[fileIdentity][]string{}
+	for _, cfg := range configs {
+		currentUsed, uncertain := filesInUse(cfg)
+		if len(uncertain) != 0 {
 			return "usage_unverified"
 		}
-		currentCfg = diskCfg
-	}
-	used, uncertain := filesInUse(currentCfg)
-	if len(uncertain) != 0 {
-		return "usage_unverified"
+		for id, models := range currentUsed {
+			used[id] = append(used[id], models...)
+		}
 	}
 	snapshot := m.storageSnapshot(ctx, currentCfg)
 	present := false

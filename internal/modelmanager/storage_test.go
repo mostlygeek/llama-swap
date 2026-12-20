@@ -518,3 +518,73 @@ func TestModelManager_StorageDeleteRevalidatesEveryCandidate(t *testing.T) {
 		}
 	})
 }
+
+func TestModelManager_StorageDeleteChecksMemoryConfigAndDiskConfig(t *testing.T) {
+	disk, configDir := t.TempDir(), t.TempDir()
+	modelPath := filepath.Join(disk, "active-after-search.gguf")
+	if err := os.WriteFile(modelPath, []byte("model weights"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "config.yaml")
+	raw := fmt.Sprintf("modelManager:\n  enabled: true\n  apiKeys: [secret]\n  dirs:\n    - {id: models, path: %q}\n", disk)
+	if err := os.WriteFile(configPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(configPath, "", nil)
+	defer m.queue.closePersistence()
+	m.Attach(cfg, &fakeRuntime{})
+	w := call(m, http.MethodGet, "/api/manager/storage/leftovers", "secret", nil, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("initial inventory: %d %s", w.Code, w.Body)
+	}
+	var response struct {
+		Items []StorageItem `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(response.Items, func(item StorageItem) bool { return item.Path == modelPath })
+	if index < 0 {
+		t.Fatalf("candidate missing from initial inventory: %+v", response.Items)
+	}
+	item := response.Items[index]
+	m.queue.mu.Lock()
+	m.queue.diskRunning = true
+	m.queue.mu.Unlock()
+	w = call(m, http.MethodPost, "/api/manager/storage/delete", "secret", storageDeleteRequest{Identities: []string{item.Identity}}, nil)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("enqueue deletion: %d %s", w.Code, w.Body)
+	}
+	var task Task
+	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil {
+		t.Fatal(err)
+	}
+	// This model exists only in the live in-memory config; disk still lacks it.
+	cfg.Models = map[string]config.ModelConfig{"active": {Cmd: "/bin/true --port ${PORT} --model " + modelPath}}
+	m.Attach(cfg, &fakeRuntime{})
+	m.queue.mu.Lock()
+	m.queue.diskRunning = false
+	m.queue.mu.Unlock()
+	m.queue.signalDispatch()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		current, exists := m.queue.get(task.ID)
+		if exists && current.State == TaskDone {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if current, _ := m.queue.get(task.ID); current.State != TaskDone {
+		t.Fatalf("deletion task did not finish: %+v", current)
+	}
+	if _, err := os.Stat(modelPath); err != nil {
+		t.Fatalf("model active only in memory was removed: %v", err)
+	}
+	if got := call(m, http.MethodGet, "/api/manager/storage/leftovers", "secret", nil, nil).Code; got != http.StatusOK {
+		t.Fatalf("inventory after in-memory model registration: %d", got)
+	}
+}

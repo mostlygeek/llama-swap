@@ -727,9 +727,19 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/orphans":
 		writeJSON(w, http.StatusOK, m.orphanParts(cfg))
 	case r.Method == http.MethodGet && path == "/storage":
-		writeJSON(w, http.StatusOK, map[string]any{"devices": m.storageInventory(r.Context(), cfg)})
+		configs, err := m.storageConfigs()
+		if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("cannot verify active model paths: %w", err))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"devices": m.storageInventory(r.Context(), combinedStorageConfig(configs))})
 	case r.Method == http.MethodGet && path == "/storage/leftovers":
-		snapshot := m.storageSnapshot(r.Context(), cfg)
+		configs, err := m.storageConfigs()
+		if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("cannot verify active model paths: %w", err))
+			return
+		}
+		snapshot := m.storageSnapshotForConfigs(r.Context(), configs)
 		writeJSON(w, http.StatusOK, map[string]any{"items": snapshot.items})
 	case r.Method == http.MethodPost && path == "/storage/duplicates":
 		m.handleStorageDuplicateScan(w, r, actor)
