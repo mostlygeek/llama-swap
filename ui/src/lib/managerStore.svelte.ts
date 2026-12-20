@@ -79,6 +79,7 @@ export class ManagerStore extends ManagerSession {
   contextError = $state("");
   contextEstimate = $state<Estimate>();
   contextPerSlot = $state(0);
+  contextSequences = $state(1);
   private contextRequest = 0;
   kv = $state("q8_0");
   gpu = $state("");
@@ -307,6 +308,7 @@ export class ManagerStore extends ManagerSession {
     this.ctx = 0;
     this.contextEstimate = undefined;
     this.contextPerSlot = 0;
+    this.contextSequences = 1;
     this.contextError = "";
     this.gpu = "";
     this.gpuPools = {};
@@ -336,6 +338,7 @@ export class ManagerStore extends ManagerSession {
       this.ctx = this.plan.ctx;
       this.contextEstimate = this.plan.estimate;
       this.contextPerSlot = this.plan.ctxPerSlot;
+      this.contextSequences = this.plan.sequences;
     });
   }
   calculateContext() {
@@ -352,6 +355,7 @@ export class ManagerStore extends ManagerSession {
         this.ctx = plan.ctx;
         this.contextEstimate = plan.estimate;
         this.contextPerSlot = plan.ctxPerSlot;
+        this.contextSequences = plan.sequences;
       }
       } catch (e) {
         if (request === this.contextRequest) {

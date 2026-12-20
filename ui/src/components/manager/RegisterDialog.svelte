@@ -107,7 +107,7 @@
       </div>
       {#if m.contextAutomatic}
         <p aria-live="polite">Automatic · {m.autoContextPending ? "calculating…" : m.ctx ? m.ctx.toLocaleString() : "calculating…"} tokens
-          {#if m.contextPerSlot > 0 && m.contextPerSlot !== m.ctx} · {m.contextPerSlot.toLocaleString()} per slot{/if}
+          {#if m.contextPerSlot > 0 && m.contextPerSlot !== m.ctx} · {m.contextPerSlot.toLocaleString()} per request × {m.contextSequences}{/if}
         </p>
         {#if m.contextEstimate}
           <p>{m.contextEstimate.fit === "no" ? "Does not fit on one GPU" : m.contextEstimate.fit === "tight" ? "Fits with little headroom" : "Fits on one GPU"} · {m.contextEstimate.vramGiB.toFixed(1)} GiB VRAM</p>

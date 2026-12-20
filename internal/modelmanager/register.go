@@ -388,8 +388,10 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 			return nil, err
 		}
 	}
-	if ctx < 512 || ctx > tpl.MaxCtx {
-		return nil, fmt.Errorf("context must be between 512 and %d", tpl.MaxCtx)
+	sequences := max(1, parsePlacement(tpl.Cmd+"\n"+strings.Join(req.Extra, " ")).seqs)
+	maxTotalCtx := tpl.MaxCtx * sequences
+	if ctx < 512 || ctx > maxTotalCtx {
+		return nil, fmt.Errorf("context must be between 512 and %d (%d per request × %d parallel requests)", maxTotalCtx, tpl.MaxCtx, sequences)
 	}
 	args := []string{prefix, "--model", launchPath(model), "-c", strconv.Itoa(ctx), "-ctk", kv, "-ctv", kv}
 	if projPath != "" {
@@ -490,8 +492,11 @@ func (m *Manager) chooseContext(cfg config.Config, mm config.ModelManagerConfig,
 	if mm.FreeMarginPercent < 0 || mm.FreeMarginPercent >= 100 {
 		return 0, errors.New("invalid modelManager.freeMarginPercent")
 	}
+	seqs := max(1, parsePlacement(cmd).seqs)
 	var best int
-	for ctx := 8192; ctx <= 262144 && ctx <= maxCtx; ctx *= 2 {
+	minimumPerRequest := max(512, (8192+seqs-1)/seqs)
+	for _, perRequest := range contextCandidates(maxCtx, minimumPerRequest) {
+		ctx := perRequest * seqs
 		e, _, err := m.proposePlacementForConfig(cfg, parts, projSize, ctx, kv, budget, ram, cmd, policy, reserve)
 		if err != nil {
 			return 0, err
@@ -504,6 +509,27 @@ func (m *Manager) chooseContext(cfg config.Config, mm config.ModelManagerConfig,
 		return 0, registerAPIError{code: "gpu_capacity_insufficient", msg: "Model does not fit on one GPU with the minimum 8,192-token context"}
 	}
 	return best, nil
+}
+
+func contextCandidates(maxPerRequest int, minimum ...int) []int {
+	minPerRequest := 8192
+	if len(minimum) > 0 {
+		minPerRequest = minimum[0]
+	}
+	if maxPerRequest < minPerRequest {
+		return nil
+	}
+	var candidates []int
+	for n := minPerRequest; n <= maxPerRequest; n *= 2 {
+		candidates = append(candidates, n)
+		if n > maxPerRequest/2 {
+			break
+		}
+	}
+	if candidates[len(candidates)-1] != maxPerRequest {
+		candidates = append(candidates, maxPerRequest)
+	}
+	return candidates
 }
 
 func placementVRAMBudget(cfg config.Config, selectedGPU string, fallback float64) float64 {

@@ -150,7 +150,7 @@ func TestRegister_AutomaticContextUsesKVAndSmallestGPU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if q8 < f16 || q8 > 262144 || f16 > 262144 {
+	if q8 < f16 || q8 > 524288 || f16 > 524288 || q8%2 != 0 || f16%2 != 0 {
 		t.Fatalf("q8 context=%d f16 context=%d", q8, f16)
 	}
 	different := false
@@ -174,6 +174,16 @@ func TestRegister_AutomaticContextUsesKVAndSmallestGPU(t *testing.T) {
 		t.Fatal("non-fitting model was accepted")
 	} else if coded, ok := err.(interface{ ErrorCode() string }); !ok || coded.ErrorCode() != "gpu_capacity_insufficient" {
 		t.Fatalf("non-fitting model error code=%v", err)
+	}
+}
+
+func TestContextCandidatesIncludeConfiguredPerRequestMaximum(t *testing.T) {
+	candidates := contextCandidates(196608)
+	if len(candidates) == 0 || candidates[len(candidates)-1] != 196608 {
+		t.Fatalf("context candidates omit non-power-of-two template maximum: %v", candidates)
+	}
+	if total := candidates[len(candidates)-1] * 2; total != 393216 {
+		t.Fatalf("two slots at 196608 per request produce context %d, want 393216", total)
 	}
 }
 
