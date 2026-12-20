@@ -208,7 +208,7 @@ func TestRegister_PlacementAutomaticWritesSingleEntryAndContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Ctx != 32768 || plan.CtxPerSlot != 16384 || plan.Sequences != 2 || plan.PlacementSingleMiB <= 0 {
+	if plan.Ctx != 65536 || plan.CtxPerSlot != 32768 || plan.Sequences != 2 || plan.PlacementSingleMiB <= 0 {
 		t.Fatalf("automatic plan context=%d perSlot=%d slots=%d singleMiB=%d", plan.Ctx, plan.CtxPerSlot, plan.Sequences, plan.PlacementSingleMiB)
 	}
 	for _, set := range []RegisterRequest{
