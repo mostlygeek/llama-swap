@@ -888,7 +888,11 @@ func TestModelManager_ModelAssetFolderAndFilesInUseIdentity(t *testing.T) {
 	if err := os.WriteFile(b, []byte("bb"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outside, "outside.bin"), filepath.Join(folder, "escape")); err != nil {
+	escaped := filepath.Join(outside, "outside.bin")
+	if err := os.WriteFile(escaped, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(escaped, filepath.Join(folder, "escape")); err != nil {
 		t.Fatal(err)
 	}
 	files, size := modelAssetFiles("server --models "+folder, []config.ModelManagerDir{{ID: "assets", Path: root, Kind: "assets"}})
@@ -903,10 +907,47 @@ func TestModelManager_ModelAssetFolderAndFilesInUseIdentity(t *testing.T) {
 		"one": {Cmd: "server --vae " + a},
 		"two": {Cmd: "server --llm " + hard + " --models " + folder},
 	}}
-	used := filesInUse(cfg)
+	used, unverified := filesInUse(cfg)
 	identity := identityOf(a, mustStat(t, a))
 	if got := used[identity]; !slices.Equal(got, []string{"one", "two"}) {
 		t.Fatalf("hardlink users = %v", got)
+	}
+	if len(unverified) != 0 {
+		t.Fatalf("unverified paths = %v", unverified)
+	}
+	if got := used[identityOf(escaped, mustStat(t, escaped))]; !slices.Equal(got, []string{"two"}) {
+		t.Fatalf("symlink target users = %v", got)
+	}
+}
+
+func TestModelManager_FilesInUseStopsDirectorySymlinkCycleAndReportsUnreadablePaths(t *testing.T) {
+	root := t.TempDir()
+	folder := filepath.Join(root, "models")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	model := filepath.Join(folder, "weights.bin")
+	if err := os.WriteFile(model, []byte("weights"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(folder, "back")); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(root, "missing.gguf")
+	cfg := config.Config{Models: map[string]config.ModelConfig{"m": {Cmd: "server --models " + folder + " --vae " + missing}}}
+	done := make(chan struct{})
+	go func() { filesInUse(cfg); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("directory symlink cycle did not terminate")
+	}
+	used, unverified := filesInUse(cfg)
+	if !slices.Contains(used[identityOf(model, mustStat(t, model))], "m") {
+		t.Fatal("folder model file was not marked in use")
+	}
+	if !slices.Contains(unverified, missing) {
+		t.Fatalf("unverified paths = %v", unverified)
 	}
 }
 

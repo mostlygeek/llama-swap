@@ -37,8 +37,9 @@ func identityOf(path string, info os.FileInfo) fileIdentity {
 
 // filesInUse indexes every regular file reachable from expanded model command
 // and environment paths. File identity follows symlinks and unifies hardlinks.
-func filesInUse(cfg config.Config) map[fileIdentity][]string {
+func filesInUse(cfg config.Config) (map[fileIdentity][]string, []string) {
 	used := make(map[fileIdentity][]string)
+	unverifiedSet := make(map[string]bool)
 	ids := make([]string, 0, len(cfg.Models))
 	for id := range cfg.Models {
 		ids = append(ids, id)
@@ -47,10 +48,12 @@ func filesInUse(cfg config.Config) map[fileIdentity][]string {
 	for _, id := range ids {
 		model := cfg.Models[id]
 		seen := map[fileIdentity]bool{}
+		seenDirs := map[fileIdentity]bool{}
 		var add func(string)
 		add = func(path string) {
 			info, err := os.Stat(path)
 			if err != nil {
+				unverifiedSet[filepath.Clean(path)] = true
 				return
 			}
 			if !info.IsDir() {
@@ -66,18 +69,33 @@ func filesInUse(cfg config.Config) map[fileIdentity][]string {
 			}
 			resolved, err := filepath.EvalSymlinks(path)
 			if err != nil {
+				unverifiedSet[filepath.Clean(path)] = true
 				return
 			}
-			_ = filepath.WalkDir(resolved, func(name string, entry fs.DirEntry, walkErr error) error {
-				if walkErr != nil || entry.IsDir() {
+			dirIdentity := identityOf(resolved, info)
+			if seenDirs[dirIdentity] {
+				return
+			}
+			seenDirs[dirIdentity] = true
+			walkErr := filepath.WalkDir(resolved, func(name string, entry fs.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					unverifiedSet[filepath.Clean(name)] = true
+					return nil
+				}
+				if entry.IsDir() {
 					return nil
 				}
 				target, err := filepath.EvalSymlinks(name)
-				if err == nil {
-					add(target)
+				if err != nil {
+					unverifiedSet[filepath.Clean(name)] = true
+					return nil
 				}
+				add(target)
 				return nil
 			})
+			if walkErr != nil {
+				unverifiedSet[filepath.Clean(resolved)] = true
+			}
 		}
 		for _, arg := range modelArgs(model) {
 			add(arg.abs)
@@ -93,5 +111,10 @@ func filesInUse(cfg config.Config) map[fileIdentity][]string {
 	for id := range used {
 		sort.Strings(used[id])
 	}
-	return used
+	unverified := make([]string, 0, len(unverifiedSet))
+	for path := range unverifiedSet {
+		unverified = append(unverified, path)
+	}
+	sort.Strings(unverified)
+	return used, unverified
 }
