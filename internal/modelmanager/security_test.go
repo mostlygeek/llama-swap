@@ -1191,6 +1191,37 @@ func TestTaskQueueReservesSpaceForQueuedDiskWrites(t *testing.T) {
 	close(release)
 }
 
+func TestTaskQueueReservesSpaceAcrossDirectoriesOnSameDisk(t *testing.T) {
+	root := t.TempDir()
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	if err := os.Mkdir(a, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	idA, err := diskIdentity(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := diskIdentity(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idA != idB {
+		t.Fatalf("same filesystem resolved to different device IDs: %q != %q", idA, idB)
+	}
+	q := newTaskQueue(nil)
+	release := make(chan struct{})
+	if _, err := q.addDisk("", idA, 100, 0, 60, "download", "first", "test", func(context.Context, *Task) (any, error) { <-release; return nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.addDisk("", idB, 100, 0, 60, "move", "second", "test", func(context.Context, *Task) (any, error) { return nil, nil }); !errors.Is(err, errDiskSpace) {
+		t.Fatalf("same disk's reservations were split across directories: %v", err)
+	}
+	close(release)
+}
+
 func TestWaitIdleConfigTurnCanBeCancelled(t *testing.T) {
 	m := New("", "", nil)
 	owner := &Task{Title: "earlier settings"}

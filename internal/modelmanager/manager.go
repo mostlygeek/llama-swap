@@ -573,7 +573,12 @@ func (m *Manager) handleDownload(w http.ResponseWriter, r *http.Request, actor s
 	}
 
 	title := fmt.Sprintf("%s · %s → %s", info.Repo, req.Quant, dir.ID)
-	t, err := m.queue.addDisk("", dir.Path, free, margin, need, "download", title, actor, func(ctx context.Context, t *Task) (any, error) {
+	diskID, err := diskIdentity(dir.Path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	t, err := m.queue.addDisk("", diskID, free, margin, need, "download", title, actor, func(ctx context.Context, t *Task) (any, error) {
 		m.queue.update(t, func(t *Task) {
 			t.Resume = &DownloadResume{Repo: req.Repo, SHA: info.SHA, Quant: req.Quant, MMProj: req.MMProj, Dir: req.Dir}
 		})

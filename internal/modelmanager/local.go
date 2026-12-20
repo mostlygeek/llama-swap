@@ -289,7 +289,12 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 	}
 
 	title := fmt.Sprintf("%s · %s → %s", filepath.Base(src.path), src.dir.ID, to.ID)
-	t, err := m.queue.addDisk(src.path, toRoot, free, margin, src.size, "move", title, actor, func(ctx context.Context, t *Task) (any, error) {
+	diskID, err := diskIdentity(toRoot)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	t, err := m.queue.addDisk(src.path, diskID, free, margin, src.size, "move", title, actor, func(ctx context.Context, t *Task) (any, error) {
 		current, _ := m.state()
 		target, ok := findDir(current.ModelManager, to.ID)
 		if !ok || target.Path != to.Path {
