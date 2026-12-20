@@ -327,6 +327,22 @@ func newPlacementConfig(conf config.Config, gpus []scheduler.GPU) (scheduler.Pla
 			TTL:                   time.Duration(model.UnloadAfter) * time.Second,
 			UnloadTimeout:         time.Duration(model.UnloadTimeout) * time.Second,
 		}
+		if _, explicitSplit := process.ManualSplitMode(model); explicitSplit {
+			policy := model.Placement.Policy
+			if policy != nil && policy.Mode != "auto" && policy.Mode != "split" {
+				return scheduler.PlacementConfig{}, fmt.Errorf("model %q: --split-mode conflicts with placement.policy.mode %q", id, policy.Mode)
+			}
+			if policy == nil || policy.Mode == "auto" {
+				uuids := make([]string, 0, len(model.Placement.SplitMiB))
+				for uuid := range model.Placement.SplitMiB {
+					uuids = append(uuids, uuid)
+				}
+				sort.Strings(uuids)
+				placementModel := models[id]
+				placementModel.Policy = scheduler.PlacementPolicy{Mode: "split", GPUs: uuids}
+				models[id] = placementModel
+			}
+		}
 	}
 
 	return scheduler.PlacementConfig{

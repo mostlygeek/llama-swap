@@ -322,6 +322,29 @@ func ValidateGPUCommandForGPUs(model config.ModelConfig, gpuCount int) error {
 	return nil
 }
 
+// ManualSplitMode returns an explicitly configured llama-server split mode.
+// Validation is performed by ValidateGPUCommandForGPUs before placement is
+// enabled; this helper lets the router honor the command's split intent.
+func ManualSplitMode(model config.ModelConfig) (string, bool) {
+	args, err := model.SanitizedCommand()
+	if err != nil || !IsLlamaServerCommand(args) {
+		return "", false
+	}
+	for i := 1; i < len(args); i++ {
+		if normalizePlacedFlag(args[i]) != "split-mode" && normalizePlacedFlag(args[i]) != "sm" {
+			continue
+		}
+		if _, value, ok := strings.Cut(args[i], "="); ok {
+			return value, true
+		}
+		if i+1 < len(args) {
+			return args[i+1], true
+		}
+		return "", true
+	}
+	return "", false
+}
+
 func tensorSplitRatios(bytes []int64) string {
 	parts := make([]string, len(bytes))
 	for i, b := range bytes {

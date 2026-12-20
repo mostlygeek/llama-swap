@@ -33,6 +33,24 @@ func TestRouterPlacement_SplitMappingFollowsConfiguredOrder(t *testing.T) {
 	require.Equal(t, []int64{7000 << 20, 5000 << 20}, request.Split, "split bytes must follow the configured GPU order")
 }
 
+func TestRouterPlacement_ManualSplitCommandSelectsSplitPlacement(t *testing.T) {
+	f := newFakeLlamaServer(t)
+	model := config.ModelConfig{
+		Cmd: "llama-server -m model.gguf --split-mode tensor",
+		Placement: &config.ModelPlacement{
+			SingleMiB: 12000,
+			SplitMiB:  map[string]int64{testGPU1: 5000, testGPU0: 7000},
+		},
+	}
+	conf := placementConf(f, "http://127.0.0.1:1", model)
+	conf.Models["m"] = model
+	placementConfig, err := newPlacementConfig(conf, placementGPUList(conf.Routing.Router.Settings.Capacity.Placement))
+	require.NoError(t, err)
+	policy := placementConfig.Models["m"].Policy
+	require.Equal(t, "split", policy.Mode)
+	require.Equal(t, []string{testGPU0, testGPU1}, policy.GPUs)
+}
+
 func TestRouterPlacement_SplitMappingRejectsInvalidEntries(t *testing.T) {
 	f := newFakeLlamaServer(t)
 	for _, tc := range []struct {
