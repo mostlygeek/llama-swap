@@ -136,7 +136,12 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 		if err != nil {
 			return nil, err
 		}
-		defer releaseConfig()
+		released := false
+		defer func() {
+			if !released {
+				releaseConfig()
+			}
+		}()
 		backup, err := m.changeConfig(actor, configChange{ctx: ctx, task: t,
 			action: "unregister",
 			edit: func(raw []byte) ([]byte, error) {
@@ -164,6 +169,8 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 		if err != nil {
 			return nil, err
 		}
+		releaseConfig()
+		released = true
 		if err := m.queue.acquireDisk(ctx, t); err != nil {
 			return nil, err
 		}
