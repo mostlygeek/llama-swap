@@ -1067,6 +1067,19 @@ func TestDiskTaskYieldsTurnDuringConfigIdleWait(t *testing.T) {
 	t.Fatal("yielded disk task did not resume after later write")
 }
 
+func TestAcquireDiskReturnsForAlreadyHeldTurn(t *testing.T) {
+	q := newTaskQueue(nil)
+	task := &Task{ID: "held", diskSlotHeld: true}
+	q.mu.Lock()
+	q.diskRunning = true
+	q.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := q.acquireDisk(ctx, task); err != nil {
+		t.Fatalf("task that already owns the disk turn waited for itself: %v", err)
+	}
+}
+
 func TestTaskQueueReservesOnlyRemainingDiskWrites(t *testing.T) {
 	q := newTaskQueue(nil)
 	release := make(chan struct{})

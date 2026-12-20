@@ -380,6 +380,10 @@ func (q *taskQueue) yieldDisk(t *Task) {
 
 func (q *taskQueue) acquireDisk(ctx context.Context, t *Task) error {
 	q.mu.Lock()
+	if t.diskSlotHeld {
+		q.mu.Unlock()
+		return nil
+	}
 	q.diskWaiters = append(q.diskWaiters, t)
 	q.mu.Unlock()
 	for {
