@@ -137,6 +137,7 @@ type LocalModel struct {
 
 func scanLocal(cfg config.Config) []LocalModel {
 	var out []LocalModel
+	used, _ := filesInUse(cfg)
 	for _, d := range cfg.ModelManager.Dirs {
 		root, err := filepath.EvalSymlinks(d.Path)
 		if err != nil {
@@ -190,7 +191,7 @@ func scanLocal(cfg config.Config) []LocalModel {
 				}
 				rel, _ := filepath.Rel(root, file)
 				display := filepath.Join(d.Path, rel)
-				out = append(out, LocalModel{Dir: d.ID, Path: display, Paths: []string{display}, Size: info.Size(), Parts: 1, Registered: registeredBy(cfg, file)})
+				out = append(out, LocalModel{Dir: d.ID, Path: display, Paths: []string{display}, Size: info.Size(), Parts: 1, Registered: registeredByUsage(cfg, file, used)})
 				return nil
 			})
 			continue
@@ -222,7 +223,7 @@ func scanLocal(cfg config.Config) []LocalModel {
 			}
 			rel, _ := filepath.Rel(root, p)
 			display := filepath.Join(d.Path, rel)
-			lm := LocalModel{Dir: d.ID, Path: display, MMProj: strings.Contains(strings.ToLower(name), "mmproj"), Registered: registeredBy(cfg, p)}
+			lm := LocalModel{Dir: d.ID, Path: display, MMProj: strings.Contains(strings.ToLower(name), "mmproj"), Registered: registeredByUsage(cfg, p, used)}
 			for _, f := range files {
 				if fi, err := os.Lstat(f); err == nil && fi.Mode().IsRegular() {
 					lm.Size += fi.Size()
@@ -240,6 +241,11 @@ func scanLocal(cfg config.Config) []LocalModel {
 
 // registeredBy lists the model IDs whose command or env references path.
 func registeredBy(cfg config.Config, path string) []string {
+	used, _ := filesInUse(cfg)
+	return registeredByUsage(cfg, path, used)
+}
+
+func registeredByUsage(cfg config.Config, path string, used map[fileIdentity][]string) []string {
 	var ids []string
 	seen := map[string]bool{}
 	for id, mc := range cfg.Models {
@@ -249,7 +255,6 @@ func registeredBy(cfg config.Config, path string) []string {
 		}
 	}
 	if info, err := os.Stat(path); err == nil {
-		used, _ := filesInUse(cfg)
 		for _, id := range used[identityOf(path, info)] {
 			if !seen[id] {
 				ids = append(ids, id)
