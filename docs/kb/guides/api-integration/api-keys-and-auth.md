@@ -110,8 +110,8 @@ The hooks:
   On its own it is the same as setting no auth at all.
 - `anonymous`: allows a request with no `Authorization` or `x-api-key`
   header, with only `settings.grants` (none if left out). A request that
-  sends a key, even a wrong one, is not anonymous: it gets a 401 if no other
-  hook accepts it.
+  sends either header, even empty or with a wrong key, is not anonymous: it
+  gets a 401 if no other hook accepts it.
 
 To let requests without a key use one model while keys keep their own access:
 
@@ -128,6 +128,12 @@ auth:
 `anonymous` without `operator` can't use the web UI, so the UI still asks for
 a key. With no grants, anonymous requests get a 403 everywhere unless a grant
 hook adds some, for example `tailcatNode` for clients on the Tailcat listener.
+
+**Warning: check your `grants` list before adding `anonymous`.** Grant hooks
+also apply to anonymous requests. With a `sourceIP` hook that grants
+`operator`, anyone in that range can then use the web UI and unload models
+without a key. To keep such a grant for keyed requests, use a `rules` hook
+that also needs a key name: `sourceIP(192.168.1.0/24) & keyName(*)`.
 
 `apiKeys: [...]` at the top level means exactly the same as an `auth` list
 with one `apiKeys` hook. You can't set both: config loading fails with
@@ -322,8 +328,8 @@ grants:
 - `tailcatNode` matches requests that came over the
   [Tailcat](../operations/tailcat.md) listener from one of `nodes`, the
   client node keys `tailcat printpub` shows. `"*"` matches any Tailcat
-  client. Tailcat is only the transport: the request still needs a key the
-  `auth` chain accepts.
+  client. Tailcat is only the transport: the `auth` chain must still let the
+  request in, with a key or through `anonymous`.
 - `header` matches when the header is present, or when one of its values
   equals one of `values` exactly. `Host` works too. Header values are
   hidden in the config the MCP tools show.

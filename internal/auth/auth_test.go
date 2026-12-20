@@ -49,19 +49,21 @@ func TestAuth_Anonymous(t *testing.T) {
 	}}, nil)
 	require.NoError(t, err)
 	for _, c := range []struct {
-		name, header, value string
-		want                Decision
+		name   string
+		header http.Header
+		want   Decision
 	}{
-		{"no credential", "", "", Allow},
-		{"bearer", "Authorization", "Bearer k", Pass},
-		{"basic", "Authorization", "Basic dTpr", Pass},
-		{"unknown scheme", "Authorization", "Token k", Pass},
-		{"x-api-key", "X-Api-Key", "k", Pass},
+		{"no credential", http.Header{}, Allow},
+		{"bearer", http.Header{"Authorization": {"Bearer k"}}, Pass},
+		{"basic", http.Header{"Authorization": {"Basic dTpr"}}, Pass},
+		{"unknown scheme", http.Header{"Authorization": {"Token k"}}, Pass},
+		{"x-api-key", http.Header{"X-Api-Key": {"k"}}, Pass},
+		{"empty authorization", http.Header{"Authorization": {""}}, Pass},
+		{"empty x-api-key", http.Header{"X-Api-Key": {""}}, Pass},
+		{"empty then bearer", http.Header{"Authorization": {"", "Bearer k"}}, Pass},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		if c.header != "" {
-			r.Header.Set(c.header, c.value)
-		}
+		r.Header = c.header
 		id := &Identity{}
 		d, err := hooks[0].Auth(r, id)
 		require.NoError(t, err, c.name)

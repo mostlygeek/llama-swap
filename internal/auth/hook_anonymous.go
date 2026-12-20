@@ -20,7 +20,9 @@ func newHookAnonymous(s config.AuthHookSettings, _ Logger) (authorizer, error) {
 }
 
 func (h hookAnonymous) Auth(r *http.Request, id *Identity) (Decision, error) {
-	if r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "" {
+	// Presence, not value: a client whose key variable is unset sends an empty
+	// header, and Get would also miss a second value after an empty one.
+	if len(r.Header.Values("Authorization")) > 0 || len(r.Header.Values("X-Api-Key")) > 0 {
 		return Pass, nil
 	}
 	for _, g := range h.grants {

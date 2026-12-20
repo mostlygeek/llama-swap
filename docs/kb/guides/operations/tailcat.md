@@ -116,17 +116,18 @@ shown under **Tailcat connection token**. The page is available only while the
 listener is running.
 
 If llama-swap requires a key, through `apiKeys` or an `auth` chain with no
-`allow` hook, Tailcat callers must also send the normal header, for example
-`Authorization: Bearer <key>` or `x-api-key: <key>`. A chain with an `allow`
-hook accepts Tailcat requests without a key. Tailcat node authorization and
+`allow` or `anonymous` hook, Tailcat callers must also send the normal header,
+for example `Authorization: Bearer <key>` or `x-api-key: <key>`. A chain with
+an `allow` or `anonymous` hook accepts Tailcat requests without a key. Tailcat node authorization and
 HTTP API-key authentication are independent: node authorization applies either
 way.
 
 To give Tailcat clients grants by node key, use a `tailcatNode`
 [grant hook](../api-integration/api-keys-and-auth.md). It adds grants to a
 request the `auth` chain already let in. With an `anonymous` hook, Tailcat
-clients can use one model without a key while keyed requests keep their own
-access, and keyless requests on the normal listener get nothing:
+clients can use one model without a key, and keyless requests on the normal
+listener get nothing. Keyed requests keep their own access, and over Tailcat
+also get what `tailcatNode` adds:
 
 ```yaml
 tailcat:
