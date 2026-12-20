@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -54,11 +55,12 @@ type Manager struct {
 	authMu     sync.Mutex
 	failures   map[string]authWindow
 
-	applyMu      sync.Mutex
-	configTaskMu sync.Mutex
-	auditMu      sync.Mutex
-	hf           *hfClient
-	queue        *taskQueue
+	applyMu         sync.Mutex
+	configTaskSem   chan struct{}
+	configTaskOwner atomic.Pointer[Task]
+	auditMu         sync.Mutex
+	hf              *hfClient
+	queue           *taskQueue
 
 	cacheMu sync.Mutex
 	headers map[string]*ggufHeader
@@ -71,7 +73,7 @@ type Manager struct {
 // New creates the manager shared by every Server a config reload creates.
 // reload must re-read the config file, like SIGHUP does.
 func New(configPath, configDir string, reload func()) *Manager {
-	m := &Manager{configPath: configPath, configDir: configDir, reload: reload, headers: map[string]*ggufHeader{}}
+	m := &Manager{configPath: configPath, configDir: configDir, reload: reload, headers: map[string]*ggufHeader{}, configTaskSem: make(chan struct{}, 1)}
 	m.hf = &hfClient{base: "https://huggingface.co", token: m.hfToken, http: &http.Client{Timeout: 0}}
 	m.queue = newTaskQueue(func(t Task) {
 		m.audit(t.Actor, t.Kind, map[string]any{"task": t.Title, "state": t.State, "error": t.Error, "result": t.Result})

@@ -1010,6 +1010,22 @@ func TestTaskQueueReservesSpaceForQueuedDiskWrites(t *testing.T) {
 	close(release)
 }
 
+func TestWaitIdleConfigTurnCanBeCancelled(t *testing.T) {
+	m := New("", "", nil)
+	owner := &Task{Title: "earlier settings"}
+	m.configTaskSem <- struct{}{}
+	m.configTaskOwner.Store(owner)
+	queued := &Task{Title: "later routing"}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if release, err := m.waitIdle(ctx, queued); err == nil || release != nil {
+		t.Fatalf("waiting configuration task was not cancelled: gotRelease=%t err=%v", release != nil, err)
+	}
+	if len(m.configTaskSem) != 1 || queued.Message != "waiting for configuration task: earlier settings" {
+		t.Fatalf("cancelled wait consumed the active turn or omitted blocker: sem=%d message=%q", len(m.configTaskSem), queued.Message)
+	}
+}
+
 // The config is written only if -config still resolves to the file that was
 // read and that file is unchanged, checked right before the replace.
 func TestModelManager_SameConfigAtWrite(t *testing.T) {

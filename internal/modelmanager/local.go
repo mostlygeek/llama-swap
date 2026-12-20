@@ -132,9 +132,11 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 	}
 	// Registered: unregister when idle, then delete, as a task.
 	t, err := m.queue.addFor(lm.path, "delete", filepath.Base(lm.path), actor, func(ctx context.Context, t *Task) (any, error) {
-		if err := m.waitIdle(ctx, t); err != nil {
+		releaseConfig, err := m.waitIdle(ctx, t)
+		if err != nil {
 			return nil, err
 		}
+		defer releaseConfig()
 		backup, err := m.changeConfig(actor, configChange{ctx: ctx, task: t,
 			action: "unregister",
 			edit: func(raw []byte) ([]byte, error) {
@@ -408,9 +410,11 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 // repointModel changes complete path arguments in registered model commands
 // to newPath once the server is idle.
 func (m *Manager) repointModel(ctx context.Context, t *Task, actor, oldPath, newPath string, ids []string, verify func() error) (string, error) {
-	if err := m.waitIdle(ctx, t); err != nil {
+	releaseConfig, err := m.waitIdle(ctx, t)
+	if err != nil {
 		return "", err
 	}
+	defer releaseConfig()
 	moved := func(cfg config.Config) error {
 		for _, id := range ids {
 			if mc, ok := cfg.Models[id]; !ok || !referencesFile(mc.Cmd, newPath) || referencesFile(mc.Cmd, oldPath) {

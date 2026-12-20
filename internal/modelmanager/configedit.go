@@ -29,22 +29,41 @@ type configChange struct {
 }
 
 // waitIdle blocks until no model is loaded and no request is in flight.
-func (m *Manager) waitIdle(ctx context.Context, t *Task) error {
-	m.configTaskMu.Lock()
+func (m *Manager) waitIdle(ctx context.Context, t *Task) (func(), error) {
+	select {
+	case m.configTaskSem <- struct{}{}:
+		m.configTaskOwner.Store(t)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+		if owner := m.configTaskOwner.Load(); owner != nil {
+			m.queue.update(t, func(t *Task) { t.Message = "waiting for configuration task: " + owner.Title })
+		}
+		select {
+		case m.configTaskSem <- struct{}{}:
+			m.configTaskOwner.Store(t)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	release := func() {
+		m.configTaskOwner.CompareAndSwap(t, nil)
+		<-m.configTaskSem
+	}
 	for {
 		why := m.idle()
 		if why == "" {
 			if err := ctx.Err(); err != nil {
-				m.configTaskMu.Unlock()
-				return err
+				release()
+				return nil, err
 			}
-			return nil
+			return release, nil
 		}
 		m.queue.update(t, func(t *Task) { t.Message = "waiting for the server to be idle; " + why })
 		select {
 		case <-ctx.Done():
-			m.configTaskMu.Unlock()
-			return ctx.Err()
+			release()
+			return nil, ctx.Err()
 		case <-time.After(5 * time.Second):
 		}
 	}
@@ -52,7 +71,6 @@ func (m *Manager) waitIdle(ctx context.Context, t *Task) error {
 
 // changeConfig applies c to the config file and returns the backup path.
 func (m *Manager) changeConfig(actor string, c configChange) (string, error) {
-	defer m.configTaskMu.Unlock()
 	if m.configPath == "" {
 		return "", errors.New("changing the config needs -config")
 	}

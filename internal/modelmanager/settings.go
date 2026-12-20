@@ -194,9 +194,11 @@ func (m *Manager) handleSettingsPost(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	t, err := m.queue.add("settings", "model manager settings", actor, func(ctx context.Context, t *Task) (any, error) {
-		if err := m.waitIdle(ctx, t); err != nil {
+		releaseConfig, err := m.waitIdle(ctx, t)
+		if err != nil {
 			return nil, err
 		}
+		defer releaseConfig()
 		backup, err := m.changeConfig(actor, configChange{ctx: ctx, task: t,
 			action: "settings",
 			edit: func(cur []byte) ([]byte, error) {

@@ -263,9 +263,11 @@ func (m *Manager) handleEdit(w http.ResponseWriter, r *http.Request, actor strin
 		return
 	}
 	t, err := m.queue.add("edit", req.ID, actor, func(ctx context.Context, t *Task) (any, error) {
-		if err := m.waitIdle(ctx, t); err != nil {
+		releaseConfig, err := m.waitIdle(ctx, t)
+		if err != nil {
 			return nil, err
 		}
+		defer releaseConfig()
 		backup, err := m.changeConfig(actor, configChange{ctx: ctx, task: t, action: "edit", detail: map[string]any{"model": req.ID, "models": modelIDs, "fields": slices.Sorted(maps.Keys(req.Changes))},
 			edit: func(current []byte) ([]byte, error) {
 				if sha(current) != req.Base {

@@ -442,9 +442,11 @@ func (m *Manager) handleRoutingPost(w http.ResponseWriter, r *http.Request, acto
 		return
 	}
 	t, err := m.queue.add("routing", "routing: "+use, actor, func(ctx context.Context, t *Task) (any, error) {
-		if err := m.waitIdle(ctx, t); err != nil {
+		releaseConfig, err := m.waitIdle(ctx, t)
+		if err != nil {
 			return nil, err
 		}
+		defer releaseConfig()
 		backup, err := m.changeConfig(actor, configChange{ctx: ctx, task: t,
 			action: "routing",
 			edit: func(cur []byte) ([]byte, error) {
