@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	_ "time/tzdata"
 
@@ -681,7 +682,14 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, s
 // Events. Log data has its own stream, handleAPILogEvents.
 func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 	s.serveSSE(w, r, "handleAPIEvents", func(send func(messageEnvelope)) func() {
+		// Events arrive on their own goroutines, alongside the initial payload.
+		// Reading a state and queueing it under one lock keeps an older
+		// snapshot from being queued after a newer one.
+		var snapshotMu sync.Mutex
+
 		sendModels := func() {
+			snapshotMu.Lock()
+			defer snapshotMu.Unlock()
 			if data, err := json.Marshal(s.modelStatus()); err == nil {
 				send(messageEnvelope{Type: msgTypeModelStatus, Data: string(data)})
 			}
@@ -710,12 +718,16 @@ func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sendProfile := func() {
+			snapshotMu.Lock()
+			defer snapshotMu.Unlock()
 			if j, err := json.Marshal(map[string]any{"active": nullableProfile(s.ActiveProfile())}); err == nil {
 				send(messageEnvelope{Type: msgTypeProfile, Data: string(j)})
 			}
 		}
 
 		sendPause := func() {
+			snapshotMu.Lock()
+			defer snapshotMu.Unlock()
 			locks, err := s.locks.Snapshot()
 			if err != nil {
 				s.logs.ProxyLogs.Errorf("sending pause state: %v", err)
