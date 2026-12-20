@@ -72,6 +72,7 @@ export type Task = {
   diskPath?: string;
   reservedBytes?: number;
   moveTargetDir?: string;
+  moveFinishAvailable?: boolean;
   resume?: { dir: string };
   result?: { path: string; models?: string[] | null; backup?: string };
   state: "queued" | "running" | "done" | "failed" | "cancelled" | "paused" | "interrupted";

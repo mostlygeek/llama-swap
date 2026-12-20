@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -199,6 +200,126 @@ func TestInterruptedMoveCleanupKeepsOriginalAndRemovesRecordedPart(t *testing.T)
 	}
 }
 
+func TestInterruptedMoveCleanupKeepsDestinationWhenConfigUsesIt(t *testing.T) {
+	for _, phase := range []string{"copying", "switching", "removing-source"} {
+		for _, parts := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s_%d_parts", phase, parts), func(t *testing.T) {
+				sourceDir, targetDir := t.TempDir(), t.TempDir()
+				sourceName := "model.gguf"
+				if parts == 2 {
+					sourceName = "model-00001-of-00002.gguf"
+				}
+				source := filepath.Join(sourceDir, sourceName)
+				data := []byte("complete original")
+				if err := os.WriteFile(source, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if parts == 2 {
+					if err := os.WriteFile(filepath.Join(sourceDir, "model-00002-of-00002.gguf"), data, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				installed := make([]string, parts)
+				for i := range installed {
+					installed[i] = fmt.Sprintf("moved-%d.gguf", i)
+					if err := os.WriteFile(filepath.Join(targetDir, installed[i]), data, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				m := New("", "", nil)
+				defer m.queue.closePersistence()
+				m.queue.mu.Lock()
+				m.queue.tasks["9"] = &Task{ID: "9", Kind: "move", State: TaskInterrupted, MovePhase: phase, MoveTargetDir: "ssd", MoveSourceDir: "hdd", MovePath: source, MovePartPaths: []string{"moved-0.gguf.part"}, MoveInstalledPaths: installed}
+				m.queue.order = []string{"9"}
+				m.queue.mu.Unlock()
+				cfg := config.Config{}
+				cfg.ModelManager.Dirs = []config.ModelManagerDir{{ID: "ssd", Path: targetDir}, {ID: "hdd", Path: sourceDir}}
+				cfg.Models = map[string]config.ModelConfig{"model": {Cmd: "server --model " + filepath.Join(targetDir, installed[0])}}
+				m.Attach(cfg, &fakeRuntime{})
+				if _, err := os.Stat(filepath.Join(targetDir, installed[0])); err != nil {
+					t.Fatalf("registered destination deleted: %v", err)
+				}
+				task, _ := m.queue.get("9")
+				if !task.MoveFinishAvailable {
+					t.Fatalf("finish move unavailable: %+v", task)
+				}
+				if err := m.finishInterruptedMove("9", "test"); err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(time.Second)
+				for time.Now().Before(deadline) {
+					finished, _ := m.queue.get("9")
+					if finished.State == TaskDone {
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
+				finished, _ := m.queue.get("9")
+				if finished.State != TaskDone {
+					t.Fatalf("finish task: %+v", finished)
+				}
+				if _, err := os.Stat(source); !os.IsNotExist(err) {
+					t.Fatalf("source remains after finish: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(targetDir, installed[0])); err != nil {
+					t.Fatalf("destination missing: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestInterruptedMoveCleanupDropsUnreferencedCopiesAcrossPhases(t *testing.T) {
+	for _, phase := range []string{"copying", "switching"} {
+		t.Run(phase, func(t *testing.T) {
+			sourceDir, targetDir := t.TempDir(), t.TempDir()
+			source := filepath.Join(sourceDir, "model.gguf")
+			data := []byte("complete original")
+			if err := os.WriteFile(source, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			dest := filepath.Join(targetDir, "model.gguf")
+			if err := os.WriteFile(dest, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			m := New("", "", nil)
+			defer m.queue.closePersistence()
+			m.queue.mu.Lock()
+			m.queue.tasks["10"] = &Task{ID: "10", Kind: "move", State: TaskInterrupted, MovePhase: phase, MoveTargetDir: "ssd", MoveSourceDir: "hdd", MovePath: source, MovePartPaths: []string{"model.gguf.part"}, MoveInstalledPaths: []string{"model.gguf"}}
+			m.queue.order = []string{"10"}
+			m.queue.mu.Unlock()
+			cfg := config.Config{}
+			cfg.ModelManager.Dirs = []config.ModelManagerDir{{ID: "ssd", Path: targetDir}, {ID: "hdd", Path: sourceDir}}
+			cfg.Models = map[string]config.ModelConfig{"model": {Cmd: "server --model " + source}}
+			m.Attach(cfg, &fakeRuntime{})
+			if _, err := os.Stat(dest); !os.IsNotExist(err) {
+				t.Fatalf("unreferenced copy remains: %v", err)
+			}
+			if _, err := os.Stat(source); err != nil {
+				t.Fatalf("source removed: %v", err)
+			}
+		})
+	}
+}
+
+func TestDownloadRetryHasGlobalTwentyAttemptLimit(t *testing.T) {
+	data := bytes.Repeat([]byte("x"), 100)
+	sum := sha256.Sum256(data)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Length", fmt.Sprint(len(data))) // every response ends before the advertised body
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data[:10])
+	}))
+	defer srv.Close()
+	client := &hfClient{base: srv.URL, token: func() string { return "" }, http: srv.Client()}
+	err := downloadFile(context.Background(), client, srv.URL, filepath.Join(t.TempDir(), "m.gguf"), int64(len(data)), hex.EncodeToString(sum[:]), func(int64) {})
+	if err == nil || calls.Load() != 20 {
+		t.Fatalf("err=%v calls=%d, want 20", err, calls.Load())
+	}
+}
+
 func TestDownloadRetryDoesNotRetryPermanentHTTPFailure(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(http.StatusForbidden) }))
@@ -247,6 +368,54 @@ func TestTaskQueue_FlushNeverDropsWaitersUnderSnapshotPressure(t *testing.T) {
 	}
 	if err = json.Unmarshal(b, &saved); err != nil || len(saved.Tasks) != 1 || saved.Tasks[0].BytesDone != 999 {
 		t.Fatalf("final snapshot=%+v err=%v", saved, err)
+	}
+}
+
+func TestTaskQueue_ClosePersistenceDrainsLatestSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	q := newTaskQueueAt(path, nil)
+	started, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var writes atomic.Int32
+	q.persistWriter = func(data []byte) error {
+		if writes.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return q.writeSnapshot(data)
+	}
+	q.mu.Lock()
+	q.tasks["1"] = &Task{ID: "1", Kind: "download", State: TaskRunning}
+	q.order, q.next = []string{"1"}, 1
+	q.mu.Unlock()
+	q.updateID("1", func(task *Task) { task.BytesDone = 1 })
+	<-started
+	q.updateID("1", func(task *Task) { task.BytesDone = 2 })
+	go func() { q.closePersistence(); close(closed) }()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		q.mu.Lock()
+		isClosed := q.persistClosed
+		q.mu.Unlock()
+		if isClosed {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("persistence shutdown lost its final waiter")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Tasks []Task `json:"tasks"`
+	}
+	if err := json.Unmarshal(b, &saved); err != nil || len(saved.Tasks) != 1 || saved.Tasks[0].BytesDone != 2 {
+		t.Fatalf("shutdown snapshot=%+v err=%v", saved, err)
 	}
 }
 

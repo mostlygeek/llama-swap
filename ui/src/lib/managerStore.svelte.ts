@@ -313,6 +313,9 @@ export class ManagerStore extends ManagerSession {
   retryMove(id: string) {
     return this.run(async () => { await this.api("tasks/" + encodeURIComponent(id) + "/retry", {}); await this.refresh(); });
   }
+  finishMove(id: string) {
+    return this.run(async () => { await this.api("tasks/" + encodeURIComponent(id) + "/finish-move", {}); await this.refresh(); });
+  }
 
   open(action: Action, file: Local, target = "") {
     this.close();

@@ -333,20 +333,64 @@ func (m *Manager) cleanupInterruptedMoves(cfg config.Config) {
 		}
 		dir, ok := findDir(cfg.ModelManager, task.MoveTargetDir)
 		if !ok {
+			m.queue.updateID(task.ID, func(t *Task) { t.Error = "interrupted; destination disk is unavailable, copies kept for review" })
 			continue
 		}
 		rootPath, err := filepath.EvalSymlinks(dir.Path)
 		if err != nil {
+			m.queue.updateID(task.ID, func(t *Task) { t.Error = "interrupted; destination path is unavailable, copies kept for review" })
 			continue
 		}
 		root, err := os.OpenRoot(rootPath)
 		if err != nil {
+			m.queue.updateID(task.ID, func(t *Task) { t.Error = "interrupted; destination cannot be opened, copies kept for review" })
 			continue
 		}
 		source, sourceErr := resolveLocal(cfg.ModelManager, task.MoveSourceDir, task.MovePath)
 		if sourceErr != nil || source.unchanged() != nil {
 			_ = root.Close()
-			m.queue.updateID(task.ID, func(t *Task) { t.Error = "interrupted; source changed, partial destination kept for review" })
+			m.queue.updateID(task.ID, func(t *Task) { t.Error = "interrupted; source completeness is unknown, destination kept for review" })
+			continue
+		}
+		diskCfg := cfg
+		if m.configPath != "" || m.configDir != "" {
+			loaded, err := config.LoadConfigSources(m.configPath, m.configDir)
+			if err != nil {
+				_ = root.Close()
+				m.queue.updateID(task.ID, func(t *Task) { t.Error = "interrupted; config cannot be checked, destination kept for review" })
+				continue
+			}
+			diskCfg = loaded
+		}
+		usedAtDestination := false
+		completeDestination := len(task.MoveInstalledPaths) == len(source.files) && len(task.MoveInstalledPaths) > 0
+		for i, rel := range task.MoveInstalledPaths {
+			if !filepath.IsLocal(rel) {
+				completeDestination = false
+				continue
+			}
+			path := filepath.Join(rootPath, rel)
+			fi, err := os.Lstat(path)
+			if err != nil || !fi.Mode().IsRegular() || i >= len(source.originals) || fi.Size() != source.originals[i].Size() {
+				completeDestination = false
+			}
+			if len(registeredBy(cfg, path)) > 0 || len(registeredBy(diskCfg, path)) > 0 {
+				usedAtDestination = true
+			}
+		}
+		if usedAtDestination {
+			_ = root.Close()
+			if !completeDestination {
+				m.queue.updateID(task.ID, func(t *Task) {
+					t.Error = "interrupted; config uses the destination but its files are incomplete, both copies kept for review"
+				})
+				continue
+			}
+			m.queue.updateID(task.ID, func(t *Task) {
+				t.MovePhase = "removing-source"
+				t.MoveFinishAvailable = true
+				t.Error = "destination is registered; finish move to remove the source"
+			})
 			continue
 		}
 		for _, part := range task.MovePartPaths {
@@ -364,8 +408,128 @@ func (m *Manager) cleanupInterruptedMoves(cfg config.Config) {
 			t.Error = "interrupted; partial copies discarded; retry is available"
 			t.MovePartPaths = nil
 			t.MoveInstalledPaths = nil
+			t.MoveFinishAvailable = false
 		})
 	}
+}
+
+func (m *Manager) finishInterruptedMove(id, actor string) error {
+	task, ok := m.queue.get(id)
+	if !ok || task.Kind != "move" || (task.State != TaskInterrupted && task.State != TaskFailed) || !task.MoveFinishAvailable {
+		return errors.New("move is not ready to finish")
+	}
+	cfg, _ := m.state()
+	source, err := resolveLocal(cfg.ModelManager, task.MoveSourceDir, task.MovePath)
+	if err != nil || source.unchanged() != nil {
+		return errors.New("move source changed; both copies kept")
+	}
+	if len(task.MoveInstalledPaths) != len(source.files) {
+		return errors.New("move destination is incomplete; both copies kept")
+	}
+	target, ok := findDir(cfg.ModelManager, task.MoveTargetDir)
+	if !ok {
+		return errors.New("move destination is no longer configured")
+	}
+	root, err := filepath.EvalSymlinks(target.Path)
+	if err != nil {
+		return errors.New("move destination is unavailable")
+	}
+	destinationUsed := false
+	for i, rel := range task.MoveInstalledPaths {
+		if !filepath.IsLocal(rel) {
+			return errOutside
+		}
+		path := filepath.Join(root, rel)
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.Mode().IsRegular() || i >= len(source.originals) || fi.Size() != source.originals[i].Size() {
+			return fmt.Errorf("destination file is incomplete: %s", filepath.Base(path))
+		}
+		if len(registeredBy(cfg, path)) > 0 {
+			destinationUsed = true
+		}
+	}
+	if !destinationUsed {
+		return errors.New("no configured model uses the move destination")
+	}
+	if m.configPath != "" || m.configDir != "" {
+		diskCfg, err := config.LoadConfigSources(m.configPath, m.configDir)
+		if err != nil {
+			return errors.New("config cannot be checked; source kept")
+		}
+		used := false
+		for _, rel := range task.MoveInstalledPaths {
+			used = used || len(registeredBy(diskCfg, filepath.Join(root, rel))) > 0
+		}
+		if !used {
+			return errors.New("on-disk config no longer uses the move destination")
+		}
+	}
+	run := func(ctx context.Context, t *Task) (any, error) {
+		if err := m.queue.acquireDisk(ctx, t); err != nil {
+			return nil, err
+		}
+		if err := source.unchanged(); err != nil {
+			return nil, err
+		}
+		if err := m.verifyMoveDestination(task); err != nil {
+			return nil, err
+		}
+		if err := m.queue.commit(ctx, t); err != nil {
+			return nil, err
+		}
+		if err := m.removeUnused(ctx, source); err != nil {
+			return nil, err
+		}
+		return map[string]any{"path": filepath.Join(root, task.MoveInstalledPaths[0]), "finished": true}, nil
+	}
+	if !m.queue.retryMove(id, run) {
+		return errors.New("move changed while finishing")
+	}
+	m.audit(actor, "move-finish-queued", map[string]any{"task": id, "path": task.MovePath})
+	return nil
+}
+
+func (m *Manager) verifyMoveDestination(task Task) error {
+	cfg, _ := m.state()
+	source, err := resolveLocal(cfg.ModelManager, task.MoveSourceDir, task.MovePath)
+	if err != nil || source.unchanged() != nil || len(task.MoveInstalledPaths) != len(source.files) {
+		return errors.New("move source or destination is incomplete; both copies kept")
+	}
+	target, ok := findDir(cfg.ModelManager, task.MoveTargetDir)
+	if !ok {
+		return errors.New("move destination is no longer configured")
+	}
+	root, err := filepath.EvalSymlinks(target.Path)
+	if err != nil {
+		return errors.New("move destination is unavailable")
+	}
+	used := false
+	for i, rel := range task.MoveInstalledPaths {
+		if !filepath.IsLocal(rel) {
+			return errOutside
+		}
+		path := filepath.Join(root, rel)
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.Mode().IsRegular() || i >= len(source.originals) || fi.Size() != source.originals[i].Size() {
+			return fmt.Errorf("destination file is incomplete: %s", filepath.Base(path))
+		}
+		used = used || len(registeredBy(cfg, path)) > 0
+	}
+	if m.configPath != "" || m.configDir != "" {
+		diskCfg, err := config.LoadConfigSources(m.configPath, m.configDir)
+		if err != nil {
+			return errors.New("config cannot be checked; source kept")
+		}
+		diskUsed := false
+		for _, rel := range task.MoveInstalledPaths {
+			diskUsed = diskUsed || len(registeredBy(diskCfg, filepath.Join(root, rel))) > 0
+		}
+		used = used && diskUsed
+	}
+	if !used {
+		return errors.New("no configured model uses the complete move destination")
+	}
+	return nil
 }
 
 func (m *Manager) state() (config.Config, Runtime) {
@@ -560,6 +724,13 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		m.audit(actor, "cancel", map[string]any{"task": id})
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/finish-move"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/finish-move")
+		if err := m.finishInterruptedMove(id, actor); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued"})
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/pause"):
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/pause")
 		if !m.queue.pause(id) {
@@ -1100,6 +1271,7 @@ func (m *Manager) runDownload(ctx context.Context, task *Task, dir config.ModelM
 	m.queue.update(task, func(t *Task) { t.BytesTotal = total })
 	var base int64
 	var warnings []string
+	retryBudget := &downloadRetryBudget{highest: -1}
 	var reusedInstalled []string
 	keepReused := false
 	defer func() {
@@ -1174,7 +1346,7 @@ func (m *Manager) runDownload(ctx context.Context, task *Task, dir config.ModelM
 			continue
 		}
 		var largest int64
-		err := downloadWithRetry(ctx, m.hf, it.url, root, it.dest, it.size, resume.Files[i].SHA256, limitMBps, func(n int64) {
+		err := downloadWithRetryBudget(ctx, m.hf, it.url, root, it.dest, it.size, resume.Files[i].SHA256, limitMBps, func(n int64) {
 			now := time.Now()
 			m.queue.update(task, func(t *Task) {
 				if n == 0 && largest > 0 {
@@ -1193,7 +1365,7 @@ func (m *Manager) runDownload(ctx context.Context, task *Task, dir config.ModelM
 					last, lastBytes = now, t.BytesDone
 				}
 			})
-		}, commit)
+		}, commit, retryBudget, base)
 		if err != nil {
 			var warning installedWarning
 			if !errors.As(err, &warning) {

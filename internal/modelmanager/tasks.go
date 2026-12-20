@@ -35,35 +35,37 @@ const (
 // Task is one queued unit of work. One disk task runs at a time; configuration
 // tasks are also serialized and can wait for server idleness.
 type Task struct {
-	ID                 string          `json:"id"`
-	Kind               string          `json:"kind"` // download
-	Title              string          `json:"title"`
-	Path               string          `json:"path,omitempty"` // the local file a move or delete works on
-	DiskPath           string          `json:"diskPath,omitempty"`
-	ReservedBytes      int64           `json:"reservedBytes,omitempty"`
-	Resume             *DownloadResume `json:"resume,omitempty"`
-	Paused             bool            `json:"-"`
-	DiscardPartial     bool            `json:"-"`
-	MoveSourceDir      string          `json:"moveSourceDir,omitempty"`
-	MoveTargetDir      string          `json:"moveTargetDir,omitempty"`
-	MovePath           string          `json:"movePath,omitempty"`
-	MovePartPaths      []string        `json:"movePartPaths,omitempty"`
-	MoveInstalledPaths []string        `json:"moveInstalledPaths,omitempty"`
-	lastPersist        time.Time
-	diskSlotHeld       bool
-	Actor              string    `json:"actor"`
-	Committing         bool      `json:"committing,omitempty"`
-	State              TaskState `json:"state"`
-	Error              string    `json:"error,omitempty"`
-	BytesDone          int64     `json:"bytesDone"`
-	BytesTotal         int64     `json:"bytesTotal"`
-	Speed              float64   `json:"bytesPerSec"`
-	Message            string    `json:"message"`
-	Warning            string    `json:"warning,omitempty"` // kept when the task ends, unlike Message
-	Result             any       `json:"result,omitempty"`
-	Created            time.Time `json:"created"`
-	Started            time.Time `json:"started,omitzero"`
-	Finished           time.Time `json:"finished,omitzero"`
+	ID                  string          `json:"id"`
+	Kind                string          `json:"kind"` // download
+	Title               string          `json:"title"`
+	Path                string          `json:"path,omitempty"` // the local file a move or delete works on
+	DiskPath            string          `json:"diskPath,omitempty"`
+	ReservedBytes       int64           `json:"reservedBytes,omitempty"`
+	Resume              *DownloadResume `json:"resume,omitempty"`
+	Paused              bool            `json:"-"`
+	DiscardPartial      bool            `json:"-"`
+	MoveSourceDir       string          `json:"moveSourceDir,omitempty"`
+	MoveTargetDir       string          `json:"moveTargetDir,omitempty"`
+	MovePath            string          `json:"movePath,omitempty"`
+	MovePartPaths       []string        `json:"movePartPaths,omitempty"`
+	MoveInstalledPaths  []string        `json:"moveInstalledPaths,omitempty"`
+	MovePhase           string          `json:"movePhase,omitempty"`
+	MoveFinishAvailable bool            `json:"moveFinishAvailable,omitempty"`
+	lastPersist         time.Time
+	diskSlotHeld        bool
+	Actor               string    `json:"actor"`
+	Committing          bool      `json:"committing,omitempty"`
+	State               TaskState `json:"state"`
+	Error               string    `json:"error,omitempty"`
+	BytesDone           int64     `json:"bytesDone"`
+	BytesTotal          int64     `json:"bytesTotal"`
+	Speed               float64   `json:"bytesPerSec"`
+	Message             string    `json:"message"`
+	Warning             string    `json:"warning,omitempty"` // kept when the task ends, unlike Message
+	Result              any       `json:"result,omitempty"`
+	Created             time.Time `json:"created"`
+	Started             time.Time `json:"started,omitzero"`
+	Finished            time.Time `json:"finished,omitzero"`
 
 	run    func(ctx context.Context, t *Task) (any, error)
 	cancel context.CancelFunc
@@ -210,13 +212,22 @@ func (q *taskQueue) closePersistence() {
 	if q.storagePath == "" {
 		return
 	}
-	_ = q.flushPersist()
 	q.mu.Lock()
-	if !q.persistClosed {
-		q.persistClosed = true
-		close(q.persistStop)
+	if q.persistClosed {
+		q.mu.Unlock()
+		return
 	}
+	q.persistLocked()
+	done := make(chan error, 1)
+	q.persistWaiters = append(q.persistWaiters, done)
+	select {
+	case q.persistWake <- struct{}{}:
+	default:
+	}
+	q.persistClosed = true
 	q.mu.Unlock()
+	<-done
+	close(q.persistStop)
 }
 
 func (q *taskQueue) persistLoop() {
@@ -505,6 +516,20 @@ func (q *taskQueue) resume(id string) bool {
 	return true
 }
 
+func (q *taskQueue) retryMove(id string, run func(context.Context, *Task) (any, error)) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t, ok := q.tasks[id]
+	if !ok || t.Kind != "move" || (t.State != TaskInterrupted && t.State != TaskFailed) || !t.MoveFinishAvailable {
+		return false
+	}
+	t.State, t.Error, t.Message = TaskQueued, "", ""
+	t.Finished, t.run = time.Time{}, run
+	q.signalDispatch()
+	q.persistLocked()
+	return true
+}
+
 func (q *taskQueue) attachResume(id, diskPath string, reserve int64, run func(context.Context, *Task) (any, error)) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -709,17 +734,23 @@ func downloadFile(ctx context.Context, c *hfClient, url, dest string, size int64
 }
 
 func downloadWithRetry(ctx context.Context, c *hfClient, url, base, dest string, size int64, sum string, limitMBps float64, progress func(int64), commit func() error) error {
-	attempt, highest, lastObserved := 0, int64(-1), int64(-1)
+	return downloadWithRetryBudget(ctx, c, url, base, dest, size, sum, limitMBps, progress, commit, &downloadRetryBudget{highest: -1}, 0)
+}
+
+type downloadRetryBudget struct {
+	attempts    int
+	consecutive int
+	highest     int64
+}
+
+func downloadWithRetryBudget(ctx context.Context, c *hfClient, url, base, dest string, size int64, sum string, limitMBps float64, progress func(int64), commit func() error, budget *downloadRetryBudget, offset int64) error {
 	var lastErr error
-	for {
+	for budget.attempts < 20 {
+		budget.attempts++
 		advanced := false
 		wrappedProgress := func(n int64) {
-			if lastObserved >= 0 && n < lastObserved {
-				highest = n
-			}
-			lastObserved = n
-			if n > highest {
-				highest = n
+			if offset+n > budget.highest {
+				budget.highest = offset + n
 				advanced = true
 			}
 			if progress != nil {
@@ -743,19 +774,11 @@ func downloadWithRetry(ctx context.Context, c *hfClient, url, base, dest string,
 			return err
 		}
 		if advanced {
-			attempt = 0
+			budget.consecutive = 0
 		} else {
-			attempt++
+			budget.consecutive++
 		}
-		if attempt >= 4 {
-			break
-		}
-		delay := time.Second
-		if attempt == 0 {
-			delay = 100 * time.Millisecond
-		} else {
-			delay = time.Second << (attempt - 1)
-		}
+		delay := 100 * time.Millisecond << min(budget.consecutive, 3)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -764,7 +787,7 @@ func downloadWithRetry(ctx context.Context, c *hfClient, url, base, dest string,
 		case <-timer.C:
 		}
 	}
-	return fmt.Errorf("download failed after 4 attempts without progress: %w", lastErr)
+	return fmt.Errorf("download failed after 20 attempts: %w", lastErr)
 }
 
 type downloadIncompleteError struct {

@@ -296,6 +296,7 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 	}
 	t, err := m.queue.addDisk(src.path, diskID, free, margin, src.size, "move", title, actor, func(ctx context.Context, t *Task) (any, error) {
 		m.queue.update(t, func(t *Task) {
+			t.MovePhase = "copying"
 			t.MoveSourceDir = req.Dir
 			t.MoveTargetDir = req.To
 			t.MovePath = req.Path
@@ -305,6 +306,9 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 				t.MovePartPaths[i] = rel + ".part"
 			}
 		})
+		if err := m.queue.flushPersist(); err != nil {
+			return nil, fmt.Errorf("could not persist move phase: %w", err)
+		}
 		current, _ := m.state()
 		target, ok := findDir(current.ModelManager, to.ID)
 		if !ok || target.Path != to.Path {
@@ -385,6 +389,10 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 					t.MoveInstalledPaths = append(t.MoveInstalledPaths, rel)
 				}
 			})
+			if err := m.queue.flushPersist(); err != nil {
+				undo()
+				return nil, fmt.Errorf("could not persist installed move file: %w", err)
+			}
 			fi, err := root.Lstat(rel)
 			if err != nil {
 				undo()
@@ -394,6 +402,10 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 			done += fi.Size()
 		}
 		if err := verify(); err != nil {
+			undo()
+			return nil, err
+		}
+		if err := m.setMovePhase(t, "switching"); err != nil {
 			undo()
 			return nil, err
 		}
@@ -419,6 +431,9 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 			undo()
 			return nil, err
 		}
+		if err := m.setMovePhase(t, "removing-source"); err != nil {
+			return nil, fmt.Errorf("destination is ready; source kept because move phase was not saved: %w", err)
+		}
 		// Without a config commit, removing the source is the commit point:
 		// a cancellation before it drops the copy, one after it is refused.
 		if len(ids) == 0 {
@@ -441,6 +456,13 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 	}
 	m.audit(actor, "move-queued", map[string]any{"path": src.path, "to": newPath, "models": ids})
 	writeJSON(w, http.StatusAccepted, t)
+}
+
+func (m *Manager) setMovePhase(task *Task, phase string) error {
+	if !m.queue.updateID(task.ID, func(t *Task) { t.MovePhase = phase }) {
+		return errors.New("move task disappeared before phase transition")
+	}
+	return m.queue.flushPersist()
 }
 
 // repointModel changes complete path arguments in registered model commands

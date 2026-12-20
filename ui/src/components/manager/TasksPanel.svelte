@@ -27,6 +27,9 @@
         {#if task.kind === "move" && task.state === "interrupted"}
           <Button size="sm" variant="outline" disabled={m.loading} onclick={() => m.retryMove(task.id)}>Retry move</Button>
         {/if}
+        {#if task.kind === "move" && task.moveFinishAvailable}
+          <Button size="sm" variant="outline" disabled={m.loading || active(task)} onclick={() => m.finishMove(task.id)}>Finish move</Button>
+        {/if}
       </div>
       {#if task.bytesTotal > 0}
         <progress class="w-full accent-primary" aria-label={task.title} value={task.bytesDone} max={task.bytesTotal}
