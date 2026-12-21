@@ -22,7 +22,7 @@ func TestSupportProvider_ManagerTasksRequireCredentialAndRedactPaths(t *testing.
 			t.Errorf("unexpected manager path %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[{"id":"task-1","kind":"download","state":"running","bytesDone":12,"bytesTotal":20,"path":"/private/model.gguf","error":"secret-manager-key"}]`))
+		_, _ = w.Write([]byte(`[{"id":"task-1","kind":"download","state":"running","bytesDone":12,"bytesTotal":20,"path":"/private/model.gguf","error":"secret-manager-key","apiKey":"secret-api-key","token":"secret-token","headers":{"Authorization":"Bearer secret-header"}}]`))
 	})
 	p := newSupportProvider(&Server{manager: manager})
 
@@ -36,8 +36,10 @@ func TestSupportProvider_ManagerTasksRequireCredentialAndRedactPaths(t *testing.
 	if err != nil || result.IsError {
 		t.Fatalf("authorized result = %+v, error %v", result, err)
 	}
-	if strings.Contains(result.Content, "/private") || strings.Contains(result.Content, "secret-manager-key") || strings.Contains(result.Content, "error") {
-		t.Fatalf("sensitive task details leaked: %s", result.Content)
+	for _, secret := range []string{"/private", "secret-manager-key", "secret-api-key", "secret-token", "secret-header", "Authorization", "error"} {
+		if strings.Contains(result.Content, secret) {
+			t.Fatalf("sensitive task details leaked (%s): %s", secret, result.Content)
+		}
 	}
 	var got []map[string]any
 	if err := json.Unmarshal([]byte(result.Content), &got); err != nil || len(got) != 1 || got[0]["state"] != "running" {
