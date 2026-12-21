@@ -1573,8 +1573,11 @@ func TestFIFO_PlacementLearnsVRAMByEffectiveSignatureAndGPU(t *testing.T) {
 	if _, ok := s.placementSnapshot(); !ok {
 		t.Fatal("placement snapshot unavailable")
 	}
-	if got := s.placement.cfg.Models["m"].Request.Single; got != 12*placementGiB {
-		t.Fatalf("learned demand = %d, want 12 GiB", got/placementGiB)
+	if got := s.placement.cfg.Models["m"].Request.Single; got != 10*placementGiB {
+		t.Fatalf("configured demand = %d, want 10 GiB", got/placementGiB)
+	}
+	if got := s.placement.cfg.Models["m"].Request.SingleByGPU; !reflect.DeepEqual(got, []int64{12 * placementGiB, 10 * placementGiB}) {
+		t.Fatalf("per-GPU learned demand = %v, want [12 10] GiB", got)
 	}
 	if got := s.placement.residents["m"].vector[0]; got != 12*placementGiB {
 		t.Fatalf("resident accounting = %d, want 12 GiB", got/placementGiB)
@@ -1590,6 +1593,36 @@ func TestFIFO_PlacementLearnsVRAMByEffectiveSignatureAndGPU(t *testing.T) {
 	}
 	if got := s.placement.cfg.Models["m"].Request.Single; got != 8*placementGiB {
 		t.Fatalf("changed effective config reused learned demand %d, want estimate 8 GiB", got/placementGiB)
+	}
+}
+
+func TestFIFO_PlacementAppliesLearnedVRAMOnlyToMeasuredGPU(t *testing.T) {
+	now := placementNow
+	gpus := placementFreshGPUs(now)
+	gpus[0].External = 12 * placementGiB
+	gpus[1].Capacity = 11 * placementGiB
+	f := newFakePlacementEffects(gpus)
+	signature := placementSignature()
+	cfg := placementConfig(f, &now, map[string]PlacementModel{
+		"m": {Request: Request{LogicalID: "m", Signature: signature, Single: 10 * placementGiB}},
+	})
+	cfg.InstanceMemory = func() map[string]map[string]int64 {
+		return map[string]map[string]int64{"m": {"gpu-0": 12 * placementGiB}}
+	}
+	s := newPlacementFIFO(t, cfg, f)
+	s.placement.residents["m"] = &placementResident{
+		key: "m", logicalID: "m", signature: signature,
+		vector: []int64{10 * placementGiB, 0}, state: InstanceReady,
+	}
+
+	if _, ok := s.placementSnapshot(); !ok {
+		t.Fatal("placement snapshot unavailable")
+	}
+	delete(s.placement.residents, "m")
+	decision, ok := s.placementPlanForContext("m", 0, now)
+	if !ok || decision.Action != ActionLoad || !reflect.DeepEqual(decision.GPUs, []string{"gpu-1"}) ||
+		!reflect.DeepEqual(decision.Vector, []int64{0, 10 * placementGiB}) {
+		t.Fatalf("placement with GPU-specific learned demand = %+v, ok=%t", decision, ok)
 	}
 }
 

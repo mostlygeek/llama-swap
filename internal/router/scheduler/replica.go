@@ -88,7 +88,7 @@ func (p PhysicalPlanner) PlanReplicas(now time.Time, snapshot Snapshot, req Requ
 	if inst.State == InstanceSaturated && inst.Active > 0 && replicaEligible(inst, req) {
 		if gpu, ok := emptyInactiveGPUForReplica(snapshot, avail, req); ok {
 			vector := make([]int64, len(snapshot.GPUs))
-			vector[gpu] = req.Single
+			vector[gpu] = req.singleForGPU(gpu)
 			return loadDecision(snapshot, vector, []int{gpu}, nil, nil, ReasonDirectSingle)
 		}
 	}
@@ -246,7 +246,7 @@ func emptyInactiveGPUForReplica(snapshot Snapshot, avail []int64, req Request) (
 		if gpuActive(snapshot, gi) {
 			continue
 		}
-		if avail[gi] < req.Single {
+		if avail[gi] < req.singleForGPU(gi) {
 			continue
 		}
 		if gpuHasResidentOrReservation(snapshot, gi) {

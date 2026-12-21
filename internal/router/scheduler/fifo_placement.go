@@ -460,7 +460,7 @@ func placementClaimNeed(req Request, decision Decision, snapshot Snapshot) map[s
 		viable := make(map[string]bool, len(snapshot.GPUs))
 		for i, gpu := range snapshot.GPUs {
 			usable := subClamp(subClamp(subClamp(gpu.Capacity, gpu.Margin), gpu.External), protected[i])
-			if usable >= req.Single {
+			if usable >= req.singleForGPU(i) {
 				viable[gpu.UUID] = true
 			}
 		}
@@ -470,8 +470,11 @@ func placementClaimNeed(req Request, decision Decision, snapshot Snapshot) map[s
 			deficits = requestDeficit(snapshot, avail, req)
 		}
 		for _, deficit := range deficits {
-			if deficit.Bytes > 0 && viable[deficit.GPU] {
-				need[deficit.GPU] = req.Single
+			for i, gpu := range snapshot.GPUs {
+				if deficit.Bytes > 0 && gpu.UUID == deficit.GPU && viable[gpu.UUID] {
+					need[gpu.UUID] = req.singleForGPU(i)
+					break
+				}
 			}
 		}
 	}
@@ -975,6 +978,7 @@ func (s *FIFO) fanoutReplicaPlan(primary, canonical string, waiters int, now tim
 	if !ok {
 		return Decision{}, false
 	}
+	model = p.cfg.Models[canonical]
 	_, avail := placementResources(snapshot)
 	for _, available := range avail {
 		if available < 0 {
@@ -993,7 +997,7 @@ func (s *FIFO) fanoutReplicaPlan(primary, canonical string, waiters int, now tim
 		return Decision{}, false
 	}
 	vector := make([]int64, len(snapshot.GPUs))
-	vector[gpu] = model.Request.Single
+	vector[gpu] = model.Request.singleForGPU(gpu)
 	return Decision{
 		Action:  ActionLoad,
 		Reason:  ReasonDirectSingle,
@@ -1031,7 +1035,7 @@ func fanoutSpareGPU(snapshot Snapshot, avail []int64, req Request, now time.Time
 		if gpuActive(snapshot, gi) {
 			continue
 		}
-		if avail[gi] < req.Single {
+		if avail[gi] < req.singleForGPU(gi) {
 			continue
 		}
 		if gpuHasResidentOrReservation(snapshot, gi) {
@@ -1187,14 +1191,21 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 		if model.Request.Split != nil {
 			continue
 		}
-		for key, actual := range p.learned {
-			if key.signature == model.Request.Signature && actual > model.Request.Single {
-				model.Request.Single = actual
-			}
-		}
+		model.Request.SingleByGPU = learnedDemandByGPU(p.learned, model.Request.Signature, gpus, model.Request.Single)
 		p.cfg.Models[modelID] = model
 	}
 	return snapshot, true
+}
+
+func learnedDemandByGPU(learned map[learnedMemoryKey]int64, signature ProcessSignature, gpus []GPU, configured int64) []int64 {
+	demands := make([]int64, len(gpus))
+	for i, gpu := range gpus {
+		demands[i] = configured
+		if measured := learned[learnedMemoryKey{signature: signature, gpuUUID: gpu.UUID}]; measured > demands[i] {
+			demands[i] = measured
+		}
+	}
+	return demands
 }
 
 func (s *FIFO) recordPlacementDemand(modelID string, now time.Time) {
@@ -1299,15 +1310,15 @@ func (s *FIFO) OnPlacementInventoryChanged() {
 // false when the GPU inventory changed since EnablePlacement; callers must
 // defer, not act.
 func (s *FIFO) placementPlanForContext(canonical string, contextTokens int, now time.Time) (Decision, bool) {
+	snapshot, ok := s.placementSnapshot()
+	if !ok {
+		return Decision{Action: ActionWait, Reason: ReasonInvalidInput, Detail: "GPU inventory changed since placement was enabled"}, false
+	}
 	model := s.placement.cfg.Models[canonical]
 	request := model.Request
 	request.LogicalID = canonical
 	if contextTokens > 0 {
 		request.Signature.Context = contextTokens
-	}
-	snapshot, ok := s.placementSnapshot()
-	if !ok {
-		return Decision{Action: ActionWait, Reason: ReasonInvalidInput, Detail: "GPU inventory changed since placement was enabled"}, false
 	}
 	decision := s.planReplicasWithUnavailableGPUs(canonical, now, snapshot, request, model.MaxReplicas, s.plannerForPolicy(model.Policy))
 	decision.Context = request.Signature.Context
@@ -1637,11 +1648,11 @@ func (s *FIFO) directReplicaOnEmptyGPU(req HandlerReq, canonical string, request
 			continue
 		}
 		seen[gi] = true
-		if gpuActive(snapshot, gi) || available[gi] < request.Single || gpuHasResidentOrReservation(snapshot, gi) {
+		if gpuActive(snapshot, gi) || available[gi] < request.singleForGPU(gi) || gpuHasResidentOrReservation(snapshot, gi) {
 			continue
 		}
 		vector := make([]int64, len(snapshot.GPUs))
-		vector[gi] = request.Single
+		vector[gi] = request.singleForGPU(gi)
 		decision := loadDecision(snapshot, vector, []int{gi}, nil, nil, ReasonDirectSingle)
 		decision.Context = request.Signature.Context
 		if s.validReplicaLoad(req, canonical, decision, snapshot) {

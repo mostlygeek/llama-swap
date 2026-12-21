@@ -127,10 +127,18 @@ type Snapshot struct {
 // Single is the bytes needed for a one-GPU instance. Split, when non-nil, is a
 // complete per-GPU vector for one indivisible distributed instance.
 type Request struct {
-	LogicalID string
-	Signature ProcessSignature
-	Single    int64
-	Split     []int64
+	LogicalID   string
+	Signature   ProcessSignature
+	Single      int64
+	SingleByGPU []int64
+	Split       []int64
+}
+
+func (r Request) singleForGPU(gpu int) int64 {
+	if gpu >= 0 && gpu < len(r.SingleByGPU) && r.SingleByGPU[gpu] > r.Single {
+		return r.SingleByGPU[gpu]
+	}
+	return r.Single
 }
 
 // Victim is one exact resident that must be stopped for a load plan.
@@ -208,15 +216,15 @@ func (p PhysicalPlanner) Plan(now time.Time, snapshot Snapshot, req Request) Dec
 	if req.Single > 0 {
 		if gi, ok := p.directSingle(snapshot, avail, order, req, now); ok {
 			vector := make([]int64, len(snapshot.GPUs))
-			vector[gi] = req.Single
+			vector[gi] = req.singleForGPU(gi)
 			return loadDecision(snapshot, vector, []int{gi}, nil, nil, ReasonDirectSingle)
 		}
 		if plan, ok, retained := p.evictSingle(snapshot, avail, order, req); retained {
 			return Decision{Action: ActionWait, Reason: ReasonRetainedByDemand, Detail: "a lower-demand busy/loading resident is being retained"}
 		} else if ok {
 			vector := make([]int64, len(snapshot.GPUs))
-			vector[plan.gpu] = req.Single
-			deficit := singleDeficit(snapshot, avail, plan.gpu, req.Single)
+			vector[plan.gpu] = req.singleForGPU(plan.gpu)
+			deficit := singleDeficit(snapshot, avail, plan.gpu, req.singleForGPU(plan.gpu))
 			return loadDecision(snapshot, vector, []int{plan.gpu}, plan.victims, deficit, ReasonEvictSingle)
 		}
 	}
@@ -394,6 +402,12 @@ func validatePlacementInput(snapshot Snapshot, req Request) string {
 	}
 	if req.Single < 0 {
 		return "request single-GPU demand is negative"
+	}
+	if len(req.SingleByGPU) != 0 && len(req.SingleByGPU) != n {
+		return fmt.Sprintf("request single-GPU demand vector length %d, want %d", len(req.SingleByGPU), n)
+	}
+	if negativeVector(req.SingleByGPU) {
+		return "request single-GPU demand vector has a negative entry"
 	}
 	if req.Split != nil {
 		if len(req.Split) != n {
@@ -573,7 +587,7 @@ func deficitBytes(need, avail int64) int64 {
 func (p PhysicalPlanner) directSingle(snapshot Snapshot, avail []int64, order []int, req Request, now time.Time) (int, bool) {
 	var candidates []int
 	for _, gi := range order {
-		if avail[gi] >= req.Single {
+		if avail[gi] >= req.singleForGPU(gi) {
 			candidates = append(candidates, gi)
 		}
 	}
@@ -649,7 +663,7 @@ func (p PhysicalPlanner) evictSingle(snapshot Snapshot, avail []int64, order []i
 	var best victimPlan
 	found := false
 	for _, gi := range order {
-		deficit := deficitBytes(req.Single, avail[gi])
+		deficit := deficitBytes(req.singleForGPU(gi), avail[gi])
 		if deficit <= 0 {
 			continue
 		}
@@ -744,7 +758,7 @@ func retainedByDemand(snapshot Snapshot, plan victimPlan, request Request) bool 
 				resident.Active <= 0 && resident.State == InstanceReady {
 				continue
 			}
-			if victim.Demand > resident.Demand*1.5 && requestFitsWithoutInstance(snapshot, residentIndex, request.Single) {
+			if victim.Demand > resident.Demand*1.5 && requestFitsWithoutInstance(snapshot, residentIndex, request) {
 				return true
 			}
 		}
@@ -752,11 +766,12 @@ func retainedByDemand(snapshot Snapshot, plan victimPlan, request Request) bool 
 	return false
 }
 
-func requestFitsWithoutInstance(snapshot Snapshot, instanceIndex int, bytes int64) bool {
-	if instanceIndex < 0 || instanceIndex >= len(snapshot.Instances) || bytes <= 0 {
+func requestFitsWithoutInstance(snapshot Snapshot, instanceIndex int, request Request) bool {
+	if instanceIndex < 0 || instanceIndex >= len(snapshot.Instances) || request.Single <= 0 {
 		return false
 	}
 	for gpuIndex, gpu := range snapshot.GPUs {
+		bytes := request.singleForGPU(gpuIndex)
 		vectors := make([][]int64, 0, len(snapshot.Instances))
 		for i, instance := range snapshot.Instances {
 			if i != instanceIndex {
@@ -980,7 +995,7 @@ func requestDeficit(snapshot Snapshot, avail []int64, req Request) []Deficit {
 	var deficits []Deficit
 	if req.Single > 0 {
 		for i, gpu := range snapshot.GPUs {
-			if missing := deficitBytes(req.Single, avail[i]); missing > 0 {
+			if missing := deficitBytes(req.singleForGPU(i), avail[i]); missing > 0 {
 				deficits = append(deficits, Deficit{GPU: gpu.UUID, Bytes: missing})
 			}
 		}
@@ -1033,8 +1048,8 @@ func futureFeasible(snapshot Snapshot, req Request, includeExternal, includeRese
 	}
 
 	if req.Single > 0 {
-		for _, available := range avail {
-			if available >= req.Single {
+		for i, available := range avail {
+			if available >= req.singleForGPU(i) {
 				return true
 			}
 		}
