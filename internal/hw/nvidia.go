@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/cpu"
@@ -167,33 +168,41 @@ func QueryNvidiaPlacementFor(ctx context.Context, uuids []string) ([]NvidiaPlace
 	}
 	const deviceFields = "uuid,memory.total,memory.used,memory.reserved"
 	const processFields = "gpu_uuid,pid,used_memory"
-	result := make([]NvidiaPlacementGPU, 0, len(uuids))
-	for _, uuid := range uuids {
-		deviceOutput, err := exec.CommandContext(ctx, "nvidia-smi", "-i", uuid, "--query-gpu="+deviceFields, "--format=csv,noheader,nounits").CombinedOutput()
-		if err != nil {
-			result = append(result, NvidiaPlacementGPU{UUID: uuid, Err: fmt.Sprintf("querying GPU: %v: %s", err, strings.TrimSpace(string(deviceOutput)))})
-			continue
-		}
-		devices, err := parseNvidiaPlacementDevices(string(deviceOutput))
-		if err != nil || len(devices) != 1 || devices[0].UUID != uuid {
-			if err == nil {
-				err = fmt.Errorf("driver returned an unexpected GPU identity")
-			}
-			result = append(result, NvidiaPlacementGPU{UUID: uuid, Err: err.Error()})
-			continue
-		}
-		processOutput, err := exec.CommandContext(ctx, "nvidia-smi", "-i", uuid, "--query-compute-apps="+processFields, "--format=csv,noheader,nounits").CombinedOutput()
-		if err != nil {
-			devices[0].Err = fmt.Sprintf("querying GPU processes: %v: %s", err, strings.TrimSpace(string(processOutput)))
-		} else if err := applyNvidiaPlacementProcesses(devices, string(processOutput)); err != nil {
-			devices[0].Err = err.Error()
-		}
-		if devices[0].Err == "" {
-			devices[0].SampledAt = time.Now()
-		}
-		result = append(result, devices[0])
+	result := make([]NvidiaPlacementGPU, len(uuids))
+	var wg sync.WaitGroup
+	for i, uuid := range uuids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result[i] = queryNvidiaPlacementGPU(ctx, uuid, deviceFields, processFields)
+		}()
 	}
+	wg.Wait()
 	return result, nil
+}
+
+func queryNvidiaPlacementGPU(ctx context.Context, uuid, deviceFields, processFields string) NvidiaPlacementGPU {
+	deviceOutput, err := exec.CommandContext(ctx, "nvidia-smi", "-i", uuid, "--query-gpu="+deviceFields, "--format=csv,noheader,nounits").CombinedOutput()
+	if err != nil {
+		return NvidiaPlacementGPU{UUID: uuid, Err: fmt.Sprintf("querying GPU: %v: %s", err, strings.TrimSpace(string(deviceOutput)))}
+	}
+	devices, err := parseNvidiaPlacementDevices(string(deviceOutput))
+	if err != nil || len(devices) != 1 || devices[0].UUID != uuid {
+		if err == nil {
+			err = fmt.Errorf("driver returned an unexpected GPU identity")
+		}
+		return NvidiaPlacementGPU{UUID: uuid, Err: err.Error()}
+	}
+	processOutput, err := exec.CommandContext(ctx, "nvidia-smi", "-i", uuid, "--query-compute-apps="+processFields, "--format=csv,noheader,nounits").CombinedOutput()
+	if err != nil {
+		devices[0].Err = fmt.Sprintf("querying GPU processes: %v: %s", err, strings.TrimSpace(string(processOutput)))
+	} else if err := applyNvidiaPlacementProcesses(devices, string(processOutput)); err != nil {
+		devices[0].Err = err.Error()
+	}
+	if devices[0].Err == "" {
+		devices[0].SampledAt = time.Now()
+	}
+	return devices[0]
 }
 
 func parseNvidiaPlacementDevices(output string) ([]NvidiaPlacementGPU, error) {

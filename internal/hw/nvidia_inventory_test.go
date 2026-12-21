@@ -80,3 +80,32 @@ func TestNvidiaPlacement_ProcessAccounting(t *testing.T) {
 		t.Fatalf("empty process table: %v", err)
 	}
 }
+
+func TestNvidiaPlacementFor_SlowGPUDoesNotExhaustSiblingDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake nvidia-smi uses a POSIX shell")
+	}
+	binDir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *"-i GPU-A --query-gpu="*) exec sleep 2 ;;
+  *"-i GPU-B --query-gpu="*) printf 'GPU-B, 24576, 1000, 512\n' ;;
+  *"-i GPU-B --query-compute-apps="*) printf 'No running processes found.\n' ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(binDir, "nvidia-smi"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	gpus, err := QueryNvidiaPlacementFor(ctx, []string{"GPU-A", "GPU-B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gpus) != 2 || gpus[0].Err == "" || gpus[1].Err != "" || gpus[1].UsedMiB != 1000 {
+		t.Fatalf("per-GPU results = %#v, want GPU-A failed and GPU-B healthy", gpus)
+	}
+}
