@@ -205,7 +205,11 @@ func removeModels(raw []byte, ids []string) ([]byte, error) {
 	}
 	root := doc.Content[0]
 	lines := strings.SplitAfter(string(raw), "\n")
-	drop := make([]bool, len(lines)+2)
+	nLines := len(lines) + 2
+	if nLines < len(lines) {
+		return nil, errors.New("config too large to parse")
+	}
+	drop := make([]bool, nLines)
 	// A key's block starts at the comments right above it.
 	start := func(line int) int {
 		for line > 1 && strings.HasPrefix(strings.TrimSpace(lines[line-2]), "#") {
