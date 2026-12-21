@@ -111,7 +111,7 @@ async function askJudge(prompt: string, opts: JudgeOptions): Promise<string> {
       headers,
       signal: controller.signal,
       body: JSON.stringify({
-        model: opts.model,
+        model: typeof opts.model === "string" ? opts.model.replace(/[^\w.:-]/g, "") : "",
         stream: false,
         temperature: 0,
         messages: [

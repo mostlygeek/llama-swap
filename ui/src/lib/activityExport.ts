@@ -279,7 +279,7 @@ export interface MarkdownColumn {
 // Cell values are free-form (metadata especially), so pipes are escaped and
 // any line break is flattened to keep every row on one line.
 function escapeCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/[\r\n\t]+/g, " ");
+  return value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/[\r\n\t]+/g, " ");
 }
 
 /** Render rows as GitHub-flavored markdown table source, columns in order. */

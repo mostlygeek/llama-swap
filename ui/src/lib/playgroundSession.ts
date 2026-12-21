@@ -2,10 +2,16 @@ const SESSION_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const SESSION_SUFFIX_LENGTH = 5;
 
 function createPlaygroundSessionID(): string {
-  const random = crypto.getRandomValues(new Uint8Array(SESSION_SUFFIX_LENGTH));
+  const alphabetLength = SESSION_ALPHABET.length;
+  const maxValidByte = 255 - (256 % alphabetLength);
   let suffix = "";
-  for (const value of random) {
-    suffix += SESSION_ALPHABET[value % SESSION_ALPHABET.length];
+  const random = crypto.getRandomValues(new Uint8Array(SESSION_SUFFIX_LENGTH));
+  for (let i = 0; i < SESSION_SUFFIX_LENGTH; i++) {
+    let value: number;
+    do {
+      value = random[i];
+    } while (value > maxValidByte);
+    suffix += SESSION_ALPHABET[value % alphabetLength];
   }
   return `lspg-${suffix}`;
 }

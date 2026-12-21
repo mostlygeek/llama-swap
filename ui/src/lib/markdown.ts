@@ -217,7 +217,7 @@ export function splitCompleteBlocks(text: string): { complete: string; pending: 
 
     if (inFence) {
       // Check for closing fence: same character, at least 3, no other content
-      if (new RegExp(`^\\s*${fenceChar.replace(/~/g, "\\~")}{3,}\\s*$`).test(trimmed)) {
+      if (new RegExp(`^\\s*${fenceChar.replace(/[\\^$.*+?(){}\[\]|]/g, "\\$&")}{3,}\\s*$`).test(trimmed)) {
         inFence = false;
         fenceChar = "";
         lastCompleteBoundary = i;
