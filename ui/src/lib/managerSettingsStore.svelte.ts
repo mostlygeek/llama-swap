@@ -38,6 +38,8 @@ export class SettingsStore extends ManagerSession {
     router: this.routingDraft ? routerError(this.routingDraft) : "",
   });
   confirmingPart = $state<Part | "">("");
+  placementRuntime = $state.raw<RoutingResponse["placementRuntime"]>(null);
+  placementRuntimeError = $state("");
   storageDevices = $state<StorageDevice[]>([]);
   storageItems = $state<StorageItem[]>([]);
   storageLoaded = $state(false);
@@ -46,6 +48,8 @@ export class SettingsStore extends ManagerSession {
   storageTask = $state<Task>();
   storageTaskAction = $state<"scan" | "delete">();
   private storagePollTimer?: ReturnType<typeof setTimeout>;
+  private placementRuntimePollTimer?: ReturnType<typeof setInterval>;
+  private placementRuntimePolling = false;
   // Which card shows the error or notice of the last save.
   scope = $state<"settings" | Part>("settings");
 
@@ -54,11 +58,46 @@ export class SettingsStore extends ManagerSession {
     return () => this.dispose();
   }
 
+  startPlacementRuntimePolling() {
+    if (this.placementRuntimePollTimer === undefined) {
+      void this.refreshPlacementRuntime();
+      this.placementRuntimePollTimer = setInterval(() => void this.refreshPlacementRuntime(), 5000);
+    }
+    return () => {
+      clearInterval(this.placementRuntimePollTimer);
+      this.placementRuntimePollTimer = undefined;
+    };
+  }
+
+  async refreshPlacementRuntime() {
+    if (!this.routing || this.placementRuntimePolling) return;
+    this.placementRuntimePolling = true;
+    const signal = this.signal;
+    try {
+      const routing = await this.api<RoutingResponse>("routing?suggest=gpu");
+      if (!signal.aborted) {
+        this.placementRuntime = routing.placementRuntime ?? null;
+        this.placementRuntimeError = "";
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        this.placementRuntimeError = error instanceof Error ? error.message : "Could not refresh runtime GPU status.";
+        if (error instanceof ManagerError && [401, 403].includes(error.status)) this.fail(error);
+      }
+    } finally {
+      this.placementRuntimePolling = false;
+    }
+  }
+
   override lock() {
     super.lock();
     clearTimeout(this.storagePollTimer);
     this.storagePollTimer = undefined;
+    clearInterval(this.placementRuntimePollTimer);
+    this.placementRuntimePollTimer = undefined;
     this.response = this.draft = this.task = this.routing = this.routingDraft = undefined;
+    this.placementRuntime = null;
+    this.placementRuntimeError = "";
     this.confirming = false;
     this.confirmingPart = "";
     this.storageDevices = [];
@@ -73,6 +112,8 @@ export class SettingsStore extends ManagerSession {
     super.dispose();
     clearTimeout(this.storagePollTimer);
     this.storagePollTimer = undefined;
+    clearInterval(this.placementRuntimePollTimer);
+    this.placementRuntimePollTimer = undefined;
   }
 
   // After a completed save, a card whose unsaved edits conflict keeps its old
@@ -109,6 +150,7 @@ export class SettingsStore extends ManagerSession {
     if (!routingConflict) {
       this.routing = routing;
       this.routingDraft = next;
+      this.placementRuntime = routing.placementRuntime ?? null;
     }
     this.conflict = settingsConflict || routingConflict;
     void this.loadStorage();

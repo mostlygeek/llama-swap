@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { tick } from "svelte";
   import { TriangleAlert } from "@lucide/svelte";
   import { Input } from "$lib/components/ui/input";
@@ -9,6 +10,7 @@
   import RoutingPartCard from "./RoutingPartCard.svelte";
   let { m }: { m: SettingsStore } = $props();
   const manager = useManager();
+  onMount(() => m.startPlacementRuntimePolling());
   const modes = [
     { value: "group", label: "Groups", help: "The groups decide which models unload each other." },
     { value: "capacity", label: "Capacity", help: "Models stay loaded together while their memory fits." },
@@ -66,7 +68,7 @@
           <div class="grid gap-2 sm:grid-cols-2">
             {#each d.placement.gpus as budget (budget.uuid)}
               {@const detected = d.detectedGPUs.find((gpu) => gpu.uuid === budget.uuid)}
-              {@const actual = d.placementRuntime?.gpus?.find((gpu) => gpu.uuid === budget.uuid)}
+              {@const actual = m.placementRuntime?.gpus?.find((gpu) => gpu.uuid === budget.uuid)}
               {@const externalMiB = actual?.externalBytes != null ? Math.ceil(actual.externalBytes / 1048576) : budget.externalMiB}
               {@const loaded = d.placementRuntime?.instances?.filter((instance) => instance.gpus.includes(budget.uuid)) ?? []}
               <div class="rounded border p-2 text-xs" title={budget.uuid}>
@@ -75,11 +77,12 @@
                 <p>Usable {mib(Math.max(0, budget.capacityMiB - budget.marginMiB - externalMiB))}</p>
                 <p>Measured use: {actual?.usedBytes != null ? mib(Math.ceil(actual.usedBytes / 1048576)) : "Unavailable"}</p>
                 {#if actual?.unavailableReason}<p role="status" class="text-destructive">Unavailable: {actual.unavailableReason}</p>{/if}
-                {#if actual?.memoryFresh === false}<p role="status" class="text-destructive">Driver memory sample is stale or unavailable; new loads are blocked.</p>{/if}
+                {#if actual?.memoryFresh === false && actual.unavailableReason}<p role="status" class="text-destructive">Driver memory sample is stale or unavailable; new loads are blocked.</p>{/if}
                 <p class="text-muted-foreground">Loaded models: {loaded.length ? loaded.map((instance) => instance.model).join(", ") : "None reported"}</p>
               </div>
             {/each}
           </div>
+          {#if m.placementRuntimeError}<p role="status" class="text-destructive">Could not refresh runtime GPU status: {m.placementRuntimeError}</p>{/if}
           <div class="overflow-x-auto">
             <table class="w-full text-left text-xs">
               <thead class="text-muted-foreground"><tr><th class="py-1">Model</th><th>singleMiB</th><th>Estimate</th></tr></thead>

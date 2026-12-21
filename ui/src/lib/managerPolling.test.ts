@@ -94,3 +94,51 @@ it("clears the polling error once polling recovers", async () => {
   await vi.advanceTimersByTimeAsync(1000);
   expect(store.error).toBe("");
 });
+
+it("polls placement runtime without replacing the routing draft", async () => {
+  const calls: string[] = [];
+  let memoryFresh = true;
+  vi.stubGlobal("sessionStorage", { setItem: vi.fn(), removeItem: vi.fn() });
+  vi.stubGlobal("fetch", async (path: string) => {
+    const route = path.split("/").at(-1)!;
+    calls.push(route);
+    if (route === "settings") return Response.json({ configSha: "same", settings: {} });
+    if (route === "routing?suggest=gpu") {
+      return Response.json({
+        configSha: "same",
+        use: "capacity",
+        pools: { vram: 24, ram: 24 },
+        proposedPools: { vram: 24, ram: 24 },
+        groups: { g: { swap: true, exclusive: false, persistent: false, members: [] } },
+        placement: { gpus: [{ uuid: "GPU-1", capacityMiB: 24000, marginMiB: 0, externalMiB: 0 }] },
+        placementRuntime: { gpus: [{ uuid: "GPU-1", memoryFresh }] },
+      });
+    }
+    if (route === "storage") return Response.json({ devices: [] });
+    if (route === "leftovers") return Response.json({ items: [] });
+    return Response.json({});
+  });
+  const store = new SettingsStore();
+  await store.connect("test");
+  store.routingDraft!.groups[0].name = "unsaved draft";
+  store.routingDraft!.use = "group";
+  const draft = store.routingDraft;
+  calls.length = 0;
+  memoryFresh = false;
+  const stop = store.startPlacementRuntimePolling();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls).toEqual(["routing?suggest=gpu"]);
+  expect(store.placementRuntime?.gpus?.[0].memoryFresh).toBe(false);
+  expect(store.routingDraft).toBe(draft);
+  expect(store.routingDraft?.groups[0].name).toBe("unsaved draft");
+  expect(store.routingDraft?.use).toBe("group");
+
+  calls.length = 0;
+  memoryFresh = true;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(calls).toEqual(["routing?suggest=gpu"]);
+  expect(store.placementRuntime?.gpus?.[0].memoryFresh).toBe(true);
+  expect(store.routingDraft?.groups[0].name).toBe("unsaved draft");
+  stop();
+  store.dispose();
+});
