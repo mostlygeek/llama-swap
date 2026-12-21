@@ -530,6 +530,24 @@ func TestRouterPlacement_SignatureIsOpaqueAndStable(t *testing.T) {
 	require.NotEqual(t, first, third)
 }
 
+func TestRouterPlacement_SignatureTracksGGUFPathNotFileContents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "qwen.gguf")
+	require.NoError(t, os.WriteFile(path, []byte("first model"), 0600))
+	model := config.ModelConfig{Cmd: fmt.Sprintf("llama-server -m %q", path)}
+	first, err := placementSignature(model)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(path, []byte("replacement model"), 0600))
+	replaced, err := placementSignature(model)
+	require.NoError(t, err)
+	require.Equal(t, first, replaced)
+
+	model.Cmd = fmt.Sprintf("llama-server -m %q", filepath.Join(filepath.Dir(path), "other.gguf"))
+	changedPath, err := placementSignature(model)
+	require.NoError(t, err)
+	require.NotEqual(t, first, changedPath)
+}
+
 func TestRouterPlacement_QueueCapAndTimeoutReachScheduler(t *testing.T) {
 	// Verify that capacity placement config values (queueTimeoutSeconds,
 	// maxQueuedRequestsPerModel) are propagated to the scheduler's

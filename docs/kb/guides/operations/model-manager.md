@@ -238,10 +238,12 @@ models:
 
 `singleMiB` is the minimum whole-process reservation. After a successful load,
 llama-swap records higher measured process VRAM for that effective launch
-configuration and GPU. A changed GGUF, quantization, context, `-np`, KV type,
-MTP/draft options, environment, or GPU starts from the configured estimate
-again. The measured value never lowers `singleMiB`; own process memory is
-subtracted before external pressure is applied, so it is not counted twice.
+configuration and GPU. Changing the GGUF path, quantization, context, `-np`, KV
+type, MTP/draft options, environment, or GPU starts from the configured
+estimate again. Replacing a GGUF file in place does not change the path-based
+signature, so learned demand remains until an effective launch option changes.
+The measured value never lowers `singleMiB`; own process memory is subtracted
+before external pressure is applied, so it is not counted twice.
 `maxReplicas: 2` opts into at most one extra
 single-GPU copy when a second GPU has enough budget; it does not duplicate a
 split model. Leave it at 0 or 1 to disable replicas. Concurrent requests
