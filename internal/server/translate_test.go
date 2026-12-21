@@ -11,7 +11,7 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
-	"github.com/mostlygeek/llama-swap/internal/store"
+	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/tidwall/gjson"
 )
 
@@ -23,7 +23,7 @@ func newTranslateServer(t *testing.T, cfg config.Config, local *stubRouter) *Ser
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	st, err := store.New("")
+	st, err := sqlite.New("", "")
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}

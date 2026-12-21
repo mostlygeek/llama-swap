@@ -5,6 +5,146 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-21 — Hard session: store ported to upstream's repository architecture (+ hint, persisted captures)
+
+### What
+
+The biggest port of the catch-up: `internal/store` replaced by upstream's
+contracts + backend split (#1122 final state at v285-era main), captures
+persisted (#1294), read/write pool split (#1486), and #1292's hint plumbing.
+~2000 lines of upstream code taken verbatim, ~600 lines of fork adaptation.
+
+**New layout**
+
+- `internal/store` — contracts only: `Store` interface grouping
+  `ActivityRepository` / `CaptureRepository` / `KeyValueRepository` /
+  `CacheRepository`, plus the domain types (ActivityLogEntry now carries
+  `Task`/`Route`/`PeerID`/`CaptureID`; TokenMetrics gains `DraftRounds`,
+  `PromptMs`, `DecodeMs`, `QueueMs`, `CacheRestoreMs`, `ReasoningTokens`)
+  and the Overview/Diagnostics contracts for the (future) activity-graphs
+  session.
+- `internal/store/sqlite` — the backend (upstream verbatim): two SQLite
+  files (activity+cache+key_values; captures separate so blobs never share
+  the activity file), goose-managed migrations, read/write pool split
+  (#1486), capture repositories with size accounting (#1294).
+
+**Fork migrations reconciled** — the fork's five pre-port files are kept
+verbatim (existing databases have their goose version rows); upstream's
+00004–00010 land as fork 00006–00012 with identical content, and fork
+00013 (`pins`) goes in the captures database as capture_migrations 00002.
+Pre-port databases migrate in place: goose applies everything above the
+recorded maximum; `pinned_captures` (fork 00002) is left behind and
+imported by the server.
+
+**Fork extensions carried into the new architecture**
+
+- Pins: `CaptureRepository.Pin/Unpin/PinnedIDs` backed by a `pins` table in
+  the captures DB; `Prune` excludes pinned captures; `Delete` cascades the
+  pin. The UI contract is unchanged (pin/unpin by activity row ID; the
+  handlers resolve the row's capture ID).
+- Stats page: `ActivityStats` gains `FirstTimestamp`/`LastTimestamp`/
+  `Models []ActivityModelStats`; the sqlite backend computes them
+  (ported from the old store's queries; per-model speed averages only over
+  rows that reported rates).
+- `ActivityRepository.Get(ctx, id)` (fork) for the pin handler.
+- `store.ActivitySortColumn` kept; the sort-key list merged (fork's
+  `duration` + upstream's task/phase keys).
+- `ActivityLogEntry.Pinned` overlay preserved.
+
+**Server rewiring**
+
+- `server.New` takes `store.Store` (interface); metrics monitor too.
+- Capture flow (upstream #1294 model): `store.NewCaptureID(timestamp)` →
+  `Captures().Put` → activity row inserted with `capture_id` (capture
+  BEFORE insert — required so the row carries its ID); `Captures().Prune`
+  bounds total size by `captureBuffer`. The RAM cache tier was removed.
+- Activity pruning keeps the in-memory-store-only guard (upstream parity,
+  restored during review): a disk store never truncates history to
+  `metricsMaxInMemory`; capture pruning always runs (bounded disk).
+- `internal/hint` (upstream #1292): metrics middleware creates the hint
+  context; `localPeerHandler` records local-vs-peer + peer ID;
+  `meteredRoutes` maps endpoints to `hint.Task` (fork adds `TaskVideo` for
+  the /v1/videos surface; upstream's realtime route is not carried).
+- `MigrateLegacyPinnedCaptures` (server, startup + reload): reads the
+  legacy `pinned_captures` blobs (zstd+CBOR of the OLD int-ID struct —
+  decoded via a legacy-shaped struct because fxamacker keys by field
+  name), stores each under a fresh capture ID, pins it, links the
+  activity row's `capture_id`, and clears imported legacy rows. Skipped
+  when captures are not persisted (in-memory pins would vanish on
+  restart); per-row failures keep the legacy row for retry.
+- `config.store.persistCaptures` + `CapturesPath()` (upstream): captures DB
+  path derived as `<path>_captures`; default off (memory captures).
+- `sqlite.New(path, capturesPath)` with goose `Up` above the recorded
+  version — pre-port databases migrate without data loss for activity rows.
+
+### Why
+
+This was the last structural gap to upstream: every future port (activity
+graphs #1435, capture deletion #1431, pause locks #1521, task-aware
+Activity views) is built on this layout. Porting it now — adapted rather
+than verbatim, because upstream's server is interwoven with the auth chain
+that lands in its own later session.
+
+### Commands
+
+    go build ./... && go vet ./...
+    go test -short ./...
+    GOOS=linux gosec ./...
+    aidc-scan ; gitleaks detect --no-git
+
+### Verification
+
+- Upstream's sqlite backend test suite (70 tests: sqlite/activity/
+  captures/cache/keyvalue/load/tailcat) runs green against the fork's
+  migration chain.
+- Fork extension tests (6): Stats fork fields + rollups, Activity.Get,
+  pins (pin/unpin/prune-exempt/unknown-ID), legacy fork database migration
+  (hand-built legacy schema → new chain applies, old row readable).
+- Server suite (616) green: activity listing/overlay, capture view/pin/
+  unpin lifecycle rewritten for flag semantics, record() ordering
+  (capture-before-insert — caught by the failed-request-capture test).
+- Legacy pins import: decode via legacy-shaped struct (int ID) verified by
+  construction; best-effort with warnings, never blocks startup.
+- gosec 0 ×3 GOOS (ledger: G202 re-enters at ×7 for the sqlite backend's
+  placeholder-built queries, G104 grows to ×14 for upstream's error-path
+  closes — both ledgered); semgrep clean; working-tree gitleaks clean.
+
+### Review fixes (fresh-eyes subagent — three data-loss bugs caught, all fixed)
+
+- **H1**: the prune's `DELETE ... WHERE rowid <= cutoff` would have removed
+  pinned captures sitting below the walked range and corrupted the size
+  accounting (phantom excess → runaway deletes). Now deletes exactly the
+  walked rows by ID; regression test pins a capture at the oldest rowid
+  below the cutoff.
+- **H2**: activity pruning ran unconditionally, truncating disk-backed
+  history to `metricsMaxInMemory` on first insert after upgrade. The
+  `IsInMemory()` guard is restored (upstream parity).
+- **H3**: the legacy-pins import lost pins in three ways — it wiped legacy
+  rows even when captures were memory-only (guaranteed loss on the default
+  config), deleted rows whose store write failed, and never linked
+  captures back to activity rows (invisible in the UI). Now: skipped
+  without `persistCaptures`, per-row delete only after a successful
+  import, `capture_id` back-linked, kept-row counting, import also runs on
+  the reload path.
+- M4: legacy-import test suite added (int-ID blob decode, pin+link+clear,
+  undecodable-drop, memory-only skip, API visibility); L6: video paths
+  added to the task backfill; L7: `.UTC()` on the fork Stats timestamps;
+  M5: capture reads bounded by a 10s context.
+
+### Notes
+
+- The `internal/server/usage` extraction (#1292's parser half) is now
+  unblocked and queued next: the store fields (task/route) and hint package
+  it needs are in place. Our batch-5 inline parser is behaviorally richer
+  than upstream's at #1292, so the extraction rebase folds later upstream
+  commits (#1369/#1377/#1288 already carried inline).
+- Upstream's Overview/Diagnostics SQL is ported but has no fork UI yet —
+  it arrives with the activity-graphs session.
+- Capture pruning uses `captureBuffer` (MB) for both memory and disk
+  modes; pins exempt.
+
+---
+
 ## 2026-12-21 — Upstream catch-up batch 5: metric upstreams (FastFlowLM, Hipfire, 1Cat-vLLM) + audio metrics fix
 
 ### What

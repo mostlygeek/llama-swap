@@ -23,7 +23,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/server"
-	"github.com/mostlygeek/llama-swap/internal/store"
+	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
@@ -388,7 +388,7 @@ models:
 	cfg, err := config.LoadConfigFromReader(strings.NewReader(yamlCfg))
 	require.NoError(t, err)
 
-	st, err := store.New("")
+	st, err := sqlite.New("", "")
 	require.NoError(t, err)
 	defer st.Close()
 

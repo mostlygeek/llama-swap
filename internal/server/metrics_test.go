@@ -13,6 +13,7 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/assert"
@@ -324,13 +325,13 @@ func TestServer_RecordMetrics_NonJSONResponsesSkippedQuietly(t *testing.T) {
 	recorder.Header().Set("Content-Type", "audio/wav")
 	recorder.WriteHeader(http.StatusOK)
 	_, _ = recorder.Write([]byte("RIFF...."))
-	mm.record("speech", httptest.NewRequest(http.MethodPost, "/v1/audio/speech", nil), recorder, 0, nil, nil)
+	mm.record("speech", string(hint.TaskSpeech), httptest.NewRequest(http.MethodPost, "/v1/audio/speech", nil), recorder, 0, nil, nil)
 
 	// missing Content-Type keeps the parse attempt (and its warning)
 	recorder2 := newBodyCopier(httptest.NewRecorder())
 	recorder2.WriteHeader(http.StatusOK)
 	_, _ = recorder2.Write([]byte("not json"))
-	mm.record("m", httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), recorder2, 0, nil, nil)
+	mm.record("m", string(hint.TaskChat), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), recorder2, 0, nil, nil)
 
 	warns := warnBuf.String()
 	assert.Contains(t, warns, "invalid JSON", "untyped invalid bodies keep the warning")
@@ -489,7 +490,7 @@ func TestMetricsMonitor_RecordMetadata(t *testing.T) {
 	copier.WriteHeader(http.StatusOK)
 	copier.Write([]byte(`{"usage":{"prompt_tokens":1,"completion_tokens":2}}`))
 
-	mm.record("m", r, copier, 0, nil, nil)
+	mm.record("m", string(hint.TaskChat), r, copier, 0, nil, nil)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -516,7 +517,7 @@ func TestMetricsMonitor_RecordClientClosed(t *testing.T) {
 	// Nothing is ever written: this is the cold-load cancellation shape.
 	copier.MarkStatus(swaputil.StatusClientClosedRequest)
 
-	mm.record("m", r, copier, captureAll, []byte("req"), nil)
+	mm.record("m", string(hint.TaskChat), r, copier, captureAll, []byte("req"), nil)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -629,7 +630,7 @@ func TestMetricsMonitor_RecordFailedRequestCapture(t *testing.T) {
 	copier.Write([]byte(`{"error":{"message":"model unavailable"}}`))
 
 	reqBody := []byte(`{"model":"m","messages":[]}`)
-	mm.record("m", r, copier, captureAll, reqBody, reqHeaders)
+	mm.record("m", string(hint.TaskChat), r, copier, captureAll, reqBody, reqHeaders)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -646,7 +647,7 @@ func TestMetricsMonitor_RecordFailedRequestCapture(t *testing.T) {
 		t.Fatal("failed request should capture the request so it can be inspected")
 	}
 
-	got := mm.getCaptureByID(entry.ID)
+	got := mm.getCaptureByID(context.Background(), entry.CaptureID)
 	if got == nil {
 		t.Fatal("capture not found")
 	}
@@ -671,7 +672,7 @@ func TestMetricsMonitor_RecordFailedRequestStatusFallback(t *testing.T) {
 	copier.WriteHeader(http.StatusBadGateway)
 	copier.Write([]byte("<html>upstream down</html>"))
 
-	mm.record("m", r, copier, captureAll, nil, nil)
+	mm.record("m", string(hint.TaskChat), r, copier, captureAll, nil, nil)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -691,7 +692,7 @@ func TestMetricsMonitor_RecordFailedRequestCaptureDisabled(t *testing.T) {
 	copier.WriteHeader(http.StatusInternalServerError)
 	copier.Write([]byte(`{"error":"boom"}`))
 
-	mm.record("m", r, copier, captureAll, []byte("req"), nil)
+	mm.record("m", string(hint.TaskChat), r, copier, captureAll, []byte("req"), nil)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -704,7 +705,7 @@ func TestMetricsMonitor_RecordFailedRequestCaptureDisabled(t *testing.T) {
 	if entries[0].ErrorMsg != "boom" {
 		t.Errorf("error_msg = %q, want boom", entries[0].ErrorMsg)
 	}
-	if mm.getCaptureByID(entries[0].ID) != nil {
+	if mm.getCaptureByID(context.Background(), "25010112-none") != nil {
 		t.Fatal("no capture should be stored when disabled")
 	}
 }
@@ -719,7 +720,7 @@ func TestMetricsMonitor_RecordDecompressionFailureSetsErrorMsg(t *testing.T) {
 	copier.WriteHeader(http.StatusOK)
 	copier.Write([]byte("not-really-gzip"))
 
-	mm.record("m", r, copier, captureAll, []byte("req"), nil)
+	mm.record("m", string(hint.TaskChat), r, copier, captureAll, []byte("req"), nil)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -825,7 +826,7 @@ func TestServer_MetricsMiddleware_UpstreamAudioCaptureSkipsRespBody(t *testing.T
 	if !last.HasCapture {
 		t.Fatal("expected capture to be stored")
 	}
-	cap := mm.getCaptureByID(last.ID)
+	cap := mm.getCaptureByID(context.Background(), last.CaptureID)
 	if cap == nil {
 		t.Fatal("capture not found")
 	}

@@ -535,7 +535,7 @@ export function CaptureDialogController() {
     dlg.innerHTML = `
       <div class="capture-shell">
         <div class="capture-head">
-          <h2>Capture #${c.id + 1}${c.req_path ? ` <span class="capture-path">${escapeHtml(c.req_path)}</span>` : ""}</h2>
+          <h2>Capture <span class="capture-path">${escapeHtml(c.id)}${c.req_path ? ` · ${escapeHtml(c.req_path)}` : ""}</span></h2>
           <button class="capture-close" data-close>&times;</button>
         </div>
         <div class="capture-body">

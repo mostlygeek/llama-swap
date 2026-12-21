@@ -1,18 +1,25 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/mostlygeek/llama-swap/internal/store"
 )
 
-// ReqRespCapture is a stored request/response pair for a single metered request.
+// ReqRespCapture is a stored request/response pair for a single metered
+// request. ID is the capture ID (store.NewCaptureID) recorded on the
+// activity row that produced it.
 type ReqRespCapture struct {
-	ID          int               `json:"id"`
+	ID          string            `json:"id"`
 	ReqPath     string            `json:"req_path"`
 	ReqHeaders  map[string]string `json:"req_headers"`
 	ReqBody     []byte            `json:"req_body"`
@@ -126,9 +133,10 @@ func decompressCapture(data []byte) (*ReqRespCapture, error) {
 	return &capture, nil
 }
 
-// addCapture compresses and stores a capture in the cache. Returns true if the
-// capture was stored.
-func (mp *metricsMonitor) addCapture(capture ReqRespCapture) bool {
+// addCapture compresses a capture and stores it in the captures database,
+// then prunes the store back to the configured size. Sets entry.CaptureID
+// and returns true if the capture was stored.
+func (mp *metricsMonitor) addCapture(entry *ActivityLogEntry, capture ReqRespCapture) bool {
 	if !mp.enableCaptures {
 		return false
 	}
@@ -139,29 +147,45 @@ func (mp *metricsMonitor) addCapture(capture ReqRespCapture) bool {
 		return false
 	}
 
-	if err := mp.captureCache.Add(capture.ID, compressed); err != nil {
-		mp.logger.Warnf("capture %d too large (%d bytes), skipping: %v", capture.ID, len(compressed), err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = mp.store.Captures().Put(ctx, store.CaptureEntry{
+		ID:                capture.ID,
+		Timestamp:         entry.Timestamp,
+		Data:              compressed,
+		UncompressedBytes: int64(uncompressedBytes),
+	})
+	if err != nil {
+		mp.logger.Warnf("capture %s not stored, skipping: %v", capture.ID, err)
 		return false
+	}
+	if err := mp.store.Captures().Prune(ctx, mp.maxCaptureBytes); err != nil && !errors.Is(err, context.Canceled) {
+		mp.logger.Warnf("failed to prune captures: %v", err)
 	}
 
 	compressionRatio := (1 - float64(len(compressed))/float64(uncompressedBytes)) * 100
-	mp.logger.Debugf("Capture %d compressed and saved: %d bytes -> %d bytes (%.1f%% compression)", capture.ID, uncompressedBytes, len(compressed), compressionRatio)
+	mp.logger.Debugf("Capture %s compressed and saved: %d bytes -> %d bytes (%.1f%% compression)", capture.ID, uncompressedBytes, len(compressed), compressionRatio)
+	entry.CaptureID = capture.ID
 	return true
 }
 
-// getCaptureByID decompresses and unmarshals a capture by ID. Returns nil if
-// the capture is not found or decompression fails.
-func (mp *metricsMonitor) getCaptureByID(id int) *ReqRespCapture {
-	if mp.captureCache == nil {
+// getCaptureByID decompresses and unmarshals the capture stored under a
+// capture ID. Returns nil if the capture is not found or decompression fails.
+// The read is bounded by a timeout: a capture can be a multi-megabyte blob.
+func (mp *metricsMonitor) getCaptureByID(ctx context.Context, captureID string) *ReqRespCapture {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	entry, found, err := mp.store.Captures().Get(ctx, captureID)
+	if err != nil {
+		mp.logger.Warnf("failed to read capture %s: %v", captureID, err)
 		return nil
 	}
-	data, err := mp.captureCache.Get(id)
-	if err != nil {
+	if !found {
 		return nil
 	}
-	capture, err := decompressCapture(data)
+	capture, err := decompressCapture(entry.Data)
 	if err != nil {
-		mp.logger.Warnf("failed to decompress capture %d: %v", id, err)
+		mp.logger.Warnf("failed to decompress capture %s: %v", captureID, err)
 		return nil
 	}
 	return capture

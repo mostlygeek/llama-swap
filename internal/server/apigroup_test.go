@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mostlygeek/llama-swap/internal/cache"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/hw"
 	"github.com/mostlygeek/llama-swap/internal/store"
@@ -378,19 +377,24 @@ func TestServer_APIMetricsActivity_Empty(t *testing.T) {
 func TestServer_APIMetricsActivity(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
 	s.metrics.enableCaptures = true
-	s.metrics.captureCache = cache.New(1024 * 1024)
+	s.metrics.maxCaptureBytes = 1024 * 1024
 
-	storedM1, ok := s.metrics.queueMetrics(ActivityLogEntry{
+	entryM1 := ActivityLogEntry{
 		Timestamp: time.Unix(1, 0),
 		Model:     "m1",
 		ReqPath:   "/v1/chat/completions",
 		Tokens:    TokenMetrics{InputTokens: 1, OutputTokens: 2},
-	})
+	}
+	captureM1 := ReqRespCapture{
+		ID:      store.NewCaptureID(entryM1.Timestamp),
+		ReqPath: entryM1.ReqPath,
+	}
+	if ok := s.metrics.addCapture(&entryM1, captureM1); !ok {
+		t.Fatal("addCapture failed")
+	}
+	storedM1, ok := s.metrics.queueMetrics(entryM1)
 	if !ok {
 		t.Fatal("queueMetrics m1 failed")
-	}
-	if ok := s.metrics.addCapture(ReqRespCapture{ID: storedM1.ID, ReqPath: "/v1/chat/completions"}); !ok {
-		t.Fatal("addCapture failed")
 	}
 	if _, ok := s.metrics.queueMetrics(ActivityLogEntry{
 		Timestamp: time.Unix(2, 0),

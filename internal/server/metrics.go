@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mostlygeek/llama-swap/internal/cache"
 	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -40,27 +40,26 @@ func (e ActivityLogEvent) Type() uint32 {
 
 // metricsMonitor parses upstream responses for token statistics, stores
 // activity in a store, and (when captures are enabled) stores
-// zstd+CBOR-compressed request/response captures in a sized in-memory cache.
+// zstd+CBOR-compressed request/response captures in the store's captures
+// database.
 type metricsMonitor struct {
-	store          *store.Store
-	maxMetrics     int
-	logger         *logmon.Monitor
-	enableCaptures bool
-	captureCache   *cache.Cache // zstd-compressed CBOR of ReqRespCapture
+	store           store.Store
+	maxMetrics      int
+	maxCaptureBytes int64
+	logger          *logmon.Monitor
+	enableCaptures  bool
 }
 
-func newMetricsMonitor(logger *logmon.Monitor, maxMetrics int, captureBufferMB int, st *store.Store) *metricsMonitor {
+func newMetricsMonitor(logger *logmon.Monitor, maxMetrics int, captureBufferMB int, st store.Store) *metricsMonitor {
 	if maxMetrics <= 0 {
 		maxMetrics = 1000
 	}
 	mm := &metricsMonitor{
-		logger:         logger,
-		store:          st,
-		maxMetrics:     maxMetrics,
-		enableCaptures: captureBufferMB > 0,
-	}
-	if captureBufferMB > 0 {
-		mm.captureCache = cache.New(captureBufferMB * 1024 * 1024)
+		logger:          logger,
+		store:           st,
+		maxMetrics:      maxMetrics,
+		enableCaptures:  captureBufferMB > 0,
+		maxCaptureBytes: int64(captureBufferMB) * 1024 * 1024,
 	}
 	return mm
 }
@@ -73,13 +72,16 @@ func (mp *metricsMonitor) queueMetrics(metric ActivityLogEntry) (ActivityLogEntr
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	stored, err := mp.store.InsertActivity(ctx, metric)
+	stored, err := mp.store.Activity().Insert(ctx, metric)
 	if err != nil {
 		mp.warnf("failed to persist activity metric: %v", err)
 		return ActivityLogEntry{}, false
 	}
+	// Only in-memory stores need insert-time pruning: a disk store keeps its
+	// full history (the point of store.path). Pruning a disk store here
+	// would silently truncate persisted activity to maxMetrics.
 	if mp.store.IsInMemory() {
-		if err := mp.store.PruneActivity(ctx, mp.maxMetrics); err != nil {
+		if err := mp.store.Activity().Prune(ctx, mp.maxMetrics); err != nil {
 			mp.warnf("failed to prune activity metrics: %v", err)
 		}
 	}
@@ -92,23 +94,33 @@ func (mp *metricsMonitor) emitMetric(metric ActivityLogEntry) {
 }
 
 // overlayCaptureState fills the capture view-state fields on a page of
-// activity rows. HasCapture is true when the payload is reachable: in the
-// memory cache, or pinned in the sqlite store. Pinned marks rows whose
-// capture was explicitly persisted and survives eviction.
+// activity rows. HasCapture is true when the row's capture is still stored
+// (captures are pruned by size). Pinned marks rows the user flagged to
+// survive pruning.
 func (mp *metricsMonitor) overlayCaptureState(ctx context.Context, entries []ActivityLogEntry) {
-	pinned, err := mp.store.PinnedCaptureIDs(ctx)
+	var ids []string
+	for i := range entries {
+		if entries[i].CaptureID != "" {
+			ids = append(ids, entries[i].CaptureID)
+		}
+	}
+	found := map[string]bool{}
+	if len(ids) > 0 {
+		var err error
+		found, err = mp.store.Captures().Has(ctx, ids)
+		if err != nil {
+			mp.warnf("failed to check stored captures: %v", err)
+			found = map[string]bool{}
+		}
+	}
+	pinned, err := mp.store.Captures().PinnedIDs(ctx)
 	if err != nil {
 		mp.warnf("failed to list pinned captures: %v", err)
-		pinned = nil
+		pinned = map[string]bool{}
 	}
 	for i := range entries {
-		_, isPinned := pinned[entries[i].ID]
-		entries[i].Pinned = isPinned
-		if mp.captureCache != nil && mp.captureCache.Has(entries[i].ID) {
-			entries[i].HasCapture = true
-		} else {
-			entries[i].HasCapture = isPinned
-		}
+		entries[i].HasCapture = entries[i].CaptureID != "" && found[entries[i].CaptureID]
+		entries[i].Pinned = pinned[entries[i].CaptureID]
 	}
 }
 
@@ -152,14 +164,20 @@ func activitySource(r *http.Request) string {
 // request only and set ErrorMsg to a description of the failure, so the error
 // can be inspected without storing unreadable raw response bytes. reqBody and
 // reqHeaders are the request data buffered before dispatch.
-func (mp *metricsMonitor) record(modelID string, r *http.Request, recorder *responseBodyCopier, cf captureFields, reqBody []byte, reqHeaders map[string]string) {
+func (mp *metricsMonitor) record(modelID, task string, r *http.Request, recorder *responseBodyCopier, cf captureFields, reqBody []byte, reqHeaders map[string]string) {
 	tm := ActivityLogEntry{
 		Timestamp:       time.Now(),
 		Model:           modelID,
+		Task:            task,
 		ReqPath:         r.URL.Path,
 		RespContentType: recorder.Header().Get("Content-Type"),
 		RespStatusCode:  recorder.Status(),
 		DurationMs:      int(time.Since(recorder.StartTime()).Milliseconds()),
+	}
+	// The router or peer proxy filled the hint while dispatching.
+	if h := hint.From(r.Context()); h != nil {
+		tm.Route = string(h.Route)
+		tm.PeerID = h.PeerID
 	}
 	tm.Src = activitySource(r)
 
@@ -201,14 +219,16 @@ func (mp *metricsMonitor) record(modelID string, r *http.Request, recorder *resp
 		mp.logger.Warnf("non-200 response, recording partial metrics: status=%d, path=%s", recorder.Status(), r.URL.Path)
 		decoded, decErr := mp.decodeResponseBody(recorder, r.URL.Path)
 		tm.ErrorMsg = failedErrorMessage(recorder.Status(), decoded, decErr)
+		// Capture before queueing so the activity row is stored with its
+		// capture ID. Only the request is captured; the failure is surfaced
+		// via ErrorMsg rather than storing the (possibly undisplayable)
+		// response body.
+		tm.HasCapture = mp.storeCapture(&tm, r, recorder, cf&^captureRespBody, reqBody, reqHeaders, nil)
 		stored, ok := mp.queueMetrics(tm)
 		if !ok {
 			return
 		}
 		tm = stored
-		// Capture the request only; the failure is surfaced via ErrorMsg
-		// rather than storing the (possibly undisplayable) response body.
-		tm.HasCapture = mp.storeCapture(tm.ID, r, recorder, cf&^captureRespBody, reqBody, reqHeaders, nil)
 		mp.emitMetric(tm)
 		return
 	}
@@ -269,25 +289,28 @@ func (mp *metricsMonitor) record(modelID string, r *http.Request, recorder *resp
 		mp.logger.Warnf("metrics: invalid JSON in response body path=%s, recording minimal metrics", r.URL.Path)
 	}
 
+	// Capture before queueing so the activity row is stored with its
+	// capture ID.
+	tm.HasCapture = mp.storeCapture(&tm, r, recorder, cf, reqBody, reqHeaders, body)
 	stored, ok := mp.queueMetrics(tm)
 	if !ok {
 		return
 	}
 	tm = stored
-	tm.HasCapture = mp.storeCapture(tm.ID, r, recorder, cf, reqBody, reqHeaders, body)
 	mp.emitMetric(tm)
 }
 
-// storeCapture assembles a ReqRespCapture for id, honoring the captureFields
-// mask, and stores it when captures are enabled. body is the response body to
-// capture (already decompressed by the caller); pass nil to omit it. Returns
-// true if a capture was stored.
-func (mp *metricsMonitor) storeCapture(id int, r *http.Request, recorder *responseBodyCopier, cf captureFields, reqBody []byte, reqHeaders map[string]string, body []byte) bool {
+// storeCapture assembles a ReqRespCapture for the entry, honoring the
+// captureFields mask, and stores it in the captures database when captures
+// are enabled. body is the response body to capture (already decompressed by
+// the caller); pass nil to omit it. Sets entry.CaptureID and returns true if
+// a capture was stored.
+func (mp *metricsMonitor) storeCapture(entry *ActivityLogEntry, r *http.Request, recorder *responseBodyCopier, cf captureFields, reqBody []byte, reqHeaders map[string]string, body []byte) bool {
 	if !mp.enableCaptures {
 		return false
 	}
 	capture := ReqRespCapture{
-		ID:         id,
+		ID:         store.NewCaptureID(entry.Timestamp),
 		ReqPath:    r.URL.Path,
 		ReqHeaders: reqHeaders,
 	}
@@ -302,7 +325,7 @@ func (mp *metricsMonitor) storeCapture(id int, r *http.Request, recorder *respon
 	if cf&captureRespBody != 0 {
 		capture.RespBody = body
 	}
-	return mp.addCapture(capture)
+	return mp.addCapture(entry, capture)
 }
 
 // decodeResponseBody returns the buffered response body, decompressing it when

@@ -95,11 +95,24 @@ reference; issues and pull requests are welcome but may sit untouched.
 
 ### Activity & metrics storage
 
-- sqlite-backed activity store: paginated activity log, request/response captures
-  with a **Parts view** (per-message token/word/CJK-aware estimates) and a split
-  **Chat view for responses** — separate collapsible reasoning and content blocks
-  with their own counts, for both streamed and buffered chat completions;
-  pinnable captures, client-source (IP/forwarded-header) tracking
+- **Ported to upstream's store architecture** (upstream #1122/#1294, adapted
+  to this fork): `internal/store` is now a contracts package with repository
+  interfaces; the concrete backend lives in `internal/store/sqlite` with a
+  managed migration chain. Fork extensions carried across: pinned captures
+  (now flag-based, in the captures database, and exempt from size pruning),
+  the Stats page rollups (per-model totals, averaged speeds, time range),
+  and single-row activity Get.
+- **Captures persist on disk** (`store.persistCaptures: true`, upstream
+  #1294): request/response captures move from a RAM cache to a second
+  SQLite file (`<path>_captures`) with size-bounded pruning; pinned captures
+  are never pruned. Legacy pins from the pre-port store are imported
+  automatically on first startup. Each activity row records its capture's
+  ID (`capture_id`), plus `task` (chat/embedding/rerank/speech/... derived
+  from the endpoint) and `route`/`peer_id` (upstream #1292's hint plumbing).
+- Activity captures with a **Parts view** (per-message token/word/CJK-aware
+  estimates) and a split **Chat view for responses** — separate collapsible
+  reasoning and content blocks with their own counts, for both streamed and
+  buffered chat completions; client-source (IP/forwarded-header) tracking
 - Server-side aggregate stats, sortable stats table, estimated cost with per-model
   pricing, INR currency option, compact number display
 - oMLX token-per-second usage fields recorded into activity metrics alongside

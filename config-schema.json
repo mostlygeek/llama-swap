@@ -270,6 +270,11 @@
                     "type": "string",
                     "minLength": 1,
                     "description": "SQLite database file path for persistent activity logs."
+                },
+                "persistCaptures": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Keep request/response captures in a second SQLite file next to path (<path>_captures). When false, captures are kept in memory only; their total size is bounded by captureBuffer either way."
                 }
             },
             "required": [

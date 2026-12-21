@@ -15,6 +15,11 @@ a documented `// #nosec <rule> -- <reason>` marker. This file is the
 human-readable audit ledger for those suppressions. Policy (per `AGENTS.md`):
 suppress a false positive at the exact line with a one-line justification —
 never restructure code to dodge the scanner, and never blanket-disable a rule.
+
+The five `G202` SQL-concatenation suppressions retired on 2026-12-21 with the
+store port: the old `internal/store/store.go` dynamic-WHERE builder was
+replaced by `internal/store/sqlite`, whose queries bind every value and take
+sort columns from a whitelist (no markers needed).
 When you add or remove a `#nosec`, update this file.
 
 To list the live markers at any time:
@@ -23,7 +28,7 @@ To list the live markers at any time:
 grep -rn "#nosec" internal/
 ```
 
-Total: **96** suppressions across **13** rules (G115 ×29, G103 ×27, G304 ×11, G204 ×8, G404 ×4, G202 ×5, G117 ×2, G120 ×2, G710 ×3, G118 ×2, G104 ×1, G703 ×1, G705 ×1).
+Total: **111** suppressions across **13** rules (G115 ×29, G103 ×27, G304 ×11, G204 ×8, G404 ×4, G202 ×8, G117 ×2, G120 ×2, G710 ×3, G118 ×2, G104 ×14, G703 ×1, G705 ×1).
 
 ---
 
@@ -82,14 +87,15 @@ derive from request input.
 to spread load and jitter across ready processes. This is not a security or
 cryptographic context; a CSPRNG would add cost without benefit.
 
-## G202 — SQL string concatenation · 5 sites · MEDIUM
+## G202 — SQL string concatenation · 8 sites · MEDIUM
 
-**Verdict: false positive.** `internal/store/store.go` builds dynamic `WHERE`
-clauses whose user values are always bound via `?` placeholders, and the only
-concatenated identifiers (sort column, direction) come from an internal
-whitelist. No user input reaches the SQL text. This also covers the aggregate
-queries (`ActivityStats` time range, per-model GROUP BY, histogram values)
-that append the same placeholder-built `where` clause.
+**Verdict: false positive.** `internal/store/sqlite` builds its `WHERE`
+clauses with `?` placeholders and appends only whitelist-built fragments (the
+sort-column map, bucket-bounds literals). No user input reaches the SQL text;
+`TestActivity_SortColumnsCoverStoreKeys` pins the whitelist to the accepted
+sort keys. This replaces the five markers the pre-port
+`internal/store/store.go` carried. The eighth site is the prune batch
+delete (rowids collected from the walked batch).
 
 ## G117 — marshaling of a struct with a sensitive field · 2 sites · MEDIUM
 
@@ -113,13 +119,18 @@ same-origin redirects with fixed `/comfyui/`, `/upstream/`, and `/audiocpp/`
 prefixes; only the query string is carried over and the host is never
 user-controlled.
 
-## G104 — errors unhandled · 1 site · LOW
+## G104 — errors unhandled · 14 sites · LOW
 
 **Verdict: false positive.** `internal/swaputil/http.go` `extractContext`'s
 multipart cleanup defer calls `r.MultipartForm.RemoveAll()` as best-effort
 temp-file removal (upstream #1409). It runs in a `defer` while returning the
 real result; a removal failure leaves an orphaned temp file but cannot affect
 the request outcome, and there is no meaningful recovery action.
+
+**Plus 12 sites in `internal/store/sqlite`** and 1 in `internal/server/legacy_pins.go` (best-effort rows.Close after scanning) (upstream's backend): `Close()`
+on databases/rows in error paths and mid-loop `rows.Close()` before
+returning the real error — best-effort cleanup where the original error is
+what propagates; a Close failure there is unactionable.
 
 ## G118 — goroutine uses context.Background · 2 sites · MEDIUM
 

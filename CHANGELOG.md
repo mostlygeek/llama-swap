@@ -249,6 +249,33 @@ Long-form entries with full context live in
    rates) plus a "Compact large numbers" toggle that compresses Stats-page
    token/request counts to M/B/T suffixes with exact values on hover.
 
+### Changed
+
+- **Store ported to upstream's repository architecture** (upstream #1122,
+  #1294, #1486, #1292-hint, adapted): `internal/store` is now the contracts
+  package (`Store` interface, `ActivityRepository`, `CaptureRepository`,
+  `KeyValueRepository`, `CacheRepository`); the concrete backend lives in
+  `internal/store/sqlite` with its own migration chain, a read/write
+  connection-pool split (#1486: activity reads no longer stall writes), and
+  a separate captures database. Fork adaptations: the Stats-page rollups
+  (per-model totals/averages/time range) and single-row `Get` are carried as
+  repository extensions; pinned captures survive as flag-based pins in the
+  captures database (never pruned, instead of copied blobs); a startup
+  migration imports the legacy `pinned_captures` blobs; the migration chain
+  upgrades pre-port databases in place (new columns task/route/peer_id/
+  reasoning_tokens/capture_id/draft_rounds/prompt_ms/decode_ms/queue_ms/
+  cache_restore_ms, key_values table, pins table).
+- **Captures persist on disk**: new `store.persistCaptures` config keeps
+  request/response captures in `<path>_captures` (size-bounded pruning via
+  `captureBuffer`); every activity row records its capture ID. Without the
+  flag, captures stay memory-only as before. The in-memory capture cache
+  tier was removed — the store is the single capture home.
+- **Activity rows carry task/route/peer** (upstream #1292's hint plumbing):
+  new `internal/hint` package; the metrics middleware tags each row with the
+  inference task derived from the endpoint (chat, embedding, rerank,
+  speech, video, ...) and the dispatch layer records local-vs-peer and the
+  serving peer ID.
+
 ### Fixed
 
 - **swaputil rewrite fixes** (upstream #1443, #1438, #1409): multipart model

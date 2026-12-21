@@ -16,6 +16,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/docagent"
 	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/hw"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/mcptools"
@@ -37,7 +38,7 @@ type Server struct {
 	perf     *perf.Monitor
 	inflight *inflightTracker
 	metrics  *metricsMonitor
-	store    *store.Store
+	store    store.Store
 	build    BuildInfo
 	hardware *hw.HardwareSnapshot
 
@@ -208,30 +209,70 @@ var modelDeleteRoutes = []string{
 	"/v1/videos/{video_id}",
 }
 
+// meteredRoutes maps every endpoint the metrics middleware records to the
+// kind of inference it performs (upstream #1292). A path is metered if and
+// only if it is listed here, so the table is both the gate and the task
+// label. Listing-only endpoints such as /v1/audio/voices, /props and
+// /sdapi/v1/loras are left out. This replaces upstream's map minus the
+// /v1/realtime websocket route, which this fork does not carry yet.
+var meteredRoutes = map[string]hint.Task{
+	"/v1/chat/completions": hint.TaskChat,
+	"/v1/responses":        hint.TaskChat,
+	"/v1/completions":      hint.TaskChat,
+	"/v1/messages":         hint.TaskChat,
+	"/completion":          hint.TaskChat,
+	"/infill":              hint.TaskChat,
+
+	"/v1/embeddings": hint.TaskEmbedding,
+
+	"/rerank":       hint.TaskRerank,
+	"/reranking":    hint.TaskRerank,
+	"/v1/rerank":    hint.TaskRerank,
+	"/v1/reranking": hint.TaskRerank,
+
+	"/v1/messages/count_tokens": hint.TaskTokenCount,
+
+	"/v1/images/generations": hint.TaskImageGeneration,
+	"/sdapi/v1/txt2img":      hint.TaskImageGeneration,
+	"/v1/images/edits":       hint.TaskImageEdit,
+	"/sdapi/v1/img2img":      hint.TaskImageEdit,
+
+	"/v1/audio/speech":         hint.TaskSpeech,
+	"/v1/audio/transcriptions": hint.TaskTranscription,
+
+	"/v1/systemone":          hint.TaskDecision,
+	"/audioapi/v1/tasks/run": hint.TaskAudio,
+
+	// fork extension: video generation endpoints (upstream PR #991-era
+	// surface, no upstream task constant exists)
+	"/v1/videos":                    hint.TaskVideo,
+	"/v1/videos/sync":               hint.TaskVideo,
+	"/v1/videos/{video_id}":         hint.TaskVideo,
+	"/v1/videos/{video_id}/content": hint.TaskVideo,
+
+	// versionless routes, see issue #728
+	"/v/chat/completions":      hint.TaskChat,
+	"/v/responses":             hint.TaskChat,
+	"/v/completions":           hint.TaskChat,
+	"/v/messages":              hint.TaskChat,
+	"/v/messages/count_tokens": hint.TaskTokenCount,
+	"/v/embeddings":            hint.TaskEmbedding,
+	"/v/rerank":                hint.TaskRerank,
+	"/v/reranking":             hint.TaskRerank,
+}
+
+// meteredTask reports the task for a metered endpoint path, and whether the
+// path is metered at all.
+func meteredTask(path string) (hint.Task, bool) {
+	task, ok := meteredRoutes[path]
+	return task, ok
+}
+
 // isMetricsRecordPath reports whether path is one of the model-dispatched
 // endpoints that the metrics middleware records in the activity log.
 func isMetricsRecordPath(path string) bool {
-	for _, p := range modelPostJSONRoutes {
-		if p == path {
-			return true
-		}
-	}
-	for _, p := range modelPostFormRoutes {
-		if p == path {
-			return true
-		}
-	}
-	for _, p := range modelGetRoutes {
-		if p == path {
-			return true
-		}
-	}
-	for _, p := range modelDeleteRoutes {
-		if p == path {
-			return true
-		}
-	}
-	return false
+	_, ok := meteredTask(path)
+	return ok
 }
 
 // BuildInfo carries version metadata surfaced by GET /api/version.
@@ -241,7 +282,7 @@ type BuildInfo struct {
 	Date    string
 }
 
-func New(cfg config.Config, logs *logmon.Group, perfMon *perf.Monitor, st *store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs) (*Server, error) {
+func New(cfg config.Config, logs *logmon.Group, perfMon *perf.Monitor, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs) (*Server, error) {
 	var local router.LocalRouter
 	var err error
 
@@ -332,6 +373,21 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 
 	if s.serveConfiguredVoices(w, r, data.ModelID) {
 		return
+	}
+
+	// Tell the metrics layer where the request went (upstream #1292). The
+	// hint context exists only when the metrics middleware created it.
+	if h := hint.From(r.Context()); h != nil {
+		if s.local.Handles(data.ModelID) {
+			h.Route = hint.RouteLocal
+		} else if s.peer.Handles(data.ModelID) {
+			h.Route = hint.RoutePeer
+			if peerID, _, ok := s.cfg.ResolvePeerModel(data.ModelID); ok {
+				h.PeerID = peerID
+			} else {
+				h.PeerID = data.ModelID
+			}
+		}
 	}
 
 	switch {

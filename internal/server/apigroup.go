@@ -248,7 +248,7 @@ func (s *Server) handleAPIActivity(w http.ResponseWriter, r *http.Request) {
 		swaputil.SendResponse(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	page, err := s.store.ListActivity(r.Context(), query)
+	page, err := s.store.Activity().List(r.Context(), query)
 	if err != nil {
 		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to get activity")
 		return
@@ -262,7 +262,7 @@ func (s *Server) handleAPIActivity(w http.ResponseWriter, r *http.Request) {
 // plus the server's pricing snapshot, which the UI uses to estimate token
 // costs for the same rows.
 func (s *Server) handleAPIActivityStats(w http.ResponseWriter, r *http.Request) {
-	stats, err := s.store.ActivityStats(r.Context(), store.ActivityStatsQuery{
+	stats, err := s.store.Activity().Stats(r.Context(), store.ActivityStatsQuery{
 		Model: strings.TrimSpace(r.URL.Query().Get("model")),
 	})
 	if err != nil {
@@ -528,30 +528,41 @@ func (s *Server) handleAPIHardware(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleAPICapture returns the stored request/response capture for a metric ID.
-// The memory cache is consulted first; pinned captures remain retrievable from
-// the sqlite store after eviction.
+// activityCaptureID resolves the capture ID recorded on an activity row. The
+// UI addresses captures by their activity row ID, which stays stable across
+// the store port.
+func (s *Server) activityCaptureID(ctx context.Context, activityID int) (string, error) {
+	entry, found, err := s.store.Activity().Get(ctx, activityID)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", nil
+	}
+	return entry.CaptureID, nil
+}
+
+// handleAPICapture returns the stored request/response capture for an
+// activity row. The capture lives in the store's captures database; it can
+// be gone when pruning removed it.
 func (s *Server) handleAPICapture(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
+	activityID, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil {
 		swaputil.SendResponse(w, r, http.StatusBadRequest, "invalid capture ID")
 		return
 	}
 
-	capture := s.metrics.getCaptureByID(id)
-	if capture == nil {
-		data, pinned, err := s.store.GetPinnedCapture(r.Context(), id)
-		if err != nil {
-			swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to read pinned capture")
-			return
-		}
-		if pinned {
-			capture, err = decompressCapture(data)
-			if err != nil {
-				s.logs.ProxyLogs.Warnf("failed to decompress pinned capture %d: %v", id, err)
-			}
-		}
+	captureID, err := s.activityCaptureID(r.Context(), activityID)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to read activity")
+		return
 	}
+	if captureID == "" {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "capture not found")
+		return
+	}
+
+	capture := s.metrics.getCaptureByID(r.Context(), captureID)
 	if capture == nil {
 		swaputil.SendResponse(w, r, http.StatusNotFound, "capture not found")
 		return
@@ -566,39 +577,28 @@ func (s *Server) handleAPICapture(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(jsonBytes) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter
 }
 
-// handleAPICapturePin persists the in-memory capture for a metric ID into the
-// sqlite store so it survives memory-cache eviction.
+// handleAPICapturePin flags an activity row's capture to survive pruning.
+// Captures are persisted in the store's captures database already, so pinning
+// only toggles the flag. The capture must still exist.
 func (s *Server) handleAPICapturePin(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
+	activityID, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil {
 		swaputil.SendResponse(w, r, http.StatusBadRequest, "invalid capture ID")
 		return
 	}
 
-	capture := s.metrics.getCaptureByID(id)
-	if capture == nil {
-		swaputil.SendResponse(w, r, http.StatusNotFound, "capture not found or evicted")
-		return
-	}
-
-	compressed, _, err := compressCapture(capture)
+	captureID, err := s.activityCaptureID(r.Context(), activityID)
 	if err != nil {
-		s.logs.ProxyLogs.Warnf("failed to compress capture %d for pinning: %v", id, err)
-		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to compress capture")
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to read activity")
+		return
+	}
+	if captureID == "" {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "capture not found")
 		return
 	}
 
-	// Model is denormalized for easy DB inspection; a missing activity row
-	// (possible only in in-memory stores after pruning) must not block pinning.
-	model := ""
-	if entry, found, err := s.store.GetActivity(r.Context(), id); err != nil {
-		s.logs.ProxyLogs.Warnf("failed to read activity %d while pinning: %v", id, err)
-	} else if found {
-		model = entry.Model
-	}
-
-	if err := s.store.InsertPinnedCapture(r.Context(), id, model, capture.ReqPath, compressed); err != nil {
-		s.logs.ProxyLogs.Warnf("failed to pin capture %d: %v", id, err)
+	if err := s.store.Captures().Pin(r.Context(), captureID); err != nil {
+		s.logs.ProxyLogs.Warnf("failed to pin capture %s: %v", captureID, err)
 		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to pin capture")
 		return
 	}
@@ -607,16 +607,27 @@ func (s *Server) handleAPICapturePin(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"msg": "ok"})
 }
 
-// handleAPICaptureUnpin removes a pinned capture, deleting its payload from
-// the sqlite store. Unpinning an unknown ID is a no-op.
+// handleAPICaptureUnpin clears an activity row's capture pin flag.
+// Unpinning an unpinned capture is a no-op.
 func (s *Server) handleAPICaptureUnpin(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
+	activityID, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil {
 		swaputil.SendResponse(w, r, http.StatusBadRequest, "invalid capture ID")
 		return
 	}
-	if err := s.store.DeletePinnedCapture(r.Context(), id); err != nil {
-		s.logs.ProxyLogs.Warnf("failed to unpin capture %d: %v", id, err)
+
+	captureID, err := s.activityCaptureID(r.Context(), activityID)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to read activity")
+		return
+	}
+	if captureID == "" {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "capture not found")
+		return
+	}
+
+	if err := s.store.Captures().Unpin(r.Context(), captureID); err != nil {
+		s.logs.ProxyLogs.Warnf("failed to unpin capture %s: %v", captureID, err)
 		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to unpin capture")
 		return
 	}

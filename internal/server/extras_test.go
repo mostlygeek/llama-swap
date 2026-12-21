@@ -281,12 +281,34 @@ func TestServer_HandleAPIUnloadModel(t *testing.T) {
 
 func TestServer_HandleAPICapture(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
-	s.metrics = newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 100, 5)
-	s.metrics.addCapture(ReqRespCapture{ID: 42, ReqPath: "/v1/chat/completions"})
+	// The monitor must share the server's store: the capture handler reads
+	// the activity row through s.store.
+	s.metrics = newMetricsMonitor(logmon.NewWriter(io.Discard), 100, 5, s.store)
+	s.metrics.enableCaptures = true
+	s.metrics.maxCaptureBytes = 1024 * 1024
+
+	// Record an activity row and its capture: the endpoint addresses
+	// captures by their activity row ID.
+	entry := ActivityLogEntry{
+		Timestamp: time.Unix(1, 0),
+		Model:     "m1",
+		ReqPath:   "/v1/chat/completions",
+	}
+	capture := ReqRespCapture{
+		ID:      store.NewCaptureID(entry.Timestamp),
+		ReqPath: entry.ReqPath,
+	}
+	if !s.metrics.addCapture(&entry, capture) {
+		t.Fatal("addCapture failed")
+	}
+	stored, ok := s.metrics.queueMetrics(entry)
+	if !ok {
+		t.Fatal("queueMetrics failed")
+	}
 
 	t.Run("found", func(t *testing.T) {
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/captures/42", nil))
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/captures/%d", stored.ID), nil))
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d", w.Code)
 		}
@@ -296,10 +318,19 @@ func TestServer_HandleAPICapture(t *testing.T) {
 	})
 
 	t.Run("not found", func(t *testing.T) {
+		// An activity row without a capture: 404, not an error.
+		row, ok := s.metrics.queueMetrics(ActivityLogEntry{
+			Timestamp: time.Unix(2, 0),
+			Model:     "m1",
+			ReqPath:   "/v1/chat/completions",
+		})
+		if !ok {
+			t.Fatal("queueMetrics failed")
+		}
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/captures/999", nil))
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/captures/%d", row.ID), nil))
 		if w.Code != http.StatusNotFound {
-			t.Errorf("status = %d, want 404", w.Code)
+			t.Fatalf("status = %d, want 404", w.Code)
 		}
 	})
 
@@ -318,27 +349,31 @@ func TestServer_APICapturePinLifecycle(t *testing.T) {
 	// sharing the server's store so pinned overlays line up with activity rows.
 	s.metrics = newMetricsMonitor(logmon.NewWriter(io.Discard), 100, 5, s.store)
 
-	stored, ok := s.metrics.queueMetrics(ActivityLogEntry{
+	// Capture first, then queue: the activity row records its capture ID,
+	// mirroring record()'s ordering.
+	entry := ActivityLogEntry{
 		Timestamp: time.Unix(1, 0),
 		Model:     "m1",
 		ReqPath:   "/v1/chat/completions",
-	})
-	if !ok {
-		t.Fatal("queueMetrics failed")
 	}
-	if !s.metrics.addCapture(ReqRespCapture{
-		ID:      stored.ID,
-		ReqPath: stored.ReqPath,
+	capture := ReqRespCapture{
+		ID:      store.NewCaptureID(entry.Timestamp),
+		ReqPath: entry.ReqPath,
 		ReqBody: []byte(`{"prompt":"hello"}`),
 		ReqHeaders: map[string]string{
 			"Content-Type":  "application/json",
 			"Authorization": "Bearer [REDACTED]",
 		},
-	}) {
+	}
+	if !s.metrics.addCapture(&entry, capture) {
 		t.Fatal("addCapture failed")
 	}
+	stored, ok := s.metrics.queueMetrics(entry)
+	if !ok {
+		t.Fatal("queueMetrics failed")
+	}
 
-	t.Run("pin from memory", func(t *testing.T) {
+	t.Run("pin", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/captures/%d/pin", stored.ID), nil))
 		if w.Code != http.StatusOK {
@@ -346,8 +381,9 @@ func TestServer_APICapturePinLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("view survives eviction via db fallback", func(t *testing.T) {
-		s.metrics.captureCache.Clear()
+	t.Run("view after pin", func(t *testing.T) {
+		// Captures persist in the captures database: no memory tier to
+		// evict, the view reads the same bytes before and after pinning.
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/captures/%d", stored.ID), nil))
 		if w.Code != http.StatusOK {
@@ -377,17 +413,18 @@ func TestServer_APICapturePinLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("unpin deletes the stored payload", func(t *testing.T) {
+	t.Run("unpin keeps the capture but clears the flag", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/captures/%d/pin", stored.ID), nil))
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d body=%q", w.Code, w.Body.String())
 		}
-		// Evicted from memory and now unpinned: the capture is truly gone.
+		// Unpinning only clears the flag: the capture itself remains stored
+		// until size-based pruning removes it.
 		w = httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/captures/%d", stored.ID), nil))
-		if w.Code != http.StatusNotFound {
-			t.Fatalf("status = %d, want 404", w.Code)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", w.Code)
 		}
 		w = httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/metrics/activity", nil))
@@ -395,15 +432,23 @@ func TestServer_APICapturePinLifecycle(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if len(page.Data) != 1 || page.Data[0].Pinned || page.Data[0].HasCapture {
-			t.Fatalf("row = %+v, want unpinned without capture", page.Data)
+		if len(page.Data) != 1 || page.Data[0].Pinned || !page.Data[0].HasCapture {
+			t.Fatalf("row = %+v, want unpinned with capture", page.Data)
 		}
 	})
 
 	t.Run("pin errors", func(t *testing.T) {
-		// Pinning requires the capture to still be in memory.
+		// Pinning an activity row without a capture: 404.
+		row, ok := s.metrics.queueMetrics(ActivityLogEntry{
+			Timestamp: time.Unix(3, 0),
+			Model:     "m1",
+			ReqPath:   "/v1/chat/completions",
+		})
+		if !ok {
+			t.Fatal("queueMetrics failed")
+		}
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/captures/%d/pin", stored.ID), nil))
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/captures/%d/pin", row.ID), nil))
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404", w.Code)
 		}

@@ -156,7 +156,23 @@ type HookOnUnload struct {
 }
 
 type Store struct {
+	// Path is the SQLite database file for activity logs.
 	Path string `yaml:"path"`
+	// PersistCaptures keeps request/response captures in a second SQLite
+	// file next to Path; see CapturesPath. When false, captures are kept
+	// in memory only.
+	PersistCaptures bool `yaml:"persistCaptures"`
+}
+
+// CapturesPath returns the captures database file for this store, or "" when
+// captures are not persisted. It is derived from Path so the two files always
+// travel together: /path/to/metrics.db stores captures in
+// /path/to/metrics_captures.db.
+func (s *Store) CapturesPath() string {
+	if s == nil || !s.PersistCaptures || strings.TrimSpace(s.Path) == "" {
+		return ""
+	}
+	return strings.TrimSpace(s.Path) + "_captures"
 }
 
 type UIConfig struct {

@@ -2,11 +2,13 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
@@ -14,7 +16,7 @@ import (
 
 func TestServer_CaptureCompressRoundtrip(t *testing.T) {
 	orig := &ReqRespCapture{
-		ID:          7,
+		ID:          "25010112-abcd",
 		ReqPath:     "/v1/chat/completions",
 		ReqHeaders:  map[string]string{"Content-Type": "application/json"},
 		ReqBody:     []byte(`{"model":"m"}`),
@@ -46,16 +48,18 @@ func TestServer_CaptureStoreAndRetrieve(t *testing.T) {
 		t.Fatal("captures should be enabled with non-zero buffer")
 	}
 
-	capture := ReqRespCapture{ID: 3, ReqPath: "/v1/chat/completions", ReqBody: []byte("hello")}
-	if !mm.addCapture(capture) {
+	capture := ReqRespCapture{ID: "25010112-ef01", ReqPath: "/v1/chat/completions", ReqBody: []byte("hello")}
+	// addCapture needs an entry to attach the generated capture ID to.
+	entry := ActivityLogEntry{ID: 3, Timestamp: time.Now()}
+	if !mm.addCapture(&entry, capture) {
 		t.Fatal("addCapture returned false")
 	}
 
-	got := mm.getCaptureByID(3)
+	got := mm.getCaptureByID(context.Background(), entry.CaptureID)
 	if got == nil || !bytes.Equal(got.ReqBody, []byte("hello")) {
 		t.Fatalf("getCaptureByID = %+v", got)
 	}
-	if mm.getCaptureByID(999) != nil {
+	if mm.getCaptureByID(context.Background(), "25010112-ffff") != nil {
 		t.Fatal("expected nil for unknown capture ID")
 	}
 }
@@ -65,10 +69,11 @@ func TestServer_CaptureDisabled(t *testing.T) {
 	if mm.enableCaptures {
 		t.Fatal("captures should be disabled with zero buffer")
 	}
-	if mm.addCapture(ReqRespCapture{ID: 1}) {
+	entry := ActivityLogEntry{ID: 1, Timestamp: time.Now()}
+	if mm.addCapture(&entry, ReqRespCapture{}) {
 		t.Fatal("addCapture should return false when disabled")
 	}
-	if mm.getCaptureByID(1) != nil {
+	if mm.getCaptureByID(context.Background(), "whatever") != nil {
 		t.Fatal("getCaptureByID should return nil when disabled")
 	}
 }
@@ -105,7 +110,7 @@ func jsonBody(n int, seed int64) []byte {
 // multi-block path with history shifting; it must still round-trip intact.
 func TestServer_CaptureCompressLargeBody(t *testing.T) {
 	orig := &ReqRespCapture{
-		ID:       11,
+		ID:       "25010112-beef",
 		ReqPath:  "/v1/embeddings",
 		ReqBody:  jsonBody(512<<10, 1),
 		RespBody: jsonBody(3<<20, 2),
@@ -142,7 +147,7 @@ func TestServer_CaptureCompressConcurrent(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < rounds; i++ {
 				orig := &ReqRespCapture{
-					ID:       w*rounds + i,
+					ID:       fmt.Sprintf("25010112-%04d", w*rounds+i),
 					ReqPath:  "/v1/chat/completions",
 					RespBody: jsonBody(64<<10, int64(w*rounds+i)),
 				}
@@ -174,7 +179,7 @@ func TestServer_CaptureCompressConcurrent(t *testing.T) {
 // 2 MiB embeddings-style capture through the shared encoder.
 func BenchmarkCaptureCompress(b *testing.B) {
 	capture := &ReqRespCapture{
-		ID:       1,
+		ID:       "25010112-0001",
 		ReqPath:  "/v1/embeddings",
 		ReqBody:  jsonBody(4<<10, 1),
 		RespBody: jsonBody(2<<20, 2),

@@ -55,8 +55,12 @@ logToStdout: "proxy"
 # - optional, default: in-memory sqlite database capped by metricsMaxInMemory
 # - path is a sqlite database file path
 # - file-backed sqlite keeps activity logs across restarts
+# - persistCaptures: also keep request/response captures in a second sqlite
+#   file (<path>_captures) so they survive restarts; captures stay bounded
+#   by captureBuffer either way. Pinned captures are never pruned.
 # store:
 #   path: /path/to/file.sqlite
+#   persistCaptures: true
 
 # metricsMaxInMemory: maximum number of metrics to keep in memory
 # - optional, default: 1000

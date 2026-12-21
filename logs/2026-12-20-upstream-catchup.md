@@ -146,3 +146,22 @@ Adaptations to fork architecture:
 - Gates green: 26 pkgs short tests, vet, gosec ×3, semgrep clean,
   working-tree gitleaks clean. Record: aidc-review-record binary absent;
   outcome here + DETAILED_CHANGELOG batch-5.
+
+## Block 6 addendum (2026-12-21) — the store hard session
+
+- Store architecture ported: internal/store = contracts, internal/store/sqlite
+  = upstream backend (verbatim + fork pins/Stats/Get extensions), captures
+  persisted with string IDs, migration chain reconciled (fork 1-5 kept,
+  upstream 4-10 as 6-12, pins 13), legacy import server-side.
+- Fresh-eyes review caught THREE data-loss bugs (H1 prune deleting pinned
+  captures below cutoff + size-accounting corruption, H2 unconditional
+  activity pruning truncating disk history, H3 legacy-pins import losses)
+  — all fixed with regression tests, plus M4 import test suite, M5 bounded
+  capture reads, L6 video task backfill, L7 UTC timestamps, L8 reload-path
+  import.
+- gosec ledger: G202 ×8 (sqlite backend placeholder-built queries +
+  prune batch delete), G104 ×14 (upstream error-path closes), G202 ×5
+  retired with the old store.go.
+- The usage-package parser extraction (#1292) is now unblocked and queued
+  next; activity graphs (#1435) and capture deletion (#1431) arrive on this
+  foundation too.
