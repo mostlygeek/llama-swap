@@ -37,6 +37,7 @@ func TestConfig_TailcatValidation(t *testing.T) {
 	yaml := fmt.Sprintf(`
 models:
   local:
+    cmd: llama-server
     proxy: http://localhost:1
     aliases: [alias]
 selectors:

@@ -167,6 +167,51 @@ models:
 	require.EqualError(t, err, `model local-chat alias "chat" conflicts with an existing model ID`)
 }
 
+func TestConfig_ModelCmdMustNotBeEmpty(t *testing.T) {
+	tests := map[string]string{
+		"missing": `
+models:
+  local-chat:
+    proxy: "http://127.0.0.1:8080"
+`,
+		"whitespace only": `
+models:
+  local-chat:
+    proxy: "http://127.0.0.1:8080"
+    cmd: "  \n\t"
+`,
+		"comments only": `
+models:
+  local-chat:
+    proxy: "http://127.0.0.1:8080"
+    cmd: |
+      # llama-server --port 8080
+`,
+		"macro expands to empty": `
+macros:
+  server: ""
+models:
+  local-chat:
+    proxy: "http://127.0.0.1:8080"
+    cmd: ${server}
+`,
+		"quoted macro expands to empty": `
+macros:
+  server: ""
+models:
+  local-chat:
+    proxy: "http://127.0.0.1:8080"
+    cmd: '"${server}" --port 8080'
+`,
+	}
+	for name, content := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadConfigFromReader(strings.NewReader(content))
+			require.EqualError(t, err, "model local-chat: cmd must not be empty")
+		})
+	}
+}
+
 func TestConfig_StorePath(t *testing.T) {
 	t.Run("path accepted in writable directory", func(t *testing.T) {
 		dir := t.TempDir()

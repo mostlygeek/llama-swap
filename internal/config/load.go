@@ -203,6 +203,10 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 			modelConfig.Aliases = append(modelConfig.Aliases, key)
 		}
 
+		if args, err := modelConfig.SanitizedCommand(); err != nil || args[0] == "" {
+			return Config{}, fmt.Errorf("model %s: cmd must not be empty", modelId)
+		}
+
 		if _, err := url.Parse(modelConfig.Proxy); err != nil {
 			return Config{}, fmt.Errorf("model %s: invalid proxy URL: %w", modelId, err)
 		}

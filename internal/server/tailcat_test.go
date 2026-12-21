@@ -25,9 +25,11 @@ func newTailcatAllowServer(t *testing.T, allow, extra string) *Server {
 	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
 models:
   real:
+    cmd: llama-server
     proxy: http://localhost:1
     aliases: [public]
   hidden:
+    cmd: llama-server
     proxy: http://localhost:2
 tailcat:
   models: [public]
