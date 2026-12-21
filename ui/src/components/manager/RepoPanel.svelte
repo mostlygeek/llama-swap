@@ -3,7 +3,8 @@
   import { Input } from "$lib/components/ui/input";
   import { ArrowLeft, Download, LoaderCircle, Activity } from "@lucide/svelte";
   import { useManager } from "$lib/managerStore.svelte";
-  import { auxiliary, bytes, diskName, hasRoom, usable, type Repo } from "$lib/manager";
+  import { auxiliary, bytes, diskName, hasRoom, usable, type Hit, type Repo } from "$lib/manager";
+  import { ggufSuggestions, repoEmptyMessage } from "$lib/repoSuggestions";
   import DiskUsage from "./DiskUsage.svelte";
   import EstimateSettings from "./EstimateSettings.svelte";
   import EstimateCard from "./EstimateCard.svelte";
@@ -14,6 +15,17 @@
     choices.filter((q) => (m.showAux || !auxiliary(q.name)) && q.name.toLowerCase().includes(m.filter.toLowerCase())),
   );
   let full = $derived(!hasRoom(m.disk, 0, m.margin));
+  let suggestions = $state<Hit[]>([]);
+  $effect(() => {
+    const current = repo;
+    suggestions = [];
+    if (current.quants?.length) return;
+    let active = true;
+    void ggufSuggestions(current.repo, (path) => m.suggestionAPI(path)).then((hits) => {
+      if (active) suggestions = hits;
+    });
+    return () => { active = false; };
+  });
   import Why from "./Why.svelte";
 </script>
 
@@ -83,6 +95,19 @@
         {/if}
         {#if estimate}<EstimateCard {estimate} />{/if}
       </div>
-    {:else}<p class="p-4">No matching GGUF files.</p>{/each}
+    {:else}
+      <div class="space-y-2 p-4">
+        <p>{repoEmptyMessage(repo, m.filter)}</p>
+        {#if repo.quants?.length && m.filter}
+          <Button size="sm" variant="outline" onclick={() => (m.filter = "")}>Clear filter</Button>
+        {/if}
+        {#if suggestions.length}
+          <p>GGUF repositories for this model:</p>
+          {#each suggestions as hit (hit.id)}
+            <button class="block text-left underline" disabled={m.loading} onclick={() => m.search(hit.id)}>{hit.id}</button>
+          {/each}
+        {/if}
+      </div>
+    {/each}
   </div>
 </div>
