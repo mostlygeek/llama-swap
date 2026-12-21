@@ -30,6 +30,9 @@ type ReqContextData struct {
 	ModelID          string
 	Streaming        bool
 	SendLoadingState bool
+	// NoStart marks a request that may only be served by a model that is
+	// already ready: it must never start, swap or wait for one.
+	NoStart bool
 	// Metadata is a request-scoped key/value bag that handlers may mutate
 	// while processing. The metrics middleware copies it into ActivityLogEntry.
 	Metadata map[string]string
@@ -46,6 +49,7 @@ var (
 	ErrInferencePaused   = fmt.Errorf("all inference is paused")
 	ErrModelPaused       = fmt.Errorf("model inference is paused")
 	ErrLocksUnreadable   = fmt.Errorf("inference locks could not be read")
+	ErrModelNotLoaded    = fmt.Errorf("model is not loaded")
 )
 
 // IsWebSocketUpgrade reports whether r contains a valid websocket protocol
@@ -196,6 +200,8 @@ func SendError(w http.ResponseWriter, r *http.Request, err error) {
 		SendResponse(w, r, http.StatusNotFound, "no router for requested model")
 	case errors.Is(err, ErrInferencePaused):
 		SendResponse(w, r, http.StatusServiceUnavailable, ErrInferencePaused.Error())
+	case errors.Is(err, ErrModelNotLoaded):
+		SendResponse(w, r, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrModelPaused):
 		SendResponse(w, r, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, ErrLocksUnreadable):

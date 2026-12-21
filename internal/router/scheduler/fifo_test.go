@@ -262,6 +262,77 @@ func TestFIFO_FastPath(t *testing.T) {
 	}
 }
 
+func TestFIFO_NoStartTakesOnlyTheFastPath(t *testing.T) {
+	noStart := func() HandlerReq {
+		r := req("a")
+		r.NoStart = true
+		return r
+	}
+	assertRefused := func(t *testing.T, s *FIFO, eff *fakeEffects) {
+		t.Helper()
+		last := eff.grants[len(eff.grants)-1]
+		if last.model != "a" || !errors.Is(last.err, swaputil.ErrModelNotLoaded) {
+			t.Fatalf("last grant=%+v want ErrModelNotLoaded for a", last)
+		}
+		if len(s.queued) != 0 {
+			t.Errorf("queued=%d want 0", len(s.queued))
+		}
+	}
+
+	t.Run("ready model is served", func(t *testing.T) {
+		eff := newFakeEffects()
+		eff.states["a"] = process.StateReady
+		s := newFIFO(&stubPlanner{}, eff)
+
+		s.OnRequest(noStart())
+		if got := eff.served("a"); got != 1 {
+			t.Errorf("served(a)=%d want 1", got)
+		}
+	})
+
+	t.Run("stopped model is not started", func(t *testing.T) {
+		eff := newFakeEffects()
+		eff.states["a"] = process.StateStopped
+		s := newFIFO(&stubPlanner{}, eff)
+
+		s.OnRequest(noStart())
+		if got := eff.startsFor("a"); got != 0 {
+			t.Errorf("StartSwap(a)=%d want 0", got)
+		}
+		assertRefused(t, s, eff)
+		if got := s.reserved["a"]; got != 0 {
+			t.Errorf("reserved[a]=%d want 0", got)
+		}
+	})
+
+	t.Run("starting model is not waited for", func(t *testing.T) {
+		eff := newFakeEffects()
+		eff.states["a"] = process.StateStopped
+		s := newFIFO(&stubPlanner{}, eff)
+		s.OnRequest(req("a"))
+
+		s.OnRequest(noStart())
+		if got := len(s.active["a"].waiters); got != 1 {
+			t.Errorf("swap waiters=%d want 1", got)
+		}
+		assertRefused(t, s, eff)
+	})
+
+	t.Run("ready model being swapped out is not queued", func(t *testing.T) {
+		eff := newFakeEffects()
+		eff.states["a"] = process.StateReady
+		eff.states["b"] = process.StateStopped
+		s := newFIFO(&stubPlanner{evict: map[string][]string{"b": {"a"}}}, eff)
+		s.OnRequest(req("b"))
+
+		s.OnRequest(noStart())
+		if got := eff.served("a"); got != 0 {
+			t.Errorf("served(a)=%d want 0", got)
+		}
+		assertRefused(t, s, eff)
+	})
+}
+
 func TestFIFO_GrantSetsPriorityMetadata(t *testing.T) {
 	eff := newFakeEffects()
 	eff.states["a"] = process.StateReady

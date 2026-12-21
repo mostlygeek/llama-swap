@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -634,31 +636,42 @@ func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
 	escapedRemaining := swaputil.EscapedPathSuffix(r.URL.EscapedPath(), "/upstream/"+searchName)
 	r.URL.Path = remainingPath
 	r.URL.RawPath = escapedRemaining
-	// Pin the resolved model so the router skips body/query extraction.
-	*r = *r.WithContext(swaputil.SetContext(r.Context(), swaputil.ReqContextData{Model: searchName, ModelID: modelID, Metadata: make(map[string]string)}))
+	// Pin the resolved model so the router skips body/query extraction. A
+	// path matching upstream.ignorePaths must not start or swap its model; the
+	// router enforces that at dispatch, as the model may stop while the body
+	// is still being read.
+	ignored := slices.ContainsFunc(s.cfg.Upstream.IgnorePaths, func(re *regexp.Regexp) bool { return re.MatchString(remainingPath) })
+	*r = *r.WithContext(swaputil.SetContext(r.Context(), swaputil.ReqContextData{Model: searchName, ModelID: modelID, NoStart: ignored, Metadata: make(map[string]string)}))
 
 	// If the path matches an upstream.ignorePaths entry and the model is
 	// not already loaded, refuse the request without triggering a swap. The
 	// server was not able to process the response because the model was not
 	// already loaded.
-	for _, re := range s.cfg.Upstream.IgnorePaths {
-		if !re.MatchString(remainingPath) {
-			continue
+	if ignored && s.local.Handles(modelID) {
+		state, ok := s.local.RunningModels()[modelID]
+		if !ok || state != process.StateReady {
+			swaputil.SendResponse(w, r, http.StatusConflict,
+				fmt.Sprintf("model %s is not loaded; path matches upstream.ignorePaths", modelID))
+			return
 		}
-		if s.local.Handles(modelID) {
-			state, ok := s.local.RunningModels()[modelID]
-			if !ok || state != process.StateReady {
-				swaputil.SendResponse(w, r, http.StatusConflict,
-					fmt.Sprintf("model %s is not loaded; path matches upstream.ignorePaths", modelID))
-				return
-			}
-		}
-		// Either the model is already loaded (no swap would be triggered)
-		// or this is a peer model (peer proxying never swaps). Fall through
-		// to normal dispatch.
-		break
 	}
+	// Otherwise the model is already loaded (no swap would be triggered),
+	// this is a peer model (peer proxying never swaps), or the path may swap.
 
+	// Requests share the model routes' globalConcurrencyLimit slots, except
+	// those that cannot start a model and run no inference: a GET or HEAD for
+	// an ignored path that asks for no protocol upgrade of any kind, such as a
+	// static file of the model's web UI, and a websocket of a model with
+	// compat.ignoreWebsockets, which stays open for as long as its UI does.
+	plain := r.Header.Get("Upgrade") == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	exempt := (ignored && plain) ||
+		(r.Method == http.MethodGet && swaputil.IsWebSocketUpgrade(r) && isWebsocketHandshake(r) && swaputil.ShouldIgnoreWebsocket(r, s.cfg))
+	if s.globalLimit != nil && !exempt {
+		s.globalLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.routePassthrough(w, r, modelID)
+		})).ServeHTTP(w, r)
+		return
+	}
 	s.routePassthrough(w, r, modelID)
 }
 
