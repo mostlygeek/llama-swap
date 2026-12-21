@@ -18,6 +18,8 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
+    base_branches:
+      - "fulcro/.*"
   pre_merge_checks:
     custom_checks:
       - name: "Commit and pull request format"
