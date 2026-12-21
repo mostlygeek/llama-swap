@@ -57,8 +57,8 @@ func TestServer_InflightMiddleware_AddsAndRemovesEntriesAroundRequestHandling(t 
 	if entry.Metadata["source"] != "test" {
 		t.Errorf("metadata = %v, want source=test", entry.Metadata)
 	}
-	if entry.RemoteIP != "203.0.113.9" {
-		t.Errorf("remote ip = %q, want 203.0.113.9", entry.RemoteIP)
+	if entry.RemoteIP != "192.0.2.1" {
+		t.Errorf("remote ip = %q, want RemoteAddr 192.0.2.1 (X-Forwarded-For is not trusted)", entry.RemoteIP)
 	}
 	if entry.ReqHeaders["User-Agent"] != "test-agent" || entry.ReqHeaders["Authorization"] != "[REDACTED]" {
 		t.Errorf("request headers = %v", entry.ReqHeaders)

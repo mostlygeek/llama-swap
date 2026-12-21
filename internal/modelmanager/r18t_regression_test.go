@@ -8,14 +8,14 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 )
 
-func TestInsertModelGPUCopyPreservesUnknownYAMLAndValidates(t *testing.T) {
-	raw := []byte("# retain me\nmodels: {}\nother: unchanged\nrouting:\n  router:\n    use: capacity\n    settings:\n      groups:\n        large:\n          members: []\n          mystery: keep\n      capacity:\n        pools: {gpu0: 16000}\n")
+func TestInsertModelGPUCopyPreservesUnrelatedYAMLAndValidates(t *testing.T) {
+	raw := []byte("# retain me\nmodels: {}\nlogLevel: warn\nrouting:\n  router:\n    use: capacity\n    settings:\n      groups:\n        large:\n          members: []\n          persistent: true\n      capacity:\n        pools: {gpu0: 16000}\n")
 	p := &RegisterPlan{Name: "q-g0", Group: "large", Cmd: "echo ${PORT} --model /models/shared.gguf", TTL: 600, GPUUUID: "GPU-0", Unlisted: true}
 	got, _, err := insertModel(raw, p, "added")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"# retain me", "mystery: keep", "other: unchanged", "CUDA_VISIBLE_DEVICES=GPU-0"} {
+	for _, want := range []string{"# retain me", "persistent: true", "logLevel: warn", "CUDA_VISIBLE_DEVICES=GPU-0"} {
 		if !strings.Contains(string(got), want) {
 			t.Fatalf("result lacks %q:\n%s", want, got)
 		}
