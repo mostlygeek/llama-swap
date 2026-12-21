@@ -172,9 +172,23 @@ func TestEditBusy(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	// The task notification appends the final audit line after the state
+	// changes; wait for it so TempDir cleanup does not race that write.
+	cfg, _ := m.state()
+	for !strings.Contains(readFileString(cfg.ModelManager.AuditLog), `"state":"cancelled"`) {
+		if time.Now().After(deadline) {
+			t.Fatal("cancelled edit was not audited")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if data, _ := os.ReadFile(path); string(data) != sampleConfig {
 		t.Fatal("changed while busy")
 	}
+}
+
+func readFileString(path string) string {
+	data, _ := os.ReadFile(path)
+	return string(data)
 }
 
 func TestEditorTemplateAndAmbiguousFlags(t *testing.T) {
