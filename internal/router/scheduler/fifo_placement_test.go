@@ -1523,6 +1523,34 @@ func TestFIFO_PlacementMeasuresSaturatedResidentMemory(t *testing.T) {
 	}
 }
 
+func TestPhysicalPlanner_UsesDriverFreeMemoryAndPendingReservationsOnce(t *testing.T) {
+	now := placementNow
+	gpu := placementFreshGPUs(now)[0]
+	gpu.Capacity = 24 * placementGiB
+	gpu.External = 6 * placementGiB
+	snapshot := Snapshot{
+		GPUs: []GPU{gpu},
+		Instances: []Instance{{
+			Key: "resident", LogicalID: "resident", Signature: placementSignature(),
+			State: InstanceReady, Vector: []int64{12 * placementGiB}, Active: 1, Protected: true,
+		}},
+		Reservations: []Reservation{{Key: "pending", Vector: []int64{1 * placementGiB}}},
+	}
+	planner := PhysicalPlanner{}
+	fitsFreeMemory := planner.Plan(now, snapshot, Request{
+		LogicalID: "next", Signature: placementSignature(), Single: 4 * placementGiB,
+	})
+	if fitsFreeMemory.Action != ActionLoad {
+		t.Fatalf("4 GiB request did not fit 6 GiB driver-free memory minus 1 GiB pending and planner headroom: %+v", fitsFreeMemory)
+	}
+	unsafe := planner.Plan(now, snapshot, Request{
+		LogicalID: "next", Signature: placementSignature(), Single: 5 * placementGiB,
+	})
+	if unsafe.Action == ActionLoad {
+		t.Fatalf("5 GiB request ignored real used memory, pending reservations, or planner headroom: %+v", unsafe)
+	}
+}
+
 func TestFIFO_PlacementLearnsVRAMByEffectiveContext(t *testing.T) {
 	now := placementNow
 	gpus := placementFreshGPUs(now)
