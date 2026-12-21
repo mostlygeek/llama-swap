@@ -1,0 +1,54 @@
+# Dependabot for the Fulcro fork of llama-swap.
+# Security updates are always opened (repository setting); this file adds
+# weekly version updates, grouped so they arrive as few, reviewable PRs.
+version: 2
+updates:
+  # Go server: one PR per week with all minor/patch bumps, majors apart.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Madrid
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+    groups:
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  # Svelte UI. KaTeX is pinned through "overrides" so rehype-katex renders with
+  # the same version as the imported stylesheet; bump both together.
+  - package-ecosystem: npm
+    directory: /ui
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Madrid
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps(ui)
+    groups:
+      katex:
+        patterns: [katex, rehype-katex]
+      ui-tooling:
+        dependency-type: development
+        update-types: [minor, patch]
+      ui-runtime:
+        dependency-type: production
+        update-types: [minor, patch]
+
+  # Workflow actions are pinned by SHA; keep the pins current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+      timezone: Europe/Madrid
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
