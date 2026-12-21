@@ -3,7 +3,7 @@ name: Publish Helm chart
 # Publishes the kubeswap chart for a llama-swap release tag. Everything
 # this workflow does is chart publication:
 #
-#   * the chart is published at oci://ghcr.io/mostlygeek/charts as
+#   * the chart is published at oci://ghcr.io/devokana/charts as
 #     version NNN.0.0 with the app version overridden to NNN (the release
 #     number, the local vNNN convention). helm appends the chart name to
 #     the push target, so it lands at .../charts/llama-swap:NNN.0.0
@@ -30,11 +30,8 @@ name: Publish Helm chart
 # commit without tagging a release first.
 
 on:
-  push:
-    tags:
-      - "v*"
-
-  # Allows manual triggering of the workflow
+  # Manual only: release tags here differ from the upstream vNNN this chart
+  # pipeline expects.
   workflow_dispatch:
     inputs:
       ref:
@@ -51,8 +48,7 @@ permissions:
 
 jobs:
   publish:
-    # Fulcro does not publish the upstream Helm chart or unified images.
-    if: github.repository == 'mostlygeek/llama-swap'
+    if: github.repository == 'DevOkana/llama-swap'
     runs-on: ubuntu-latest
     steps:
       # Full history and tags: the ref input may name a tag, a branch or a
@@ -145,11 +141,11 @@ jobs:
         run: |
           for variant in vulkan cuda cuda13; do
             docker buildx imagetools create \
-              -t "ghcr.io/mostlygeek/llama-swap:unified-${variant}-${VER}" \
-              "ghcr.io/mostlygeek/llama-swap:unified-${variant}"
+              -t "ghcr.io/devokana/llama-swap:unified-${variant}-${VER}" \
+              "ghcr.io/devokana/llama-swap:unified-${variant}"
             digest="$(docker buildx imagetools inspect \
               --format '{{json .Manifest}}' \
-              "ghcr.io/mostlygeek/llama-swap:unified-${variant}-${VER}" \
+              "ghcr.io/devokana/llama-swap:unified-${variant}-${VER}" \
               | jq -r .digest)"
             echo "unified-${variant}-${VER} -> ${digest}"
           done
@@ -205,7 +201,7 @@ jobs:
             -d dist \
             --version ${{ steps.version.outputs.chart-version }} \
             --app-version ${{ steps.version.outputs.version }}
-          helm push dist/llama-swap-*.tgz oci://ghcr.io/mostlygeek/charts
+          helm push dist/llama-swap-*.tgz oci://ghcr.io/devokana/charts
 
       # Prove the end result: pull the chart back and render it, so the
       # default image resolves to the versioned docker release tag via
@@ -215,7 +211,7 @@ jobs:
       # fresh one keeps the glob below matching exactly one chart.
       - name: Verify the published chart
         env:
-          CHART: oci://ghcr.io/mostlygeek/charts/llama-swap
+          CHART: oci://ghcr.io/devokana/charts/llama-swap
           CHART_VERSION: ${{ steps.version.outputs.chart-version }}
           VER: ${{ steps.version.outputs.version }}
         run: |

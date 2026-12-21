@@ -293,7 +293,7 @@ jobs:
   delete-stale-ccache:
     needs: [cuda, cuda13, vulkan]
     # Skip on forks: the delete API needs package admin on the upstream account.
-    if: ${{ always() && github.repository == 'mostlygeek/llama-swap' }}
+    if: ${{ always() && github.repository == 'DevOkana/llama-swap' }}
     runs-on: ubuntu-latest
     permissions:
       packages: write
