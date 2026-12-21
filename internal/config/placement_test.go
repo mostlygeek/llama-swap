@@ -43,6 +43,25 @@ func TestPlacementConfig_LoadDetectsGPUsAndOmittedCapacity(t *testing.T) {
 	}, cfg.Routing.Router.Settings.Capacity.Placement.GPUs)
 }
 
+func TestPlacementConfig_LoadEmptyGPUsDetectsGPUs(t *testing.T) {
+	oldQuery := placementDriverQuery
+	placementDriverQuery = func(context.Context) ([]hw.NvidiaPlacementGPU, error) {
+		return []hw.NvidiaPlacementGPU{
+			{UUID: "GPU-11111111-1111-1111-1111-111111111111", TotalMiB: 24576, ReservedMiB: 576},
+			{UUID: "GPU-22222222-2222-2222-2222-222222222222", TotalMiB: 12288, ReservedMiB: 288},
+		}, nil
+	}
+	t.Cleanup(func() { placementDriverQuery = oldQuery })
+
+	routing := strings.Replace(placementRouting, "          gpus:\n            - uuid: GPU-11111111-1111-1111-1111-111111111111\n              capacityMiB: 24000\n              marginMiB: 1000\n              externalMiB: 1000\n            - uuid: GPU-22222222-2222-2222-2222-222222222222\n              capacityMiB: 12000\n              marginMiB: 500\n              externalMiB: 500\n", "          gpus: []\n", 1)
+	cfg, err := LoadConfigFromReader(strings.NewReader(placementModels + routing))
+	require.NoError(t, err)
+	require.Equal(t, []PlacementGPU{
+		{UUID: "GPU-11111111-1111-1111-1111-111111111111", CapacityMiB: 24000, AutoCapacity: true},
+		{UUID: "GPU-22222222-2222-2222-2222-222222222222", CapacityMiB: 12000, AutoCapacity: true},
+	}, cfg.Routing.Router.Settings.Capacity.Placement.GPUs)
+}
+
 const placementModels = `models:
   alpha:
     cmd: echo alpha

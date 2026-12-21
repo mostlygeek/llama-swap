@@ -410,27 +410,6 @@ func (b *baseRouter) StartPlacement(modelID string, generation uint64, plan sche
 				return
 			}
 		}
-		if monitor := b.gpuMonitor.Load(); monitor != nil {
-			probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
-			changed, probeErr := monitor.Poll(probeCtx)
-			probeCancel()
-			if probeErr != nil {
-				b.logger.Warnf("%s: GPU inventory probe failed: %v", b.name, probeErr)
-			}
-			if changed {
-				go b.handleGPUInventoryChange()
-			}
-			for _, uuid := range plan.GPUs {
-				if monitor.Suspect(uuid) {
-					b.reportSwapDone(ctx, modelID, generation, scheduler.PlacementDecisionError{Model: b.logicalPlacementID(modelID), Reason: scheduler.ReasonGPUOffline, Detail: "assigned GPU " + uuid + " has an uncertain driver status; retry after the inventory reports it healthy"})
-					return
-				}
-				if known, online := monitor.Online(uuid); known && !online {
-					b.reportSwapDone(ctx, modelID, generation, scheduler.PlacementDecisionError{Model: b.logicalPlacementID(modelID), Reason: scheduler.ReasonGPUOffline, Detail: "assigned GPU " + uuid + " is offline"})
-					return
-				}
-			}
-		}
 		for _, uuid := range plan.GPUs {
 			if b.gpuStartBlocked(b.logicalPlacementID(modelID), uuid) {
 				b.reportSwapDone(ctx, modelID, generation, scheduler.PlacementDecisionError{Model: b.logicalPlacementID(modelID), Reason: scheduler.ReasonCircuitOpen, Detail: "GPU " + uuid + " is blocked for 60 seconds after repeated start failures"})

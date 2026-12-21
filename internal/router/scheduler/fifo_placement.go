@@ -1373,8 +1373,7 @@ func (s *FIFO) unavailableGPUReason(now time.Time, fullSnapshot Snapshot, decisi
 		return decision
 	}
 	if offline {
-		decision.Reason = ReasonGPUOffline
-		decision.Detail = "the requested model placement requires an offline GPU"
+		return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Detail: "waiting for an unavailable GPU to recover"}
 	} else {
 		decision.Reason = ReasonCircuitOpen
 		decision.Detail = "GPU placement has failed three consecutive starts; retry is blocked for 60 seconds"
@@ -1440,7 +1439,7 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 					continue
 				}
 				if gpu.Offline {
-					return Decision{Action: ActionReject, Reason: ReasonGPUOffline, Detail: "forced GPU " + uuid + " is offline"}, true
+					return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Detail: "forced GPU " + uuid + " is unavailable; waiting for recovery"}, false
 				}
 				if gpu.Suspect {
 					return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Detail: "forced GPU " + uuid + " is being probed"}, false

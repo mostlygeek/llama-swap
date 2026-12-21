@@ -13,9 +13,17 @@ import (
 )
 
 // Capacity shares process and scheduling machinery with Group and Matrix.
-type Capacity struct{ *baseRouter }
+type Capacity struct {
+	*baseRouter
+	driverSource *placementDriverSource
+}
 
-func (c *Capacity) StartGPUInventoryMonitor() { c.baseRouter.startGPUInventoryMonitor() }
+func (c *Capacity) StartGPUInventoryMonitor() {
+	c.baseRouter.startGPUInventoryMonitor()
+	if c.driverSource != nil {
+		c.driverSource.Start(c.shutdownCtx, func() { c.handleGPUInventoryChange() })
+	}
+}
 
 // NewCapacity validates resource limits and starts a router using the shared
 // process lifecycle and scheduler with capacity-based eviction planning. When
@@ -42,6 +50,7 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 	placementEnabled := capacity.Placement != nil
 	var placementGPUs []scheduler.GPU
 	var placementConfig scheduler.PlacementConfig
+	var driverSource *placementDriverSource
 	var replicaIDs []string
 	var replicaModels map[string]config.ModelConfig
 	if placementEnabled {
@@ -117,7 +126,7 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 			placementConfig.GPUs = placementGPUsWithMetrics(placementConfig.GPUs, metrics)
 		}
 		baseGPUs := placementConfig.GPUs
-		driverSource := &placementDriverSource{base: baseGPUs, query: hw.QueryNvidiaPlacementFor, warnf: logs.ProxyLogs.Warnf}
+		driverSource = &placementDriverSource{base: baseGPUs, query: hw.QueryNvidiaPlacementFor, warnf: logs.ProxyLogs.Warnf}
 		driverSource.instanceIDs = func() map[int]string {
 			owned := make(map[int]string, len(processes))
 			for id, proc := range processes {
@@ -131,16 +140,18 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 		}
 		placementConfig.InstanceMemory = driverSource.InstanceMemory
 		base.placementGPUs = placementGPUs
+		staticGPUs := placementConfig.GPUs
 		placementConfig.GPUStartBlocked = base.gpuStartBlocked
-		gpuSnapshot := placementConfig.GPUs
 		placementConfig.GPUs = func() []scheduler.GPU {
-			gpus := gpuSnapshot()
-			if inventory := base.gpuMonitor.Load(); inventory != nil {
+			gpus := staticGPUs()
+			if driverSource.started.Load() {
 				gpus = driverSource.GPUs()
+			}
+			if inventory := base.gpuMonitor.Load(); inventory != nil {
 				offline := inventory.Snapshot()
 				for i := range gpus {
 					gpus[i].Offline = gpus[i].Offline || offline[gpus[i].UUID]
-					gpus[i].Suspect = inventory.Suspect(gpus[i].UUID)
+					gpus[i].Suspect = gpus[i].Suspect || inventory.Suspect(gpus[i].UUID)
 					if gpus[i].UnavailableReason == "" && gpus[i].Offline {
 						gpus[i].UnavailableReason = "GPU inventory probe reports the device offline"
 					} else if gpus[i].UnavailableReason == "" && gpus[i].Suspect {
@@ -156,7 +167,7 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 		}
 	}
 	go base.run()
-	return &Capacity{baseRouter: base}, nil
+	return &Capacity{baseRouter: base, driverSource: driverSource}, nil
 }
 
 type capacitySwapper struct {
