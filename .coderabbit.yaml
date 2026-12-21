@@ -2,7 +2,7 @@
 language: "en-US"
 early_access: false
 reviews:
-  profile: "chill"
+  profile: "assertive"
   request_changes_workflow: false
   high_level_summary: false
   poem: false
@@ -48,6 +48,27 @@ reviews:
         Apply the relevant upstream compatibility, performance monitoring,
         and standalone tool guidance. Flag observable violations and use
         available CI results as evidence for test execution.
+    - path: "internal/router/**"
+      instructions: |
+        Scheduler, placement and replica code. Look for requests that can
+        stay queued forever: dispatch to an already loaded, ready instance
+        with free slots must not depend on free GPU memory, capacity or
+        replica planning. Check every wait/queue path has a wake-up when the
+        blocking condition clears, and that negative or impossible capacity
+        values (effective < 0, external > total) are rejected or clamped
+        instead of silently blocking. Require tests that reproduce concurrent
+        bursts (16+ requests) against one ready instance, with and without
+        replicas.
+    - path: "internal/{router,process,hw}/**"
+      instructions: |
+        Process and GPU accounting. llama-swap often runs inside LXC or
+        Docker containers: PIDs reported by nvidia-smi/NVML are in the HOST
+        PID namespace and cannot be matched with container PIDs. Flag any
+        logic that attributes GPU memory to its own processes only by PID
+        equality without a fallback, and any first-sample or startup race
+        (warnings or blocking before the first driver sample). For command
+        line parsing of llama-server flags (-np, -c, -ngl, --parallel...),
+        the LAST occurrence wins, including values coming from macros.
 knowledge_base:
   code_guidelines:
     enabled: true
