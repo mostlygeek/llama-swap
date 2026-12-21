@@ -49,9 +49,8 @@ func TestServer_CaptureStoreAndRetrieve(t *testing.T) {
 	}
 
 	capture := ReqRespCapture{ID: "25010112-ef01", ReqPath: "/v1/chat/completions", ReqBody: []byte("hello")}
-	// addCapture needs an entry to attach the generated capture ID to.
-	entry := ActivityLogEntry{ID: 3, Timestamp: time.Now()}
-	if !mm.addCapture(&entry, capture) {
+	entry := ActivityLogEntry{ID: 3, Timestamp: time.Now(), CaptureID: capture.ID}
+	if !mm.addCapture(context.Background(), capture, entry.Timestamp) {
 		t.Fatal("addCapture returned false")
 	}
 
@@ -70,7 +69,7 @@ func TestServer_CaptureDisabled(t *testing.T) {
 		t.Fatal("captures should be disabled with zero buffer")
 	}
 	entry := ActivityLogEntry{ID: 1, Timestamp: time.Now()}
-	if mm.addCapture(&entry, ReqRespCapture{}) {
+	if mm.addCapture(context.Background(), ReqRespCapture{}, entry.Timestamp) {
 		t.Fatal("addCapture should return false when disabled")
 	}
 	if mm.getCaptureByID(context.Background(), "whatever") != nil {

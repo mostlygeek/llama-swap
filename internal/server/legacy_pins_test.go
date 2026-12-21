@@ -164,7 +164,7 @@ func TestServer_LegacyPinVisibleViaAPI(t *testing.T) {
 	s := newTestServer(newStubRouter([]string{"m1"}, "served"), newStubRouter(nil, ""))
 	// Swap the server's store for the migrated one and rebuild the monitor.
 	s.store = st
-	s.metrics = newMetricsMonitor(logmon.NewWriter(nil), 10, 5, st)
+	s.metrics = newMetricsMonitor(logmon.NewWriter(nil), 10, 5, st, nil)
 
 	var seen atomic.Bool
 	w := httptest.NewRecorder()

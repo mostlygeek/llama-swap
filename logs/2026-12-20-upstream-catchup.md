@@ -165,3 +165,16 @@ Adaptations to fork architecture:
 - The usage-package parser extraction (#1292) is now unblocked and queued
   next; activity graphs (#1435) and capture deletion (#1431) arrive on this
   foundation too.
+
+## Block 7 addendum (2026-12-21) — usage package extraction
+
+- internal/server/usage ported verbatim (15 extractors, 295 upstream tests)
+  replacing the inline parser; record() resolves upstream via hint →
+  capcompat memo (memoEntry.upstream added after review caught a
+  per-request store read); fork #1231 wall-clock fallback preserved as a
+  post-extract step with uncached-token numerator; dead parse layer
+  (~300 lines) and parse-level tests removed (superseded by the 295).
+- Fresh-eyes review: M1 memo bypass (fixed), M2 dead hasJSONBody (fixed),
+  L1-L4 cleanup (fixed).
+- Remaining upstream deltas: auth chain session, perf rewrite session,
+  realtime/capacity-router/peer-catalog features, activity graphs UI.

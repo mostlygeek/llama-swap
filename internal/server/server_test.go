@@ -102,7 +102,7 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 		cfg:         cfg,
 		logs:        logs,
 		inflight:    newInflightTracker(),
-		metrics:     newMetricsMonitor(proxylog, 0, 0, st),
+		metrics:     newMetricsMonitor(proxylog, 0, 0, st, nil),
 		store:       st,
 		capcompat:   capcompat.New(st.Cache(), proxylog),
 		local:       local,
@@ -147,7 +147,7 @@ func newTestMetricsMonitor(t *testing.T, logger *logmon.Monitor, maxMetrics int,
 			t.Errorf("store.Close: %v", err)
 		}
 	})
-	return newMetricsMonitor(logger, maxMetrics, captureBufferMB, st)
+	return newMetricsMonitor(logger, maxMetrics, captureBufferMB, st, nil)
 }
 
 func metricsEntries(t *testing.T, mm *metricsMonitor) []ActivityLogEntry {

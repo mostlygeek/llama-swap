@@ -251,6 +251,22 @@ Long-form entries with full context live in
 
 ### Changed
 
+- **Usage parsing ported to upstream's `internal/server/usage` package**
+  (upstream #1292 final state, completing batch 5): token/usage extraction
+  moved out of `metrics.go` into 15 upstream-specific extractors
+  (llama-server, vLLM, TabbyAPI, oMLX, kyojin, radiance, halogen, hipfire,
+  FastFlowLM, tensorfold, gufo, crucible, Anthropic, OpenAI, auto), each
+  with upstream's own 295-test suite and fixtures. The extractor is picked
+  from the request's detected upstream: local models via capcompat
+  detection (new `capcompat.Service.Upstream`), peers via their proxy host
+  (`hint.ForURL`); unknown upstreams use the auto extractor that reads
+  every format. The fork's wall-clock prompt-rate fallback for
+  zero-output/embedding requests (upstream PR #1231, unmerged) is preserved
+  as a post-extract step, as is the quiet handling of non-JSON responses.
+  The inline `parseMetrics`/`buildMetrics`/`processStreamingResponse`
+  parser (~300 lines) and its test suite were removed — superseded by the
+  package's own tests.
+
 - **Store ported to upstream's repository architecture** (upstream #1122,
   #1294, #1486, #1292-hint, adapted): `internal/store` is now the contracts
   package (`Store` interface, `ActivityRepository`, `CaptureRepository`,

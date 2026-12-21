@@ -8,6 +8,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/capcompat"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
@@ -84,4 +85,18 @@ func (s *Server) resolveCapabilities(ctx context.Context, modelID string, mc con
 		return caps
 	}
 	return caps.Merge(auto)
+}
+
+// upstreamHint reports the upstream family capcompat detected for a model,
+// for usage extraction. Unknown before detection succeeds or when capcompat
+// is disabled.
+func (s *Server) upstreamHint(modelID string) hint.Upstream {
+	if s == nil || s.capcompat == nil {
+		return hint.Unknown
+	}
+	mc, ok := s.cfg.Models[modelID]
+	if !ok {
+		return hint.Unknown
+	}
+	return s.capcompat.Upstream(context.Background(), capcompat.LocalKey(modelID, mc))
 }

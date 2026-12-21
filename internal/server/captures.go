@@ -136,7 +136,7 @@ func decompressCapture(data []byte) (*ReqRespCapture, error) {
 // addCapture compresses a capture and stores it in the captures database,
 // then prunes the store back to the configured size. Sets entry.CaptureID
 // and returns true if the capture was stored.
-func (mp *metricsMonitor) addCapture(entry *ActivityLogEntry, capture ReqRespCapture) bool {
+func (mp *metricsMonitor) addCapture(ctx context.Context, capture ReqRespCapture, ts time.Time) bool {
 	if !mp.enableCaptures {
 		return false
 	}
@@ -147,11 +147,11 @@ func (mp *metricsMonitor) addCapture(entry *ActivityLogEntry, capture ReqRespCap
 		return false
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	err = mp.store.Captures().Put(ctx, store.CaptureEntry{
 		ID:                capture.ID,
-		Timestamp:         entry.Timestamp,
+		Timestamp:         ts,
 		Data:              compressed,
 		UncompressedBytes: int64(uncompressedBytes),
 	})
@@ -165,7 +165,6 @@ func (mp *metricsMonitor) addCapture(entry *ActivityLogEntry, capture ReqRespCap
 
 	compressionRatio := (1 - float64(len(compressed))/float64(uncompressedBytes)) * 100
 	mp.logger.Debugf("Capture %s compressed and saved: %d bytes -> %d bytes (%.1f%% compression)", capture.ID, uncompressedBytes, len(compressed), compressionRatio)
-	entry.CaptureID = capture.ID
 	return true
 }
 

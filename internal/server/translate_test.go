@@ -33,7 +33,7 @@ func newTranslateServer(t *testing.T, cfg config.Config, local *stubRouter) *Ser
 		cfg:         cfg,
 		logs:        logs,
 		inflight:    newInflightTracker(),
-		metrics:     newMetricsMonitor(logs.ProxyLogs, 0, 0, st),
+		metrics:     newMetricsMonitor(logs.ProxyLogs, 0, 0, st, nil),
 		store:       st,
 		local:       local,
 		peer:        newStubRouter(nil, ""),

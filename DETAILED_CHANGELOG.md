@@ -5,6 +5,84 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-21 — Hard session part 2: usage parsing ported to internal/server/usage
+
+### What
+
+Completed #1292's parser half, now that the store fields (task/route) and
+the `internal/hint` package exist (batch 6).
+
+- `internal/server/usage` ported verbatim from upstream main (v285-era
+  final state, which already contains everything batch 5 carried inline):
+  15 upstream-specific extractors + auto + openai/anthropic readers, 35
+  fixture files, and upstream's 295-test suite. The batch-5 inline
+  adaptations (FastFlowLM rates, Hipfire timings, 1Cat-vLLM timings, audio
+  quiet-skip, #1399 prefill semantics) are all in this final state — the
+  inline versions were deleted.
+- `metrics.go`: `record()` now resolves the request's upstream
+  (`hint.From` filled by dispatch; local fallback via the new
+  `capcompat.Service.Upstream` reading the cached detection; peers via
+  `hint.ForURL` of the peer proxy host) and hands the response body to
+  `usage.Extract`. The fork's #1231 wall-clock prompt-rate fallback for
+  zero-output requests is preserved as a post-extract step.
+- `parseMetrics`, `buildMetrics`, `processStreamingResponse`,
+  `extractUsageTokens`, `usagePaths`, and `hasJSONBody` removed (~270
+  lines) — superseded by the package (Extract's MIME guard covers #1393;
+  llamaserver.go covers /infill; omlx/tabbyapi/fastflowlm/hipfire/vllm
+  cover the batch-5 rate sources).
+- Old parse-level tests removed; new fork tests: wall-clock fallback via
+  `record()`, non-JSON quiet/warn split, task/route/peer hint recording.
+
+### Why
+
+One parser, upstream's tests, upstream's future fixes apply verbatim. This
+was the last structural gap; remaining upstream deltas (auth chain, perf
+rewrite, realtime, capacity router) are independent feature sessions.
+
+### Commands
+
+    go build ./... && go vet ./...
+    go test -short ./...
+    go test ./internal/server/usage/      # 295 upstream tests
+    GOOS=linux gosec ./...
+    aidc-scan
+
+### Verification
+
+- 295 usage-package tests green (upstream's own fixtures).
+- Server suite green (545, minus the removed parse-level tests, plus the
+  new wall-clock/non-JSON/hint tests).
+- gosec 0 ×3 GOOS; semgrep clean; working-tree gitleaks clean.
+
+### Notes
+
+- `metricsMonitor` gains an `upstreamOf func(modelID) hint.Upstream`
+  callback wired to `capcompat.Service.Upstream` (reads the cached
+  detection; nil-receiver safe). Upstream fills it from process-status
+  plumbing instead — a future alignment when the capcompat service rework
+  session lands.
+- /v1/realtime recording (upstream's recordRealtime + websocket handling)
+  remains not carried.
+
+### Review fixes (fresh-eyes subagent, applied in-session)
+
+- **M1**: `capcompat.Service.Upstream` bypassed the memo (one store read per
+  metered request, re-querying forever for unsupported upstreams) — now
+  served from the memo with `memoEntry.upstream` populated on every fill
+  path (Lookup, Upstream, Refresh success/miss).
+- **M2**: dead `hasJSONBody` with a corrupted doc comment deleted —
+  `usage.Extract` gates content types itself.
+- **L1**: dead `/v1/videos/{video_id}` pattern keys dropped from
+  `meteredRoutes` (GET/DELETE routes the middleware never meters).
+- **L2**: duplicated metadata/selector block in `record()` removed
+  (`newEntry` owns it).
+- **L3**: orphaned comment blocks from the test rewrite removed.
+- **L4**: wall-clock fallback numerator switched to uncached tokens
+  (clamped), matching `TokenMetrics.PromptPerSecond`'s documented
+  semantics.
+
+---
+
 ## 2026-12-21 — Hard session: store ported to upstream's repository architecture (+ hint, persisted captures)
 
 ### What

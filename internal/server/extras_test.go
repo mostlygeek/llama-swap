@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -283,7 +284,7 @@ func TestServer_HandleAPICapture(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
 	// The monitor must share the server's store: the capture handler reads
 	// the activity row through s.store.
-	s.metrics = newMetricsMonitor(logmon.NewWriter(io.Discard), 100, 5, s.store)
+	s.metrics = newMetricsMonitor(logmon.NewWriter(io.Discard), 100, 5, s.store, nil)
 	s.metrics.enableCaptures = true
 	s.metrics.maxCaptureBytes = 1024 * 1024
 
@@ -298,7 +299,8 @@ func TestServer_HandleAPICapture(t *testing.T) {
 		ID:      store.NewCaptureID(entry.Timestamp),
 		ReqPath: entry.ReqPath,
 	}
-	if !s.metrics.addCapture(&entry, capture) {
+	entry.CaptureID = capture.ID
+	if !s.metrics.addCapture(context.Background(), capture, entry.Timestamp) {
 		t.Fatal("addCapture failed")
 	}
 	stored, ok := s.metrics.queueMetrics(entry)
@@ -347,7 +349,7 @@ func TestServer_APICapturePinLifecycle(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
 	// Replace the default capture-disabled monitor with one that captures,
 	// sharing the server's store so pinned overlays line up with activity rows.
-	s.metrics = newMetricsMonitor(logmon.NewWriter(io.Discard), 100, 5, s.store)
+	s.metrics = newMetricsMonitor(logmon.NewWriter(io.Discard), 100, 5, s.store, nil)
 
 	// Capture first, then queue: the activity row records its capture ID,
 	// mirroring record()'s ordering.
@@ -365,7 +367,8 @@ func TestServer_APICapturePinLifecycle(t *testing.T) {
 			"Authorization": "Bearer [REDACTED]",
 		},
 	}
-	if !s.metrics.addCapture(&entry, capture) {
+	entry.CaptureID = capture.ID
+	if !s.metrics.addCapture(context.Background(), capture, entry.Timestamp) {
 		t.Fatal("addCapture failed")
 	}
 	stored, ok := s.metrics.queueMetrics(entry)

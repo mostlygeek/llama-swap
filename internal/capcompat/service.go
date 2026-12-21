@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/store"
 )
@@ -62,8 +63,9 @@ type Service struct {
 
 // memoEntry is a remembered lookup. found is false for a remembered miss.
 type memoEntry struct {
-	caps  config.ModelCapConfig
-	found bool
+	caps     config.ModelCapConfig
+	found    bool
+	upstream hint.Upstream // the detected server family, Unknown when unsupported
 }
 
 // New returns a Service backed by cache. A nil cache disables persistence;
@@ -100,6 +102,37 @@ func UpstreamModelName(modelID string, mc config.ModelConfig) string {
 //
 // The store is read at most once per key; later calls are answered from
 // memory until Refresh replaces the entry.
+// Upstream reports the server family detection stored for key, as a
+// hint.Upstream. Unknown when nothing was detected or the family is not one
+// hint knows (nil-receiver safe). Served from the memo like Lookup: one
+// store read per key, then cached, so misses do not re-query per request.
+func (s *Service) Upstream(ctx context.Context, key string) hint.Upstream {
+	if s == nil {
+		return hint.Unknown
+	}
+	s.mu.RLock()
+	entry, memoized := s.memo[key]
+	s.mu.RUnlock()
+	if memoized {
+		return entry.upstream
+	}
+
+	info, found, err := s.read(ctx, key)
+	if err != nil {
+		// A failed read is not memoized: the next request should try again.
+		s.logf("capcompat: reading cache for %s: %v", key, err)
+		return hint.Unknown
+	}
+	u := hint.Unknown
+	if found {
+		if cand := hint.Upstream(info.Upstream); cand.Known() {
+			u = cand
+		}
+	}
+	s.remember(key, info.Capabilities, found, u)
+	return u
+}
+
 func (s *Service) Lookup(ctx context.Context, key string) (config.ModelCapConfig, bool) {
 	if s == nil {
 		return config.ModelCapConfig{}, false
@@ -119,7 +152,7 @@ func (s *Service) Lookup(ctx context.Context, key string) (config.ModelCapConfig
 		return config.ModelCapConfig{}, false
 	}
 
-	s.remember(key, info.Capabilities, found)
+	s.remember(key, info.Capabilities, found, hint.Upstream(info.Upstream))
 	return info.Capabilities, found
 }
 
@@ -155,7 +188,7 @@ func (s *Service) Refresh(ctx context.Context, key string, c *Client, modelName 
 				}
 			}
 			// Remember the miss so /v1/models stops hitting the store.
-			s.remember(key, config.ModelCapConfig{}, false)
+			s.remember(key, config.ModelCapConfig{}, false, hint.Unknown)
 			s.logf("capcompat: %s: %v", key, err)
 			return nil
 		}
@@ -170,7 +203,7 @@ func (s *Service) Refresh(ctx context.Context, key string, c *Client, modelName 
 	// Remember before persisting. The probe succeeded either way, so a store
 	// that cannot be written should cost durability across a restart, not the
 	// value this process just learned.
-	s.remember(key, info.Capabilities, true)
+	s.remember(key, info.Capabilities, true, hint.Upstream(info.Upstream))
 	s.logf("capcompat: %s reported by %s: %s", key, info.Upstream, describe(info.Capabilities))
 
 	if s.cache != nil {
@@ -249,9 +282,9 @@ func (s *Service) Forget(key string) {
 	s.mu.Unlock()
 }
 
-func (s *Service) remember(key string, caps config.ModelCapConfig, found bool) {
+func (s *Service) remember(key string, caps config.ModelCapConfig, found bool, upstream hint.Upstream) {
 	s.mu.Lock()
-	s.memo[key] = memoEntry{caps: caps, found: found}
+	s.memo[key] = memoEntry{caps: caps, found: found, upstream: upstream}
 	s.mu.Unlock()
 }
 

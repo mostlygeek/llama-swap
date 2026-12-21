@@ -389,7 +389,8 @@ func TestServer_APIMetricsActivity(t *testing.T) {
 		ID:      store.NewCaptureID(entryM1.Timestamp),
 		ReqPath: entryM1.ReqPath,
 	}
-	if ok := s.metrics.addCapture(&entryM1, captureM1); !ok {
+	entryM1.CaptureID = captureM1.ID
+	if ok := s.metrics.addCapture(context.Background(), captureM1, entryM1.Timestamp); !ok {
 		t.Fatal("addCapture failed")
 	}
 	storedM1, ok := s.metrics.queueMetrics(entryM1)

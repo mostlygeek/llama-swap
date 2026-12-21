@@ -268,13 +268,6 @@ func meteredTask(path string) (hint.Task, bool) {
 	return task, ok
 }
 
-// isMetricsRecordPath reports whether path is one of the model-dispatched
-// endpoints that the metrics middleware records in the activity log.
-func isMetricsRecordPath(path string) bool {
-	_, ok := meteredTask(path)
-	return ok
-}
-
 // BuildInfo carries version metadata surfaced by GET /api/version.
 type BuildInfo struct {
 	Version string
@@ -314,7 +307,6 @@ func New(cfg config.Config, logs *logmon.Group, perfMon *perf.Monitor, st store.
 		logs:          logs,
 		perf:          perfMon,
 		inflight:      newInflightTracker(),
-		metrics:       newMetricsMonitor(logs.ProxyLogs, cfg.MetricsMaxInMemory, cfg.CaptureBuffer, st),
 		store:         st,
 		build:         build,
 		hardware:      hardware,
@@ -327,6 +319,9 @@ func New(cfg config.Config, logs *logmon.Group, perfMon *perf.Monitor, st store.
 	}
 	s.capcompat = capcompat.New(st.Cache(), logs.ProxyLogs)
 	s.capcompatCancel = event.On(s.onProcessStateChange)
+	// The metrics monitor resolves each model's detected upstream at record
+	// time, after capcompat has cached it.
+	s.metrics = newMetricsMonitor(logs.ProxyLogs, cfg.MetricsMaxInMemory, cfg.CaptureBuffer, st, s.upstreamHint)
 
 	// SysProvider is constructed here because this is where perf and hardware
 	// are in scope; wiring those in later is a change to internal/mcptools.
@@ -382,10 +377,16 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 			h.Route = hint.RouteLocal
 		} else if s.peer.Handles(data.ModelID) {
 			h.Route = hint.RoutePeer
-			if peerID, _, ok := s.cfg.ResolvePeerModel(data.ModelID); ok {
-				h.PeerID = peerID
-			} else {
-				h.PeerID = data.ModelID
+			peerID := data.ModelID
+			if resolved, _, ok := s.cfg.ResolvePeerModel(data.ModelID); ok {
+				peerID = resolved
+			}
+			h.PeerID = peerID
+			// The peer's proxy host names the remote provider (api.openai.com
+			// → OpenAI and friends); local peers stay Unknown and the auto
+			// extractor reads every format it knows.
+			if peer, ok := s.cfg.Peers[peerID]; ok {
+				h.Upstream = hint.ForURL(peer.ProxyURL)
 			}
 		}
 	}
