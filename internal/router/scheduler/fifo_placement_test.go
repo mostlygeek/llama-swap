@@ -271,6 +271,49 @@ func TestFIFO_PlacementCoalescingLoad_T01(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementReadyInstanceDispatchIgnoresExternalPressure(t *testing.T) {
+	for _, maxReplicas := range []int{0, 2} {
+		t.Run(fmt.Sprintf("max replicas %d", maxReplicas), func(t *testing.T) {
+			now := placementNow
+			f := newFakePlacementEffects(placementFreshGPUs(now)[:1])
+			model := placementModel(10 * placementGiB)
+			model.MaxReplicas = maxReplicas
+			cfg := placementConfig(f, &now, map[string]PlacementModel{"m": model})
+			s := NewFIFO("placement-test", logmon.NewWriter(io.Discard), &stubPlanner{}, config.FifoConfig{}, map[string]config.ModelConfig{
+				"m": {ConcurrencyLimit: 16},
+			}, f)
+			if err := s.EnablePlacement(cfg); err != nil {
+				t.Fatalf("EnablePlacement: %v", err)
+			}
+
+			s.OnRequest(reqCh("m"))
+			f.setState("m", process.StateReady)
+			s.OnSwapDone(f.done("m", nil))
+			s.OnServeDone(ServeDoneEvent{ModelID: "m"})
+			before := f.served("m")
+
+			f.gpus[0].External = f.gpus[0].Capacity
+			for range 16 {
+				s.OnRequest(reqCh("m"))
+			}
+
+			if got := f.served("m") - before; got != 16 {
+				t.Fatalf("dispatched %d of 16 requests; queue=%d grants=%d", got, len(s.queued), len(f.grants))
+			}
+			if len(f.starts) != 1 || len(s.queued) != 0 || s.inFlight["m"] != 16 {
+				t.Fatalf("ready requests depended on free GPU accounting: starts=%d queued=%d inFlight=%d", len(f.starts), len(s.queued), s.inFlight["m"])
+			}
+			status, err := s.PlacementStatus()
+			if err != nil {
+				t.Fatalf("PlacementStatus: %v", err)
+			}
+			if *status.GPUs[0].Effective < 0 {
+				t.Fatalf("effective GPU capacity is negative: %d", *status.GPUs[0].Effective)
+			}
+		})
+	}
+}
+
 // T02: two aliases of one canonical ID coalesce into a single process, and
 // each waiter is served with its own HandlerReq (context and reply channel).
 func TestFIFO_PlacementAliases_T02(t *testing.T) {

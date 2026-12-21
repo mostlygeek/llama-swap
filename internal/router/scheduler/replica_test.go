@@ -638,15 +638,15 @@ func TestReplica_MismatchedProcessSignatureRejected(t *testing.T) {
 	checkReplicaDecision(t, got, replicaExpectation{action: ActionReject, reason: ReasonContextMismatch})
 }
 
-// TestReplica_PressureBlocksBeforeReuse checks that availability pressure is
-// validated before an otherwise reusable instance is returned.
-func TestReplica_PressureBlocksBeforeReuse(t *testing.T) {
+// TestReplica_ReadyReuseIgnoresUnrelatedPressure checks that capacity pressure
+// on another GPU does not prevent reuse of a healthy ready instance.
+func TestReplica_ReadyReuseIgnoresUnrelatedPressure(t *testing.T) {
 	gpus := replicaGPUs()
 	over := replicaInstance("over", "logical-b", replicaVector(gpus, map[string]int64{"gpu-1": 30 * replicaGiB}), InstanceReady, 0, false, false, replicaAgo(10))
 	reusable := replicaInstance("m", "logical-a", replicaVector(gpus, map[string]int64{"gpu-0": 10 * replicaGiB}), InstanceReady, 0, false, false, replicaAgo(5))
 
 	got := (PhysicalPlanner{}).PlanReplicas(replicaNow, Snapshot{GPUs: gpus, Instances: []Instance{reusable, over}}, replicaRequest(), 2)
-	checkReplicaDecision(t, got, replicaExpectation{action: ActionWait, reason: ReasonTemporaryCapacity})
+	checkReplicaDecision(t, got, replicaExpectation{action: ActionReuse, reason: ReasonCompatibleReady, inst: "m"})
 }
 
 func TestReplica_ExternalPressure(t *testing.T) {

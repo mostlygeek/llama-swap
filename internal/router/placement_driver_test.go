@@ -29,6 +29,47 @@ func TestPlacementDriver_UsesDriverCapacityAndSubtractsOwnMemory(t *testing.T) {
 	require.False(t, got.Offline)
 }
 
+func TestPlacementDriver_AttributesUnmatchedComputeMemoryToExpectedInstances(t *testing.T) {
+	source := &placementDriverSource{
+		base: func() []scheduler.GPU {
+			return []scheduler.GPU{{UUID: driverTestGPU, Capacity: 24576 * placementBytesPerMiB, AutoCapacity: true}}
+		},
+		query: func(context.Context, []string) ([]hw.NvidiaPlacementGPU, error) {
+			return []hw.NvidiaPlacementGPU{{
+				UUID: driverTestGPU, TotalMiB: 24576, ReservedMiB: 512, UsedMiB: 24464, SampledAt: time.Now(),
+				Processes: []hw.NvidiaPlacementProcess{{PID: 2370453, UsedMiB: 24464}},
+			}}, nil
+		},
+		instanceIDs: func() map[int]string { return map[int]string{70582: "m"} },
+		expectedMemory: func() map[string]map[string]int64 {
+			return map[string]map[string]int64{"m": {driverTestGPU: 23859 * placementBytesPerMiB}}
+		},
+	}
+	require.NoError(t, source.refresh(context.Background()))
+
+	got := source.GPUs()[0]
+	require.Equal(t, int64(605)*placementBytesPerMiB, got.External)
+	require.True(t, got.MemoryFresh)
+	require.Empty(t, source.InstanceMemory(), "host namespace PID must not be treated as a container process")
+}
+
+func TestPlacementDriver_DoesNotBlockOrWarnBeforeFirstSample(t *testing.T) {
+	warnings := 0
+	source := &placementDriverSource{
+		base: func() []scheduler.GPU {
+			return []scheduler.GPU{{UUID: driverTestGPU, Capacity: 24000 * placementBytesPerMiB}}
+		},
+		warnf: func(string, ...any) {
+			warnings++
+		},
+	}
+
+	got := source.GPUs()[0]
+	require.False(t, got.Suspect)
+	require.False(t, got.MemoryFresh)
+	require.Zero(t, warnings)
+}
+
 func TestPlacementDriver_BlocksFailedOrMissingGPUAndRecovers(t *testing.T) {
 	base := func() []scheduler.GPU { return []scheduler.GPU{{UUID: driverTestGPU, Capacity: 24000 * (1 << 20)}} }
 	failed := true
@@ -81,14 +122,20 @@ func TestPlacementDriver_LostCardDoesNotHideHealthySibling(t *testing.T) {
 func TestPlacementSlots_UsesLlamaParallelFlag(t *testing.T) {
 	require.Equal(t, 2, placementSlots(config.ModelConfig{Cmd: "llama-server -np 2", ConcurrencyLimit: 10}))
 	require.Equal(t, 3, placementSlots(config.ModelConfig{Cmd: "llama-server --parallel=3", ConcurrencyLimit: 10}))
+	require.Equal(t, 2, placementSlots(config.ModelConfig{Cmd: "llama-server -np 1 -np 2", ConcurrencyLimit: 10}))
+	require.Equal(t, 2, placementSlots(config.ModelConfig{Cmd: "llama-server --parallel=3 -np 2", ConcurrencyLimit: 10}))
 }
 
-func TestPlacementDriver_SlowSampleDoesNotBlockQueuedRequestAndUsesHealthySibling(t *testing.T) {
+func TestPlacementDriver_SlowFirstSampleDoesNotBlockPlacement(t *testing.T) {
 	models := map[string]config.ModelConfig{"forced": {Placement: &config.ModelPlacement{SingleMiB: testPlacementDemandMiB}}}
 	r, processes := newControlledPlacementCapacity(t, models, 2, testPlacementCapacityMiB)
 	p := processes["forced"]
-	r.driverSource.query = func(context.Context, []string) ([]hw.NvidiaPlacementGPU, error) {
-		time.Sleep(3 * time.Second)
+	r.driverSource.query = func(ctx context.Context, _ []string) ([]hw.NvidiaPlacementGPU, error) {
+		select {
+		case <-time.After(3 * time.Second):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		return []hw.NvidiaPlacementGPU{
 			{UUID: testGPU0, Err: "Xid 79"},
 			{UUID: testGPU1, TotalMiB: testPlacementCapacityMiB, UsedMiB: 0, SampledAt: time.Now()},
@@ -97,21 +144,13 @@ func TestPlacementDriver_SlowSampleDoesNotBlockQueuedRequestAndUsesHealthySiblin
 	r.driverSource.Start(r.shutdownCtx, func() { r.handleGPUInventoryChange() })
 
 	done := servePlacementAsync(r, newRequest("forced"))
-	require.Eventually(t, func() bool {
-		return len(placementStatus(t, r).Requests) > 0
-	}, 500*time.Millisecond, 10*time.Millisecond, "request did not reach the queue while the driver sample was slow")
 	select {
 	case result := <-done:
-		t.Fatalf("slow driver returned HTTP %d instead of leaving request queued", result.code)
+		t.Fatalf("request returned HTTP %d before the placement was ready", result.code)
 	case plan := <-p.placements:
-		t.Fatalf("started before the slow driver sample completed: %+v", plan)
-	case <-time.After(150 * time.Millisecond):
-	}
-	select {
-	case plan := <-p.placements:
-		require.Equal(t, []string{testGPU1}, plan.UUIDs)
-	case <-time.After(4 * time.Second):
-		t.Fatal("queued request did not start after the driver sample completed")
+		require.Equal(t, []string{testGPU0}, plan.UUIDs)
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("placement blocked while waiting for the first driver sample")
 	}
 	p.markReady()
 	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)

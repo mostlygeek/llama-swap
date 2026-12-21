@@ -283,6 +283,12 @@ models:
 	preloaded := make(chan swaputil.ModelPreloadedEvent, 1)
 	cancel := event.On(func(e swaputil.ModelPreloadedEvent) { preloaded <- e })
 	defer cancel()
+	placement, ok := s.local.(router.ManualPlacementRouter)
+	require.True(t, ok)
+	require.Eventually(t, func() bool {
+		status, err := placement.PlacementStatus(t.Context())
+		return err == nil && len(status.GPUs) == 1 && status.GPUs[0].UnavailableReason != ""
+	}, time.Second, 10*time.Millisecond)
 	s.StartPreload()
 	select {
 	case e := <-preloaded:

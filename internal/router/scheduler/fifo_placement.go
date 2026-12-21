@@ -1487,6 +1487,9 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 		if resident == nil || resident.logicalID != canonical || resident.signature != request.Signature {
 			return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: "requested instance is not a compatible resident"}, true
 		}
+		if !instanceHasAvailableGPUs(snapshot, Instance{Vector: resident.vector}) {
+			return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Instance: resident.key, Detail: "instance GPU is unavailable"}, true
+		}
 		if resident.draining {
 			return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Instance: resident.key, Detail: "instance is draining"}, true
 		}

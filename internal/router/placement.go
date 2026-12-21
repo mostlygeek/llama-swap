@@ -365,27 +365,79 @@ func placementSlots(model config.ModelConfig) int {
 	if err != nil {
 		return model.ConcurrencyLimit
 	}
+	lastValue := ""
+	found := false
 	for i := 0; i < len(args); i++ {
-		value := ""
 		switch {
 		case args[i] == "-np" || args[i] == "--parallel":
+			found = true
+			lastValue = ""
 			if i+1 < len(args) {
 				i++
-				value = args[i]
+				lastValue = args[i]
 			}
 		case strings.HasPrefix(args[i], "-np="):
-			value = strings.TrimPrefix(args[i], "-np=")
+			found = true
+			lastValue = strings.TrimPrefix(args[i], "-np=")
 		case strings.HasPrefix(args[i], "--parallel="):
-			value = strings.TrimPrefix(args[i], "--parallel=")
+			found = true
+			lastValue = strings.TrimPrefix(args[i], "--parallel=")
 		}
-		if n, parseErr := strconv.Atoi(value); parseErr == nil && n > 0 {
-			return n
-		}
+	}
+	if n, parseErr := strconv.Atoi(lastValue); found && parseErr == nil && n > 0 {
+		return n
 	}
 	if model.ConcurrencyLimit > 0 {
 		return model.ConcurrencyLimit
 	}
 	return 10
+}
+
+func (b *baseRouter) recordPlacementMemory(modelID string, vector []int64) {
+	expected := make(map[string]int64, len(vector))
+	for i, bytes := range vector {
+		if i < len(b.placementGPUs) && bytes > 0 {
+			expected[b.placementGPUs[i].UUID] = bytes
+		}
+	}
+	b.placementMu.Lock()
+	if b.placementMemory == nil {
+		b.placementMemory = make(map[string]map[string]int64)
+	}
+	b.placementMemory[modelID] = expected
+	b.placementMu.Unlock()
+}
+
+func (b *baseRouter) clearPlacementMemory(modelID string) {
+	b.placementMu.Lock()
+	delete(b.placementMemory, modelID)
+	b.placementMu.Unlock()
+}
+
+func (b *baseRouter) expectedPlacementMemory() map[string]map[string]int64 {
+	b.placementMu.Lock()
+	out := make(map[string]map[string]int64, len(b.placementMemory))
+	for id, expected := range b.placementMemory {
+		copyExpected := make(map[string]int64, len(expected))
+		for uuid, bytes := range expected {
+			copyExpected[uuid] = bytes
+		}
+		out[id] = copyExpected
+	}
+	b.placementMu.Unlock()
+
+	for id := range out {
+		proc, ok := b.processes[id]
+		if !ok {
+			delete(out, id)
+			continue
+		}
+		current, ok := proc.(interface{ CurrentPID() int })
+		if !ok || current.CurrentPID() <= 0 {
+			delete(out, id)
+		}
+	}
+	return out
 }
 
 func schedulerPolicy(policy *config.ManualPlacementPolicy) scheduler.PlacementPolicy {
@@ -456,9 +508,11 @@ func (b *baseRouter) doPlacement(ctx context.Context, modelID string, generation
 
 	err = starter.EnsureReadyPlaced(ctx, b.healthCheckTimeout(), placement)
 	if err == nil {
+		b.recordPlacementMemory(modelID, plan.Vector)
 		b.reportSwapDone(ctx, modelID, generation, nil)
 		return nil
 	}
+	b.clearPlacementMemory(modelID)
 	// A failed start can still own a live child: cancellation may have
 	// returned to us while the process loop was starting it, and a ready
 	// process with a different placement is not settled either. Stop joins

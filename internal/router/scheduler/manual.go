@@ -136,6 +136,9 @@ func (s *FIFO) PlacementStatus() (ManualPlacementStatus, error) {
 			reserved = addClamp(reserved, s.placement.claim.need[gpu.UUID])
 		}
 		effective := available[i]
+		if effective < 0 {
+			effective = 0
+		}
 		if reserved > 0 {
 			effective -= reserved
 			if effective < 0 {

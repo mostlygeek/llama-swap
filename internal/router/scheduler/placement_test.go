@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
@@ -825,10 +826,10 @@ func TestPlacement_ResidentAndReservedCountedOnce(t *testing.T) {
 	}
 }
 
-func TestPlacement_NegativeAvailabilityBlocksAdmission(t *testing.T) {
+func TestPlacement_NegativeAvailabilityBlocksNewAdmissions(t *testing.T) {
 	gpus := placementGPUs()
 
-	t.Run("external plus resident overcommit waits before reusing a ready model", func(t *testing.T) {
+	t.Run("healthy ready instance is reused despite unrelated GPU overcommit", func(t *testing.T) {
 		overloaded := placementGPUs()
 		overloaded[0].External = 20 * placementGiB
 		instances := []Instance{
@@ -837,11 +838,8 @@ func TestPlacement_NegativeAvailabilityBlocksAdmission(t *testing.T) {
 		}
 		request := Request{LogicalID: "logical-a", Signature: placementSignature(), Single: 10 * placementGiB}
 		decision := (PhysicalPlanner{}).Plan(placementNow, Snapshot{GPUs: overloaded, Instances: instances}, request)
-		if decision.Action != ActionWait || decision.Reason != ReasonExternalPressure {
-			t.Fatalf("got %s/%s, want wait/%s (%s)", decision.Action, decision.Reason, ReasonExternalPressure, decision.Detail)
-		}
-		if decision.Instance != "" {
-			t.Fatalf("got instance %q, want no reuse", decision.Instance)
+		if decision.Action != ActionReuse || decision.Instance != "ready" {
+			t.Fatalf("got %s/%s for %q, want reuse/ready", decision.Action, decision.Reason, decision.Instance)
 		}
 	})
 
@@ -903,6 +901,28 @@ func TestPlacement_FutureFeasibleSaturates(t *testing.T) {
 	}
 }
 
+func TestPlacement_ReadyReuseIgnoresExternalOvercommitButRequiresHealthyGPU(t *testing.T) {
+	for _, maxReplicas := range []int{1, 2} {
+		t.Run(fmt.Sprintf("max replicas %d", maxReplicas), func(t *testing.T) {
+			gpu := GPU{UUID: "gpu-0", Rank: 0, Capacity: 10 * placementGiB, Margin: placementGiB, External: 12 * placementGiB}
+			instance := placementInstance("m", "m", []int64{8 * placementGiB}, InstanceReady, 0, false, false, placementNow)
+			request := Request{LogicalID: "m", Signature: placementSignature(), Single: 8 * placementGiB}
+			planner := PhysicalPlanner{}
+
+			got := planner.PlanReplicas(placementNow, Snapshot{GPUs: []GPU{gpu}, Instances: []Instance{instance}}, request, maxReplicas)
+			if got.Action != ActionReuse || got.Instance != "m" {
+				t.Fatalf("healthy ready instance plan = %s/%s %q, want reuse/m", got.Action, got.Reason, got.Instance)
+			}
+
+			gpu.Suspect = true
+			got = planner.PlanReplicas(placementNow, Snapshot{GPUs: []GPU{gpu}, Instances: []Instance{instance}}, request, maxReplicas)
+			if got.Action == ActionReuse {
+				t.Fatalf("suspect GPU instance was reused: %+v", got)
+			}
+		})
+	}
+}
+
 func TestPlacement_InvalidInputs(t *testing.T) {
 	validGPUs := placementGPUs()
 	validRequest := Request{LogicalID: "m", Signature: placementSignature(), Single: 10 * placementGiB}
@@ -917,7 +937,7 @@ func TestPlacement_InvalidInputs(t *testing.T) {
 		{name: "duplicate UUID", snapshot: Snapshot{GPUs: []GPU{{UUID: "g", Rank: 0, Capacity: 10 * placementGiB}, {UUID: "g", Rank: 1, Capacity: 10 * placementGiB}}}, request: validRequest},
 		{name: "duplicate rank", snapshot: Snapshot{GPUs: []GPU{{UUID: "a", Rank: 0, Capacity: 10 * placementGiB}, {UUID: "b", Rank: 0, Capacity: 10 * placementGiB}}}, request: validRequest},
 		{name: "non-positive capacity", snapshot: Snapshot{GPUs: []GPU{{UUID: "a", Rank: 0, Capacity: 0}}}, request: validRequest},
-		{name: "margin and external exceed capacity", snapshot: Snapshot{GPUs: []GPU{{UUID: "a", Rank: 0, Capacity: 10 * placementGiB, Margin: 6 * placementGiB, External: 6 * placementGiB}}}, request: validRequest},
+		{name: "margin exceeds capacity", snapshot: Snapshot{GPUs: []GPU{{UUID: "a", Rank: 0, Capacity: 10 * placementGiB, Margin: 11 * placementGiB}}}, request: validRequest},
 		{name: "utilization above 100", snapshot: Snapshot{GPUs: []GPU{{UUID: "a", Rank: 0, Capacity: 10 * placementGiB, Utilization: Utilization{Percent: 100.1, Valid: true}}}}, request: validRequest},
 		{name: "utilization below zero", snapshot: Snapshot{GPUs: []GPU{{UUID: "a", Rank: 0, Capacity: 10 * placementGiB, Utilization: Utilization{Percent: -1, Valid: true}}}}, request: validRequest},
 		{name: "utilization NaN", snapshot: Snapshot{GPUs: []GPU{{UUID: "a", Rank: 0, Capacity: 10 * placementGiB, Utilization: Utilization{Percent: math.NaN(), Valid: true}}}}, request: validRequest},

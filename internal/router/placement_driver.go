@@ -13,17 +13,19 @@ import (
 type placementDriverQuery func(context.Context, []string) ([]hw.NvidiaPlacementGPU, error)
 
 type placementDriverSource struct {
-	base        func() []scheduler.GPU
-	query       placementDriverQuery
-	instanceIDs func() map[int]string
-	warnf       func(string, ...any)
-	mu          sync.RWMutex
-	lastWarning time.Time
-	observed    map[string]hw.NvidiaPlacementGPU
-	ownedMiB    map[string]int64
-	sampleErr   string
-	instances   map[string]map[string]int64
-	started     atomic.Bool
+	base           func() []scheduler.GPU
+	query          placementDriverQuery
+	instanceIDs    func() map[int]string
+	expectedMemory func() map[string]map[string]int64
+	warnf          func(string, ...any)
+	mu             sync.RWMutex
+	lastWarning    time.Time
+	observed       map[string]hw.NvidiaPlacementGPU
+	ownedMiB       map[string]int64
+	sampleErr      string
+	sampled        bool
+	instances      map[string]map[string]int64
+	started        atomic.Bool
 }
 
 const (
@@ -101,6 +103,7 @@ func (s *placementDriverSource) refresh(ctx context.Context) error {
 		s.observed = nil
 		s.ownedMiB = nil
 		s.sampleErr = err.Error()
+		s.sampled = true
 		s.instances = nil
 		s.mu.Unlock()
 		return err
@@ -131,6 +134,7 @@ func (s *placementDriverSource) refresh(ctx context.Context) error {
 	s.observed = byUUID
 	s.ownedMiB = ownedMiB
 	s.sampleErr = ""
+	s.sampled = true
 	s.instances = instanceMemory
 	s.mu.Unlock()
 	return nil
@@ -153,13 +157,28 @@ func (s *placementDriverSource) GPUs() []scheduler.GPU {
 		observed[uuid] = device
 	}
 	sampleErr := s.sampleErr
+	sampled := s.sampled
 	ownedMiB := make(map[string]int64, len(s.ownedMiB))
 	for uuid, used := range s.ownedMiB {
 		ownedMiB[uuid] = used
 	}
 	s.mu.RUnlock()
+	expectedMiB := make(map[string]int64)
+	if s.expectedMemory != nil {
+		for _, byGPU := range s.expectedMemory() {
+			for uuid, bytes := range byGPU {
+				if bytes > 0 {
+					expectedMiB[uuid] += bytes / placementBytesPerMiB
+				}
+			}
+		}
+	}
 
 	for i := range gpus {
+		if !sampled {
+			gpus[i].MemoryFresh = false
+			continue
+		}
 		device, ok := observed[gpus[i].UUID]
 		reason := ""
 		switch {
@@ -182,10 +201,7 @@ func (s *placementDriverSource) GPUs() []scheduler.GPU {
 		if gpus[i].AutoCapacity {
 			gpus[i].Capacity = (device.TotalMiB - device.ReservedMiB) * (1 << 20)
 		}
-		externalMiB := device.UsedMiB - ownedMiB[device.UUID]
-		if externalMiB < 0 {
-			externalMiB = 0
-		}
+		externalMiB := unmatchedDriverMemoryMiB(device.UsedMiB, ownedMiB[device.UUID], expectedMiB[device.UUID])
 		measuredExternal := externalMiB * (1 << 20)
 		if gpus[i].External > measuredExternal {
 			measuredExternal = gpus[i].External
@@ -195,6 +211,21 @@ func (s *placementDriverSource) GPUs() []scheduler.GPU {
 		gpus[i].MemoryFresh = true
 	}
 	return gpus
+}
+
+func unmatchedDriverMemoryMiB(used, mappedOwned, expectedOwned int64) int64 {
+	unmatched := used - mappedOwned
+	if unmatched < 0 {
+		unmatched = 0
+	}
+	expectedUnmatched := expectedOwned - mappedOwned
+	if expectedUnmatched < 0 {
+		expectedUnmatched = 0
+	}
+	if expectedUnmatched > unmatched {
+		expectedUnmatched = unmatched
+	}
+	return unmatched - expectedUnmatched
 }
 
 func (s *placementDriverSource) InstanceMemory() map[string]map[string]int64 {

@@ -55,26 +55,24 @@ func (p PhysicalPlanner) PlanReplicas(now time.Time, snapshot Snapshot, req Requ
 		return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: detail}
 	}
 
-	_, avail := placementResources(snapshot)
-	if decision, ok := negativeAvailabilityDecision(snapshot, avail, req); ok {
-		return decision
-	}
-
 	if detail := conflictingSignature(snapshot, req); detail != "" {
 		return Decision{Action: ActionReject, Reason: ReasonContextMismatch, Detail: detail}
 	}
 
 	compatible := compatibleInstances(snapshot, req)
+	if inst, ok := bestServingReady(snapshot, compatible); ok {
+		return Decision{Action: ActionReuse, Reason: ReasonCompatibleReady, Instance: inst.Key}
+	}
+
+	_, avail := placementResources(snapshot)
+	if decision, ok := negativeAvailabilityDecision(snapshot, avail, req); ok {
+		return decision
+	}
+
 	if len(compatible) == 0 {
 		return p.Plan(now, snapshot, req)
 	}
 
-	if inst, ok := bestServingReady(snapshot, compatible); ok {
-		// Any ready process with a free scheduler slot is cheaper than loading
-		// another copy. PlanReplicas has no concurrency-limit input; saturated
-		// instances are represented explicitly by InstanceSaturated.
-		return Decision{Action: ActionReuse, Reason: ReasonCompatibleReady, Instance: inst.Key}
-	}
 	if inst, ok := firstCommittedInstance(compatible); ok {
 		return Decision{Action: ActionWait, Reason: ReasonCompatibleCommitted, Instance: inst.Key}
 	}
@@ -163,7 +161,7 @@ func bestServingReady(snapshot Snapshot, compatible []Instance) (Instance, bool)
 	var best Instance
 	found := false
 	for _, inst := range compatible {
-		if inst.State != InstanceReady || inst.Committed || inst.Draining {
+		if inst.State != InstanceReady || inst.Committed || inst.Draining || !instanceHasAvailableGPUs(snapshot, inst) {
 			continue
 		}
 		if !found || betterServingInstance(snapshot, inst, best) {

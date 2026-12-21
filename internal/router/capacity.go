@@ -138,6 +138,7 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 			}
 			return owned
 		}
+		driverSource.expectedMemory = base.expectedPlacementMemory
 		placementConfig.InstanceMemory = driverSource.InstanceMemory
 		base.placementGPUs = placementGPUs
 		staticGPUs := placementConfig.GPUs

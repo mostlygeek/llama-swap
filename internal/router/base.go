@@ -84,6 +84,7 @@ type baseRouter struct {
 	placementGPUs    []scheduler.GPU
 	gpuMonitor       atomic.Pointer[gpuInventoryMonitor]
 	placementMu      sync.Mutex
+	placementMemory  map[string]map[string]int64
 	gpuStartCircuits map[string]map[string]gpuStartCircuit
 
 	// logicalByProcess maps private replica process keys back to their

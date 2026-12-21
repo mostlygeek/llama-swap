@@ -180,11 +180,6 @@ func (p PhysicalPlanner) Plan(now time.Time, snapshot Snapshot, req Request) Dec
 		return Decision{Action: ActionReject, Reason: ReasonInvalidInput, Detail: detail}
 	}
 
-	_, avail := placementResources(snapshot)
-	if decision, ok := negativeAvailabilityDecision(snapshot, avail, req); ok {
-		return decision
-	}
-
 	if detail := conflictingSignature(snapshot, req); detail != "" {
 		return Decision{Action: ActionReject, Reason: ReasonContextMismatch, Detail: detail}
 	}
@@ -201,6 +196,11 @@ func (p PhysicalPlanner) Plan(now time.Time, snapshot Snapshot, req Request) Dec
 		case InstanceSaturated:
 			return Decision{Action: ActionWait, Reason: ReasonCompatibleSaturated, Instance: inst.Key}
 		}
+	}
+
+	_, avail := placementResources(snapshot)
+	if decision, ok := negativeAvailabilityDecision(snapshot, avail, req); ok {
+		return decision
 	}
 
 	order := gpuOrder(snapshot)
@@ -234,10 +234,8 @@ func (p PhysicalPlanner) Plan(now time.Time, snapshot Snapshot, req Request) Dec
 	return noPlanDecision(snapshot, avail, req)
 }
 
-// negativeAvailabilityDecision blocks every admission, including reuse and
-// loads on unrelated GPUs, while any GPU is already over capacity. Evicting or
-// loading before the existing pressure is reconciled would only move the
-// accounting error around.
+// negativeAvailabilityDecision blocks new placements while any GPU is already
+// over capacity. Reuse of a ready, healthy instance is resolved before this.
 func negativeAvailabilityDecision(snapshot Snapshot, avail []int64, req Request) (Decision, bool) {
 	negative := false
 	for _, available := range avail {
@@ -328,8 +326,8 @@ func validatePlacementInput(snapshot Snapshot, req Request) string {
 		if g.Margin < 0 || g.External < 0 {
 			return fmt.Sprintf("gpu %q has negative margin or external memory", g.UUID)
 		}
-		if g.Margin > g.Capacity || g.External > g.Capacity-g.Margin {
-			return fmt.Sprintf("gpu %q margin plus external memory exceeds capacity", g.UUID)
+		if g.Margin > g.Capacity {
+			return fmt.Sprintf("gpu %q margin exceeds capacity", g.UUID)
 		}
 		if g.Utilization.Valid {
 			percent := g.Utilization.Percent
@@ -446,7 +444,7 @@ func compatibleInstance(snapshot Snapshot, req Request) (Instance, bool) {
 	bestRank := 6
 	found := false
 	for _, inst := range snapshot.Instances {
-		if inst.LogicalID != req.LogicalID || inst.Signature != req.Signature || inst.Draining {
+		if inst.LogicalID != req.LogicalID || inst.Signature != req.Signature || inst.Draining || !instanceHasAvailableGPUs(snapshot, inst) {
 			continue
 		}
 		rank := instanceStateRank(inst)
@@ -457,6 +455,15 @@ func compatibleInstance(snapshot Snapshot, req Request) (Instance, bool) {
 		}
 	}
 	return best, found
+}
+
+func instanceHasAvailableGPUs(snapshot Snapshot, inst Instance) bool {
+	for i, bytes := range inst.Vector {
+		if bytes > 0 && (i >= len(snapshot.GPUs) || snapshot.GPUs[i].Offline || snapshot.GPUs[i].Suspect) {
+			return false
+		}
+	}
+	return true
 }
 
 func instanceStateRank(inst Instance) int {
