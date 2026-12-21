@@ -5,6 +5,76 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-21 — Hard session part 4: perf monitors ported to upstream's pluggable architecture
+
+### What
+
+Ported upstream #1382 — the perf package rewritten as a Controller running
+pluggable monitors (`internal/perf` top-level + `internal/perf/monitor`
+subpackage, ~45 files verbatim), replacing this fork's single-Monitor
+implementation.
+
+- `internal/config/perf.go` replaces `performance.go`: `performance.monitors`
+  entries (`use` + per-monitor settings: paths, socket, common
+  `every`/`disableIdlePause` overrides), `disableIdlePause`,
+  `Validate`, `MonitorNames`, `NewMonitorConfig`. Old `disabled`/`every`
+  keys are unchanged so existing configs keep working.
+- `internal/perf`: `Controller` (Start/Stop/UpdateConfig/SetActive,
+  Snapshot/History of `[]Metric`, stream restart with doubling backoff,
+  stale-monitor detection, prune), `auto.go` platform detection, `active.go`
+  process-watch pausing (`perf.WatchProcesses`), `device.go`, `prune.go`.
+- `internal/perf/monitor/`: per-tool monitors (sysmon, nvidia-smi,
+  rocm-smi, lactd, mactop, ioreg, d3dkmt, sysfs, xpu-smi, testdata-smi)
+  with upstream's full test suite and fixtures. The fork's sysfs provider
+  lives on as `monitor/sysfs_linux.go` (originally a fork contribution
+  upstream integrated).
+- Server: `internal/server/perf_api.go` (upstream's Prometheus `/metrics`
+  from Snapshot) + fork `perf_legacy.go` adapter translating metric history
+  into the legacy `{sys_stats, gpu_stats}` contract so the vanilla
+  Performance page is unchanged; `canSkipCaptures`-gated capture store
+  already handled separately.
+- `llama-swap.go`: `perf.NewController(cfg.Performance, monitor.New,
+  proxyLog)` + `perf.WatchProcesses(perfMon)` (idle pausing follows model
+  activity); `UpdateConfig` on reload unchanged.
+- Removed: `cmd/monitor-test` (used the deleted old API), old perf files
+  (monitor.go/monitor_unix.go/monitor_darwin.go/monitor_windows.go/
+  prometheus.go/types.go/gpu_parse.go and their tests).
+
+### Why
+
+One monitor architecture, upstream's monitors and tests apply verbatim, and
+future upstream monitor additions (intel_gpu_top #938 et al) become simple
+copies. The fork's sysfs provider is preserved upstream-side in this shape.
+
+### Commands
+
+    go build ./... && go vet ./...
+    go test -short ./...
+    GOOS=linux gosec ./...
+    aidc-scan
+
+### Verification
+
+- Upstream perf tests: Controller (29), monitor package tests (sysmon,
+  nvidia-smi, rocm-smi, lactd, mactop, ioreg, d3dkmt, sysfs, xpu-smi,
+  testdata) — all green.
+- Config perf schema tests green (685 in package).
+- Server suite green (545+): the /api/performance legacy contract is
+  covered by `TestSeriesToLegacySnapshots_*` on the adapter.
+- gosec 0 ×3 GOOS (new markers ledgered: G115 d3dkmt/testdatasmi driver
+  counters, G204 operator-configured tool paths, G304 sysfs/PCI table
+  reads, G104/G703 best-effort writes/deadlines); semgrep clean;
+  gitleaks working-tree clean.
+
+### Notes
+
+- `cmd/monitor-test` was removed with the old API it exercised.
+- Upstream's Svelte Performance page consumes the series API; this fork's
+  vanilla page keeps the legacy snapshot shape via `perf_legacy.go`, so
+  the charts needed no changes.
+
+---
+
 ## 2026-12-21 — Hard session part 3: auth hooks, grants and UI sign-in sessions
 
 ### What

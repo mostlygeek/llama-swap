@@ -1,0 +1,262 @@
+{
+ "list_devices": [
+  {
+   "id": "10DE:1B38-10DE:11D9-0000:05:00.0",
+   "name": "Tesla P40",
+   "device_type": "Dedicated"
+  },
+  {
+   "id": "10DE:1B38-10DE:11D9-0000:06:00.0",
+   "name": "Tesla P40",
+   "device_type": "Dedicated"
+  },
+  {
+   "id": "10DE:2204-10DE:1454-0000:09:00.0",
+   "name": "NVIDIA GeForce RTX 3090",
+   "device_type": "Dedicated"
+  },
+  {
+   "id": "10DE:2204-10DE:1454-0000:0a:00.0",
+   "name": "NVIDIA GeForce RTX 3090",
+   "device_type": "Dedicated"
+  }
+ ],
+ "device_stats": {
+  "10DE:1B38-10DE:11D9-0000:05:00.0": {
+   "fan": {
+    "control_enabled": false,
+    "pmfw_info": {}
+   },
+   "clockspeed": {
+    "gpu_clockspeed": 544,
+    "vram_clockspeed": 405,
+    "sensors": {
+     "Video": 544,
+     "SM": 544
+    }
+   },
+   "voltage": {
+    "gpu": 650,
+    "sensors": {}
+   },
+   "vram": {
+    "total": 25769803776,
+    "used": 0
+   },
+   "power": {
+    "current": 9.623,
+    "cap_current": 250.0,
+    "cap_max": 250.0,
+    "cap_min": 125.0,
+    "cap_default": 250.0
+   },
+   "temps": {
+    "GPU": {
+     "current": 27.0,
+     "crit": 95.0,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": false
+    },
+    "GPU Hotspot": {
+     "current": 37.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": true
+    }
+   },
+   "busy_percent": 0,
+   "core_power_state": 8,
+   "memory_power_state": 8,
+   "throttle_info": {
+    "SW_POWER_CAP": []
+   }
+  },
+  "10DE:1B38-10DE:11D9-0000:06:00.0": {
+   "fan": {
+    "control_enabled": false,
+    "pmfw_info": {}
+   },
+   "clockspeed": {
+    "gpu_clockspeed": 544,
+    "vram_clockspeed": 405,
+    "sensors": {
+     "Video": 544,
+     "SM": 544
+    }
+   },
+   "voltage": {
+    "gpu": 650,
+    "sensors": {}
+   },
+   "vram": {
+    "total": 25769803776,
+    "used": 0
+   },
+   "power": {
+    "current": 10.196,
+    "cap_current": 250.0,
+    "cap_max": 250.0,
+    "cap_min": 125.0,
+    "cap_default": 250.0
+   },
+   "temps": {
+    "GPU": {
+     "current": 26.0,
+     "crit": 95.0,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": false
+    },
+    "GPU Hotspot": {
+     "current": 36.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": true
+    }
+   },
+   "busy_percent": 0,
+   "core_power_state": 8,
+   "memory_power_state": 8,
+   "throttle_info": {}
+  },
+  "10DE:2204-10DE:1454-0000:09:00.0": {
+   "fan": {
+    "control_enabled": false,
+    "pwm_current": 104,
+    "speed_current": 1606,
+    "pwm_max": 255,
+    "pwm_min": 77,
+    "pmfw_info": {
+     "target_temp": {
+      "current": 83,
+      "allowed_range": [
+       65,
+       91
+      ]
+     }
+    }
+   },
+   "clockspeed": {
+    "gpu_clockspeed": 420,
+    "vram_clockspeed": 405,
+    "sensors": {
+     "SM": 420,
+     "Video": 555
+    }
+   },
+   "voltage": {
+    "gpu": 0,
+    "sensors": {}
+   },
+   "vram": {
+    "total": 25769803776,
+    "used": 0
+   },
+   "power": {
+    "current": 13.054,
+    "cap_current": 350.0,
+    "cap_max": 350.0,
+    "cap_min": 100.0,
+    "cap_default": 350.0
+   },
+   "temps": {
+    "GPU Hotspot": {
+     "current": 35.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": true
+    },
+    "VRAM": {
+     "current": 28.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": true
+    },
+    "GPU": {
+     "current": 25.0,
+     "crit": 98.0,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": false
+    }
+   },
+   "busy_percent": 0,
+   "core_power_state": 8,
+   "memory_power_state": 8,
+   "throttle_info": {}
+  },
+  "10DE:2204-10DE:1454-0000:0a:00.0": {
+   "fan": {
+    "control_enabled": false,
+    "pwm_current": 102,
+    "speed_current": 1566,
+    "pwm_max": 255,
+    "pwm_min": 77,
+    "pmfw_info": {
+     "target_temp": {
+      "current": 83,
+      "allowed_range": [
+       65,
+       91
+      ]
+     }
+    }
+   },
+   "clockspeed": {
+    "gpu_clockspeed": 420,
+    "vram_clockspeed": 405,
+    "sensors": {
+     "SM": 420,
+     "Video": 555
+    }
+   },
+   "voltage": {
+    "gpu": 0,
+    "sensors": {}
+   },
+   "vram": {
+    "total": 25769803776,
+    "used": 0
+   },
+   "power": {
+    "current": 10.828,
+    "cap_current": 350.0,
+    "cap_max": 350.0,
+    "cap_min": 100.0,
+    "cap_default": 350.0
+   },
+   "temps": {
+    "GPU": {
+     "current": 21.0,
+     "crit": 98.0,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": false
+    },
+    "GPU Hotspot": {
+     "current": 30.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": true
+    },
+    "VRAM": {
+     "current": 23.0,
+     "crit": null,
+     "crit_hyst": null,
+     "primary": true,
+     "display_only": true
+    }
+   },
+   "busy_percent": 0,
+   "core_power_state": 8,
+   "memory_power_state": 8,
+   "throttle_info": {}
+  }
+ }
+}

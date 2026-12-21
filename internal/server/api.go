@@ -506,17 +506,6 @@ func (s *Server) warmModel(ctx context.Context, modelID string, noEvict bool) in
 	return dw.status
 }
 
-// handleMetrics serves Prometheus-format performance metrics. Returns 503 when
-// performance monitoring is disabled.
-func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	if s.perf == nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte("# performance monitor not available\n"))
-		return
-	}
-	s.perf.MetricsHandler().ServeHTTP(w, r)
-}
-
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("OK"))

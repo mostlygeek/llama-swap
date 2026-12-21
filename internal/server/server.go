@@ -37,7 +37,7 @@ type Server struct {
 
 	logs *logmon.Group
 
-	perf     *perf.Monitor
+	perf     perfSource
 	inflight *inflightTracker
 	metrics  *metricsMonitor
 	store    store.Store
@@ -290,7 +290,7 @@ type BuildInfo struct {
 	Date    string
 }
 
-func New(cfg config.Config, logs *logmon.Group, perfMon *perf.Monitor, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs) (*Server, error) {
+func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs) (*Server, error) {
 	var local router.LocalRouter
 	var err error
 
@@ -320,7 +320,6 @@ func New(cfg config.Config, logs *logmon.Group, perfMon *perf.Monitor, st store.
 	s := &Server{
 		cfg:           cfg,
 		logs:          logs,
-		perf:          perfMon,
 		inflight:      newInflightTracker(),
 		store:         st,
 		build:         build,
@@ -343,6 +342,10 @@ func New(cfg config.Config, logs *logmon.Group, perfMon *perf.Monitor, st store.
 
 	s.capcompat = capcompat.New(st.Cache(), logs.ProxyLogs)
 	s.capcompatCancel = event.On(s.onProcessStateChange)
+	// a nil *perf.Controller must stay a nil interface
+	if perfCtl != nil {
+		s.perf = perfCtl
+	}
 	s.authHooks = authHooks
 	s.grantHooks = grantHooks
 	s.uiSessions = newUISessions(cfg.UI.Session)

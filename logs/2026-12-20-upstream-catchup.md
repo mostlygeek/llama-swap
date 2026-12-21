@@ -192,3 +192,16 @@ Adaptations to fork architecture:
   AES-GCM, authFile read).
 - Remaining: perf rewrite session, realtime/capacity/peer-catalog, activity
   graphs UI.
+
+## Block 9 addendum (2026-12-21) — perf monitors hard session
+
+- internal/perf + perf/monitor ported verbatim from upstream #1382 (Controller
+  with pluggable monitors, config performance.monitors schema, per-tool
+  monitors incl. fork-origin sysfs_linux.go); server consumers rewired
+  (Prometheus /metrics from Snapshot; /api/performance legacy adapter
+  translating metric history into sys_stats/gpu_stats so the vanilla UI is
+  unchanged); cmd/monitor-test removed with the old API.
+- gosec: new upstream monitors' findings ledgered per-line (G115/G204/G304/
+  G104/G703); ledger rebalanced after old perf markers retired.
+- Remaining: realtime/capacity/peer-catalog, activity graphs UI, auth-chain
+  follow-ups (ui session polish), usage rebase nits.

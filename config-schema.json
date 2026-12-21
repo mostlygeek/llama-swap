@@ -322,6 +322,57 @@
                     "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
                     "default": "15s",
                     "description": "Delay between polling for new performance statistics. Minimum duration is 1s. Lower values use more RAM as stats are kept in memory."
+                },
+                "disableIdlePause": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Keep monitors running while no model is loaded. By default they pause so idle GPUs can power down."
+                },
+                "monitors": {
+                    "type": "array",
+                    "default": [],
+                    "description": "Monitors to run; empty auto-detects by platform. Later entries win when two monitors report the same metric for the same device.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "use": {
+                                "type": "string",
+                                "enum": [
+                                    "sysmon",
+                                    "nvidia-smi",
+                                    "rocm-smi",
+                                    "lactd",
+                                    "mactop",
+                                    "ioreg",
+                                    "d3dkmt",
+                                    "sysfs",
+                                    "xpu-smi",
+                                    "testdata-smi"
+                                ],
+                                "description": "The monitor to use."
+                            },
+                            "every": {
+                                "type": "string",
+                                "description": "Overrides performance.every for this monitor."
+                            },
+                            "disableIdlePause": {
+                                "type": "boolean",
+                                "description": "Overrides performance.disableIdlePause for this monitor."
+                            },
+                            "path": {
+                                "type": "string",
+                                "description": "Path to the tool binary (nvidia-smi, rocm-smi)."
+                            },
+                            "socket": {
+                                "type": "string",
+                                "description": "LACT daemon socket path."
+                            }
+                        },
+                        "additionalProperties": false,
+                        "required": [
+                            "use"
+                        ]
+                    }
                 }
             },
             "additionalProperties": false,

@@ -120,11 +120,17 @@ reference; issues and pull requests are welcome but may sit untouched.
 
 ### Hardware & GPU monitoring
 
+- **Pluggable monitor architecture** (upstream #1382): `performance.monitors`
+  config lists the monitors to run (`sysmon`, `nvidia-smi`, `rocm-smi`,
+  `lactd`, `mactop`, `ioreg`, `d3dkmt`, `sysfs`, `xpu-smi`, `testdata-smi`);
+  empty auto-detects by platform. Each monitor accepts `every` and
+  `disableIdlePause` overrides plus its own settings. A `Controller` runs the
+  monitors, merges readings per device, and keeps an hour of history.
 - Intel GPU detection: xpu-smi probing, PCI device-ID tables (Alchemist/Battlemage
   naming), DRM sysfs probing, macOS Metal family/version reporting
 - DGX Spark (GB10) detection with a Device row (system vendor/model/family) on the
   Hardware page
-- **sysfs GPU stats provider** (`internal/perf/monitor_sysfs.go`): reads hwmon and
+- **sysfs GPU monitor** (`internal/perf/monitor/sysfs_linux.go`): reads hwmon and
   DRM fdinfo directly, so hosts without `nvidia-smi`/`rocm-smi`/LACT (Intel `xe`/
   `i915`, and others) still get GPU telemetry in `/metrics` and the UI. Sensor reads
   are throttled and skipped while idle so runtime-suspended cards stay asleep;

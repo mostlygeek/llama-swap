@@ -112,6 +112,22 @@ performance:
   # - minimum duration 5s
   every: 15s
 
+  # disableIdlePause: keep monitors running while no model is loaded
+  # - optional, default: false (idle GPUs can power down)
+
+  # monitors: the list of monitors to run; empty means auto-detect based on
+  # the platform. When two monitors report the same metric for the same
+  # device the later one in the list wins. Available `use` values:
+  # sysmon, nvidia-smi, rocm-smi, lactd, mactop, ioreg, d3dkmt, sysfs,
+  # xpu-smi, testdata-smi (simulated, for testing).
+  # Each monitor accepts `every` and `disableIdlePause` overrides, plus its
+  # own settings (e.g. nvidia-smi's `path`).
+  # monitors:
+  #   - use: nvidia-smi
+  #     every: 2s
+  #   - use: sysfs
+  #   - use: sysmon
+
 # startPort: sets the starting port number for the automatic ${PORT} macro.
 # - optional, default: 5800
 # - the ${PORT} macro can be used in model.cmd and model.proxy settings

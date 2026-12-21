@@ -251,6 +251,15 @@ Long-form entries with full context live in
 
 ### Added
 
+- **Pluggable performance monitors** (upstream #1382): `performance.monitors`
+  config lists the monitors to run (sysmon, nvidia-smi, rocm-smi, lactd,
+  mactop, ioreg, d3dkmt, sysfs, xpu-smi; empty auto-detects by platform),
+  each with per-monitor `every`/`disableIdlePause` overrides and settings;
+  a Controller runs them, merges readings per device, and keeps an hour of
+  history. The fork's sysfs GPU monitor lives on as
+  `perf/monitor/sysfs_linux.go`; `/api/performance` and `/metrics` keep
+  serving the fork's existing response shapes so the vanilla UI is
+  unchanged.
 - **Auth hooks, grants and UI sign-in sessions** (upstream #1420, #1428,
   #1429, #1449, #1453, #1492, #1497, #1506, #1510): the fork's `apiKeys`
   gate is replaced by upstream's auth-hook chain — `auth:` blocks compose

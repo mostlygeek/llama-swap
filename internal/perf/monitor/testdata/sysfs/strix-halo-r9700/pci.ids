@@ -1,0 +1,4 @@
+# excerpt of /usr/share/hwdata/pci.ids (2026.02.12)
+1002  Advanced Micro Devices, Inc. [AMD/ATI]
+	1586  Strix Halo [Radeon Graphics / Radeon 8050S Graphics / Radeon 8060S Graphics]
+	7551  Navi 48 [Radeon AI PRO R9700]
