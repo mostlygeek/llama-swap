@@ -433,11 +433,24 @@ describe("renderStreamingMarkdown", () => {
 });
 
 describe("renderMarkdown sanitization", () => {
+  it("keeps HTML-like text visible as escaped literal text", () => {
+    const option = renderMarkdown("usa Option<String> aquí");
+    expect(option).toMatch(/Option(?:&#x3C;|&lt;)String>/);
+    expect(option).toContain("aquí");
+    expect(option).not.toContain("<String>");
+
+    const tag = renderMarkdown("a <b>x</b>");
+    expect(tag).toMatch(/a (?:&#x3C;|&lt;)b>x(?:&#x3C;|&lt;)\/b>/);
+    expect(tag).not.toContain("<b>");
+  });
+
   it("does not emit raw HTML from model output", () => {
     const html = renderMarkdown('<img src=x onerror="alert(1)"> <script>alert(2)</script>');
-    expect(html).not.toContain("<img");
-    expect(html).not.toContain("<script");
-    expect(html).not.toContain("onerror");
+    expect(html).not.toMatch(/<img\b/i);
+    expect(html).not.toMatch(/<script\b/i);
+    expect(html).not.toMatch(/<[^>]*\sonerror\s*=/i);
+    expect(html).toMatch(/(?:&#x3C;|&lt;)img/);
+    expect(html).toMatch(/(?:&#x3C;|&lt;)script/);
   });
 
   it("drops executable URLs from markdown links and images", () => {

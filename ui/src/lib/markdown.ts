@@ -188,14 +188,14 @@ function rehypeSanitize() {
   };
 }
 
-// Create the unified processor. Raw HTML in model output is discarded by
-// remarkRehype; allowDangerousHtml is only enabled on stringify so the
-// sanitized highlight raw nodes can be emitted.
+// Create the unified processor. Raw HTML is kept as raw nodes through
+// remarkRehype so rehypeSanitize can show it as escaped literal text; only
+// the trusted raw nodes produced by rehypeHighlight are emitted unescaped.
 const processor = unified()
   .use(remarkParse)
   .use(remarkGfm)
   .use(remarkMath)
-  .use(remarkRehype)
+  .use(remarkRehype, { allowDangerousHtml: true })
   .use(rehypeKatex)
   .use(rehypeHighlight)
   .use(rehypeSanitize)
