@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // authFileCheckInterval is how often, at most, a request checks whether the
@@ -75,12 +77,9 @@ func (h *hookAuthFile) Auth(r *http.Request, id *Identity) (Decision, error) {
 		h.log.Debugf("refusing key: %v", st.err)
 		return Deny, nil
 	}
-	digest := sha256.Sum256([]byte(key))
 	match := -1
 	for i := range st.entries {
-		// Compare against every key so the time taken doesn't reveal which
-		// one, or how much of one, matched.
-		if subtle.ConstantTimeCompare(digest[:], st.entries[i].digest[:]) == 1 {
+		if matchEntry(st.entries[i], key) {
 			match = i
 		}
 	}
@@ -92,6 +91,22 @@ func (h *hookAuthFile) Auth(r *http.Request, id *Identity) (Decision, error) {
 	id.SetSubject(e.name)
 	id.Grants().Merge(e.grants)
 	return Allow, nil
+}
+
+// matchEntry compares key against entry using the stored hash type.
+// For bcrypt entries it uses bcrypt.CompareHashAndPassword; for sha256
+// entries it falls back to constant-time SHA-256 comparison for
+// backward compatibility.
+func matchEntry(e authFileEntry, key string) bool {
+	switch {
+	case strings.HasPrefix(e.hash, "bcrypt:"):
+		return bcrypt.CompareHashAndPassword([]byte(e.hash[len("bcrypt:"):]), []byte(key)) == nil
+	case strings.HasPrefix(e.hash, "sha256:"):
+		digest := sha256.Sum256([]byte(key))
+		return subtle.ConstantTimeCompare(digest[:], e.sha256[:]) == 1
+	default:
+		return false
+	}
 }
 
 // current returns the file's state, re-reading the file when the check

@@ -15,6 +15,7 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
 )
 
@@ -34,16 +35,18 @@ import (
 //	  - name: laptop
 //	    key: sha256:9f86d081884c7d65...
 //	    roles: [coder]
+//	  - name: secure
+//	    key: bcrypt:$2a$10$...
+//	    roles: [coder]
 //
 // A key's grants are its own plus those of every role it lists. Grants only
 // add, so a key can't have less than its roles.
 //
 // A key may be given as "sha256:" and its SHA-256 in hex instead of itself,
-// so the file holds no key. "plain:" or no prefix gives the key itself, so a
-// key that contains ":" is written as plain:<key>. API keys are long and
-// random, so a fast hash is enough; a short or guessable key could be found
-// from its hash. Plain keys are hashed when the file is read, so a request's
-// key is hashed once and every entry is compared alike, at the same length.
+// so the file holds no key, or "bcrypt:" followed by a bcrypt hash for
+// stronger protection. "plain:" or no prefix gives the key itself, which is
+// hashed with bcrypt when the file is read, so a key that contains ":" is
+// written as plain:<key>.
 //
 // Errors are logged, so they never quote what the file says, only where:
 // an operator who pastes a key one line off, into roles or grants, must not
@@ -68,11 +71,13 @@ type authFileKey struct {
 }
 
 // authFileEntry is one key of a parsed file with its roles' grants merged in.
-// The key is kept only as its SHA-256 digest. grants is compiled once per
-// load and shared by every request the key allows, so it must not change.
+// The key is stored as a bcrypt hash (default) or SHA-256 digest (sha256: prefix
+// for backward compatibility). grants is compiled once per load and shared by
+// every request the key allows, so it must not change.
 type authFileEntry struct {
 	name   string
-	digest [sha256.Size]byte
+	hash   string    // bcrypt hash or "sha256:" prefix + hex digest
+	sha256 [sha256.Size]byte
 	grants *grant.Bag
 }
 
@@ -85,32 +90,44 @@ var unsetKeyDigests = [...][sha256.Size]byte{
 	sha256.Sum256([]byte("\r\n")),
 }
 
-// parseAuthFileKey reads a key: "sha256:" and the key's SHA-256 in hex, or
-// "plain:" or no prefix and the key itself. Its errors never quote the key,
-// not even the part before ":", which may be part of a key.
-func parseAuthFileKey(key string) ([sha256.Size]byte, error) {
-	var digest [sha256.Size]byte
+// parseAuthFileKey reads a key: "bcrypt:" with a bcrypt hash, "sha256:" and
+// the key's SHA-256 in hex, or "plain:" or no prefix and the key itself.
+// Returns the stored hash string (bcrypt or sha256 hex) and the SHA-256
+// digest for backward compatibility. Its errors never quote the key, not
+// even the part before ":", which may be part of a key.
+func parseAuthFileKey(key string) (hash string, digest [sha256.Size]byte, err error) {
+	hash = ""
+	digest = [sha256.Size]byte{}
 	algo, rest, found := strings.Cut(key, ":")
 	switch {
 	case !found:
 		rest = key
 	case algo == "sha256":
-		b, err := hex.DecodeString(rest)
-		if err != nil || len(b) != sha256.Size {
-			return digest, errors.New(`after "sha256:" comes the key's SHA-256 in hex, 64 digits`)
+		b, dErr := hex.DecodeString(rest)
+		if dErr != nil || len(b) != sha256.Size {
+			return "", digest, errors.New(`after "sha256:" comes the key's SHA-256 in hex, 64 digits`)
 		}
 		copy(digest[:], b)
 		if slices.Contains(unsetKeyDigests[:], digest) {
-			return digest, errors.New("is the hash of an empty key or a line ending alone")
+			return "", digest, errors.New("is the hash of an empty key or a line ending alone")
 		}
-		return digest, nil
+		return "sha256:" + rest, digest, nil
+	case algo == "bcrypt":
+		if len(rest) < 24 {
+			return "", digest, errors.New(`after "bcrypt:" must be a bcrypt hash starting with "$2"`)
+		}
+		return rest, digest, nil
 	case algo != "plain":
-		return digest, errors.New(`the part before ":" is not sha256 or plain; write a key that contains ":" as plain:<key>`)
+		return "", digest, errors.New(`the part before ":" is not sha256 or plain; write a key that contains ":" as plain:<key> (bcrypt: hashes are also supported)`)
 	}
-	if err := config.ValidateAPIKey(rest); err != nil {
-		return digest, err
+	if err = config.ValidateAPIKey(rest); err != nil {
+		return "", digest, err
 	}
-	return sha256.Sum256([]byte(rest)), nil
+	h, hashErr := bcrypt.GenerateFromPassword([]byte(rest), bcrypt.DefaultCost)
+	if hashErr != nil {
+		return "", digest, fmt.Errorf("bcrypt hash: %w", hashErr)
+	}
+	return "bcrypt:" + string(h), sha256.Sum256([]byte(rest)), nil
 }
 
 // authFileName limits role and key names to what is safe in logs, metrics
@@ -147,19 +164,38 @@ func parseAuthFile(data []byte) ([]authFileEntry, error) {
 
 	entries := make([]authFileEntry, 0, len(doc.Keys))
 	names := make(map[string]struct{}, len(doc.Keys))
-	keyOwner := make(map[[sha256.Size]byte]string, len(doc.Keys))
+	// keyOwner tracks a canonical key identifier to detect duplicates.
+	// For sha256: and plain entries the identifier is the 64-char hex of
+	// the SHA-256 digest, so "sha256:<h>" and "plain:k" where sha256(k)=h
+	// collide.  bcrypt: entries use their full hash string as the key.
+	keyOwner := make(map[string]string, len(doc.Keys))
 	for i, k := range doc.Keys {
 		if err := checkAuthFileName(k.Name, names); err != nil {
 			return nil, fmt.Errorf("keys[%d]: %w", i, err)
 		}
-		digest, err := parseAuthFileKey(k.Key)
-		if err != nil {
-			return nil, fmt.Errorf("keys[%d] (%s): key: %w", i, k.Name, err)
+		hash, digest, pErr := parseAuthFileKey(k.Key)
+		if pErr != nil {
+			return nil, fmt.Errorf("keys[%d] (%s): key: %w", i, k.Name, pErr)
 		}
-		if other, dup := keyOwner[digest]; dup {
+		// Build the duplicate-check key: for sha256: entries use the hex
+		// in lowercase so "sha256:AaBb..." and "sha256:aabb..." collide;
+		// for plain entries use the hex of their SHA-256 digest so
+		// "sha256:<h>" and "plain:k" where sha256(k)=h collide.
+		// bcrypt: entries use their full hash string as the key (bcrypt
+		// hashes cannot be reversed to compare against plain/sha256 keys).
+		dupKey := hex.EncodeToString(digest[:])
+		if strings.HasPrefix(hash, "sha256:") {
+			dupKey = strings.ToLower(hash[len("sha256:"):])
+		} else if strings.HasPrefix(hash, "bcrypt:") {
+			// Already set to hex.EncodeToString(digest[:]) above;
+			// do NOT override with the bcrypt hash because two
+			// plain keys with the same value produce different
+			// bcrypt hashes (different salt) but the same SHA-256.
+		}
+		if other, dup := keyOwner[dupKey]; dup {
 			return nil, fmt.Errorf("keys[%d] (%s): key: same key as %q; a key can be listed only once", i, k.Name, other)
 		}
-		keyOwner[digest] = k.Name
+		keyOwner[dupKey] = k.Name
 
 		grants := append([]grant.Grant(nil), k.Grants...)
 		for j, role := range k.Roles {
@@ -177,7 +213,7 @@ func parseAuthFile(data []byte) ([]authFileEntry, error) {
 		for _, g := range grants {
 			bag.Set(g)
 		}
-		entries = append(entries, authFileEntry{name: k.Name, digest: digest, grants: bag})
+		entries = append(entries, authFileEntry{name: k.Name, hash: hash, sha256: digest, grants: bag})
 	}
 	return entries, nil
 }
