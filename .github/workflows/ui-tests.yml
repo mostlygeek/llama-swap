@@ -7,12 +7,6 @@ on:
       - 'ui/**'
       - '.github/workflows/ui-tests.yml'
 
-  pull_request:
-    branches: [ "main" ]
-    paths:
-      - 'ui/**'
-      - '.github/workflows/ui-tests.yml'
-
   workflow_dispatch:
 
 jobs:

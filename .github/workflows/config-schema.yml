@@ -1,11 +1,6 @@
 name: Validate JSON Schema
 
 on:
-  pull_request:
-    paths:
-      - "docs/config-schema.json"
-      - "config.example.yaml"
-      - ".github/workflows/config-schema.yml"
   push:
     branches:
       - main

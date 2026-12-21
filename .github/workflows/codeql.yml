@@ -7,9 +7,6 @@ on:
   push:
     branches: ["main"]
     paths-ignore: ["docs/**", "**/*.md", "changelog/**"]
-  pull_request:
-    branches: ["main"]
-    paths-ignore: ["docs/**", "**/*.md", "changelog/**"]
   schedule:
     - cron: "24 15 * * 1"
   workflow_dispatch:

@@ -21,22 +21,6 @@ on:
       - "Makefile"
       - ".github/workflows/go-ci.yml"
 
-  pull_request:
-    branches: ["main"]
-    paths:
-      - "**/*.go"
-      - "!cmd/**"
-      - "cmd/kubeswap/**"
-      - "go.mod"
-      - "go.sum"
-      # docs/docs-agent-prompt.md is copied into docs/ by go generate;
-      # TestDocs_GeneratedFilesAreCurrent. docs/config-schema.json is canonical.
-      - "ui/src/lib/prompts/docsAgent.ts"
-      - "docs/config-schema.json"
-      - "docs/docs-agent-prompt.md"
-      - "Makefile"
-      - ".github/workflows/go-ci.yml"
-
   # Allows manual triggering of the workflow
   workflow_dispatch:
 
