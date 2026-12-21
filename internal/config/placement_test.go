@@ -610,6 +610,13 @@ func TestConfig_PlacementValidation(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "empty GPUs" || tc.name == "missing GPUs" {
+				oldQuery := placementDriverQuery
+				placementDriverQuery = func(context.Context) ([]hw.NvidiaPlacementGPU, error) {
+					return nil, fmt.Errorf("simulated NVIDIA driver failure")
+				}
+				t.Cleanup(func() { placementDriverQuery = oldQuery })
+			}
 			input := placementModels + placementRouting
 			require.Contains(t, input, tc.from)
 			input = strings.Replace(input, tc.from, tc.to, 1)
