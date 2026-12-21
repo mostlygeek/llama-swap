@@ -651,6 +651,7 @@ groups:
 models:
   qwen-on:
     cmd: "/bin/llama-server --model /models/qwen.gguf -c 8192 --port 6001 --reasoning on"
+    aliases: [qwen-base, qwen-chat]
     proxy: http://localhost:6001
     ttl: 60
   qwen-off:
@@ -687,6 +688,11 @@ models:
 	if len(merged.Models) != 1 || merged.Models["qwen-on"].Cmd != "/bin/llama-server --model /models/qwen.gguf -c 8192 --port 6001" || !slices.Contains(merged.Models["qwen-on"].Aliases, "qwen-off") {
 		t.Fatalf("merged models: %+v", merged.Models)
 	}
+	for _, alias := range []string{"qwen-base", "qwen-chat", "qwen-off"} {
+		if owner, ok := merged.RealModelName(alias); !ok || owner != "qwen-on" {
+			t.Fatalf("merged alias %s resolves to %q, found=%v", alias, owner, ok)
+		}
+	}
 	params, _, _ := merged.Models["qwen-on"].Filters.SanitizedSetParamsByID("qwen-off")
 	kwargs, ok := params["chat_template_kwargs"].(map[string]any)
 	if !ok || kwargs["enable_thinking"] != false {
@@ -722,6 +728,15 @@ models:
 	}
 	if tasks := m.queue.list(); len(tasks) == 0 || tasks[0].State != TaskDone {
 		t.Fatalf("merge task did not finish: %+v", tasks)
+	}
+	after, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{"qwen-base", "qwen-chat", "qwen-off"} {
+		if owner, ok := after.RealModelName(alias); !ok || owner != "qwen-on" {
+			t.Fatalf("saved alias %s resolves to %q, found=%v", alias, owner, ok)
+		}
 	}
 }
 
@@ -1601,8 +1616,10 @@ func TestModelManager_DeleteGGUFUsedByTwoEntries(t *testing.T) {
 	raw := fmt.Sprintf(`models:
   normal:
     cmd: "/bin/true --port ${PORT} --model %s"
+    aliases: [normal-chat, normal-base]
   reasoning:
     cmd: "/bin/true --port ${PORT} --model %s --reasoning"
+    aliases: [reasoning-chat]
 modelManager:
   enabled: true
   apiKeys: [secret]
@@ -1655,6 +1672,90 @@ modelManager:
 	cfg, err = config.LoadConfig(cfgPath)
 	if err != nil || len(cfg.Models) != 0 {
 		t.Fatalf("registered entries remain: models=%v err=%v", cfg.Models, err)
+	}
+	for _, alias := range []string{"normal-chat", "normal-base", "reasoning-chat"} {
+		if owner, found := cfg.RealModelName(alias); found {
+			t.Fatalf("removed alias %s still resolves to %s", alias, owner)
+		}
+	}
+}
+
+func TestModelManager_DeleteGGUFUsedByRunningModelWithoutVisiblePID(t *testing.T) {
+	disk, cfgDir := t.TempDir(), t.TempDir()
+	model := filepath.Join(disk, "model.gguf")
+	if err := os.WriteFile(model, []byte("weights"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
+	raw := fmt.Sprintf(`models:
+  active:
+    cmd: "/bin/llama-server --model %s --port ${PORT}"
+modelManager:
+  enabled: true
+  apiKeys: [secret]
+  dirs:
+    - {id: models, path: %s}
+`, model, disk)
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &fakeRuntime{running: []string{"active"}}
+	m := New(cfgPath, "", nil)
+	t.Cleanup(m.queue.closePersistence)
+	m.Attach(cfg, rt)
+
+	response := call(m, http.MethodPost, "/api/manager/local/delete", "secret", localRequest{
+		Dir: "models", Path: model, Unregister: true,
+	}, nil)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "running model") {
+		t.Fatalf("delete of open GGUF = %d %s, want conflict", response.Code, response.Body)
+	}
+	if _, err := os.Stat(model); err != nil {
+		t.Fatalf("running server's GGUF was removed: %v", err)
+	}
+}
+
+func TestModelManager_ConfigWith17PlacementModelsLoadsCompletely(t *testing.T) {
+	var raw strings.Builder
+	raw.WriteString("models:\n")
+	for i := 1; i <= 17; i++ {
+		fmt.Fprintf(&raw, `  model-%02d:
+    cmd: "/bin/llama-server --model /models/model-%02d.gguf --port ${PORT}"
+    aliases: [alias-%02d]
+    placement:
+      singleMiB: 1024
+`, i, i, i)
+	}
+	raw.WriteString(`routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        placement:
+          gpus:
+            - {uuid: GPU-11111111-1111-1111-1111-111111111111, capacityMiB: 24000}
+`)
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(raw.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Models) != 17 {
+		t.Fatalf("loaded %d models, want 17", len(cfg.Models))
+	}
+	for i := 1; i <= 17; i++ {
+		id := fmt.Sprintf("model-%02d", i)
+		alias := fmt.Sprintf("alias-%02d", i)
+		model, ok := cfg.Models[id]
+		if !ok || model.Placement == nil || model.Placement.SingleMiB != 1024 {
+			t.Fatalf("model %s missing or invalid: %+v", id, model)
+		}
+		if owner, ok := cfg.RealModelName(alias); !ok || owner != id {
+			t.Fatalf("alias %s resolves to %q, found=%v", alias, owner, ok)
+		}
 	}
 }
 

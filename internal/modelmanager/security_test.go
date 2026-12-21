@@ -172,6 +172,93 @@ func TestDownloadRunKeepsCompletePartAndFetchesMissingPart(t *testing.T) {
 	}
 }
 
+func TestDownloadRunInterruptionKeepsResumablePartUnregistered(t *testing.T) {
+	payload := bytes.Repeat([]byte("model-data"), 100)
+	sum := sha256.Sum256(payload)
+	started := make(chan struct{})
+	var firstRequest atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var offset int
+		if r.Header.Get("Range") != "" {
+			_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &offset)
+		}
+		if offset == 0 && firstRequest.CompareAndSwap(false, true) {
+			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+			_, _ = w.Write(payload[:200])
+			w.(http.Flusher).Flush()
+			close(started)
+			<-r.Context().Done()
+			return
+		}
+		if offset <= 0 || offset >= len(payload) {
+			http.Error(w, "invalid resume range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, len(payload)-1, len(payload)))
+		w.Header().Set("Content-Length", fmt.Sprint(len(payload)-offset))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[offset:])
+	}))
+	defer server.Close()
+
+	root := t.TempDir()
+	dest := filepath.Join(root, "org", "repo", "model.gguf")
+	dir := config.ModelManagerDir{ID: "ssd", Path: root}
+	cfg := config.Config{}
+	cfg.ModelManager.Dirs = []config.ModelManagerDir{dir}
+	m := New("", "", nil)
+	t.Cleanup(m.queue.closePersistence)
+	m.hf = &hfClient{base: server.URL, token: func() string { return "" }, http: server.Client()}
+	m.Attach(cfg, &fakeRuntime{})
+	resume := &DownloadResume{Repo: "org/repo", Dir: "ssd", Files: []DownloadPart{{
+		File: "model.gguf", Dest: dest, URL: server.URL + "/model.gguf", Size: int64(len(payload)), SHA256: hex.EncodeToString(sum[:]),
+	}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.runDownload(ctx, &Task{ID: "interrupted", Kind: "download", State: TaskRunning, Resume: resume}, dir, resume, "test")
+		done <- err
+	}()
+	<-started
+	part := partialPath(dest, resume.Files[0].URL)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if info, err := os.Stat(part); err == nil && info.Size() > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("download did not persist partial bytes before cancellation")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("interrupted download succeeded")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("partial model was installed at final path: %v", err)
+	}
+	if info, err := os.Stat(part); err != nil || info.Size() == 0 {
+		t.Fatalf("resumable partial missing: info=%v err=%v", info, err)
+	}
+	if _, err := m.runDownload(context.Background(), &Task{ID: "resumed", Kind: "download", State: TaskRunning, Resume: resume}, dir, resume, "test"); err != nil {
+		t.Fatalf("resume failed: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("resumed file differs: %v", err)
+	}
+	if _, err := os.Stat(part); !os.IsNotExist(err) {
+		t.Fatalf("completed download left a partial file: %v", err)
+	}
+	current, _ := m.state()
+	if len(current.Models) != 0 {
+		t.Fatalf("interrupted model was registered: %+v", current.Models)
+	}
+}
+
 func TestInterruptedMoveCleanupKeepsOriginalAndRemovesRecordedPart(t *testing.T) {
 	root, target := t.TempDir(), t.TempDir()
 	source := filepath.Join(root, "model.gguf")

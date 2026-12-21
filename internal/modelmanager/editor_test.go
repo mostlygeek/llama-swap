@@ -2,6 +2,7 @@ package modelmanager
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -92,6 +93,53 @@ func TestEditor(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(backups[0]); string(b) != raw {
 		t.Fatal("bad backup")
+	}
+}
+
+func TestEditorPreservesSharedAliasesWhenRenamingDisplayName(t *testing.T) {
+	m, path, _, rt := newTestManager(t, true, []string{"secret"})
+	raw := strings.Replace(sampleConfig, "ttl: 900", "ttl: 900\n    aliases: [legacy-a, legacy-b]", 1)
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := editRequest{ID: "a", Base: sha([]byte(raw)), Changes: map[string]string{"name": "Renamed model", "ttl": "901"}}
+	preview := call(m, "POST", "/api/manager/edit/preview", "secret", req, nil)
+	if preview.Code != http.StatusOK {
+		t.Fatalf("preview = %d %s", preview.Code, preview.Body)
+	}
+	if err := json.Unmarshal(preview.Body.Bytes(), &req); err != nil {
+		t.Fatal(err)
+	}
+	m.reload = func() {
+		cfg, err := config.LoadConfig(path)
+		if err == nil {
+			cfg.ModelManager = m.cfgForTest().ModelManager
+			m.Attach(cfg, rt)
+		}
+	}
+	applied := call(m, "POST", "/api/manager/edit/apply", "secret", req, nil)
+	if applied.Code != http.StatusAccepted {
+		t.Fatalf("apply = %d %s", applied.Code, applied.Body)
+	}
+	for i := 0; i < 500; i++ {
+		tasks := m.queue.list()
+		if len(tasks) > 0 && tasks[0].State == TaskDone {
+			break
+		}
+		if len(tasks) > 0 && tasks[0].State == TaskFailed {
+			t.Fatalf("edit task failed: %+v", tasks[0])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cfg, _ := m.state()
+	model := cfg.Models["a"]
+	if model.Name != "Renamed model" || !slices.Equal(model.Aliases, []string{"legacy-a", "legacy-b"}) {
+		t.Fatalf("renamed model lost its aliases: %+v", model)
+	}
+	for _, alias := range model.Aliases {
+		if owner, ok := cfg.RealModelName(alias); !ok || owner != "a" {
+			t.Fatalf("alias %s resolves to %q, found=%v", alias, owner, ok)
+		}
 	}
 }
 

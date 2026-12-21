@@ -197,6 +197,24 @@ func modelsUsingLocalModel(cfg config.Config, lm *localModel) ([]string, error) 
 	return ids, nil
 }
 
+func (m *Manager) runningUsers(ids []string) []string {
+	_, runtime := m.state()
+	if runtime == nil {
+		return nil
+	}
+	running := make(map[string]bool)
+	for _, id := range runtime.RunningModels() {
+		running[id] = true
+	}
+	var users []string
+	for _, id := range ids {
+		if running[id] {
+			users = append(users, id)
+		}
+	}
+	return users
+}
+
 func modelAssetsInDir(model config.ModelConfig, dir config.ModelManagerDir) []string {
 	files, _ := modelAssetFiles(model.Cmd, []config.ModelManagerDir{dir})
 	root, err := filepath.EvalSymlinks(dir.Path)
@@ -266,6 +284,10 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 	ids, usageErr := modelsUsingLocalModel(cfg, lm)
 	if usageErr != nil {
 		writeErr(w, http.StatusConflict, usageErr)
+		return
+	}
+	if running := m.runningUsers(ids); len(running) > 0 {
+		writeErr(w, http.StatusConflict, fmt.Errorf("in use by running model(s) %s", strings.Join(running, ", ")))
 		return
 	}
 	if len(ids) == 0 {
