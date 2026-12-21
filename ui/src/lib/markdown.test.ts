@@ -431,3 +431,38 @@ describe("renderStreamingMarkdown", () => {
     expect(pendingHtml).toContain("<strong>bold</strong>");
   });
 });
+
+describe("renderMarkdown sanitization", () => {
+  it("keeps HTML-like text visible as escaped literal text", () => {
+    const option = renderMarkdown("usa Option<String> aquí");
+    expect(option).toMatch(/Option(?:&#x3C;|&lt;)String>/);
+    expect(option).toContain("aquí");
+    expect(option).not.toContain("<String>");
+
+    const tag = renderMarkdown("a <b>x</b>");
+    expect(tag).toMatch(/a (?:&#x3C;|&lt;)b>x(?:&#x3C;|&lt;)\/b>/);
+    expect(tag).not.toContain("<b>");
+  });
+
+  it("does not emit raw HTML from model output", () => {
+    const html = renderMarkdown('<img src=x onerror="alert(1)"> <script>alert(2)</script>');
+    expect(html).not.toMatch(/<img\b/i);
+    expect(html).not.toMatch(/<script\b/i);
+    expect(html).not.toMatch(/<[^>]*\sonerror\s*=/i);
+    expect(html).toMatch(/(?:&#x3C;|&lt;)img/);
+    expect(html).toMatch(/(?:&#x3C;|&lt;)script/);
+  });
+
+  it("drops executable URLs from markdown links and images", () => {
+    const html = renderMarkdown('[click](javascript:alert(1)) ![x](javascript:alert(2)) [data](data:text/html,<script>alert(3)</script>)');
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("data:text/html");
+  });
+
+  it("keeps tables, highlighted code, and KaTeX output", () => {
+    const html = renderMarkdown("| a | b |\n| --- | --- |\n| 1 | $x^2$ |\n\n```js\nconst x = 1;\n```");
+    expect(html).toContain("<table>");
+    expect(html).toContain("katex");
+    expect(html).toContain("hljs");
+  });
+});

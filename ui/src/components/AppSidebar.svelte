@@ -16,6 +16,8 @@
   import type { Model } from "../lib/types";
   import { isComposingKey } from "../lib/ime";
   import { groupModelsByPeer, peerLocalModelID } from "../lib/modelUtils";
+  import { queuedModelStatus } from "../stores/modelLoad";
+  import { placementStatus } from "../stores/manualPlacement";
   import ConnectionStatus from "./ConnectionStatus.svelte";
   import MiddleTruncate from "./MiddleTruncate.svelte";
   import { openSupportChat } from "../stores/supportChat";
@@ -108,6 +110,7 @@
 
   type DotColor = "grey" | "yellow" | "green";
   function statusDotColor(model: Model): DotColor {
+    if (queuedModelStatus(model, $models, $placementStatus)) return "yellow";
     if (model.state === "ready") return "green";
     if (model.state === "starting" || model.state === "stopping") return "yellow";
     return "grey";
