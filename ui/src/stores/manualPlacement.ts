@@ -92,3 +92,20 @@ export async function reassignPlacementRequest(
   });
   placementRevision.update((value) => value + 1);
 }
+
+// pollPlacementWhileActive refreshes placement frequently while a load is in
+// flight so queued requests and blockers show up without waiting for the next
+// manual refresh. Returns a cleanup function for Svelte effects.
+export function pollPlacementWhileActive(intervalMs = 250): () => void {
+  let active = true;
+  const refresh = () => {
+    if (!active || (typeof document !== "undefined" && document.visibilityState !== "visible")) return;
+    void fetchManualPlacement().catch(() => {});
+  };
+  refresh();
+  const timer = setInterval(refresh, intervalMs);
+  return () => {
+    active = false;
+    clearInterval(timer);
+  };
+}

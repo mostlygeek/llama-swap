@@ -7,6 +7,7 @@
     cancelPlacementMove,
     fetchManualPlacement,
     placementRevision,
+    placementStatus,
     previewPlacementMove,
     reassignPlacementRequest,
     putPlacementPolicy,
@@ -24,7 +25,7 @@
   }
 
   let { view }: { view: "hardware" | "models" } = $props();
-  let status = $state<ManualPlacementStatus | null>(null);
+  let status = $derived<ManualPlacementStatus | null>($placementStatus);
   let loading = $state(true);
   let error = $state("");
   let unavailable = $state(false);
@@ -64,7 +65,6 @@
     try {
       const next = await fetchManualPlacement();
       if (request !== epoch) return;
-      status = next;
       unavailable = next === null;
       policySelections = Object.fromEntries((next?.models ?? []).map((model) => [model.model, policyValue(model)]));
       for (const [model, target] of Object.entries(impactTargets)) {

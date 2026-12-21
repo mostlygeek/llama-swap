@@ -17,6 +17,8 @@
     checkPerformanceEnabled,
     enableAPIEvents,
     helpAgentEnabled,
+    inflightRequestEntries,
+    models,
     inferencePaused,
     profiles,
     resumeInference,
@@ -27,11 +29,20 @@
   import { currentRoute } from "./stores/route";
   import { selectedPlaygroundTab, playgroundTabs } from "./stores/playground";
   import { sidebarOpen, sidebarWidth } from "./stores/sidebar";
+  import { pollPlacementWhileActive } from "./stores/manualPlacement";
 
   // svelte-spa-router's types predate Svelte 5 (loadingComponent wants the
   // old class-component ComponentType); the cast is safe since Router.svelte
   // just instantiates whatever component object it's given.
   const RouteLoading = RouteLoadingImpl as unknown as ComponentType<SvelteComponent>;
+
+  let placementActivity = $derived(
+    $inflightRequestEntries.length > 0 || $models.some((model) => model.state === "starting")
+  );
+  $effect(() => {
+    if (!placementActivity) return;
+    return pollPlacementWhileActive();
+  });
 
   // Routes are lazy-loaded so their (and their dependencies') code isn't part
   // of the initial bundle; each becomes its own chunk fetched on first visit.

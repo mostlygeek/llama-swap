@@ -1,7 +1,8 @@
 <script lang="ts">
   import { params } from "svelte-spa-router";
   import { models } from "../stores/api";
-  import { loadingMessage, loadingPercent, statusDotColor } from "../stores/modelLoad";
+  import { loadingMessage, loadingPercent, queuedModelStatus, statusDotColor } from "../stores/modelLoad";
+  import { placementStatus } from "../stores/manualPlacement";
   import type { Model } from "../lib/types";
   import ModelLoadButton from "../components/ModelLoadButton.svelte";
   import CopyableId from "../components/CopyableId.svelte";
@@ -46,7 +47,12 @@
 
   // Loading progress the upstream reports through its health check while starting.
   let percent = $derived(loadingPercent(model));
-  let message = $derived(loadingMessage(model));
+  let queued = $derived(queuedModelStatus(model, $models, $placementStatus));
+  let message = $derived(
+    queued
+      ? (queued.waitingFor ? `waiting for ${queued.waitingFor} to load` : "waiting to load")
+      : loadingMessage(model),
+  );
 </script>
 
 <div class="flex h-full flex-col gap-3 overflow-y-auto p-0 sm:gap-4 sm:p-2">
@@ -71,7 +77,7 @@
               {#if hasName}
                 <CopyableId value={model.id} class="-ml-1 font-mono text-xs" />
               {/if}
-              <span class="text-xs uppercase tracking-wide">{model.state}</span>
+              <span class="text-xs uppercase tracking-wide">{queued ? "queued" : model.state}</span>
               {#if percent !== undefined}
                 <span class="text-xs tabular-nums">{percent}%</span>
               {/if}
@@ -122,8 +128,8 @@
       {:else}
         <div
           aria-hidden="true"
-          class={`h-1 w-full shrink-0 transition-colors ${statusDotColor(model)}`}
-          class:animate-pulse={model.state === "starting" || model.state === "stopping"}
+          class={`h-1 w-full shrink-0 transition-colors ${queued ? "bg-warning" : statusDotColor(model)}`}
+          class:animate-pulse={queued !== undefined || model.state === "starting" || model.state === "stopping"}
         ></div>
       {/if}
     </Card.Root>
