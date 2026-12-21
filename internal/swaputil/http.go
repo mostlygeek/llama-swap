@@ -651,6 +651,23 @@ func IsInformationalStatus(status int) bool {
 // extractAPIKey pulls a candidate API key from the request, preferring Basic,
 // then Bearer, then x-api-key.
 func ExtractAPIKey(r *http.Request) string {
+	key, _ := ExtractAPIKeyWithSource(r)
+	return key
+}
+
+// KeySource says where ExtractAPIKey found a request's API key.
+type KeySource int
+
+const (
+	KeySourceNone   KeySource = iota
+	KeySourceBasic            // Authorization: Basic, password field
+	KeySourceBearer           // Authorization: Bearer
+	KeySourceHeader           // x-api-key
+)
+
+// ExtractAPIKeyWithSource is ExtractAPIKey that also reports where the key
+// came from. An empty key has KeySourceNone.
+func ExtractAPIKeyWithSource(r *http.Request) (string, KeySource) {
 	var bearerKey, basicKey string
 	if auth := r.Header.Get("Authorization"); auth != "" {
 		scheme, credentials, ok := strings.Cut(auth, " ")
@@ -670,10 +687,12 @@ func ExtractAPIKey(r *http.Request) string {
 
 	switch {
 	case basicKey != "":
-		return basicKey
+		return basicKey, KeySourceBasic
 	case bearerKey != "":
-		return bearerKey
-	default:
-		return r.Header.Get("x-api-key")
+		return bearerKey, KeySourceBearer
 	}
+	if key := r.Header.Get("x-api-key"); key != "" {
+		return key, KeySourceHeader
+	}
+	return "", KeySourceNone
 }

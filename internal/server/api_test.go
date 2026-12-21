@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
@@ -310,12 +311,13 @@ func upstreamMetricsServer(t *testing.T, response string) *Server {
 	logs := logmon.NewGroup(io.Discard, true, true, true)
 	proxylog := logs.ProxyLogs
 	s := &Server{
-		cfg:      cfg,
-		logs:     logs,
-		inflight: newInflightTracker(),
-		metrics:  newTestMetricsMonitor(t, proxylog, 10, 0),
-		local:    newStubRouter([]string{"m1"}, response),
-		peer:     newStubRouter(nil, ""),
+		cfg:       cfg,
+		authHooks: mustAuthHooks(cfg),
+		logs:      logs,
+		inflight:  newInflightTracker(),
+		metrics:   newTestMetricsMonitor(t, proxylog, 10, 0),
+		local:     newStubRouter([]string{"m1"}, response),
+		peer:      newStubRouter(nil, ""),
 	}
 	s.routes()
 	return s
@@ -563,12 +565,13 @@ func upstreamInflightServer(t *testing.T, local *stubRouter, mc config.ModelConf
 	logs := logmon.NewGroup(io.Discard, true, true, true)
 	proxylog := logs.ProxyLogs
 	s := &Server{
-		cfg:      cfg,
-		logs:     logs,
-		inflight: newInflightTracker(),
-		metrics:  newTestMetricsMonitor(t, proxylog, 10, 0),
-		local:    local,
-		peer:     newStubRouter(nil, ""),
+		cfg:       cfg,
+		authHooks: mustAuthHooks(cfg),
+		logs:      logs,
+		inflight:  newInflightTracker(),
+		metrics:   newTestMetricsMonitor(t, proxylog, 10, 0),
+		local:     local,
+		peer:      newStubRouter(nil, ""),
 	}
 	s.routes()
 	return s
@@ -1111,4 +1114,12 @@ func anySliceStrEqual(v any, want []string) bool {
 		}
 	}
 	return true
+}
+
+func mustAuthHooks(cfg config.Config) []auth.Hook {
+	hooks, err := auth.NewHooks(cfg.EffectiveAuth(), nil)
+	if err != nil {
+		panic(err)
+	}
+	return hooks
 }

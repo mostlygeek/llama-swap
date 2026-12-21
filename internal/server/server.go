@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/capcompat"
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -48,6 +50,15 @@ type Server struct {
 	// across the Server instances a hot config reload creates. A nil value
 	// disables the endpoint; Docs methods are nil-receiver safe.
 	reference *docagent.Docs
+
+	// authHooks is the auth chain built from cfg.EffectiveAuth(). New builds
+	// it before anything else so a hook that fails to build leaves no side
+	// effects behind.
+	authHooks []auth.Hook
+	// grantHooks is built from cfg.Grants alongside authHooks.
+	grantHooks []auth.GrantHook
+	// uiSessions is the UI's browser session, from ui.session.
+	uiSessions *uiSessions
 
 	// capcompat holds model capabilities discovered from upstream servers.
 	// It is refreshed when a model becomes ready and read by /v1/models, so
@@ -89,6 +100,10 @@ type Server struct {
 	// receives the translated shape. Auth + in-flight tracking are applied by
 	// the outer route chain, not here.
 	translatedDispatch http.Handler
+
+	// routeAccess maps each route pattern to the grant it needs, "" for the
+	// public ones. routes() fills it; tests read it.
+	routeAccess map[string]string
 
 	shutdownCtx    context.Context
 	shutdownFn     context.CancelFunc
@@ -317,8 +332,20 @@ func New(cfg config.Config, logs *logmon.Group, perfMon *perf.Monitor, st store.
 		shutdownCtx:   shutdownCtx,
 		shutdownFn:    shutdownFn,
 	}
+	authHooks, err := auth.NewHooks(cfg.EffectiveAuth(), logs.ProxyLogs)
+	if err != nil {
+		return nil, fmt.Errorf("building auth hooks: %w", err)
+	}
+	grantHooks, err := auth.NewGrantHooks(cfg.Grants)
+	if err != nil {
+		return nil, fmt.Errorf("building grant hooks: %w", err)
+	}
+
 	s.capcompat = capcompat.New(st.Cache(), logs.ProxyLogs)
 	s.capcompatCancel = event.On(s.onProcessStateChange)
+	s.authHooks = authHooks
+	s.grantHooks = grantHooks
+	s.uiSessions = newUISessions(cfg.UI.Session)
 	// The metrics monitor resolves each model's detected upstream at record
 	// time, after capcompat has cached it.
 	s.metrics = newMetricsMonitor(logs.ProxyLogs, cfg.MetricsMaxInMemory, cfg.CaptureBuffer, st, s.upstreamHint)
@@ -363,6 +390,22 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 	data, err := swaputil.FetchContext(r, s.cfg)
 	if err != nil {
 		swaputil.SendError(w, r, swaputil.ErrNoModelInContext)
+		return
+	}
+
+	// The model grant comes first: a refused client learns nothing about
+	// voices, locks or which peer would have served the request. Aliases,
+	// selectors and profiles are already applied to data.ModelID.
+	granted := data.ModelID
+	peer := !s.local.Handles(data.ModelID) && s.peer.Handles(data.ModelID)
+	if peer {
+		if peerID, peerModel, ok := s.cfg.ResolvePeerModel(data.ModelID); ok {
+			granted = config.PeerModelFQN(peerID, peerModel)
+		}
+	}
+	if !canUseModel(r, granted) {
+		s.logs.ProxyLogs.Infof("forbidden: %s %s: model %s not granted", r.Method, r.URL.Path, granted)
+		swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: model not allowed: "+granted)
 		return
 	}
 
@@ -443,8 +486,18 @@ func stripAudioAPIPrefix(r *http.Request) {
 // global CORS middleware.
 func (s *Server) routes() {
 
-	authMW := CreateAuthMiddleware(s.cfg)
-	modelMWs := []chain.Middleware{authMW, createContentTypeMiddleware()}
+	// Rebuild the hooks from the current cfg: tests re-run routes() after
+	// replacing s.cfg, and a reload builds a fresh Server anyway.
+	authHooks, err := auth.NewHooks(s.cfg.EffectiveAuth(), s.logs.ProxyLogs)
+	if err != nil {
+		s.logs.ProxyLogs.Errorf("building auth hooks: %v", err)
+	}
+	grantHooks, err2 := auth.NewGrantHooks(s.cfg.Grants)
+	if err2 != nil {
+		s.logs.ProxyLogs.Errorf("building grant hooks: %v", err2)
+	}
+	authMW := CreateAuthMiddleware(authHooks, grantHooks, s.uiSessions, s.logs.ProxyLogs)
+	modelMWs := []chain.Middleware{createContentTypeMiddleware()}
 	// globalConcurrencyLimit guards the top of the inference chain; a limit of
 	// 0 (the default) means no limit, so the handler is left out of the chain
 	// entirely rather than wrapping every request in a no-op semaphore.
@@ -461,11 +514,10 @@ func (s *Server) routes() {
 		CreateMetricsMiddleware(s.metrics, s.cfg),
 	)
 	modelChain := chain.New(modelMWs...)
-	// Custom endpoints only need auth.
-	apiChain := chain.New(authMW)
-
 	mux := http.NewServeMux()
+	rt := newRouteTable(mux, authMW, s.logs.ProxyLogs)
 	dispatch := http.HandlerFunc(s.localPeerHandler)
+	s.routeAccess = rt.access
 
 	// translatedDispatch applies the request-body filters and token metrics
 	// before routing, but not auth/in-flight (the Anthropic/Ollama route chains
@@ -485,23 +537,23 @@ func (s *Server) routes() {
 	// OpenAI<->Anthropic translation (auth + in-flight only; translation and
 	// metrics happen inside the handler). Their count_tokens variants stay plain
 	// model-dispatched pass-through.
-	anthropicChain := chain.New(authMW, CreateInflightMiddleware(s.inflight, s.cfg))
+	anthropicChain := chain.New(CreateInflightMiddleware(s.inflight, s.cfg))
 	for _, path := range modelPostJSONRoutes {
 		if path == "/v1/messages" || path == "/v/messages" {
-			mux.Handle("POST "+path, anthropicChain.ThenFunc(s.handleAnthropicMessages))
+			rt.handle("POST "+path, grant.Inference, anthropicChain.ThenFunc(s.handleAnthropicMessages))
 			continue
 		}
-		mux.Handle("POST "+path, modelChain.Then(dispatch))
+		rt.handle("POST "+path, grant.Inference, modelChain.Then(dispatch))
 	}
 	for _, path := range modelPostFormRoutes {
-		mux.Handle("POST "+path, modelChain.Then(dispatch))
+		rt.handle("POST "+path, grant.Inference, modelChain.Then(dispatch))
 	}
 	for _, path := range modelGetRoutes {
-		mux.Handle("GET "+path, modelChain.Then(dispatch))
+		rt.handle("GET "+path, grant.Inference, modelChain.Then(dispatch))
 	}
 
 	for _, path := range modelDeleteRoutes {
-		mux.Handle("DELETE "+path, modelChain.Then(dispatch))
+		rt.handle("DELETE "+path, grant.Inference, modelChain.Then(dispatch))
 	}
 
 	// Ollama-compatible API surface (see internal/ollama). llama-swap already
@@ -509,22 +561,22 @@ func (s *Server) routes() {
 	// gets auth + in-flight tracking; translation + metrics happen inside the
 	// handler via translatedDispatch. These paths are disjoint from the
 	// llama-swap /api/* control endpoints registered below.
-	ollamaChain := chain.New(authMW, CreateInflightMiddleware(s.inflight, s.cfg))
+	ollamaChain := chain.New(CreateInflightMiddleware(s.inflight, s.cfg))
 	registerOllama := func(method, path string, h http.HandlerFunc) {
-		mux.Handle(method+" "+path, ollamaChain.ThenFunc(h))
+		rt.handle(method+" "+path, grant.Inference, ollamaChain.ThenFunc(h))
 	}
 	ollama.Register(registerOllama, &ollamaDispatcher{s: s}, ollama.Options{SkipVersion: true})
 
 	// llama-swap API + custom endpoints.
-	mux.Handle("GET /v1/models", apiChain.ThenFunc(s.handleListModels))
-	mux.Handle("GET /models", apiChain.ThenFunc(s.handleListModels))
-	mux.Handle("GET /logs", apiChain.ThenFunc(s.handleLogs))
-	mux.Handle("GET /logs/stream", apiChain.ThenFunc(s.handleLogStream))
-	mux.Handle("GET /logs/stream/{logMonitorID...}", apiChain.ThenFunc(s.handleLogStream))
+	rt.handleFunc("GET /v1/models", grant.Inference, s.handleListModels)
+	rt.handleFunc("GET /models", grant.Inference, s.handleListModels)
+	rt.handleFunc("GET /logs", grant.Operator, s.handleLogs)
+	rt.handleFunc("GET /logs/stream", grant.Operator, s.handleLogStream)
+	rt.handleFunc("GET /logs/stream/{logMonitorID...}", grant.Operator, s.handleLogStream)
 
-	mux.HandleFunc("GET /health", handleHealth)
-	mux.HandleFunc("GET /wol-health", handleHealth)
-	mux.HandleFunc("GET /{$}", handleRootRedirect)
+	rt.publicFunc("GET /health", handleHealth)
+	rt.publicFunc("GET /wol-health", handleHealth)
+	rt.publicFunc("GET /{$}", handleRootRedirect)
 	// Ollama clients (e.g. Enchanted via OllamaKit) probe HEAD / for
 	// reachability and expect 200, like a real Ollama server. Registered
 	// explicitly so it is not answered by the GET /{$} redirect.
@@ -534,67 +586,69 @@ func (s *Server) routes() {
 
 	// Embedded UI. The hand-authored vanilla-JS SPA under ui_dist is embedded
 	// via //go:embed (see ui.go); root assets referenced by index.html and the
-	// PWA manifest are served from the FS root.
-	mux.Handle("GET /ui/", chain.New(authMW).ThenFunc(s.handleUI))
-	mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
+	// PWA manifest are served from the FS root. The UI itself is public: the
+	// session probe (/api/ui/session) decides what the browser may see.
+	rt.publicFunc("GET /ui/", s.handleUI)
+	rt.publicFunc("GET /favicon.ico", s.handleFavicon)
+	rt.handleGuarded("/api/ui/session", grant.Operator, s.uiSessions.handler)
 	for _, asset := range rootUIAssets {
-		mux.HandleFunc("GET /"+asset, s.handleRootAsset)
+		rt.publicFunc("GET /"+asset, s.handleRootAsset)
 	}
 
-	// Prometheus metrics (wrapped by apiChain, matches the legacy endpoint).
-	mux.Handle("GET /metrics", apiChain.ThenFunc(s.handleMetrics))
+	// Prometheus metrics (Operator: it exposes model names and traffic).
+	rt.handleFunc("GET /metrics", grant.Operator, s.handleMetrics)
 
 	// Operations endpoints.
-	mux.Handle("GET /unload", apiChain.ThenFunc(s.handleUnload))
-	mux.Handle("GET /running", apiChain.ThenFunc(s.handleRunning))
+	rt.handleFunc("GET /unload", grant.Operator, s.handleUnload)
+	rt.handleFunc("GET /running", grant.Operator, s.handleRunning)
 	// llama.cpp-compatible endpoint used by Open WebUI's unload control.
-	mux.Handle("POST /models/unload", apiChain.ThenFunc(s.handleOpenWebUIUnload))
+	rt.handleFunc("POST /models/unload", grant.Operator, s.handleOpenWebUIUnload)
 
 	// Upstream passthrough. Meter only the model-dispatched endpoints that can
 	// produce token usage/timings.
-	upstreamChain := apiChain.Append(
+	upstreamChain := chain.New(
 		CreateProfileMiddleware(s),
 		CreateUpstreamInflightMiddleware(s.inflight, s.cfg),
 		CreateMetricsMiddleware(s.metrics, s.cfg),
 	)
-	mux.HandleFunc("GET /upstream", handleUpstreamRedirect)
-	mux.Handle("/upstream/{upstreamPath...}", upstreamChain.ThenFunc(s.handleUpstream))
+	rt.publicFunc("GET /upstream", handleUpstreamRedirect)
+	rt.handle("/upstream/{upstreamPath...}", grant.Upstream, upstreamChain.ThenFunc(s.handleUpstream))
 
 	// ComfyUI compatibility passthrough. This uses the fixed comfyui_auto model,
 	// whose compatibility settings are applied while loading config. A GET to
 	// /ws may not start an unloaded model.
-	mux.Handle("/comfyui", apiChain.ThenFunc(handleComfyUIRedirect))
-	mux.Handle("/comfyui/{comfyPath...}", apiChain.ThenFunc(s.handleComfyUI))
+	rt.handleFunc("/comfyui", grant.Upstream, handleComfyUIRedirect)
+	rt.handleFunc("/comfyui/{comfyPath...}", grant.Upstream, s.handleComfyUI)
 
 	// audio.cpp UI passthrough. This uses the fixed audiocpp_auto model so
 	// requests do not have to name a model.
-	mux.Handle("/audiocpp", apiChain.ThenFunc(handleAudioCppRedirect))
-	mux.Handle("/audiocpp/{audioCppPath...}", apiChain.ThenFunc(s.handleAudioCpp))
+	rt.handleFunc("/audiocpp", grant.Upstream, handleAudioCppRedirect)
+	rt.handleFunc("/audiocpp/{audioCppPath...}", grant.Upstream, s.handleAudioCpp)
 
-	// API group (API-key protected) consumed by the UI.
-	mux.Handle("POST /api/models/unload", apiChain.ThenFunc(s.handleAPIUnloadAll))
-	mux.Handle("POST /api/models/unload/{model...}", apiChain.ThenFunc(s.handleAPIUnloadModel))
-	mux.Handle("GET /api/profiles", apiChain.ThenFunc(s.handleAPIProfiles))
-	mux.Handle("PUT /api/profiles/active", apiChain.ThenFunc(s.handleAPIActiveProfile))
-	mux.Handle("POST /api/inflight/{id}/cancel", apiChain.ThenFunc(s.handleAPICancelInflight))
-	mux.Handle("GET /api/events", apiChain.ThenFunc(s.handleAPIEvents))
-	mux.Handle("GET /api/events/logs", apiChain.ThenFunc(s.handleAPILogEvents))
-	mux.Handle("GET /api/metrics/activity", apiChain.ThenFunc(s.handleAPIActivity))
-	mux.Handle("GET /api/metrics/stats", apiChain.ThenFunc(s.handleAPIActivityStats))
-	mux.Handle("GET /api/metrics/pricing", apiChain.ThenFunc(s.handleAPIMetricsPricing))
-	mux.Handle("GET /api/performance", apiChain.ThenFunc(s.handleAPIPerformance))
-	mux.Handle("GET /api/version", apiChain.ThenFunc(s.handleAPIVersion))
-	mux.Handle("GET /api/hardware", apiChain.ThenFunc(s.handleAPIHardware))
-	mux.Handle("GET /api/tailcat", apiChain.ThenFunc(s.handleAPITailcat))
-	mux.Handle("GET /api/captures/{id}", apiChain.ThenFunc(s.handleAPICapture))
-	mux.Handle("POST /api/captures/{id}/pin", apiChain.ThenFunc(s.handleAPICapturePin))
-	mux.Handle("DELETE /api/captures/{id}/pin", apiChain.ThenFunc(s.handleAPICaptureUnpin))
+	// API group (Operator grant) consumed by the UI.
+	rt.handleFunc("POST /api/models/unload", grant.Operator, s.handleAPIUnloadAll)
+	rt.handleFunc("POST /api/models/unload/{model...}", grant.Operator, s.handleAPIUnloadModel)
+	rt.handleFunc("GET /api/profiles", grant.Operator, s.handleAPIProfiles)
+	rt.handleFunc("PUT /api/profiles/active", grant.Operator, s.handleAPIActiveProfile)
+	rt.handleFunc("POST /api/inflight/{id}/cancel", grant.Operator, s.handleAPICancelInflight)
+	rt.handleFunc("GET /api/events", grant.Operator, s.handleAPIEvents)
+	rt.handleFunc("GET /api/events/logs", grant.Operator, s.handleAPILogEvents)
+	rt.handleFunc("GET /api/metrics/activity", grant.Operator, s.handleAPIActivity)
+	rt.handleFunc("GET /api/metrics/stats", grant.Operator, s.handleAPIActivityStats)
+	rt.handleFunc("GET /api/metrics/pricing", grant.Operator, s.handleAPIMetricsPricing)
+	rt.handleFunc("GET /api/performance", grant.Operator, s.handleAPIPerformance)
+	rt.handleFunc("GET /api/version", grant.Operator, s.handleAPIVersion)
+	rt.handleFunc("GET /api/hardware", grant.Operator, s.handleAPIHardware)
+	rt.handleFunc("GET /api/tailcat", grant.Operator, s.handleAPITailcat)
+	rt.handleFunc("GET /api/captures/{id}", grant.Operator, s.handleAPICapture)
+	rt.handleFunc("POST /api/captures/{id}/pin", grant.Operator, s.handleAPICapturePin)
+	rt.handleFunc("DELETE /api/captures/{id}/pin", grant.Operator, s.handleAPICaptureUnpin)
 
 	// Stateless MCP server exposing llama-swap's own documentation as tools,
 	// consumed by the Playground's agentic chat and by any external MCP client.
 	// Registered without a method so non-POST reaches the handler and gets a
 	// 405 with Allow, rather than the mux's bare 404.
-	mux.Handle("/api/mcp", apiChain.ThenFunc(s.handleAPIMCP))
+	rt.handleFunc("/api/mcp", grant.Operator, s.handleAPIMCP)
 
 	s.mux = mux
 	s.handler = chain.New(CreateRequestLogMiddleware(s.logs.HttpLogs), CreateCORSMiddleware(s.cfg)).Then(mux)

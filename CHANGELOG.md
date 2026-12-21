@@ -249,6 +249,24 @@ Long-form entries with full context live in
    rates) plus a "Compact large numbers" toggle that compresses Stats-page
    token/request counts to M/B/T suffixes with exact values on hover.
 
+### Added
+
+- **Auth hooks, grants and UI sign-in sessions** (upstream #1420, #1428,
+  #1429, #1449, #1453, #1492, #1497, #1506, #1510): the fork's `apiKeys`
+  gate is replaced by upstream's auth-hook chain — `auth:` blocks compose
+  authFile (with hashed `sha256:` keys), apiKeys, anonymous and allow hooks;
+  `grants:` blocks add model/inference/operator/upstream/skipCapture/
+  allowHeaderFlag grants by source IP, key name, header, tailcat node or
+  `when:` expressions. The web UI signs in with an API key over a
+  cookie-based browser session (`ui.session`: ttl, maxLifetime, secret —
+  TTL default 168h, max lifetime 720h, secret ≥ 32 chars), with sign-out,
+  renewal-on-activity, and sign-in rate limiting. Route access is
+  grant-based: inference endpoints need `inference` + a matching `model`
+  grant, the UI API needs `operator`, upstream passthroughs need
+  `upstream` + `model`. `apiKeys:` keeps working unchanged (converted to a
+  single apiKeys hook granting full access); `-validate` now builds the
+  auth hooks too. The fork's vanilla UI gains a sign-in gate page.
+
 ### Changed
 
 - **Usage parsing ported to upstream's `internal/server/usage` package**

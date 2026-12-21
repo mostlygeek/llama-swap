@@ -16,6 +16,10 @@ const RedactedPlaceholder = "[REDACTED]"
 // key. A matching value -- and everything nested under it -- is replaced with
 // RedactedPlaceholder. This covers the structured secrets: apiKeys,
 // peers.<id>.apiKey, and any macro or metadata key named like a credential.
+// secretKeyNames are mapping keys that hold secrets but are too generic to
+// match as substrings: auth[].settings.keys (upstream #1428).
+var secretKeyNames = []string{"keys"}
+
 var secretKeyHints = []string{
 	"apikey", "api_key", "token", "secret", "password", "passwd", "credential", "bearer",
 }
@@ -81,6 +85,9 @@ var envSecretName = regexp.MustCompile(`(?i)(key|token|secret|password|passwd|cr
 // cmd/cmdStop strings and env entries have their secret arguments blanked, and
 // any recognizable credential token is scrubbed wherever it appears.
 func (c Config) RedactedYAML(path string) (out string, found bool, err error) {
+	// Grant-hook header values and `when:` expressions carry credential
+	// material; scrub them before marshaling (upstream #1492).
+	c.Grants = redactedGrantHooks(c.Grants)
 	marshaled, err := yaml.Marshal(c) // #nosec G117 -- marshals config only as the first step of RedactedYAML, which then scrubs credential keys
 	if err != nil {
 		return "", false, fmt.Errorf("marshaling config: %w", err)
@@ -388,6 +395,9 @@ func isSecretKey(key string) bool {
 		return false
 	}
 	lower := strings.ToLower(key)
+	if slices.Contains(secretKeyNames, lower) {
+		return true
+	}
 	for _, hint := range secretKeyHints {
 		if strings.Contains(lower, hint) {
 			return true

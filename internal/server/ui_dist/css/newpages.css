@@ -508,3 +508,22 @@ details[open] > .agent-work-summary .agent-chevron { transform: rotate(90deg); }
 .tailcat-actions { display: flex; gap: 0.5rem; }
 .tailcat-token { display: block; background: color-mix(in srgb, var(--color-border, #444) 25%, transparent); border-radius: 4px; padding: 0.5rem 0.75rem; font-size: 0.8rem; overflow-x: auto; white-space: nowrap; }
 .tailcat-config { width: 100%; box-sizing: border-box; font-family: inherit; }
+
+/* Sign-in gate (fork port of upstream's SessionGate) */
+.signin-gate {
+  min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  background: var(--color-bg, #111);
+}
+.signin-card {
+  width: min(22rem, 90vw); padding: 2rem; border-radius: 0.5rem;
+  background: var(--color-surface, #1c1c1c); border: 1px solid var(--color-border, #333);
+  display: flex; flex-direction: column; gap: 0.75rem;
+}
+.signin-title { margin: 0; font-size: 1.25rem; color: var(--color-primary, #7cc4ff); }
+.signin-sub { margin: 0; color: var(--color-txt-secondary, #999); font-size: 0.875rem; }
+.signin-input {
+  padding: 0.5rem 0.75rem; border-radius: 0.375rem; border: 1px solid var(--color-border, #333);
+  background: var(--color-bg, #111); color: var(--color-txt, #eee);
+}
+.signin-btn { justify-content: center; }
+.signin-error { color: var(--color-error, #f66); font-size: 0.8125rem; margin: 0; }

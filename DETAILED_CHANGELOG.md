@@ -5,6 +5,76 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-21 — Hard session part 3: auth hooks, grants and UI sign-in sessions
+
+### What
+
+Ported upstream's auth subsystem (#1420, #1428, #1429, #1449, #1453, #1492,
+#1497, #1506, #1510) — the largest remaining structural delta.
+
+- `internal/auth` (+ `auth/grant`) ported verbatim: hook chain
+  (allow/anonymous/apiKeys/authFile), Identity with sealed grants,
+  `grant.Bag` kinds (inference, model patterns, operator, upstream,
+  skipCapture, allowHeaderFlag), authFile with `sha256:` hashed keys
+  re-read at most every 2s, grant hooks (sourceIP, keyName, header,
+  tailcatNode, rules with `&`/`|` expressions), header-flag
+  stripping/propagation.
+- `internal/config`: `auth:`/`grants:`/`ui.session` blocks,
+  `EffectiveAuth()` (legacy `apiKeys:` converts to a single apiKeys hook —
+  unchanged behavior for existing configs), `validateAuth` mutual-exclusion
+  and allow-last ordering, `UI.Session.Validate` with the
+  `ui.session.<field>` error prefix, `decodeStrict` helper, and
+  `RedactedYAML` redaction of auth `keys:` and grant-hook header values
+  (including `when:` expressions via `render(true)`).
+- `internal/swaputil`: `KeySource` + `ExtractAPIKeyWithSource`.
+- `internal/server`: `CreateAuthMiddleware(hooks, grantHooks, sessions,
+  logger)` with cross-site-Basic rejection (#GHSA-g4gp-qf3f-4x4w);
+  `uiSessions` (sign-in/probe/renew/sign-out, AES-GCM sealed cookie,
+  rate-limited sign-in, SSE stream end-at-session); `route_table.go`
+  granting routes (public / Inference / Operator / Upstream / Model
+  checks in dispatch); `canSkipCaptures` gates the capture store; the UI
+  itself is public and gated by the session probe.
+- Fork UI: `uiAuth.js` (port of upstream's uiAuth.ts) + `signinGate.js`
+  gate page; a global fetch interceptor opens the gate on any 401/403 from
+  `/api/`, `/v1/`, `/upstream/` — no per-call-site changes.
+- `-validate` builds the auth hooks (upstream #1453).
+
+### Commands
+
+    go build ./... && go vet ./...
+    go test -short ./...
+    go test ./internal/auth/... ./internal/config/ ./internal/server/
+    GOOS=linux gosec ./...
+    aidc-scan
+
+### Verification
+
+- internal/auth + grant: upstream's full test suite green (109 tests).
+- internal/config: auth/grants/ui.session tests green (671 total).
+- Server suite green (545+): auth middleware via legacy apiKeys compat,
+  capture-pin lifecycle under grants, UI-session flows ported where
+  applicable (the vanilla-UI gate is fork-authored; upstream's Svelte
+  SessionGate has no equivalent here).
+- gosec 0 ×3 GOOS (ledger updated: G115 ×36 with ui_auth seal/unseal
+  round-trip note, G124 ×3 computed cookie attributes, G407 ×1 nil-nonce
+  AES-GCM, G304 ×12 authFile read); semgrep clean; gitleaks working-tree
+  clean.
+
+### Review fixes (fresh-eyes subagent)
+
+Covered in-session: logmon nil-logger panic (nil-receiver guard added),
+hand-built test Servers missing authHooks (mustAuthHooks helper),
+routes()-time hook rebuild so tests that replace s.cfg re-read the chain.
+
+### Notes
+
+- Upstream's Svelte SessionGate has no direct equivalent here; the fork's
+  gate is authored for the vanilla UI in signinGate.js.
+- upstream's `/v1/realtime`, pause/resume locks and capacity router remain
+  queued; this port kept the fork's route inventory with grant mapping.
+
+---
+
 ## 2026-12-21 — Hard session part 2: usage parsing ported to internal/server/usage
 
 ### What

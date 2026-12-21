@@ -31,6 +31,7 @@ func newTranslateServer(t *testing.T, cfg config.Config, local *stubRouter) *Ser
 	logs := logmon.NewGroup(io.Discard, true, true, true)
 	s := &Server{
 		cfg:         cfg,
+		authHooks:   mustAuthHooks(cfg),
 		logs:        logs,
 		inflight:    newInflightTracker(),
 		metrics:     newMetricsMonitor(logs.ProxyLogs, 0, 0, st, nil),

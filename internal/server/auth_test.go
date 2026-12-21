@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/config"
 )
 
@@ -43,13 +44,20 @@ func TestServer_RequestContextMiddleware(t *testing.T) {
 	})
 }
 
+// TestServer_AuthMiddleware exercises the hook chain through the fork's
+// legacy apiKeys config, which EffectiveAuth converts to a single apiKeys
+// hook granting full access.
 func TestServer_AuthMiddleware(t *testing.T) {
 	final := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
 	t.Run("no keys configured passes through", func(t *testing.T) {
-		mw := CreateAuthMiddleware(config.Config{})
+		hooks, err := auth.NewHooks(config.Config{}.EffectiveAuth(), nil)
+		if err != nil {
+			t.Fatalf("NewHooks: %v", err)
+		}
+		mw := CreateAuthMiddleware(hooks, nil, nil, nil)
 		w := httptest.NewRecorder()
 		mw(final).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 		if w.Code != http.StatusOK {
@@ -60,7 +68,11 @@ func TestServer_AuthMiddleware(t *testing.T) {
 	cfg := config.Config{RequiredAPIKeys: []string{"secret"}}
 
 	t.Run("valid key", func(t *testing.T) {
-		mw := CreateAuthMiddleware(cfg)
+		hooks, err := auth.NewHooks(cfg.EffectiveAuth(), nil)
+		if err != nil {
+			t.Fatalf("NewHooks: %v", err)
+		}
+		mw := CreateAuthMiddleware(hooks, nil, nil, nil)
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.Header.Set("Authorization", "Bearer secret")
 		w := httptest.NewRecorder()
@@ -71,7 +83,11 @@ func TestServer_AuthMiddleware(t *testing.T) {
 	})
 
 	t.Run("invalid key", func(t *testing.T) {
-		mw := CreateAuthMiddleware(cfg)
+		hooks, err := auth.NewHooks(cfg.EffectiveAuth(), nil)
+		if err != nil {
+			t.Fatalf("NewHooks: %v", err)
+		}
+		mw := CreateAuthMiddleware(hooks, nil, nil, nil)
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.Header.Set("Authorization", "Bearer wrong")
 		w := httptest.NewRecorder()

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/capcompat"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/docagent"
@@ -98,8 +99,16 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 	if err != nil {
 		panic(err)
 	}
+	// mustAuthHooks builds cfg's auth chain the way New does, for tests that
+	// assemble a Server by hand. An empty config yields the allow hook, so
+	// unauthenticated test requests pass.
+	hooks, err := auth.NewHooks(cfg.EffectiveAuth(), nil)
+	if err != nil {
+		panic(err)
+	}
 	s := &Server{
 		cfg:         cfg,
+		authHooks:   hooks,
 		logs:        logs,
 		inflight:    newInflightTracker(),
 		metrics:     newMetricsMonitor(proxylog, 0, 0, st, nil),

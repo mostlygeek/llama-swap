@@ -28,7 +28,7 @@ To list the live markers at any time:
 grep -rn "#nosec" internal/
 ```
 
-Total: **111** suppressions across **13** rules (G115 ×29, G103 ×27, G304 ×11, G204 ×8, G404 ×4, G202 ×8, G117 ×2, G120 ×2, G710 ×3, G118 ×2, G104 ×14, G703 ×1, G705 ×1).
+Total: **129** suppressions across **16** rules (G115 ×36, G103 ×27, G304 ×12, G204 ×8, G404 ×4, G202 ×8, G117 ×2, G120 ×2, G710 ×3, G118 ×2, G104 ×14, G124 ×3, G407 ×1, G703 ×1, G705 ×1).
 
 ---
 
@@ -69,7 +69,7 @@ Files: `internal/process/{process_command,runtime_windows}.go`,
 `internal/process/process_command.go` account for two of the sites, and
 `cmd/vllm-wrapper/main.go` carries two more outside the audit test's scope.
 
-## G304 — file inclusion via variable · 11 sites · MEDIUM
+## G304 — file inclusion via variable · 12 sites · MEDIUM
 
 **Verdict: false positive.** Every path is either the operator-supplied config
 file (`internal/config/{config,merge,load_windows}.go`), the operator-supplied
@@ -96,6 +96,24 @@ sort-column map, bucket-bounds literals). No user input reaches the SQL text;
 sort keys. This replaces the five markers the pre-port
 `internal/store/store.go` carried. The eighth site is the prune batch
 delete (rowids collected from the walked batch).
+
+## G124 — cookie attribute from computed value · 3 sites · MEDIUM
+
+**Verdict: by design.** `internal/server/ui_auth.go` builds the UI session
+cookie through `uiSessionCookieFor`, which sets HttpOnly, SameSite=Strict
+and a Secure flag computed from the request's TLS or Origin/Referer scheme —
+so the cookie keeps working behind both direct TLS and TLS-terminating
+reverse proxies. gosec cannot see through the computed value. The sign-out
+path expires the same cookie at the path sign-in set.
+
+## G407 — hardcoded IV/nonce · 1 site · HIGH
+
+**Verdict: false positive.** `internal/server/ui_auth.go` calls
+`aes.NewCipher` + `cipher.NewGCM` and passes a nil nonce to `Seal`, which
+makes AES-GCM generate a fresh random nonce per session value; the nonce is
+embedded in the output. gosec reads the literal `nil` as a hardcoded IV. The
+28-byte header (version/flags/timestamps/path length) is authenticated
+together with the API key.
 
 ## G117 — marshaling of a struct with a sensitive field · 2 sites · MEDIUM
 
@@ -134,7 +152,10 @@ what propagates; a Close failure there is unactionable.
 
 ## G118 — goroutine uses context.Background · 2 sites · MEDIUM
 
-**Verdict: by design.** `internal/process/process_command.go` starts the process
+**Verdict: by design.** `internal/server/ui_auth.go` seal/unseal round-trips
+int64 Unix seconds through uint64 and back (values written by the same
+server, clamped non-negative on write) — the conversion is exact.
+`internal/process/process_command.go` starts the process
 lifecycle goroutine, which intentionally outlives any single request context.
 `internal/process/busy.go` starts the busy-check poller the same way; it is
 bounded by generation checks (`busyGen`) and the process leaving `StateReady`.

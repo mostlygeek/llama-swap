@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mostlygeek/llama-swap/docs"
+	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/docagent"
 	"github.com/mostlygeek/llama-swap/internal/event"
@@ -158,6 +159,13 @@ func runValidate(configPath, configDir string, out io.Writer) int {
 	cfg, err := config.LoadConfigSources(configPath, configDir)
 	if err != nil {
 		fmt.Fprintf(out, "config validation failed: %v\n", err)
+		return 1
+	}
+	// Builds the auth hooks too, as startup does: a hook such as authFile
+	// reads its own file and stops startup when that file is missing or
+	// invalid (upstream #1453).
+	if _, err := auth.NewHooks(cfg.EffectiveAuth(), nil); err != nil {
+		fmt.Fprintf(out, "config validation failed: building auth hooks: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "config is valid: %d model(s), %d peer(s)\n", len(cfg.Models), len(cfg.Peers))

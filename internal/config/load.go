@@ -117,6 +117,14 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		return Config{}, err
 	}
 
+	if err := validateAuth(config); err != nil {
+		return Config{}, err
+	}
+
+	if err := config.UI.Session.Validate(); err != nil {
+		return Config{}, fmt.Errorf("ui.session.%w", err)
+	}
+
 	// Populate the aliases map
 	config.aliases = make(map[string]string)
 	for modelName, modelConfig := range config.Models {
@@ -356,6 +364,10 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	}
 	if len(config.Hooks.OnUnload.Restore) > 0 && config.Hooks.OnUnload.Delay == 0 {
 		config.Hooks.OnUnload.Delay = 30
+	}
+
+	if err := validateGrantHooks(config); err != nil {
+		return Config{}, err
 	}
 
 	// Validate API keys (env macros already substituted at string level)

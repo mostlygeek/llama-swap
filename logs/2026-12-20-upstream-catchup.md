@@ -178,3 +178,17 @@ Adaptations to fork architecture:
   L1-L4 cleanup (fixed).
 - Remaining upstream deltas: auth chain session, perf rewrite session,
   realtime/capacity-router/peer-catalog features, activity graphs UI.
+
+## Block 8 addendum (2026-12-21) — the auth hard session
+
+- internal/auth + grant ported verbatim (109 upstream tests); config
+  auth/grants/ui.session blocks with validation and redaction; server
+  route table with grant mapping; UI session sign-in/probe/renew/sign-out
+  with rate limiting; vanilla-UI sign-in gate (uiAuth.js + signinGate.js,
+  global fetch interceptor so no call-site changes); -validate builds
+  hooks; legacy apiKeys converts via EffectiveAuth (behavior unchanged).
+- gosec ledger: G115 ×36, G124 ×3, G407 ×1, G304 ×12 added/updated with
+  reasons (ui_auth seal round-trips, computed cookie attributes, nil-nonce
+  AES-GCM, authFile read).
+- Remaining: perf rewrite session, realtime/capacity/peer-catalog, activity
+  graphs UI.

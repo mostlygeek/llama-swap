@@ -238,7 +238,7 @@ func (w *Monitor) formatMessage(level string, msg string) []byte {
 }
 
 func (w *Monitor) log(level Level, msg string) {
-	if level < w.level {
+	if w == nil || level < w.level {
 		return
 	}
 	_, _ = w.Write(w.formatMessage(level.String(), msg))

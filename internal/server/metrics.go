@@ -333,7 +333,7 @@ func (mp *metricsMonitor) storeCapture(tm ActivityLogEntry, r *http.Request, rec
 	if cf&captureRespBody != 0 {
 		capture.RespBody = body
 	}
-	return mp.addCapture(context.Background(), capture, tm.Timestamp)
+	return mp.addCapture(context.Background(), capture, tm.Timestamp, canSkipCaptures(r))
 }
 
 // decodeResponseBody returns the buffered response body, decompressing it when

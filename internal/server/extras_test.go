@@ -300,7 +300,7 @@ func TestServer_HandleAPICapture(t *testing.T) {
 		ReqPath: entry.ReqPath,
 	}
 	entry.CaptureID = capture.ID
-	if !s.metrics.addCapture(context.Background(), capture, entry.Timestamp) {
+	if !s.metrics.addCapture(context.Background(), capture, entry.Timestamp, false) {
 		t.Fatal("addCapture failed")
 	}
 	stored, ok := s.metrics.queueMetrics(entry)
@@ -368,7 +368,7 @@ func TestServer_APICapturePinLifecycle(t *testing.T) {
 		},
 	}
 	entry.CaptureID = capture.ID
-	if !s.metrics.addCapture(context.Background(), capture, entry.Timestamp) {
+	if !s.metrics.addCapture(context.Background(), capture, entry.Timestamp, false) {
 		t.Fatal("addCapture failed")
 	}
 	stored, ok := s.metrics.queueMetrics(entry)

@@ -136,8 +136,8 @@ func decompressCapture(data []byte) (*ReqRespCapture, error) {
 // addCapture compresses a capture and stores it in the captures database,
 // then prunes the store back to the configured size. Sets entry.CaptureID
 // and returns true if the capture was stored.
-func (mp *metricsMonitor) addCapture(ctx context.Context, capture ReqRespCapture, ts time.Time) bool {
-	if !mp.enableCaptures {
+func (mp *metricsMonitor) addCapture(ctx context.Context, capture ReqRespCapture, ts time.Time, skip bool) bool {
+	if !mp.enableCaptures || skip {
 		return false
 	}
 

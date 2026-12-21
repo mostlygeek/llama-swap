@@ -20,6 +20,8 @@ import { SettingsPage } from "./pages/settings.js";
 import { TailcatPage } from "./pages/tailcat.js";
 import { StatsPage } from "./pages/stats.js";
 import { currentPath } from "./router.js";
+import { initSessionGate } from "./signinGate.js";
+import { apiFetch, onLoginRequired, renewOnActivity } from "./uiAuth.js";
 
 // /models/:id resolves the trailing segment as the model id.
 function modelIdFromRoute() {
@@ -55,6 +57,10 @@ connectionState.subscribe(updateTitle);
 appTitle.subscribe(updateTitle);
 
 function boot() {
+  initSessionGate(startApp);
+}
+
+function startApp() {
   const app = document.getElementById("app");
 
   const shell = document.createElement("div");
@@ -86,6 +92,7 @@ function boot() {
   initScreenWidth();
   initSystemThemeListener();
   enableAPIEvents(true);
+  renewOnActivity();
   fetchVersionInfo().catch((err) => console.error(err));
 }
 

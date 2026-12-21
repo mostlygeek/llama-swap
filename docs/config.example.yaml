@@ -87,6 +87,18 @@ captureBuffer: 15
 ui:
   activity:
     session_id: ["X-Session-ID", "X-Litellm-Session-Id"]
+  # ui.session: browser sign-in session for the web UI (upstream #1506).
+  # - optional; without a secret each start generates a fresh one, which
+  #   signs every browser out on restart
+  # - ttl: idle time before the browser must sign in again (0 disables);
+  # - maxLifetime: hard cap on a session's age regardless of activity (0
+  #   disables); both must be 0 or at least 5m
+  # - secret: at least 32 characters; generate one with
+  #   head -c 32 /dev/urandom | base64
+  # session:
+  #   ttl: 168h
+  #   maxLifetime: 720h
+  #   secret: "${env.LLAMA_SWAP_UI_SECRET}"
 
 # performance: configuration for system monitoring statistics
 # - timing values are duration strings like 1s, 1h30m, 90m, 2h10s, etc.
@@ -203,6 +215,32 @@ apiKeys:
 
   # use environment variable macros to keep secrets out of the config
   - "${env.API_KEY_1}"
+
+# auth: an ordered chain of auth hooks; the first hook to allow a request
+# lets it through. Cannot be combined with apiKeys. Hooks: authFile, apiKeys,
+# anonymous, allow (allow must be the last hook).
+# auth:
+#   - use: authFile
+#     settings:
+#       path: /etc/llama-swap/auth.yaml
+#   - use: apiKeys
+#     settings:
+#       keys: ["${env.API_KEY_1}"]
+
+# grants: add grants to requests the auth chain allowed, by what is true of
+# them. Every hook runs; each match adds its grants. Hooks: sourceIP,
+# keyName, header, tailcatNode, rules.
+# grants:
+#   - use: sourceIP
+#     settings:
+#       cidrs: ["192.168.1.0/24"]
+#     grants: [operator]
+#   - use: rules
+#     settings:
+#       rules:
+#         - when: "sourceIP(10.0.0.0/8) & keyName(ci-*)"
+#           grants:
+#             - allowHeaderFlag: no-capture
   - "${env.API_KEY_2}"
 
 # security: settings that control who may talk to llama-swap
