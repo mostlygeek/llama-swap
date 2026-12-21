@@ -419,12 +419,16 @@ func TestModelManager_InsertKeepsRestOfFile(t *testing.T) {
 // --- HTTP: auth, cross-site, register end to end ----------------------------
 
 type fakeRuntime struct {
-	running  []string
-	inflight int
+	running        []string
+	inflight       int
+	runningConfigs map[string]config.ModelConfig
 }
 
 func (f *fakeRuntime) RunningModels() []string { return f.running }
 func (f *fakeRuntime) InflightCount() int      { return f.inflight }
+func (f *fakeRuntime) RunningModelConfigs() map[string]config.ModelConfig {
+	return f.runningConfigs
+}
 
 func newTestManager(t *testing.T, enabled bool, keys []string) (*Manager, string, string, *fakeRuntime) {
 	t.Helper()
@@ -1716,6 +1720,61 @@ modelManager:
 	}
 	if _, err := os.Stat(model); err != nil {
 		t.Fatalf("running server's GGUF was removed: %v", err)
+	}
+}
+
+func TestModelManager_UnusedDeleteRefusesFilesUsedByLoadedModels(t *testing.T) {
+	for _, mode := range []string{"endpoint", "removeUnused"} {
+		t.Run(mode, func(t *testing.T) {
+			disk, cfgDir := t.TempDir(), t.TempDir()
+			model := filepath.Join(disk, "model.gguf")
+			if err := os.WriteFile(model, []byte("weights"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfgPath := filepath.Join(cfgDir, "config.yaml")
+			raw := fmt.Sprintf(`modelManager:
+  enabled: true
+  apiKeys: [secret]
+  dirs:
+    - {id: models, path: %q}
+`, disk)
+			if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.LoadConfig(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := &fakeRuntime{
+				running: []string{"removed-model"},
+				runningConfigs: map[string]config.ModelConfig{
+					"removed-model": {Cmd: "/bin/llama-server --model " + model},
+				},
+			}
+			m := New(cfgPath, "", nil)
+			t.Cleanup(m.queue.closePersistence)
+			m.Attach(cfg, rt)
+
+			if mode == "endpoint" {
+				response := call(m, http.MethodPost, "/api/manager/local/delete", "secret", localRequest{
+					Dir: "models", Path: model,
+				}, nil)
+				if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "running model") {
+					t.Fatalf("delete of loaded model file = %d %s, want conflict", response.Code, response.Body)
+				}
+			} else {
+				lm, err := resolveLocalSet(cfg.ModelManager, "models", model, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := m.removeUnused(context.Background(), lm); err == nil || !strings.Contains(err.Error(), "running model") {
+					t.Fatalf("removeUnused error = %v, want running-model refusal", err)
+				}
+			}
+			if _, err := os.Stat(model); err != nil {
+				t.Fatalf("loaded model's file was removed: %v", err)
+			}
+		})
 	}
 }
 

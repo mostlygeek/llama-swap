@@ -597,6 +597,19 @@ func (b *baseRouter) RunningModels() map[string]process.ProcessState {
 	return running
 }
 
+// RunningModelConfigs returns the config used by each loaded process, even
+// when a later reload removed that model from the current configuration.
+func (b *baseRouter) RunningModelConfigs() map[string]config.ModelConfig {
+	out := make(map[string]config.ModelConfig)
+	for id := range b.RunningModels() {
+		logical := b.logicalModelID(id)
+		if model, ok := b.config.Models[logical]; ok {
+			out[logical] = model
+		}
+	}
+	return out
+}
+
 // RunningStatus returns one logical status per model that has at least one
 // process not stopped or shut down. When several copies run, the most usable
 // state wins and the canonical copy wins ties, so callers never see a private

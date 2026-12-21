@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -36,6 +37,18 @@ func (s *Server) RunningModels() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// RunningModelConfigs returns the configs associated with loaded local
+// processes, including models retained by a retiring router.
+func (s *Server) RunningModelConfigs() map[string]config.ModelConfig {
+	provider, ok := s.local.(interface {
+		RunningModelConfigs() map[string]config.ModelConfig
+	})
+	if !ok {
+		return nil
+	}
+	return provider.RunningModelConfigs()
 }
 
 // InflightCount is the number of model requests being served.

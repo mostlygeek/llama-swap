@@ -215,6 +215,42 @@ func (m *Manager) runningUsers(ids []string) []string {
 	return users
 }
 
+type runningModelConfigProvider interface {
+	RunningModelConfigs() map[string]config.ModelConfig
+}
+
+func (m *Manager) runningFileUsers(lm *localModel) ([]string, error) {
+	m.mu.RLock()
+	runtimes := []Runtime{m.runtime, m.retiring}
+	cfg := m.cfg
+	m.mu.RUnlock()
+	seen := map[string]bool{}
+	for _, runtime := range runtimes {
+		provider, ok := runtime.(runningModelConfigProvider)
+		if !ok {
+			continue
+		}
+		models := provider.RunningModelConfigs()
+		if len(models) == 0 {
+			continue
+		}
+		runningCfg := config.Config{ModelManager: cfg.ModelManager, Models: models}
+		users, err := modelsUsingLocalModel(runningCfg, lm)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range users {
+			seen[id] = true
+		}
+	}
+	users := make([]string, 0, len(seen))
+	for id := range seen {
+		users = append(users, id)
+	}
+	slices.Sort(users)
+	return users, nil
+}
+
 func modelAssetsInDir(model config.ModelConfig, dir config.ModelManagerDir) []string {
 	files, _ := modelAssetFiles(model.Cmd, []config.ModelManagerDir{dir})
 	root, err := filepath.EvalSymlinks(dir.Path)
@@ -286,6 +322,14 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, actor str
 		writeErr(w, http.StatusConflict, usageErr)
 		return
 	}
+	loadedUsers, usageErr := m.runningFileUsers(lm)
+	if usageErr != nil {
+		writeErr(w, http.StatusConflict, usageErr)
+		return
+	}
+	ids = append(ids, loadedUsers...)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
 	if running := m.runningUsers(ids); len(running) > 0 {
 		writeErr(w, http.StatusConflict, fmt.Errorf("in use by running model(s) %s", strings.Join(running, ", ")))
 		return
@@ -955,6 +999,13 @@ func (m *Manager) removeUnused(ctx context.Context, lm *localModel) error {
 	}
 	if len(users) != 0 {
 		return errors.New("model registered while task was running")
+	}
+	running, err := m.runningFileUsers(lm)
+	if err != nil {
+		return err
+	}
+	if len(running) != 0 {
+		return fmt.Errorf("in use by running model(s) %s", strings.Join(running, ", "))
 	}
 	if m.configPath != "" || m.configDir != "" {
 		onDisk, err := config.LoadConfigSources(m.configPath, m.configDir)
