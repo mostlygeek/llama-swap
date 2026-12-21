@@ -57,6 +57,14 @@ type placementDeadline struct {
 	timeout time.Duration
 }
 
+const placementRetryPeriod = time.Second
+
+func (s *FIFO) armPlacementRetry(now time.Time) {
+	if s.placement.placementRetryAt.IsZero() || !now.Before(s.placement.placementRetryAt) {
+		s.placement.placementRetryAt = now.Add(placementRetryPeriod)
+	}
+}
+
 // NextPlacementDelay reports how long the router may wait before the next
 // placement lifecycle event. ok is false in legacy mode and whenever no queue
 // deadline or model TTL is pending.
@@ -78,6 +86,9 @@ func (s *FIFO) nextPlacementDelay(now time.Time) (time.Duration, bool) {
 	}
 	for _, deadline := range s.placement.deadlines {
 		consider(deadline.at)
+	}
+	if !s.placement.placementRetryAt.IsZero() {
+		consider(s.placement.placementRetryAt)
 	}
 	if s.placement.cfg.EvictionPolicy == "demand" {
 		for _, req := range s.queued {
@@ -122,6 +133,9 @@ func (s *FIFO) OnPlacementTimer() {
 		return
 	}
 	now := s.placement.cfg.Clock()
+	if !s.placement.placementRetryAt.IsZero() && !now.Before(s.placement.placementRetryAt) {
+		s.placement.placementRetryAt = time.Time{}
+	}
 	s.expirePlacementWaiters(now)
 	s.expirePlacementTTL(now)
 	s.reconcileResidents(now)

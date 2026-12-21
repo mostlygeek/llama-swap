@@ -266,6 +266,31 @@ func TestFIFO_PlacementEvictionChecksDeadlineAfterStop(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementEvictionRetriesWhenAccountingRecovers(t *testing.T) {
+	now := placementNow
+	f := newEvictionEffects(placementFreshGPUs(now))
+	f.stopConfirms = true
+	s := newEvictionFIFO(t, f, map[string]PlacementModel{"m": placementModel(20 * placementGiB)}, &now, 0)
+	seedEvictionResident(s, f, "victim", "victim", 18*placementGiB, 0, placementAgo(60))
+	seedEvictionResident(s, f, "other-victim", "other-victim", 18*placementGiB, 1, placementAgo(30))
+	f.onStop = func() { f.setState("unaccounted", process.StateReady) }
+
+	s.OnRequest(reqCh("m"))
+	if !s.placement.unaccounted || len(s.queued) != 1 || len(f.starts) != 0 {
+		t.Fatalf("setup after eviction: unaccounted=%v queued=%d starts=%d", s.placement.unaccounted, len(s.queued), len(f.starts))
+	}
+	delay, ok := s.NextPlacementDelay()
+	if !ok || delay <= 0 {
+		t.Fatalf("blocked queue has no retry timer: delay=%v scheduled=%v", delay, ok)
+	}
+	delete(f.states, "unaccounted")
+	now = now.Add(delay)
+	s.OnPlacementTimer()
+	if len(f.starts) != 1 || f.starts[0].model != "m" {
+		t.Fatalf("queued request did not retry after accounting recovered: %+v", f.starts)
+	}
+}
+
 func TestFIFO_PlacementEvictionPreservesContextOverride(t *testing.T) {
 	now := placementNow
 	f := newEvictionEffects(placementFreshGPUs(now))

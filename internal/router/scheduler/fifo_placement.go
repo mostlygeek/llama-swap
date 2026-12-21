@@ -176,6 +176,7 @@ type placementState struct {
 	arrivals           map[chan HandlerResp]time.Time
 	contextTransitions map[string]contextTransition
 	pendingEvictions   map[chan HandlerResp]bool
+	placementRetryAt   time.Time
 	timings            map[string]replicaTiming
 	serviceStarts      map[string]placementServiceStart
 	moves              map[string]PlacementPolicy
@@ -2295,8 +2296,10 @@ func (s *FIFO) grantPhysical(req HandlerReq, physical, canonical string) {
 // of trusting the one that queued the request. Serialization is preserved:
 // loads started early in the drain are visible to later requests.
 func (s *FIFO) drainQueuePlacement() {
+	p := s.placement
 	s.syncPlacementClaim()
 	if len(s.queued) == 0 {
+		p.placementRetryAt = time.Time{}
 		now := s.placement.cfg.Clock()
 		s.reconcileReplicaDrains(now)
 		s.startPendingMoves(now)
@@ -2387,6 +2390,7 @@ func (s *FIFO) drainQueuePlacement() {
 			continue
 		}
 		if s.placement.unaccounted {
+			s.armPlacementRetry(now)
 			remaining = append(remaining, req)
 			continue
 		}
@@ -2411,6 +2415,7 @@ func (s *FIFO) drainQueuePlacement() {
 			s.updateManualRequest(req, "pending", destination, string(decision.Reason)+": "+decision.Detail)
 		}
 		if !inventoryOK {
+			s.armPlacementRetry(now)
 			remaining = append(remaining, req)
 			continue
 		}
@@ -2431,6 +2436,9 @@ func (s *FIFO) drainQueuePlacement() {
 		}
 	}
 	s.queued = remaining
+	if len(remaining) == 0 {
+		s.placement.placementRetryAt = time.Time{}
+	}
 	broadcastQueuePositions(s.queued)
 	s.ensurePlacementClaim(now)
 	drained = s.reconcileReplicaDrains(now) || drained

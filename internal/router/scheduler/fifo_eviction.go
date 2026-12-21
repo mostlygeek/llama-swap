@@ -164,11 +164,13 @@ func (s *FIFO) finishPlacementEvictionStop(req HandlerReq, canonical string, key
 		return false
 	}
 	if p.unaccounted {
+		s.armPlacementRetry(p.cfg.Clock())
 		return true
 	}
 
 	fresh, inventoryOK := s.placementPlanForRequest(req, canonical, now)
 	if !inventoryOK {
+		s.armPlacementRetry(p.cfg.Clock())
 		return true
 	}
 	return s.startAfterPlacementEviction(req, canonical, fresh, now)
