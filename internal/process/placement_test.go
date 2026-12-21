@@ -200,6 +200,24 @@ func TestProcessPlacement_ValidateManualSplitMode(t *testing.T) {
 	}
 }
 
+func TestProcessPlacement_ManualSplitModeUsesLastExpandedFlag(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+macros:
+  split-choice: --split-mode tensor
+models:
+  m:
+    cmd: llama-server --split-mode row ${split-choice}
+    proxy: http://127.0.0.1:1
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, ok := ManualSplitMode(cfg.Models["m"])
+	if !ok || mode != "tensor" {
+		t.Fatalf("ManualSplitMode = %q, %v, want tensor, true", mode, ok)
+	}
+}
+
 func TestProcessPlacement_ManualSplitModeAndMTPFixture(t *testing.T) {
 	for _, mode := range []string{"layer", "tensor"} {
 		t.Run(mode, func(t *testing.T) {

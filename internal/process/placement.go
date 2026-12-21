@@ -330,19 +330,23 @@ func ManualSplitMode(model config.ModelConfig) (string, bool) {
 	if err != nil || !IsLlamaServerCommand(args) {
 		return "", false
 	}
+	var value string
+	found := false
 	for i := 1; i < len(args); i++ {
 		if normalizePlacedFlag(args[i]) != "split-mode" && normalizePlacedFlag(args[i]) != "sm" {
 			continue
 		}
-		if _, value, ok := strings.Cut(args[i], "="); ok {
-			return value, true
+		found = true
+		if _, inlineValue, ok := strings.Cut(args[i], "="); ok {
+			value = inlineValue
+		} else if i+1 < len(args) {
+			i++
+			value = args[i]
+		} else {
+			value = ""
 		}
-		if i+1 < len(args) {
-			return args[i+1], true
-		}
-		return "", true
 	}
-	return "", false
+	return value, found
 }
 
 func tensorSplitRatios(bytes []int64) string {
