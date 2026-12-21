@@ -740,6 +740,40 @@ func TestModelManager_PrivateBackupsAndAuthThrottle(t *testing.T) {
 	}
 }
 
+type cancelOnSecondErrContext struct {
+	context.Context
+	calls atomic.Int32
+}
+
+func (c *cancelOnSecondErrContext) Err() error {
+	if c.calls.Add(1) >= 2 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestModelManager_CancelAfterConfigBackupRemovesBackup(t *testing.T) {
+	m, path, raw, _ := newTestManager(t, true, []string{"secret"})
+	ctx := &cancelOnSecondErrContext{Context: context.Background()}
+	_, err := m.changeConfig("test", configChange{
+		ctx:    ctx,
+		action: "test",
+		edit:   func(raw []byte) ([]byte, error) { return raw, nil },
+		check:  func(config.Config) error { return nil },
+		done:   func(config.Config) bool { return true },
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("changeConfig error = %v, want context.Canceled", err)
+	}
+	backups, err := filepath.Glob(path + ".bak-manager-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("cancelled config edit left backups %v (original config size %d)", backups, len(raw))
+	}
+}
+
 func TestModelManager_RegistrationAfterRoutingSave(t *testing.T) {
 	raw, err := setRouting([]byte(routingConfig), routingRequest{Use: "group"})
 	if err != nil {

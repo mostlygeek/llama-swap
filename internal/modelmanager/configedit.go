@@ -117,14 +117,14 @@ func (m *Manager) changeConfig(actor string, c configChange) (string, error) {
 		return "", err
 	}
 	if c.ctx != nil && c.ctx.Err() != nil {
-		return "", c.ctx.Err()
+		return "", discardConfigBackup(backup, c.ctx.Err())
 	}
 	// Serialize cancellation and the commit point under the queue lock.
 	if c.task != nil {
 		m.queue.mu.Lock()
 		if err := c.ctx.Err(); err != nil {
 			m.queue.mu.Unlock()
-			return "", err
+			return "", discardConfigBackup(backup, err)
 		}
 		c.task.Committing = true
 		c.task.Result = map[string]string{"backup": backup}
@@ -147,6 +147,14 @@ func (m *Manager) changeConfig(actor string, c configChange) (string, error) {
 		return reflect.DeepEqual(cur.ModelManager, cfg.ModelManager) && reflect.DeepEqual(cur.Routing, cfg.Routing) && c.done(cur)
 	})
 }
+
+func discardConfigBackup(path string, cause error) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(cause, fmt.Errorf("remove config backup %s: %w", path, err))
+	}
+	return cause
+}
+
 func backupConfig(path string, raw []byte) (string, error) {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".bak-manager-"+time.Now().Format("20060102-150405")+"-*")
 	if err != nil {
