@@ -576,7 +576,11 @@ func (c *responseBodyCapture) Bytes() []byte {
 	if c.total > maxBodyCaptureBytes {
 		separatorLen = 2
 	}
-	out := make([]byte, len(c.head)+separatorLen+c.tailLen)
+	totalSize := len(c.head) + separatorLen + c.tailLen
+	if totalSize < len(c.head) || totalSize < separatorLen || totalSize < c.tailLen {
+		return nil
+	}
+	out := make([]byte, totalSize)
 	copy(out, c.head)
 	if c.tailLen == 0 {
 		return out
