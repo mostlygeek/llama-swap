@@ -109,3 +109,46 @@ esac
 		t.Fatalf("per-GPU results = %#v, want GPU-A failed and GPU-B healthy", gpus)
 	}
 }
+
+func TestNvidiaPlacement_SampledAtBeforeProcessQuery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake nvidia-smi uses a POSIX shell")
+	}
+	binDir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *--query-gpu=*) printf 'GPU-C, 24576, 1000, 512\n' ;;
+  *--query-compute-apps=*) exec sleep 0.45 ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(binDir, "nvidia-smi"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for _, query := range []struct {
+		name string
+		run  func(context.Context) ([]NvidiaPlacementGPU, error)
+	}{
+		{name: "all devices", run: QueryNvidiaPlacement},
+		{name: "configured device", run: func(ctx context.Context) ([]NvidiaPlacementGPU, error) {
+			return QueryNvidiaPlacementFor(ctx, []string{"GPU-C"})
+		}},
+	} {
+		t.Run(query.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			gpus, err := query.run(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(gpus) != 1 || gpus[0].Err != "" {
+				t.Fatalf("placement query result = %#v", gpus)
+			}
+			if age := time.Since(gpus[0].SampledAt); age < 350*time.Millisecond {
+				t.Fatalf("sample timestamp age %s, want it to include the slow process query", age)
+			}
+		})
+	}
+}

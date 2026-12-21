@@ -135,6 +135,7 @@ func QueryNvidiaPlacement(ctx context.Context) ([]NvidiaPlacementGPU, error) {
 	if _, err := exec.LookPath("nvidia-smi"); err != nil {
 		return nil, errNvidiaSMINotAvailable
 	}
+	sampledAt := time.Now()
 	deviceOutput, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=uuid,memory.total,memory.used,memory.reserved", "--format=csv,noheader,nounits").CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("querying NVIDIA placement devices: %w: %s", err, strings.TrimSpace(string(deviceOutput)))
@@ -150,7 +151,6 @@ func QueryNvidiaPlacement(ctx context.Context) ([]NvidiaPlacementGPU, error) {
 	if err := applyNvidiaPlacementProcesses(gpus, string(processOutput)); err != nil {
 		return nil, err
 	}
-	sampledAt := time.Now()
 	for i := range gpus {
 		gpus[i].SampledAt = sampledAt
 	}
@@ -182,6 +182,7 @@ func QueryNvidiaPlacementFor(ctx context.Context, uuids []string) ([]NvidiaPlace
 }
 
 func queryNvidiaPlacementGPU(ctx context.Context, uuid, deviceFields, processFields string) NvidiaPlacementGPU {
+	sampledAt := time.Now()
 	deviceOutput, err := exec.CommandContext(ctx, "nvidia-smi", "-i", uuid, "--query-gpu="+deviceFields, "--format=csv,noheader,nounits").CombinedOutput()
 	if err != nil {
 		return NvidiaPlacementGPU{UUID: uuid, Err: fmt.Sprintf("querying GPU: %v: %s", err, strings.TrimSpace(string(deviceOutput)))}
@@ -200,7 +201,7 @@ func queryNvidiaPlacementGPU(ctx context.Context, uuid, deviceFields, processFie
 		devices[0].Err = err.Error()
 	}
 	if devices[0].Err == "" {
-		devices[0].SampledAt = time.Now()
+		devices[0].SampledAt = sampledAt
 	}
 	return devices[0]
 }
