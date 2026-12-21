@@ -129,7 +129,11 @@ func filesInUse(cfg config.Config) (map[fileIdentity][]string, []string) {
 }
 
 func modelsUsingFile(cfg config.Config, path string) ([]string, error) {
-	info, err := os.Stat(path)
+	cleanPath := filepath.Clean(path)
+	if !filepath.IsAbs(cleanPath) || strings.Contains(cleanPath, "..") {
+		return nil, errors.New("invalid path")
+	}
+	info, err := os.Stat(cleanPath)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +141,7 @@ func modelsUsingFile(cfg config.Config, path string) ([]string, error) {
 	if len(uncertain) > 0 {
 		return nil, fmt.Errorf("cannot verify model files: %s", uncertain[0])
 	}
-	return used[identityOf(path, info)], nil
+	return used[identityOf(cleanPath, info)], nil
 }
 
 func ensureNoAssetSymlinks(folders []string) error {

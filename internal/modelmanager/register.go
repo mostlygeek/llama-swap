@@ -235,7 +235,7 @@ func (m *Manager) handleRegisterInspect(w http.ResponseWriter, r *http.Request, 
 	if visionModel {
 		targetDim := metaInt(h.Meta, "clip.vision.projection_dim")
 		targetEmbedding := metaInt(h.Meta, h.Arch+".embedding_length")
-		entries, readErr := os.ReadDir(filepath.Dir(model))
+		entries, readErr := os.ReadDir(filepath.Clean(filepath.Dir(model)))
 		if readErr == nil {
 			root := dir.Path
 			if req.Repo != "" {
@@ -393,11 +393,12 @@ func (m *Manager) plan(cfg config.Config, raw []byte, req RegisterRequest) (*Reg
 		if err != nil {
 			return nil, err
 		}
-		fi, err := os.Stat(proj)
+		cleanProj := filepath.Clean(proj)
+		fi, err := os.Stat(cleanProj)
 		if err != nil || !fi.Mode().IsRegular() {
-			return nil, fmt.Errorf("mmproj not downloaded: %s", filepath.Base(proj))
+			return nil, fmt.Errorf("mmproj not downloaded: %s", filepath.Base(cleanProj))
 		}
-		projPath = proj
+		projPath = cleanProj
 		projSize = fi.Size()
 	}
 	needsEstimate := req.CtxAuto || req.Policy != "" && req.Policy != "manual" || placementActive
@@ -811,8 +812,9 @@ func shardsPresent(first string) error {
 		return err
 	}
 	for _, p := range paths {
-		if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
-			return fmt.Errorf("model file not downloaded: %s", filepath.Base(p))
+		cleanP := filepath.Clean(p)
+		if fi, err := os.Stat(cleanP); err != nil || !fi.Mode().IsRegular() {
+			return fmt.Errorf("model file not downloaded: %s", filepath.Base(cleanP))
 		}
 	}
 	return nil
@@ -893,7 +895,8 @@ func launchPath(path string) string {
 		return "\"" + path + "\""
 	}
 	if strings.ContainsAny(path, " \t'\"\\") {
-		return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(path) + "\""
+		escaped, _ := json.Marshal(path)
+		return string(escaped)
 	}
 	return path
 }

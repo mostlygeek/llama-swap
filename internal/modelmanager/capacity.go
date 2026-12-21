@@ -100,7 +100,11 @@ func localHeaders(first string) ([]*ggufHeader, []string, error) {
 }
 
 func localHeader(f string) (*ggufHeader, error) {
-	fi, err := os.Stat(f)
+	clean := filepath.Clean(f)
+	if !filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") || strings.Contains(clean, ".."+string(filepath.Separator)) || strings.Contains(clean, string(filepath.Separator)+".."+string(filepath.Separator)) {
+		return nil, errors.New("invalid path")
+	}
+	fi, err := os.Stat(clean)
 	if err != nil {
 		return nil, err
 	}
@@ -111,23 +115,23 @@ func localHeader(f string) (*ggufHeader, error) {
 		info   os.FileInfo
 		header *ggufHeader
 	}
-	if prev, ok := localCache.Load(f); ok {
+	if prev, ok := localCache.Load(clean); ok {
 		e := prev.(entry)
 		if os.SameFile(e.info, fi) && e.info.Size() == fi.Size() && e.info.ModTime() == fi.ModTime() {
 			return e.header, nil
 		}
-		localCache.Delete(f)
+		localCache.Delete(clean)
 	}
-	fh, err := os.Open(f)
+	fh, err := os.Open(clean)
 	if err != nil {
 		return nil, err
 	}
 	defer fh.Close()
 	h, err := parseGGUFHeader(fh, fi.Size())
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", f, err)
+		return nil, fmt.Errorf("%s: %w", clean, err)
 	}
-	localCache.Store(f, entry{fi, h})
+	localCache.Store(clean, entry{fi, h})
 	return h, nil
 }
 

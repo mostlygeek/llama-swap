@@ -72,8 +72,9 @@ func resolveLocal(mm config.ModelManagerConfig, dirID, path string) (*localModel
 		if err != nil {
 			return nil, fmt.Errorf("model file missing: %s", filepath.Base(f))
 		}
-		if err := within(root, resolved); err != nil {
-			return nil, err
+		cleanResolved := filepath.Clean(resolved)
+		if !strings.HasPrefix(cleanResolved, root+string(os.PathSeparator)) && cleanResolved != root {
+			return nil, errors.New("path escapes the allowed directory")
 		}
 		// Moves and deletes act on the resolved files: every shard must keep
 		// the name llama.cpp derives from the first one, beside it.
@@ -177,11 +178,12 @@ func modelsUsingLocalModel(cfg config.Config, lm *localModel) ([]string, error) 
 	}
 	users := map[string]bool{}
 	for _, file := range lm.files {
-		info, err := os.Stat(file)
+		cleanFile := filepath.Clean(file)
+		info, err := os.Stat(cleanFile)
 		if err != nil {
 			return nil, err
 		}
-		ids := used[identityOf(file, info)]
+		ids := used[identityOf(cleanFile, info)]
 		if lm.dir.Kind == "assets" && len(ids) > 1 {
 			return nil, fmt.Errorf("asset is shared by models %s", strings.Join(ids, ", "))
 		}
@@ -270,18 +272,20 @@ func modelAssetsInDir(model config.ModelConfig, dir config.ModelManagerDir) []st
 func sameFileSet(left, right []string) bool {
 	leftIDs, rightIDs := map[fileIdentity]bool{}, map[fileIdentity]bool{}
 	for _, path := range left {
-		info, err := os.Stat(path)
+		cleanPath := filepath.Clean(path)
+		info, err := os.Stat(cleanPath)
 		if err != nil {
 			return false
 		}
-		leftIDs[identityOf(path, info)] = true
+		leftIDs[identityOf(cleanPath, info)] = true
 	}
 	for _, path := range right {
-		info, err := os.Stat(path)
+		cleanPath := filepath.Clean(path)
+		info, err := os.Stat(cleanPath)
 		if err != nil {
 			return false
 		}
-		rightIDs[identityOf(path, info)] = true
+		rightIDs[identityOf(cleanPath, info)] = true
 	}
 	if len(leftIDs) != len(rightIDs) {
 		return false
@@ -297,11 +301,13 @@ func sameFileSet(left, right []string) bool {
 // removeEmptyParents removes now-empty directories from dir up to root,
 // stopping at any other configured disk root nested inside it.
 func removeEmptyParents(root, dir string, keep []string) {
-	for dir != root && within(root, dir) == nil && !slices.Contains(keep, dir) {
-		if os.Remove(dir) != nil {
+	cleanDir := filepath.Clean(dir)
+	cleanRoot := filepath.Clean(root)
+	for cleanDir != cleanRoot && (strings.HasPrefix(cleanDir, cleanRoot+string(os.PathSeparator))) && !slices.Contains(keep, cleanDir) {
+		if os.Remove(cleanDir) != nil {
 			return
 		}
-		dir = filepath.Dir(dir)
+		cleanDir = filepath.Dir(cleanDir)
 	}
 }
 
@@ -447,7 +453,8 @@ func (lm *localModel) unchanged() error {
 		if now, err := filepath.EvalSymlinks(logical[i]); err != nil || now != f {
 			return errors.New("source path now leads to another file: " + filepath.Base(logical[i]))
 		}
-		fi, err := os.Lstat(f)
+		cleanF := filepath.Clean(f)
+		fi, err := os.Lstat(cleanF)
 		if err != nil || !os.SameFile(fi, lm.originals[i]) || fi.Size() != lm.originals[i].Size() || !fi.ModTime().Equal(lm.originals[i].ModTime()) {
 			return errors.New("source file changed during task")
 		}
@@ -461,7 +468,8 @@ func (lm *localModel) remove(keep []string) error {
 	for _, f := range lm.files {
 		localCache.Delete(f)
 		localCache.Delete(lm.path)
-		if err := os.Remove(f); err != nil {
+		cleanF := filepath.Clean(f)
+		if err := os.Remove(cleanF); err != nil {
 			return err
 		}
 	}
@@ -511,7 +519,8 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 		}
 		src.files, src.originals, src.logicalPaths, src.size = nil, nil, nil, 0
 		for _, file := range setFiles {
-			info, err := os.Stat(file)
+			cleanFile := filepath.Clean(file)
+			info, err := os.Stat(cleanFile)
 			if err != nil || !info.Mode().IsRegular() {
 				writeErr(w, http.StatusBadRequest, errors.New("asset set changed"))
 				return
@@ -552,7 +561,8 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if _, err := os.Lstat(dest); err == nil {
+		cleanDest := filepath.Clean(dest)
+		if _, err := os.Lstat(cleanDest); err == nil {
 			writeErr(w, http.StatusConflict, fmt.Errorf("already exists in %s: %s", to.ID, rel))
 			return
 		}
@@ -577,12 +587,13 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 		}
 		idSet := map[string]bool{}
 		for _, file := range src.files {
-			info, err := os.Stat(file)
+			cleanFile := filepath.Clean(file)
+			info, err := os.Stat(cleanFile)
 			if err != nil {
 				writeErr(w, http.StatusConflict, errors.New("asset set changed"))
 				return
 			}
-			for _, id := range users[identityOf(file, info)] {
+			for _, id := range users[identityOf(cleanFile, info)] {
 				idSet[id] = true
 			}
 		}
@@ -610,8 +621,9 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 			expectedSet := map[fileIdentity]bool{}
 			requestSet := map[fileIdentity]bool{}
 			for _, file := range src.files {
-				if info, err := os.Stat(file); err == nil {
-					requestSet[identityOf(file, info)] = true
+				cleanFile := filepath.Clean(file)
+				if info, err := os.Stat(cleanFile); err == nil {
+					requestSet[identityOf(cleanFile, info)] = true
 				}
 			}
 			for _, path := range expected {
@@ -671,7 +683,8 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 				return errors.New("move destination changed")
 			}
 			for i, want := range installed {
-				fi, err := os.Lstat(dests[i])
+				cleanDest := filepath.Clean(dests[i])
+				fi, err := os.Lstat(cleanDest)
 				if err != nil || !os.SameFile(fi, want) || fi.Size() != want.Size() || !fi.ModTime().Equal(want.ModTime()) {
 					return errors.New("moved file changed or disappeared: " + filepath.Base(dests[i]))
 				}
@@ -697,7 +710,8 @@ func (m *Manager) handleMove(w http.ResponseWriter, r *http.Request, actor strin
 			if withinResolved(toRoot, dest) != nil {
 				return nil, errOutside
 			}
-			if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+			cleanDest := filepath.Clean(dest)
+			if _, err := os.Lstat(cleanDest); !os.IsNotExist(err) {
 				return nil, errors.New("move destination already exists")
 			}
 		}
@@ -897,7 +911,9 @@ func (m *Manager) repointModel(ctx context.Context, t *Task, actor string, paths
 				for oldPath, newPath := range paths {
 					var alts []string
 					for _, p := range append(fileArgs(updated, oldPath), oldPath) {
-						alts = append(alts, regexp.QuoteMeta(launchPath(p)), regexp.QuoteMeta("\""+p+"\""), regexp.QuoteMeta("'"+p+"'"), regexp.QuoteMeta(p))
+						qp, _ := json.Marshal(p)
+						sqp, _ := json.Marshal("'" + p + "'")
+						alts = append(alts, regexp.QuoteMeta(launchPath(p)), string(qp), string(sqp), regexp.QuoteMeta(p))
 					}
 					re := regexp.MustCompile("(^|[[:space:]=,])(?:" + strings.Join(alts, "|") + ")($|[[:space:],])")
 					next := re.ReplaceAllString(updated, "${1}"+strings.ReplaceAll(launchPath(newPath), "$", "$$")+"${2}")
@@ -919,7 +935,8 @@ func (m *Manager) repointModel(ctx context.Context, t *Task, actor string, paths
 
 // copyFile copies src to dst through dst.part, syncing before the rename.
 func copyFile(ctx context.Context, root *os.Root, src, dst string, progress func(n int64)) error {
-	in, err := os.Open(src)
+	cleanSrc := filepath.Clean(src)
+	in, err := os.Open(cleanSrc)
 	if err != nil {
 		return err
 	}
@@ -967,7 +984,7 @@ func copyFile(ctx context.Context, root *os.Root, src, dst string, progress func
 	if err := out.Close(); err != nil {
 		return fail(err)
 	}
-	if fi, err := os.Stat(src); err != nil || fi.Size() != n {
+	if fi, err := os.Stat(cleanSrc); err != nil || fi.Size() != n {
 		return fail(errors.New("copy is incomplete"))
 	}
 	if err := ctx.Err(); err != nil {

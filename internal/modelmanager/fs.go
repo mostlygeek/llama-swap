@@ -66,7 +66,7 @@ func withinResolved(root, p string) error {
 	}
 	existing := p
 	for {
-		if _, err := os.Lstat(existing); err == nil {
+		if _, err := os.Lstat(filepath.Clean(existing)); err == nil {
 			break
 		}
 		parent := filepath.Dir(existing)
@@ -75,7 +75,8 @@ func withinResolved(root, p string) error {
 		}
 		existing = parent
 	}
-	resolved, err := filepath.EvalSymlinks(existing)
+	cleanExisting := filepath.Clean(existing)
+	resolved, err := filepath.EvalSymlinks(cleanExisting)
 	if err != nil {
 		return err
 	}
@@ -245,16 +246,17 @@ func registeredBy(cfg config.Config, path string) []string {
 }
 
 func registeredByUsage(cfg config.Config, path string, used map[fileIdentity][]string) []string {
+	cleanPath := filepath.Clean(path)
 	var ids []string
 	seen := map[string]bool{}
 	for id, mc := range cfg.Models {
-		if len(matchPath(modelArgs(mc), path)) > 0 {
+		if len(matchPath(modelArgs(mc), cleanPath)) > 0 {
 			ids = append(ids, id)
 			seen[id] = true
 		}
 	}
-	if info, err := os.Stat(path); err == nil {
-		for _, id := range used[identityOf(path, info)] {
+	if info, err := os.Stat(cleanPath); err == nil {
+		for _, id := range used[identityOf(cleanPath, info)] {
 			if !seen[id] {
 				ids = append(ids, id)
 				seen[id] = true
@@ -314,15 +316,16 @@ func pathValues(arg string) []pathArg {
 func fileArgs(cmd, path string) []string { return matchPath(commandArgs(cmd), path) }
 
 func matchPath(args []pathArg, path string) []string {
+	cleanPath := filepath.Clean(path)
 	var fi os.FileInfo
 	var out []string
 	for _, arg := range args {
-		if filepath.Clean(arg.abs) == filepath.Clean(path) {
+		if filepath.Clean(arg.abs) == cleanPath {
 			out = append(out, arg.raw)
 			continue
 		}
 		if fi == nil {
-			fi, _ = os.Stat(path)
+			fi, _ = os.Stat(cleanPath)
 		}
 		if other, err := os.Stat(arg.abs); err == nil && fi != nil && os.SameFile(fi, other) {
 			out = append(out, arg.raw)
@@ -348,15 +351,16 @@ func usesDirectory(mc config.ModelConfig, dir string) bool {
 // existingDir returns path or its nearest existing parent: the filesystem a
 // file created under path lands on, which may be a mount below a disk's root.
 func existingDir(path string) string {
+	cleanPath := filepath.Clean(path)
 	for {
-		if _, err := os.Stat(path); err == nil {
-			return path
+		if _, err := os.Stat(cleanPath); err == nil {
+			return cleanPath
 		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			return path
+		parent := filepath.Dir(cleanPath)
+		if parent == cleanPath {
+			return cleanPath
 		}
-		path = parent
+		cleanPath = parent
 	}
 }
 
