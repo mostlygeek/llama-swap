@@ -175,6 +175,7 @@ type placementState struct {
 	deadlines          map[chan HandlerResp]placementDeadline
 	arrivals           map[chan HandlerResp]time.Time
 	contextTransitions map[string]contextTransition
+	pendingEvictions   map[chan HandlerResp]bool
 	timings            map[string]replicaTiming
 	serviceStarts      map[string]placementServiceStart
 	moves              map[string]PlacementPolicy
@@ -313,6 +314,7 @@ func (s *FIFO) EnablePlacement(cfg PlacementConfig) error {
 		deadlines:          make(map[chan HandlerResp]placementDeadline),
 		arrivals:           make(map[chan HandlerResp]time.Time),
 		contextTransitions: make(map[string]contextTransition),
+		pendingEvictions:   make(map[chan HandlerResp]bool),
 		timings:            make(map[string]replicaTiming),
 		serviceStarts:      make(map[string]placementServiceStart),
 		moves:              make(map[string]PlacementPolicy),
@@ -2360,6 +2362,10 @@ func (s *FIFO) drainQueuePlacement() {
 			s.releasePlacementClaim(req)
 			s.releaseContextTransition(req)
 			queueChanged = true
+			continue
+		}
+		if s.placement.pendingEvictions[req.Respond] {
+			remaining = append(remaining, req)
 			continue
 		}
 		if canonical == "" {

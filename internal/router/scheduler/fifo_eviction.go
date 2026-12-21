@@ -85,8 +85,34 @@ func (s *FIFO) applyPlacementEviction(req HandlerReq, canonical string, decision
 	sort.Strings(keys)
 
 	s.logger.Debugf("%s: stopping eviction victims %v for %s", s.name, keys, canonical)
+	if asyncStopper, ok := p.effects.(interface {
+		StopProcessesAsync(time.Duration, []string, func())
+	}); ok {
+		p.pendingEvictions[req.Respond] = true
+		asyncStopper.StopProcessesAsync(p.stopTimeout(), keys, func() {
+			s.onPlacementEvictionStopped(req, canonical, keys, now, s.queuedPlacementRequestExists(req))
+		})
+		return true
+	}
 	s.effects.StopProcesses(p.stopTimeout(), keys)
+	return s.finishPlacementEvictionStop(req, canonical, keys, now, true)
+}
 
+func (s *FIFO) onPlacementEvictionStopped(req HandlerReq, canonical string, keys []string, now time.Time, queued bool) {
+	delete(s.placement.pendingEvictions, req.Respond)
+	stayQueued := s.finishPlacementEvictionStop(req, canonical, keys, now, queued)
+	if !stayQueued {
+		s.removeQueuedPlacementRequest(req)
+		s.releasePlacementClaim(req)
+		s.releaseContextTransition(req)
+	} else if !s.queuedPlacementRequestExists(req) {
+		s.enqueue(req)
+	}
+	s.drainQueuePlacement()
+}
+
+func (s *FIFO) finishPlacementEvictionStop(req HandlerReq, canonical string, keys []string, now time.Time, continueRequest bool) bool {
+	p := s.placement
 	stopped := make(map[string]bool, len(keys))
 	allStopped := true
 	for _, key := range keys {
@@ -114,6 +140,9 @@ func (s *FIFO) applyPlacementEviction(req HandlerReq, canonical string, decision
 	}
 	s.reconcileResidents(now)
 
+	if !continueRequest {
+		return false
+	}
 	if !allStopped {
 		s.logger.Debugf("%s: eviction victims %v for %s did not stop", s.name, keys, canonical)
 		err := fmt.Errorf("%s: could not stop eviction victims for %s", s.name, canonical)
@@ -134,11 +163,29 @@ func (s *FIFO) applyPlacementEviction(req HandlerReq, canonical string, decision
 		return true
 	}
 
-	fresh, inventoryOK = s.placementPlanForRequest(req, canonical, now)
+	fresh, inventoryOK := s.placementPlanForRequest(req, canonical, now)
 	if !inventoryOK {
 		return true
 	}
 	return s.startAfterPlacementEviction(req, canonical, fresh, now)
+}
+
+func (s *FIFO) queuedPlacementRequestExists(req HandlerReq) bool {
+	for _, queued := range s.queued {
+		if queued.Respond == req.Respond {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *FIFO) removeQueuedPlacementRequest(req HandlerReq) {
+	for i, queued := range s.queued {
+		if queued.Respond == req.Respond {
+			s.queued = append(s.queued[:i], s.queued[i+1:]...)
+			return
+		}
+	}
 }
 
 // revalidatedVictims resolves every exact victim key from the plan against the

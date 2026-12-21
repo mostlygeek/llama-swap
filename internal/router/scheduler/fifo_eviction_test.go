@@ -11,6 +11,29 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/process"
 )
 
+type slowAsyncEvictionEffects struct {
+	*evictionEffects
+	started chan struct{}
+	done    chan func()
+}
+
+func (f *slowAsyncEvictionEffects) StopProcesses(timeout time.Duration, ids []string) {
+	close(f.started)
+	time.Sleep(300 * time.Millisecond)
+	f.evictionEffects.StopProcesses(timeout, ids)
+}
+
+func (f *slowAsyncEvictionEffects) StopProcessesAsync(timeout time.Duration, ids []string, done func()) {
+	go func() {
+		close(f.started)
+		time.Sleep(300 * time.Millisecond)
+		f.done <- func() {
+			f.evictionEffects.StopProcesses(timeout, ids)
+			done()
+		}
+	}()
+}
+
 // evictionEffects extends the placement fake with a synchronous stop: by
 // default every named process reaches StateStopped before StopProcesses
 // returns, and a test can veto individual IDs or observe the call.
@@ -136,6 +159,91 @@ func TestFIFO_PlacementEvictionLRU_T06(t *testing.T) {
 	}
 	if _, ok := s.placement.residents["c"]; !ok {
 		t.Errorf("unrelated resident c was dropped")
+	}
+}
+
+func TestFIFO_PlacementSlowEvictionDoesNotBlockReadyRequest(t *testing.T) {
+	now := placementNow
+	base := newEvictionEffects(placementFreshGPUs(now))
+	f := &slowAsyncEvictionEffects{
+		evictionEffects: base,
+		started:         make(chan struct{}),
+		done:            make(chan func(), 1),
+	}
+	cfg := placementConfig(base.fakePlacementEffects, &now, map[string]PlacementModel{
+		"m":     placementModel(20 * placementGiB),
+		"ready": placementModel(8 * placementGiB),
+	})
+	s := NewFIFO("eviction-test", logmon.NewWriter(io.Discard), &stubPlanner{}, config.FifoConfig{}, nil, f)
+	if err := s.EnablePlacement(cfg); err != nil {
+		t.Fatal(err)
+	}
+	seedEvictionResident(s, base, "victim", "victim", 18*placementGiB, 0, placementAgo(60))
+	seedEvictionResident(s, base, "ready", "ready", 8*placementGiB, 1, placementAgo(1))
+
+	type event struct {
+		req  HandlerReq
+		done func()
+	}
+	events := make(chan event)
+	processed := make(chan string, 3)
+	stopLoop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stopLoop:
+				return
+			case ev := <-events:
+				if ev.done != nil {
+					ev.done()
+					processed <- "done"
+				} else {
+					s.OnRequest(ev.req)
+					processed <- ev.req.Model
+				}
+			case done := <-f.done:
+				done()
+				processed <- "done"
+			}
+		}
+	}()
+	defer close(stopLoop)
+
+	start := time.Now()
+	events <- event{req: reqCh("m")}
+	select {
+	case got := <-processed:
+		if got != "m" {
+			t.Fatalf("processed event %q, want eviction request", got)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("eviction request blocked the serialized loop during process stop")
+	}
+	if elapsed := time.Since(start); elapsed >= 200*time.Millisecond {
+		t.Fatalf("eviction request took %v during a 300ms stop", elapsed)
+	}
+	select {
+	case <-f.started:
+	case <-time.After(time.Second):
+		t.Fatal("slow stop did not start")
+	}
+	start = time.Now()
+	events <- event{req: reqCh("ready")}
+	select {
+	case got := <-processed:
+		if got != "ready" {
+			t.Fatalf("processed event %q, want ready request", got)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("ready-model request waited behind process stop")
+	}
+	if elapsed := time.Since(start); elapsed >= 200*time.Millisecond {
+		t.Fatalf("ready-model request took %v during a 300ms stop", elapsed)
+	}
+	select {
+	case <-processed:
+	case <-time.After(time.Second):
+		t.Fatal("eviction completion event was not processed")
 	}
 }
 

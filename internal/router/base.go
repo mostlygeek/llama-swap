@@ -330,6 +330,20 @@ func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
 	wg.Wait()
 }
 
+// StopProcessesAsync stops processes without holding the router event loop.
+// Completion is delivered as a control event so scheduler state stays
+// serialized with requests, timers, and serve-done notifications.
+func (b *baseRouter) StopProcessesAsync(timeout time.Duration, ids []string, done func()) {
+	go func() {
+		b.StopProcesses(timeout, ids)
+		select {
+		case b.controlCh <- done:
+		case <-b.shutdownCtx.Done():
+		case <-b.runDone:
+		}
+	}()
+}
+
 // trackedServe is the wrapper that closes the loop on in-flight tracking.
 // It runs p.ServeHTTP normally; the only added behaviour is a deferred
 // send on serveDoneCh after the handler returns. That send is what tells
