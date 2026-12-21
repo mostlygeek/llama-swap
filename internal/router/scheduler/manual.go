@@ -51,13 +51,16 @@ func (e PlacementDecisionError) Body() []byte {
 
 // ManualGPUStatus exposes scheduler-accounted capacity without leaking prompts.
 type ManualGPUStatus struct {
-	UUID      string   `json:"uuid"`
-	Capacity  int64    `json:"capacityBytes"`
-	Used      *int64   `json:"usedBytes"`
-	Reserved  *int64   `json:"reservedBytes"`
-	Effective *int64   `json:"effectiveBytes"`
-	Load      *float64 `json:"loadPercent"`
-	Fresh     bool     `json:"fresh"`
+	UUID              string   `json:"uuid"`
+	Capacity          int64    `json:"capacityBytes"`
+	Used              *int64   `json:"usedBytes"`
+	Reserved          *int64   `json:"reservedBytes"`
+	Effective         *int64   `json:"effectiveBytes"`
+	Load              *float64 `json:"loadPercent"`
+	Fresh             bool     `json:"fresh"`
+	MemoryFresh       bool     `json:"memoryFresh"`
+	External          int64    `json:"externalBytes"`
+	UnavailableReason string   `json:"unavailableReason,omitempty"`
 }
 
 type ManualInstanceStatus struct {
@@ -121,7 +124,7 @@ func (s *FIFO) PlacementStatus() (ManualPlacementStatus, error) {
 	}
 	now := s.placement.cfg.Clock()
 	for i, gpu := range snapshot.GPUs {
-		status := ManualGPUStatus{UUID: gpu.UUID, Capacity: gpu.Capacity}
+		status := ManualGPUStatus{UUID: gpu.UUID, Capacity: gpu.Capacity, External: gpu.External, MemoryFresh: gpu.MemoryFresh, UnavailableReason: gpu.UnavailableReason}
 		usedValue := used[i]
 		reserved := int64(0)
 		for _, r := range snapshot.Reservations {
@@ -166,7 +169,11 @@ func (s *FIFO) PlacementStatus() (ManualPlacementStatus, error) {
 				gpus = append(gpus, snapshot.GPUs[i].UUID)
 			}
 		}
-		out.Instances = append(out.Instances, ManualInstanceStatus{Model: inst.LogicalID, ID: inst.Key, Role: role, State: inst.State, Active: inst.Active, Slots: s.limit(inst.LogicalID), GPUs: gpus, Draining: inst.Draining})
+		slots := s.placement.cfg.Models[inst.LogicalID].Slots
+		if slots <= 0 {
+			slots = s.limit(inst.LogicalID)
+		}
+		out.Instances = append(out.Instances, ManualInstanceStatus{Model: inst.LogicalID, ID: inst.Key, Role: role, State: inst.State, Active: inst.Active, Slots: slots, GPUs: gpus, Draining: inst.Draining})
 	}
 	modelIDs := make([]string, 0, len(s.placement.cfg.Models))
 	for model := range s.placement.cfg.Models {

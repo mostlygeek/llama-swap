@@ -394,7 +394,7 @@ func placementForUI(cfg config.Config) any {
 	}
 	gpus := make([]map[string]any, 0, len(c.Placement.GPUs))
 	for _, gpu := range c.Placement.GPUs {
-		gpus = append(gpus, map[string]any{"uuid": gpu.UUID, "capacityMiB": gpu.CapacityMiB, "marginMiB": gpu.MarginMiB, "externalMiB": gpu.ExternalMiB})
+		gpus = append(gpus, map[string]any{"uuid": gpu.UUID, "capacityMiB": gpu.CapacityMiB, "capacityAuto": gpu.AutoCapacity, "marginMiB": gpu.MarginMiB, "externalMiB": gpu.ExternalMiB})
 	}
 	return map[string]any{"gpus": gpus}
 }

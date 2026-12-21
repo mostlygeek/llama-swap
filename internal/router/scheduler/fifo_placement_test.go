@@ -1485,6 +1485,41 @@ func TestFIFO_PlacementDirectSplitNoPartialStart(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementLearnsVRAMByEffectiveSignatureAndGPU(t *testing.T) {
+	now := placementNow
+	f := newFakePlacementEffects(placementFreshGPUs(now))
+	signature := placementSignature()
+	model := PlacementModel{Request: Request{LogicalID: "m", Signature: signature, Single: 10 * placementGiB}}
+	cfg := placementConfig(f, &now, map[string]PlacementModel{"m": model})
+	cfg.InstanceMemory = func() map[string]map[string]int64 {
+		return map[string]map[string]int64{"m": {"gpu-0": 12 * placementGiB}}
+	}
+	s := newPlacementFIFO(t, cfg, f)
+	s.placement.residents["m"] = &placementResident{key: "m", logicalID: "m", signature: signature, vector: []int64{10 * placementGiB, 0}, state: InstanceReady}
+
+	if _, ok := s.placementSnapshot(); !ok {
+		t.Fatal("placement snapshot unavailable")
+	}
+	if got := s.placement.cfg.Models["m"].Request.Single; got != 12*placementGiB {
+		t.Fatalf("learned demand = %d, want 12 GiB", got/placementGiB)
+	}
+	if got := s.placement.residents["m"].vector[0]; got != 12*placementGiB {
+		t.Fatalf("resident accounting = %d, want 12 GiB", got/placementGiB)
+	}
+
+	changed := signature
+	changed.Options += ":different-kv-or-context"
+	model = s.placement.cfg.Models["m"]
+	model.Request = Request{LogicalID: "m", Signature: changed, Single: 8 * placementGiB}
+	s.placement.cfg.Models["m"] = model
+	if _, ok := s.placementSnapshot(); !ok {
+		t.Fatal("placement snapshot unavailable after effective config change")
+	}
+	if got := s.placement.cfg.Models["m"].Request.Single; got != 8*placementGiB {
+		t.Fatalf("changed effective config reused learned demand %d, want estimate 8 GiB", got/placementGiB)
+	}
+}
+
 // A distributed primary is never duplicated by the cold-burst replica fanout,
 // even when the logical model also has a single-GPU demand and a spare GPU.
 func TestFIFO_PlacementFanoutNeverDuplicatesSplit(t *testing.T) {

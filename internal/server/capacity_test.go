@@ -29,6 +29,7 @@ func TestServer_PlacementAliasFiltersRemainPerRequest_T02(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test model process uses a POSIX shell")
 	}
+	installPlacementNvidiaDriver(t, "GPU-11111111-1111-1111-1111-111111111111")
 	processScript := filepath.Join(t.TempDir(), "llama-server")
 	require.NoError(t, os.WriteFile(processScript, []byte("#!/bin/sh\nwhile :; do sleep 1; done\n"), 0o755))
 	var mu sync.Mutex

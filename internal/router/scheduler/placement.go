@@ -63,15 +63,18 @@ type Utilization struct {
 // GPU is one stable, ranked device with heterogeneous capacity and pressure.
 // Rank is the configured order: lower ranks are preferred on ties.
 type GPU struct {
-	UUID        string
-	Rank        int
-	Capacity    int64
-	Margin      int64
-	External    int64
-	Active      bool
-	Offline     bool
-	Suspect     bool
-	Utilization Utilization
+	UUID              string
+	Rank              int
+	Capacity          int64
+	Margin            int64
+	External          int64
+	Active            bool
+	Offline           bool
+	Suspect           bool
+	AutoCapacity      bool
+	UnavailableReason string
+	MemoryFresh       bool
+	Utilization       Utilization
 }
 
 // InstanceState is the physical state of a resident process.

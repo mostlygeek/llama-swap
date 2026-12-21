@@ -67,6 +67,7 @@ func newPlacementAuthServer(t *testing.T, authYAML, authFile, grantsYAML string,
 	capacity := "pools: {ram: 10000}"
 	modelPlacement := "capacities: {ram: 10000}"
 	if placement {
+		installPlacementNvidiaDriver(t, placementAuthGPU, placementAuthGPU2)
 		capacity = fmt.Sprintf("placement:\n          gpus:\n            - {uuid: %s, capacityMiB: 24000}\n            - {uuid: %s, capacityMiB: 24000}", placementAuthGPU, placementAuthGPU2)
 		modelPlacement = "placement:\n      singleMiB: 8000\n      maxContextTokens: 4096"
 	}
@@ -109,6 +110,32 @@ auth:
 		_ = st.Close()
 	})
 	return s, upstreamCapture
+}
+
+func installPlacementNvidiaDriver(t *testing.T, uuids ...string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	binDir := t.TempDir()
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\ncase \"$*\" in\n*--query-compute-apps*) exit 0 ;;\n")
+	for _, uuid := range uuids {
+		fmt.Fprintf(&script, "*'-i %s --query-gpu=uuid,memory.total,memory.used,memory.reserved'*) printf '%s,24576,0,0\\n' ;;\n", uuid, uuid)
+	}
+	script.WriteString("*--query-gpu=uuid,memory.total,memory.used,memory.reserved*)\n")
+	for _, uuid := range uuids {
+		fmt.Fprintf(&script, "printf '%s,24576,0,0\\n'\n", uuid)
+	}
+	script.WriteString(";;\n")
+	script.WriteString("*--query-gpu=uuid*)\n")
+	for _, uuid := range uuids {
+		fmt.Fprintf(&script, "printf '%s\\n'\n", uuid)
+	}
+	script.WriteString(";;\n*) exit 1 ;;\nesac\n")
+	path := filepath.Join(binDir, "nvidia-smi")
+	require.NoError(t, os.WriteFile(path, []byte(script.String()), 0o755))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func placementAuthRequest(key, gpu, contextTokens string) *http.Request {

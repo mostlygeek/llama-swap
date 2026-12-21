@@ -140,9 +140,10 @@ it("retains manual RAM even without CPU offload", () => {
 });
 
 it("keeps placement separate from shared pools and flags the group switch", () => {
-  const placement = { gpus: [{ uuid: "GPU-1", capacityMiB: 24000, marginMiB: 1000, externalMiB: 500 }] };
+  const placement = { gpus: [{ uuid: "GPU-1", capacityMiB: 24000, capacityAuto: true, marginMiB: 1000, externalMiB: 500 }] };
   const d = routingDraft({ ...response, use: "capacity", placement, models: [model("m", "", { placementSingleMiB: 12000 })] });
   expect(d.rows[0].placementSingleMiB).toBe(12000);
+  expect(d.placement?.gpus[0].capacityAuto).toBe(true);
   expect(routerPayload(d, "s")).toEqual({ configSha: "s", use: "capacity" });
   d.use = "group";
   expect(routerPayload(d, "s")).toEqual({ configSha: "s", use: "group", pools: {}, models: {}, confirmPlacementExit: true });

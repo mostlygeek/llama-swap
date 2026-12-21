@@ -257,9 +257,11 @@
                   <dt class="text-muted-foreground">Used</dt><dd>{gib(gpu.usedBytes)}</dd>
                   <dt class="text-muted-foreground">Reserved</dt><dd>{gib(gpu.reservedBytes)}</dd>
                   <dt class="text-muted-foreground">Effective free</dt><dd>{gib(gpu.effectiveBytes)}</dd>
+                  <dt class="text-muted-foreground">External VRAM</dt><dd>{gib(gpu.externalBytes)} · {gpu.memoryFresh ? "fresh" : "unavailable"}</dd>
                   <dt class="text-muted-foreground">Processing load</dt>
                   <dd>{gpu.loadPercent == null ? "Unknown" : `${gpu.loadPercent.toFixed(1)}% · ${gpu.fresh ? "fresh" : "stale"}`}</dd>
                 </dl>
+                {#if gpu.unavailableReason}<p role="status" class="mt-2 text-sm text-destructive">GPU unavailable: {gpu.unavailableReason}. New loads are blocked.</p>{/if}
                 <h5 class="mt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Resident instances</h5>
                 {#if residents.length === 0}<p class="mt-1 text-sm text-muted-foreground">None</p>{:else}
                   <ul class="mt-1 space-y-1 text-sm">

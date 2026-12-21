@@ -141,12 +141,17 @@ type ProcessCommand struct {
 	// It is initialized when the process becomes Ready and updated after ServeHTTP completes.
 	lastUse  atomic.Int64
 	inflight atomic.Int64 // current in-flight ServeHTTP calls
+	childPID atomic.Int64
 
 	// detected is what capcompat.Detect found when the process last became
 	// ready. Cleared at the start of each doStart; nil until detection
 	// succeeds.
 	detected atomic.Pointer[capcompat.Info]
 }
+
+// CurrentPID returns the active command PID for driver-side GPU accounting.
+// Zero means the command is not running or its PID is no longer available.
+func (p *ProcessCommand) CurrentPID() int { return int(p.childPID.Load()) }
 
 var _ Process = (*ProcessCommand)(nil)
 
@@ -601,8 +606,10 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 		cmdCancel()
 		return startResult{err: fmt.Errorf("failed to start command '%s': %w", strings.Join(args, " "), err)}
 	}
+	p.childPID.Store(int64(cmd.Process.Pid))
 
 	go func() {
+		defer p.childPID.CompareAndSwap(int64(cmd.Process.Pid), 0)
 		waitErr := cmd.Wait()
 		switch st := p.State(); {
 		case waitErr == nil:

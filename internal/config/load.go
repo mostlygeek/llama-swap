@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/url"
@@ -8,8 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/hw"
 	"gopkg.in/yaml.v3"
 )
+
+var placementDriverQuery = hw.QueryNvidiaPlacement
 
 // LoadConfigFromReader expands macros, applies defaults, and validates the
 // configuration, normalizing legacy and selected router settings.
@@ -232,6 +236,11 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		rs := config.Routing.Router.Settings
 		switch config.Routing.Router.Use {
 		case "capacity":
+			if rs.Capacity != nil && rs.Capacity.Placement != nil {
+				if err := ResolveAutomaticPlacementGPUs(rs.Capacity.Placement); err != nil {
+					return Config{}, fmt.Errorf("routing.router.settings.capacity.placement: %w", err)
+				}
+			}
 			if err := ValidateCapacity(rs.Capacity, config.Models); err != nil {
 				return Config{}, fmt.Errorf("routing.router.settings.capacity: %w", err)
 			}
@@ -376,6 +385,52 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	}
 
 	return config, nil
+}
+
+// ResolveAutomaticPlacementGPUs fills only omitted GPU entries and capacities
+// from a current driver reading. Explicit operator values remain authoritative.
+func ResolveAutomaticPlacementGPUs(placement *PlacementConfig) error {
+	if placement == nil {
+		return nil
+	}
+	needDetection := len(placement.GPUs) == 0
+	for _, gpu := range placement.GPUs {
+		if gpu.CapacityMiB == 0 && !gpu.CapacityExplicitZero {
+			needDetection = true
+		}
+	}
+	if !needDetection {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	detected, err := placementDriverQuery(ctx)
+	if err != nil {
+		return fmt.Errorf("automatic GPU capacity requires a healthy NVIDIA driver: %w", err)
+	}
+	byUUID := make(map[string]hw.NvidiaPlacementGPU, len(detected))
+	for _, gpu := range detected {
+		byUUID[gpu.UUID] = gpu
+	}
+	if len(placement.GPUs) == 0 {
+		placement.GPUs = make([]PlacementGPU, 0, len(detected))
+		for _, gpu := range detected {
+			placement.GPUs = append(placement.GPUs, PlacementGPU{UUID: gpu.UUID, CapacityMiB: gpu.TotalMiB - gpu.ReservedMiB, AutoCapacity: true})
+		}
+		return nil
+	}
+	for i := range placement.GPUs {
+		if placement.GPUs[i].CapacityMiB != 0 || placement.GPUs[i].CapacityExplicitZero {
+			continue
+		}
+		gpu, ok := byUUID[placement.GPUs[i].UUID]
+		if !ok {
+			return fmt.Errorf("GPU %q has no capacityMiB and was not found by the driver", placement.GPUs[i].UUID)
+		}
+		placement.GPUs[i].CapacityMiB = gpu.TotalMiB - gpu.ReservedMiB
+		placement.GPUs[i].AutoCapacity = true
+	}
+	return nil
 }
 
 func validateProfiles(config Config) error {

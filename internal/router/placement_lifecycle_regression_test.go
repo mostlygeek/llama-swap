@@ -261,7 +261,7 @@ func TestRouterPlacement_SuspectDuringStateStartingLetsLoadFinish(t *testing.T) 
 	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)
 }
 
-func TestRouterPlacement_SuspectAtStartRequeuesUntilProbeRecovers(t *testing.T) {
+func TestRouterPlacement_SuspectAtStartFailsOnceAndRecovers(t *testing.T) {
 	models := map[string]config.ModelConfig{
 		"forced": {Placement: &config.ModelPlacement{SingleMiB: testPlacementDemandMiB, Policy: &config.ManualPlacementPolicy{Mode: "force", GPUs: []string{testGPU0}}}},
 	}
@@ -286,15 +286,21 @@ func TestRouterPlacement_SuspectAtStartRequeuesUntilProbeRecovers(t *testing.T) 
 
 	probeOnline.Store(false)
 	done := servePlacementAsync(r, newRequest("forced"))
-	select {
-	case result := <-done:
-		known, online := monitor.Online(testGPU0)
-		t.Fatalf("SUSPECT GPU failed request with HTTP %d (suspect=%t known=%t online=%t)", result.code, monitor.Suspect(testGPU0), known, online)
-	case <-time.After(50 * time.Millisecond):
-	}
+	result := waitPlacementHTTP(t, done)
+	require.Equal(t, http.StatusServiceUnavailable, result.code)
 	require.Eventually(t, func() bool { return monitor.Suspect(testGPU0) }, time.Second, time.Millisecond)
 	probeOnline.Store(true)
-	require.Equal(t, []string{testGPU0}, waitPlacementPlan(t, p).UUIDs)
+	_, err = monitor.Poll(context.Background())
+	require.NoError(t, err)
+	done = servePlacementAsync(r, newRequest("forced"))
+	// The failed attempt above did not launch a process. The subsequent healthy
+	// request is the only one allowed to start it.
+	select {
+	case plan := <-p.placements:
+		require.Equal(t, []string{testGPU0}, plan.UUIDs)
+	case <-time.After(time.Second):
+		t.Fatal("healthy GPU did not start a new placement")
+	}
 	p.markReady()
 	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)
 }

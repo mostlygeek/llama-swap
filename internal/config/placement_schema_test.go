@@ -115,16 +115,6 @@ func TestConfig_PlacementSchemaAcceptsGoConfig(t *testing.T) {
 func TestConfig_PlacementSchemaRejectsInvalid(t *testing.T) {
 	resolved := resolvePlacementSchema(t)
 	base := placementModels + placementRouting
-	gpuBlock := `          gpus:
-            - uuid: GPU-11111111-1111-1111-1111-111111111111
-              capacityMiB: 24000
-              marginMiB: 1000
-              externalMiB: 1000
-            - uuid: GPU-22222222-2222-2222-2222-222222222222
-              capacityMiB: 12000
-              marginMiB: 500
-              externalMiB: 500
-`
 
 	for _, tc := range []struct {
 		name, input string
@@ -132,14 +122,6 @@ func TestConfig_PlacementSchemaRejectsInvalid(t *testing.T) {
 		{
 			"pools and placement",
 			strings.Replace(base, "      capacity:\n        placement:\n", "      capacity:\n        pools: {ram: 10}\n        placement:\n", 1),
-		},
-		{
-			"empty gpus",
-			strings.Replace(base, gpuBlock, "          gpus: []\n", 1),
-		},
-		{
-			"missing gpus",
-			strings.Replace(base, gpuBlock, "          queueTimeoutSeconds: 10\n", 1),
 		},
 		{
 			"invalid gpu uuid",

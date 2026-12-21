@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/hw"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router/scheduler"
@@ -29,6 +30,11 @@ func NewCapacity(conf config.Config, logs *logmon.Group) (*Capacity, error) {
 // UUID; a nil metrics source keeps the legacy behavior.
 func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics MetricSnapshot) (*Capacity, error) {
 	capacity := conf.Routing.Router.Settings.Capacity
+	if capacity != nil && capacity.Placement != nil {
+		if err := config.ResolveAutomaticPlacementGPUs(capacity.Placement); err != nil {
+			return nil, fmt.Errorf("resolving placement GPUs: %w", err)
+		}
+	}
 	if err := config.ValidateCapacity(capacity, conf.Models); err != nil {
 		return nil, err
 	}
@@ -110,16 +116,36 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 		if metrics != nil {
 			placementConfig.GPUs = placementGPUsWithMetrics(placementConfig.GPUs, metrics)
 		}
+		baseGPUs := placementConfig.GPUs
+		driverSource := &placementDriverSource{base: baseGPUs, query: hw.QueryNvidiaPlacementFor, warnf: logs.ProxyLogs.Warnf}
+		driverSource.instanceIDs = func() map[int]string {
+			owned := make(map[int]string, len(processes))
+			for id, proc := range processes {
+				if provider, ok := proc.(interface{ CurrentPID() int }); ok {
+					if pid := provider.CurrentPID(); pid > 0 {
+						owned[pid] = id
+					}
+				}
+			}
+			return owned
+		}
+		placementConfig.InstanceMemory = driverSource.InstanceMemory
 		base.placementGPUs = placementGPUs
 		placementConfig.GPUStartBlocked = base.gpuStartBlocked
 		gpuSnapshot := placementConfig.GPUs
 		placementConfig.GPUs = func() []scheduler.GPU {
 			gpus := gpuSnapshot()
 			if inventory := base.gpuMonitor.Load(); inventory != nil {
+				gpus = driverSource.GPUs()
 				offline := inventory.Snapshot()
 				for i := range gpus {
-					gpus[i].Offline = offline[gpus[i].UUID]
+					gpus[i].Offline = gpus[i].Offline || offline[gpus[i].UUID]
 					gpus[i].Suspect = inventory.Suspect(gpus[i].UUID)
+					if gpus[i].UnavailableReason == "" && gpus[i].Offline {
+						gpus[i].UnavailableReason = "GPU inventory probe reports the device offline"
+					} else if gpus[i].UnavailableReason == "" && gpus[i].Suspect {
+						gpus[i].UnavailableReason = "GPU inventory probe is uncertain"
+					}
 				}
 			}
 			return gpus

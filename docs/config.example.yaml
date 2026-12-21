@@ -900,6 +900,10 @@ routing:
       #     gpu1: 24000
 
       # placement: per-GPU budgets; only used with router.use: capacity.
+      # - omit gpus to detect NVIDIA GPUs and their capacity from the driver.
+      # - omit capacityMiB for an entry to detect only that GPU's capacity.
+      # - explicit capacityMiB values keep overriding the driver capacity.
+      # - new loads stop on a card when fresh driver memory data is unavailable.
       # - evictionPolicy: lru (default) or demand
       # - demand decays arrival counts with a fixed 120 s time constant and
       #   avoids evicting a popular free model for 60 s when a lower-demand

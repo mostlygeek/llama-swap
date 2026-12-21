@@ -35,11 +35,11 @@ export type RoutingResponse = {
   models: ModelCapacity[] | null;
   groups: Record<string, GroupSpec> | null;
   globalTTL: number;
-  placement?: { gpus: { uuid: string; capacityMiB: number; marginMiB: number; externalMiB: number }[] } | null;
+  placement?: { gpus: { uuid: string; capacityMiB: number; capacityAuto?: boolean; marginMiB: number; externalMiB: number }[] } | null;
   detectedGPUs?: { index: number; uuid: string; name: string; vramMiB: number }[];
   running?: string[];
   placementRuntime?: {
-    gpus?: { uuid: string; usedBytes?: number | null; reservedBytes?: number | null; effectiveBytes?: number | null }[];
+    gpus?: { uuid: string; usedBytes?: number | null; reservedBytes?: number | null; effectiveBytes?: number | null; externalBytes?: number; memoryFresh?: boolean; unavailableReason?: string }[];
     instances?: { model: string; gpus: string[]; state: string; role: string }[];
   } | null;
 };

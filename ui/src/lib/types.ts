@@ -236,6 +236,9 @@ export interface ManualPlacementGPU {
   effectiveBytes: number | null;
   loadPercent: number | null;
   fresh: boolean;
+  memoryFresh: boolean;
+  externalBytes: number;
+  unavailableReason?: string;
 }
 
 export interface ManualPlacementInstance {
