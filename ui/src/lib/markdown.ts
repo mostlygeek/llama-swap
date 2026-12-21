@@ -117,7 +117,7 @@ function rehypeHighlight() {
           ];
           // Use type assertion since we're modifying the tree structure
           (node.children as unknown) = [
-            { type: "raw", value: highlighted },
+            { type: "raw", value: highlighted, data: { trusted: true } },
           ];
         }
       }
@@ -137,14 +137,68 @@ export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => htmlEntities[char]);
 }
 
-// Create the unified processor
+function isSafeUrl(value: string): boolean {
+  const normalized = value.replace(/[\u0000-\u0020\u007f-\u009f]/g, "").toLowerCase();
+  if (!normalized || normalized.startsWith("#") || normalized.startsWith("/") || normalized.startsWith("./") || normalized.startsWith("../") || normalized.startsWith("?")) {
+    return true;
+  }
+  const scheme = normalized.match(/^([a-z][a-z0-9+.-]*):/)?.[1];
+  if (!scheme) return true;
+  return scheme === "http" || scheme === "https" || scheme === "mailto" || scheme === "tel";
+}
+
+const URL_ATTRIBUTES = new Set([
+  "href",
+  "src",
+  "srcset",
+  "poster",
+  "background",
+  "action",
+  "formaction",
+  "xlinkhref",
+]);
+
+// Keep only the raw nodes produced by rehypeHighlight (whose text was escaped
+// by highlight.js). Any other raw node is rendered as escaped text, and
+// executable URL schemes and event handler attributes are stripped.
+function rehypeSanitize() {
+  return (tree: Root) => {
+    visit(tree, "raw", (node, index, parent) => {
+      if ((node.data as Record<string, unknown> | undefined)?.trusted === true) return;
+      if (!parent || index === undefined) return;
+      parent.children[index] = { type: "text", value: node.value };
+    });
+
+    visit(tree, "element", (node: Element) => {
+      const properties = node.properties;
+      if (!properties) return;
+      for (const [key, value] of Object.entries(properties)) {
+        const name = key.toLowerCase();
+        if (name.startsWith("on") || name === "srcdoc") {
+          delete properties[key];
+          continue;
+        }
+        if (!URL_ATTRIBUTES.has(name)) continue;
+        const values = Array.isArray(value) ? value : [value];
+        if (values.some((item) => typeof item === "string" && !isSafeUrl(item))) {
+          delete properties[key];
+        }
+      }
+    });
+  };
+}
+
+// Create the unified processor. Raw HTML in model output is discarded by
+// remarkRehype; allowDangerousHtml is only enabled on stringify so the
+// sanitized highlight raw nodes can be emitted.
 const processor = unified()
   .use(remarkParse)
   .use(remarkGfm)
   .use(remarkMath)
-  .use(remarkRehype, { allowDangerousHtml: true })
+  .use(remarkRehype)
   .use(rehypeKatex)
   .use(rehypeHighlight)
+  .use(rehypeSanitize)
   .use(rehypeStringify, { allowDangerousHtml: true });
 
 export function splitCompleteBlocks(text: string): { complete: string; pending: string } {

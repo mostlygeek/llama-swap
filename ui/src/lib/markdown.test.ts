@@ -431,3 +431,25 @@ describe("renderStreamingMarkdown", () => {
     expect(pendingHtml).toContain("<strong>bold</strong>");
   });
 });
+
+describe("renderMarkdown sanitization", () => {
+  it("does not emit raw HTML from model output", () => {
+    const html = renderMarkdown('<img src=x onerror="alert(1)"> <script>alert(2)</script>');
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain("onerror");
+  });
+
+  it("drops executable URLs from markdown links and images", () => {
+    const html = renderMarkdown('[click](javascript:alert(1)) ![x](javascript:alert(2)) [data](data:text/html,<script>alert(3)</script>)');
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("data:text/html");
+  });
+
+  it("keeps tables, highlighted code, and KaTeX output", () => {
+    const html = renderMarkdown("| a | b |\n| --- | --- |\n| 1 | $x^2$ |\n\n```js\nconst x = 1;\n```");
+    expect(html).toContain("<table>");
+    expect(html).toContain("katex");
+    expect(html).toContain("hljs");
+  });
+});
