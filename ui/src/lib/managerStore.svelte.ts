@@ -256,6 +256,10 @@ export class ManagerStore extends ManagerSession {
     });
   }
 
+  suggestionAPI<T>(path: string): Promise<T> {
+    return this.api<T>(path);
+  }
+
   private async fetchEstimate(key: string) {
     const result = await this.api<Estimate>("estimate?" + key);
     this.estimates[key] = result;
