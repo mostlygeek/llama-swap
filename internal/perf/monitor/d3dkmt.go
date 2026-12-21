@@ -221,5 +221,5 @@ func parsePdhLuid(name string) (kmtLUID, bool) {
 	if err != nil {
 		return kmtLUID{}, false
 	}
-	return kmtLUID{lowPart: uint32(lp), highPart: int32(hp)}, true
+	return kmtLUID{lowPart: uint32(lp), highPart: int32(uint32(hp))}, true
 }
