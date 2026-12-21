@@ -27,7 +27,7 @@ Each alias must be unique and must differ from every local model ID.
 ```yaml
 models:
   local-chat:
-    proxy: http://127.0.0.1:9999
+    cmd: llama-server --port ${PORT} -m /models/chat.gguf
     aliases: [chat]
 ```
 
