@@ -1,9 +1,11 @@
 <script lang="ts">
   import { useManager } from "$lib/managerStore.svelte";
   import { bytes } from "$lib/manager";
+  import { estimateFieldErrors, reserveDescription } from "$lib/estimateSettings";
   const m = useManager();
   let { local = false }: { local?: boolean } = $props();
   let projector = $derived(local ? m.projector : m.mmproj);
+  let fieldErrors = $derived(m.tpl ? estimateFieldErrors(m.tpl, m.ctx, m.kv, m.policy, m.reserve) : []);
 </script>
 
 <div class={["grid gap-4 sm:grid-cols-2", !local && "xl:grid-cols-4"]}>
@@ -62,12 +64,14 @@
     <label>
       VRAM reserve (%)
       <input type="number" min="0" max="100" step="1" required bind:value={m.reserve} />
-      <span>{m.policy === "balanced" ? "Balanced reserves at least 15%." : "Headroom for extra GPU allocations."} Applies to automatic moves only.</span>
+      <span>{reserveDescription(m.policy, m.reserve)}</span>
     </label>
   {/if}
 </div>
 {#if !m.tpl}<p role="alert">Configure a template to enable estimates and registration.</p>
-{:else if m.invalid}<p role="alert">Check the context, KV cache type and VRAM reserve.</p>{/if}
+{:else}
+  {#each fieldErrors as error}<p role="alert">{error}</p>{/each}
+{/if}
 
 <style>
   label {
