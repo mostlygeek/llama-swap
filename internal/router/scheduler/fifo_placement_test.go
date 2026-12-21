@@ -1493,6 +1493,36 @@ func TestFIFO_PlacementDirectSplitCommitsWholeVector(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementMeasuresSaturatedResidentMemory(t *testing.T) {
+	now := placementNow
+	f := newFakePlacementEffects(placementFreshGPUs(now)[:1])
+	model := PlacementModel{Request: Request{LogicalID: "m", Signature: placementSignature(), Single: 10 * placementGiB}}
+	cfg := placementConfig(f, &now, map[string]PlacementModel{"m": model})
+	cfg.InstanceMemory = func() map[string]map[string]int64 {
+		return map[string]map[string]int64{"m": {"gpu-0": 18 * placementGiB}}
+	}
+	s := newPlacementFIFO(t, cfg, f)
+	s.placement.residents["m"] = &placementResident{
+		key: "m", logicalID: "m", signature: placementSignature(),
+		vector: []int64{10 * placementGiB}, state: InstanceReady,
+	}
+	s.inFlight["m"] = s.limit("m")
+
+	snapshot, ok := s.placementSnapshot()
+	if !ok {
+		t.Fatal("placement snapshot unavailable")
+	}
+	if snapshot.Instances[0].State != InstanceSaturated || snapshot.Instances[0].Vector[0] != 18*placementGiB {
+		t.Fatalf("saturated resident = %+v, want measured 18 GiB", snapshot.Instances[0])
+	}
+	decision := (PhysicalPlanner{}).Plan(now, snapshot, Request{
+		LogicalID: "new", Signature: placementSignature(), Single: 12 * placementGiB,
+	})
+	if decision.Action == ActionLoad {
+		t.Fatalf("started an unsafe 12 GiB load beside an 18 GiB resident: %+v", decision)
+	}
+}
+
 // A split load never starts one GPU's half while the other half cannot fit: it
 // waits, then commits the full vector only after both GPUs have room.
 func TestFIFO_PlacementDirectSplitNoPartialStart(t *testing.T) {

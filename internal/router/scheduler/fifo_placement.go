@@ -1147,7 +1147,7 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 		if state == InstanceReady && active >= s.limit(resident.logicalID) {
 			state = InstanceSaturated
 		}
-		if state == InstanceReady && !resident.committed {
+		if resident.state == InstanceReady && !resident.committed {
 			if model, ok := p.cfg.Models[resident.logicalID]; ok && model.Request.Split == nil {
 				for gpuIndex, gpu := range gpus {
 					if resident.vector[gpuIndex] <= 0 {
