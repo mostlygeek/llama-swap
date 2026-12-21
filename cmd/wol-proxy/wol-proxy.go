@@ -293,6 +293,19 @@ func nextReconnectDelay(current time.Duration) time.Duration {
 	return next
 }
 
+// sanitizeLogValue strips null bytes and control characters from a string
+// before it is passed to slog, preventing log injection.
+func sanitizeLogValue(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if (r >= ' ' && r <= '~') || r == '\t' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" && r.URL.Path == "/status" {
 		status := string(p.getStatus())
@@ -318,7 +331,7 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p.getStatus() == notready {
 		path := r.URL.Path
 		if strings.HasPrefix(path, "/api/events") {
-			slog.Debug("Skipping wake up", "req", path)
+			slog.Debug("Skipping wake up", "req", sanitizeLogValue(path))
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -332,12 +345,12 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			slog.Info("upstream not ready, confirmation required", "req", path, "from", r.RemoteAddr)
+			slog.Info("upstream not ready, confirmation required", "req", sanitizeLogValue(path), "from", sanitizeLogValue(r.RemoteAddr))
 			http.Error(w, "upstream is not running, open the root page to confirm starting it", http.StatusServiceUnavailable)
 			return
 		}
 
-		slog.Info("upstream not ready, sending magic packet", "req", path, "from", r.RemoteAddr)
+		slog.Info("upstream not ready, sending magic packet", "req", sanitizeLogValue(path), "from", sanitizeLogValue(r.RemoteAddr))
 		p.beginWake()
 		if err := sendMagicPacket(*flagMac); err != nil {
 			slog.Warn("failed to send magic WoL packet", "error", err)
