@@ -560,3 +560,46 @@ func TestCapcompat_ModelsResponseFind(t *testing.T) {
 		assert.Equal(t, "a", entry.ID)
 	})
 }
+
+func TestCapcompat_DetectHipfire(t *testing.T) {
+	up := newUpstream(t, map[string][]byte{
+		"/v1/models": fixture(t, "hipfire", "v1_models.json"),
+	})
+
+	info, err := Detect(context.Background(), up.client(t), "deepseek-v4-flash-mtp.mq2lloyd")
+	require.NoError(t, err)
+	assert.Equal(t, "hipfire", info.Upstream)
+	assert.Zero(t, info.Capabilities.Context, "Hipfire does not publish the loaded context")
+	assert.Equal(t, []string{"text"}, info.Capabilities.In)
+	assert.Equal(t, []string{"text"}, info.Capabilities.Out)
+	assert.False(t, info.Capabilities.Tools, "tool support is not advertised by the listing")
+	assert.Equal(t, 0, up.hits["/props"], "only /v1/models is needed")
+	require.NoError(t, info.Capabilities.Validate())
+}
+
+func TestCapcompat_DetectFastFlowLM(t *testing.T) {
+	up := newUpstream(t, map[string][]byte{
+		"/v1/models": fixture(t, "fastflowlm", "v1_models.json"),
+	})
+
+	info, err := Detect(context.Background(), up.client(t), "Qwen3-30B-A3B-GGUF")
+	require.NoError(t, err)
+	assert.Equal(t, "fastflowlm", info.Upstream)
+	assert.Equal(t, 32768, info.Capabilities.Context, "context from the listing when reported")
+	assert.Equal(t, []string{"text"}, info.Capabilities.In)
+	assert.Equal(t, []string{"text"}, info.Capabilities.Out)
+	require.NoError(t, info.Capabilities.Validate())
+}
+
+// FastFlowLM reports its owner even in versions that omit the context
+// length: the prober must still match (not fall through to default).
+func TestCapcompat_DetectFastFlowLMNoContext(t *testing.T) {
+	up := newUpstream(t, map[string][]byte{
+		"/v1/models": fixture(t, "fastflowlm", "v1_models_no_context.json"),
+	})
+
+	info, err := Detect(context.Background(), up.client(t), "Qwen3-30B-A3B-GGUF")
+	require.NoError(t, err)
+	assert.Equal(t, "fastflowlm", info.Upstream)
+	assert.Zero(t, info.Capabilities.Context, "no context length in the listing")
+}

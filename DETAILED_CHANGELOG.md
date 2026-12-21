@@ -5,6 +5,80 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-21 — Upstream catch-up batch 5: metric upstreams (FastFlowLM, Hipfire, 1Cat-vLLM) + audio metrics fix
+
+### What
+
+Ported the user-visible value of four upstream commits that upstream built
+inside its `internal/server/usage` package — adapted into this fork's
+`buildMetrics` parser, because the usage package itself (#1292) depends on
+the deferred sqlite-store refactor, `internal/hint`, and the capcompat
+service rework (the full extraction belongs to that hard session).
+
+- FastFlowLM (#1369): `usage.prefill_speed_tps` /
+  `usage.decoding_speed_tps` read as fallbacks in the usage block (tabbyAPI
+  and oMLX rates keep precedence; llama-server timings and vLLM metrics
+  still override). `capcompat` gains a `fastflowlmProber`
+  (`owned_by: FastFlowLM`, listing-only caps) that matches even when the
+  listing omits context length.
+- Hipfire (#1288): `timings.prefill_tok_s` / `timings.decode_tok_s`
+  override the llama-server timing reads and are overridden by vLLM
+  metrics; `timings.latency_ms` raises `durationMs`. `capcompat` gains a
+  `hipfireProber` (no context length advertised; listing-only caps).
+- 1Cat-vLLM (#1377): `usage.timings.prefill_s` / `decode_s` fill only rates
+  still unknown; prompt rate = uncached prompt tokens over prefill_s
+  (NaN/Inf guarded), generation rate = output tokens over decode_s; the
+  top-level metrics object wins when both exist.
+- Audio metrics (#1393, #1386): `hasJSONBody` content-type guard —
+  explicitly non-JSON responses (audio/wav, text/plain, images — anything
+  MIME-parseable that is not JSON) record minimal metrics at debug level
+  (with content type and path) instead of the invalid-JSON warning;
+  missing Content-Type, or one that fails MIME parsing, keeps the parse
+  attempt. (The realtime and `input_token_details` parts of #1393 belong
+  to paths this fork does not carry yet.)
+- #1399 (vLLM prefill rate): verified already-correct here — our TTFT
+  block never subtracted queue time, which upstream only started doing
+  inside the usage package.
+
+Behaviour fix found during the port: the llama-server timings reader
+clobbered `inputTokens`/`outputTokens`/rates with zeros for ANY top-level
+`timings` object, including the new foreign ones. Added a shape gate
+(prompt_n / predicted_per_second / prompt_ms present) so the block only
+applies to llama-server timings.
+
+### Why
+
+Users on FastFlowLM, Hipfire and 1Cat-vLLM get correct Activity rates and
+capability detection without waiting for the usage-package architecture;
+ComfyUI-adjacent audio endpoints stop spamming invalid-JSON warnings.
+
+### Commands
+
+    go build ./... && go vet ./...
+    go test -short ./...
+    GOOS=linux gosec ./...
+    aidc-scan
+
+### Verification
+
+- `TestServer_BuildMetrics_FastFlowLMRates` (fallback + precedence),
+  `_HipfireTimings` (override llama timings, overridden by vLLM, latency
+  floor), `_OneCatVLLMTimings` (uncached/prefill_s math, metrics wins),
+  `TestServer_RecordMetrics_NonJSONResponsesSkippedQuietly` (audio quiet,
+  untyped invalid bodies still warn),
+  `TestCapcompat_DetectHipfire` / `_DetectFastFlowLM` (listing fixtures).
+- Full `go test -short ./...` green; vet clean; gosec 0 ×3 GOOS; semgrep
+  clean; working-tree gitleaks clean.
+
+### Notes
+
+- The `internal/server/usage` extraction (#1292) + `internal/hint` +
+  activity task/route store fields remain coupled to the sqlite hard
+  session; this batch deliberately takes only the parser behaviour so the
+  later refactor starts from correct numbers.
+
+---
+
 ## 2026-12-21 — Upstream catch-up batch 4: busyCheck
 
 ### What

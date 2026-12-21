@@ -12,6 +12,21 @@ Long-form entries with full context live in
 
 ### Added
 
+- **New upstream metric support** (upstream #1369, #1288, #1377): FastFlowLM
+  throughput rates (`usage.prefill_speed_tps` / `usage.decoding_speed_tps`,
+  fallback), Hipfire explicit rates (`timings.prefill_tok_s` /
+  `decode_tok_s`, overriding llama-server timings, overridden by vLLM
+  metrics; `latency_ms` raises the duration), and 1Cat-vLLM phase durations
+  (`usage.timings.prefill_s` / `decode_s`, filling unknown rates). Automatic
+  capability detection (`capcompat`) recognises both servers from their
+  `/v1/models` `owned_by`. A shape gate stops the llama-server timings
+  reader from clobbering token counts when a foreign timings block appears.
+- **Cleaner audio activity records** (upstream #1393): explicitly non-JSON
+  responses (`audio/wav`, `text/plain`, images — anything MIME-parseable
+  that is not JSON) are recorded with minimal metrics and no invalid-JSON
+  warning; a missing Content-Type — or one that fails MIME parsing — keeps
+  the parse attempt. (#1399's vLLM prefill-rate fix needs no port here —
+  this fork never subtracted queue time from TTFT.)
 - **`busyCheck`** (upstream PR #1253): keep a model loaded while its
   upstream reports unfinished work no open HTTP request represents — a
   queued ComfyUI job, for example. A per-model `busyCheck` block polls a

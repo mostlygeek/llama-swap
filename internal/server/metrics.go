@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"mime"
 	"net"
 	"net/http"
 	"strings"
@@ -236,7 +238,7 @@ func (mp *metricsMonitor) record(modelID string, r *http.Request, recorder *resp
 			tm.Tokens = parsed.Tokens
 			tm.DurationMs = parsed.DurationMs
 		}
-	} else if gjson.ValidBytes(body) {
+	} else if hasJSONBody(recorder.Header().Get("Content-Type")) && gjson.ValidBytes(body) {
 		parsed := gjson.ParseBytes(body)
 		usage := parsed.Get("usage")
 		timings := parsed.Get("timings")
@@ -257,6 +259,12 @@ func (mp *metricsMonitor) record(modelID string, r *http.Request, recorder *resp
 				tm.DurationMs = parsedMetrics.DurationMs
 			}
 		}
+	} else if !hasJSONBody(recorder.Header().Get("Content-Type")) {
+		// Explicitly non-JSON responses (audio/speech, image bytes) carry no
+		// token usage; record minimal metrics without an invalid-JSON
+		// warning (upstream #1393, #1386).
+		mp.debugf("metrics: non-JSON response (content-type %q), path=%s, recording minimal metrics",
+			recorder.Header().Get("Content-Type"), r.URL.Path)
 	} else {
 		mp.logger.Warnf("metrics: invalid JSON in response body path=%s, recording minimal metrics", r.URL.Path)
 	}
@@ -503,11 +511,17 @@ func buildMetrics(modelID string, start time.Time, inputTokens, outputTokens, ca
 		} else if v := usage.Get("prompt_tokens_per_second"); v.Type == gjson.Number {
 			// oMLX reports prompt throughput using the long-form suffix.
 			promptPerSecond = v.Float()
+		} else if v := usage.Get("prefill_speed_tps"); v.Type == gjson.Number && v.Float() >= 0 {
+			// FastFlowLM reports throughput rates in its usage block
+			// (upstream #1369). Existing timing formats keep precedence.
+			promptPerSecond = v.Float()
 		}
 		if v := usage.Get("completion_tokens_per_sec"); v.Exists() && v.Type != gjson.Null {
 			tokensPerSecond = v.Float()
 		} else if v := usage.Get("generation_tokens_per_second"); v.Type == gjson.Number {
 			// oMLX calls completion throughput generation throughput.
+			tokensPerSecond = v.Float()
+		} else if v := usage.Get("decoding_speed_tps"); v.Type == gjson.Number && v.Float() >= 0 {
 			tokensPerSecond = v.Float()
 		}
 		if v := usage.Get("total_time"); v.Exists() {
@@ -517,7 +531,14 @@ func buildMetrics(modelID string, start time.Time, inputTokens, outputTokens, ca
 		}
 	}
 
-	if timings.Exists() {
+	// The llama-server timings block only applies to llama-server-shaped
+	// timings objects. Other upstreams (hipfire #1288, 1Cat-vLLM #1377) put
+	// their own fields in a top-level timings block; without the shape gate
+	// the reads below would clobber token counts with zeros.
+	llamaTimings := timings.Get("prompt_n").Exists() ||
+		timings.Get("predicted_per_second").Exists() ||
+		timings.Get("prompt_ms").Exists()
+	if timings.Exists() && llamaTimings {
 		inputTokens = timings.Get("prompt_n").Int()
 		outputTokens = timings.Get("predicted_n").Int()
 		promptPerSecond = timings.Get("prompt_per_second").Float()
@@ -546,6 +567,19 @@ func buildMetrics(modelID string, start time.Time, inputTokens, outputTokens, ca
 			draftAccTokens = int(accepted.Int())
 		}
 	}
+	// Hipfire reports explicit rates and a latency in the timings block
+	// (upstream #1288). They override the llama-server timings reads and are
+	// in turn overridden by vLLM metrics below. decode_tok_s excludes
+	// prefill; latency_ms raises the recorded duration when it is longer.
+	if timings.Get("prefill_tok_s").Type == gjson.Number && timings.Get("prefill_tok_s").Float() >= 0 {
+		promptPerSecond = timings.Get("prefill_tok_s").Float()
+	}
+	if timings.Get("decode_tok_s").Type == gjson.Number && timings.Get("decode_tok_s").Float() >= 0 {
+		tokensPerSecond = timings.Get("decode_tok_s").Float()
+	}
+	if latency := timings.Get("latency_ms"); latency.Type == gjson.Number && latency.Float() > float64(durationMs) {
+		durationMs = int(latency.Float())
+	}
 	if timeToFirstToken := responseMetrics.Get("time_to_first_token_ms"); timeToFirstToken.Exists() && timeToFirstToken.Float() > 0 {
 		cachedForRate := cachedTokens
 		if cachedForRate < 0 {
@@ -556,6 +590,30 @@ func buildMetrics(modelID string, start time.Time, inputTokens, outputTokens, ca
 	if meanInterTokenLatency := responseMetrics.Get("mean_itl_ms"); meanInterTokenLatency.Exists() && meanInterTokenLatency.Float() > 0 {
 		tokensPerSecond = 1000 / meanInterTokenLatency.Float()
 	}
+	// 1Cat-vLLM nests a phase-duration block (in seconds) under usage.timings
+	// (upstream #1377). It is the rate fallback for responses with no
+	// top-level metrics object: prompt rate is the uncached prompt tokens
+	// over prefill_s, generation rate the output tokens over decode_s. Only
+	// values still unknown are replaced, so metrics wins when both exist.
+	if timingsBlock := usage.Get("timings"); timingsBlock.IsObject() {
+		if promptPerSecond < 0 {
+			if secs := timingsBlock.Get("prefill_s").Float(); secs > 0 {
+				// Uncached prompt tokens over the prefill time; a bad
+				// upstream reporting cached > prompt must not yield a
+				// negative rate.
+				uncached := max(inputTokens-max(cachedTokens, 0), 0)
+				if rate := float64(uncached) / secs; !math.IsNaN(rate) && !math.IsInf(rate, 0) {
+					promptPerSecond = rate
+				}
+			}
+		}
+		if tokensPerSecond < 0 {
+			if secs := timingsBlock.Get("decode_s").Float(); secs > 0 && outputTokens > 0 {
+				tokensPerSecond = float64(outputTokens) / secs
+			}
+		}
+	}
+
 	// Embedding and rerank requests generate no output tokens and carry no
 	// backend rates, so fall back to the wall-clock duration to supply the
 	// prompt rate — Activity then shows a prefill speed instead of "unknown".
@@ -577,6 +635,21 @@ func buildMetrics(modelID string, start time.Time, inputTokens, outputTokens, ca
 		},
 		DurationMs: durationMs,
 	}
+}
+
+// hasJSONBody reports whether a response body should be JSON-parsed for
+// usage. A missing Content-Type — or one that fails MIME parsing — keeps
+// the parse attempt for servers that omit the header; explicitly non-JSON
+// types (audio, images, text/plain) are skipped (upstream #1393, #1386).
+func hasJSONBody(contentType string) bool {
+	if strings.TrimSpace(contentType) == "" {
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return true
+	}
+	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 }
 
 // decompressBody decompresses the body based on the Content-Encoding header.

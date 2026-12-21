@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
+	"github.com/stretchr/testify/assert"
 	"github.com/tidwall/gjson"
 )
 
@@ -251,6 +253,90 @@ func TestServer_BuildMetrics_EmbeddingsWallClockFallback(t *testing.T) {
 	}
 	if entry.Tokens.TokensPerSecond != -1 {
 		t.Fatalf("TokensPerSecond = %v, want -1 (no generation)", entry.Tokens.TokensPerSecond)
+	}
+}
+
+// FastFlowLM reports throughput rates in its usage block (upstream #1369).
+// They act as fallbacks: earlier usage rates (tabbyAPI, oMLX) and the
+// llama-server timings block keep precedence.
+func TestServer_BuildMetrics_FastFlowLMRates(t *testing.T) {
+	start := time.Now().Add(-2 * time.Second)
+	usage := gjson.Parse(`{"prompt_tokens":100,"completion_tokens":50,` +
+		`"prefill_speed_tps":250.5,"decoding_speed_tps":12.5}`)
+	entry := buildMetrics("flm", start, 100, 50, 0, usage, gjson.Result{}, gjson.Result{})
+	assert.InDelta(t, 250.5, entry.Tokens.PromptPerSecond, 1e-9)
+	assert.InDelta(t, 12.5, entry.Tokens.TokensPerSecond, 1e-9)
+
+	// A tabbyAPI rate wins over the FastFlowLM fallback.
+	combined := gjson.Parse(`{"prompt_tokens_per_sec":80,` +
+		`"prefill_speed_tps":250.5,"decoding_speed_tps":12.5}`)
+	entry = buildMetrics("flm", start, 100, 50, 0, combined, gjson.Result{}, gjson.Result{})
+	assert.InDelta(t, 80, entry.Tokens.PromptPerSecond, 1e-9, "usage rate beats the FLM fallback")
+	assert.InDelta(t, 12.5, entry.Tokens.TokensPerSecond, 1e-9)
+}
+
+// Hipfire reports explicit rates in the timings block (upstream #1288).
+// They override the llama-server timing reads and are overridden by vLLM
+// metrics; latency_ms raises the recorded duration.
+func TestServer_BuildMetrics_HipfireTimings(t *testing.T) {
+	start := time.Now().Add(-1 * time.Second)
+	timings := gjson.Parse(`{"prefill_tok_s":300.5,"decode_tok_s":45.5,"latency_ms":5000}`)
+	entry := buildMetrics("hipfire", start, 200, 100, 0, gjson.Result{}, timings, gjson.Result{})
+	assert.InDelta(t, 300.5, entry.Tokens.PromptPerSecond, 1e-9)
+	assert.InDelta(t, 45.5, entry.Tokens.TokensPerSecond, 1e-9)
+	assert.GreaterOrEqual(t, entry.DurationMs, 5000, "latency_ms raises the duration")
+
+	// vLLM metrics override the hipfire rates.
+	metrics := gjson.Parse(`{"time_to_first_token_ms":1000,"mean_itl_ms":10}`)
+	entry = buildMetrics("hipfire", start, 200, 100, 0, gjson.Result{}, timings, metrics)
+	assert.InDelta(t, 200, entry.Tokens.PromptPerSecond, 1e-9, "vLLM TTFT wins")
+	assert.InDelta(t, 100, entry.Tokens.TokensPerSecond, 1e-9, "1000 / mean_itl_ms wins")
+}
+
+// 1Cat-vLLM nests phase durations in seconds under usage.timings
+// (upstream #1377). They only fill rates no other source reported.
+func TestServer_BuildMetrics_OneCatVLLMTimings(t *testing.T) {
+	start := time.Now().Add(-3 * time.Second)
+	usage := gjson.Parse(`{"prompt_tokens":1000,"completion_tokens":200,` +
+		`"prompt_tokens_details":{"cached_tokens":200},` +
+		`"timings":{"prefill_s":0.5,"decode_s":2.0}}`)
+	entry := buildMetrics("onecat", start, 1000, 200, 200, usage, gjson.Result{}, gjson.Result{})
+	// uncached 800 tokens over 0.5s
+	assert.InDelta(t, 1600.0, entry.Tokens.PromptPerSecond, 1e-9)
+	assert.InDelta(t, 100.0, entry.Tokens.TokensPerSecond, 1e-9)
+
+	// A top-level metrics block wins over the timings fallback.
+	metrics := gjson.Parse(`{"time_to_first_token_ms":400}`)
+	entry = buildMetrics("onecat", start, 1000, 200, 200, usage, gjson.Result{}, metrics)
+	assert.InDelta(t, 800/0.4, entry.Tokens.PromptPerSecond, 1e-9)
+}
+
+// Explicitly non-JSON responses (audio) are recorded without an
+// invalid-JSON warning; a missing Content-Type still attempts the parse
+// (upstream #1393, #1386).
+func TestServer_RecordMetrics_NonJSONResponsesSkippedQuietly(t *testing.T) {
+	var warnBuf bytes.Buffer
+	mm := newTestMetricsMonitor(t, logmon.NewWriter(&warnBuf), 10, 0)
+
+	// audio bytes with an explicit audio content type
+	w := httptest.NewRecorder()
+	recorder := newBodyCopier(w)
+	recorder.Header().Set("Content-Type", "audio/wav")
+	recorder.WriteHeader(http.StatusOK)
+	_, _ = recorder.Write([]byte("RIFF...."))
+	mm.record("speech", httptest.NewRequest(http.MethodPost, "/v1/audio/speech", nil), recorder, 0, nil, nil)
+
+	// missing Content-Type keeps the parse attempt (and its warning)
+	recorder2 := newBodyCopier(httptest.NewRecorder())
+	recorder2.WriteHeader(http.StatusOK)
+	_, _ = recorder2.Write([]byte("not json"))
+	mm.record("m", httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), recorder2, 0, nil, nil)
+
+	warns := warnBuf.String()
+	assert.Contains(t, warns, "invalid JSON", "untyped invalid bodies keep the warning")
+	audioWarns := strings.Count(warns, "invalid JSON")
+	if audioWarns != 1 {
+		t.Errorf("invalid-JSON warnings = %d, want 1 (audio responses must not warn): %s", audioWarns, warns)
 	}
 }
 
@@ -749,4 +835,62 @@ func TestServer_MetricsMiddleware_UpstreamAudioCaptureSkipsRespBody(t *testing.T
 	if len(cap.RespHeaders) == 0 {
 		t.Error("RespHeaders not stored; want captureRespHeaders mask")
 	}
+}
+
+// Guard branches added with the new metric upstreams: null/negative/zero
+// rate values report what the upstream said (upstream-tested semantics),
+// the 1Cat fallback clamps a fully-cached prompt, and hasJSONBody's MIME
+// error and +json branches behave as documented.
+func TestServer_BuildMetrics_MetricGuards(t *testing.T) {
+	start := time.Now().Add(-100 * time.Millisecond)
+
+	t.Run("hipfire null and negative rates keep usage rates", func(t *testing.T) {
+		usage := gjson.Parse(`{"prompt_tokens_per_sec":80}`)
+		timings := gjson.Parse(`{"prefill_tok_s":null,"decode_tok_s":-5,"latency_ms":50}`)
+		entry := buildMetrics("h", start, 10, 5, 0, usage, timings, gjson.Result{})
+		assert.InDelta(t, 80, entry.Tokens.PromptPerSecond, 1e-9, "null rate must not override")
+		assert.Equal(t, -1.0, entry.Tokens.TokensPerSecond, "negative rate is invalid: stays unknown")
+		assert.GreaterOrEqual(t, entry.DurationMs, 50, "latency_ms still raises the duration")
+	})
+
+	t.Run("fastflowlm zero is reported, null and negative are unknown", func(t *testing.T) {
+		usage := gjson.Parse(`{"prefill_speed_tps":0}`)
+		entry := buildMetrics("flm", start, 10, 5, 0, usage, gjson.Result{}, gjson.Result{})
+		assert.Equal(t, 0.0, entry.Tokens.PromptPerSecond, "zero must be reported, not treated as unknown")
+
+		usage = gjson.Parse(`{"prefill_speed_tps":null,"decoding_speed_tps":-1}`)
+		entry = buildMetrics("flm", start, 10, 5, 0, usage, gjson.Result{}, gjson.Result{})
+		assert.Equal(t, -1.0, entry.Tokens.PromptPerSecond, "null rate stays unknown")
+		assert.Equal(t, -1.0, entry.Tokens.TokensPerSecond, "negative rate stays unknown")
+	})
+
+	t.Run("fastflowlm rates with foreign timings keep token counts", func(t *testing.T) {
+		// The shape gate must stop the llama-server timings reader from
+		// clobbering inputTokens/outputTokens when a foreign timings block
+		// appears alongside FastFlowLM rates.
+		usage := gjson.Parse(`{"prompt_tokens":10,"completion_tokens":5,` +
+			`"prefill_speed_tps":100,"decoding_speed_tps":10}`)
+		timings := gjson.Parse(`{"prefill_tok_s":null}`)
+		entry := buildMetrics("flm", start, 10, 5, 0, usage, timings, gjson.Result{})
+		assert.Equal(t, 10, entry.Tokens.InputTokens, "foreign timings must not clobber input tokens")
+		assert.Equal(t, 5, entry.Tokens.OutputTokens, "foreign timings must not clobber output tokens")
+		assert.InDelta(t, 100, entry.Tokens.PromptPerSecond, 1e-9)
+	})
+
+	t.Run("1cat fully cached prompt clamps the rate to zero", func(t *testing.T) {
+		usage := gjson.Parse(`{"prompt_tokens":100,` +
+			`"prompt_tokens_details":{"cached_tokens":500},` +
+			`"timings":{"prefill_s":1.0}}`)
+		entry := buildMetrics("onecat", start, 100, 5, 500, usage, gjson.Result{}, gjson.Result{})
+		assert.Equal(t, 0.0, entry.Tokens.PromptPerSecond, "cached > prompt must clamp to 0, not go negative")
+	})
+
+	t.Run("hasJSONBody branches", func(t *testing.T) {
+		assert.True(t, hasJSONBody(""), "missing Content-Type keeps the parse attempt")
+		assert.True(t, hasJSONBody("application/json; charset=utf-8"), "charset parameter")
+		assert.True(t, hasJSONBody("application/vnd.api+json"), "+json suffix")
+		assert.True(t, hasJSONBody("garbage;;;="), "MIME-unparseable value keeps the parse attempt")
+		assert.False(t, hasJSONBody("audio/wav"), "audio")
+		assert.False(t, hasJSONBody("text/plain"), "plain text JSON bodies are skipped (#1393)")
+	})
 }

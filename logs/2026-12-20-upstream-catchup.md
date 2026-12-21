@@ -121,3 +121,28 @@ Adaptations to fork architecture:
   before Close), L3 wall-clock note (accepted, consistent with TTL).
 - Record: aidc-review-record binary absent; outcome recorded here and in
   DETAILED_CHANGELOG batch-4.
+
+## Block 5 addendum (2026-12-21)
+
+- Metric upstream values ported into the inline parser instead of the
+  usage package: FastFlowLM rates (#1369), Hipfire timings (#1288),
+  1Cat-vLLM phase durations (#1377), audio non-JSON skip (#1393);
+  #1399 verified already-correct. The `internal/server/usage` extraction
+  itself stays coupled to the sqlite hard session (#1292 needs store
+  fields, internal/hint, capcompat service rework).
+- Found + fixed a latent clobbering bug: the llama-server timings reader
+  zeroed token counts for ANY top-level timings object — now gated on
+  llama-server shape.
+- capcompat: hipfire + fastflowlm probers (owned_by match; FastFlowLM
+  matches even without context length in the listing).
+- Fresh-eyes review: M1 README wording (fixed), M2 hasJSONBody leniency
+  documented accurately + debug line gains content-type/path via
+  mp.debugf (fixed), M3 guard tests added (hipfire null/negative, FLM
+  zero/null/negative, foreign-timings shape gate, 1cat fully-cached
+  clamp, hasJSONBody unit cases, FLM no-context fixture — fixed two test
+  bugs of mine: wrong expectation and int/int64 mismatch), L4 doc-comment
+  misplacement (fixed), L5 nil-logger debug path (fixed), L6 1cat
+  negative-rate clamp (fixed, upstream parity hardening).
+- Gates green: 26 pkgs short tests, vet, gosec ×3, semgrep clean,
+  working-tree gitleaks clean. Record: aidc-review-record binary absent;
+  outcome here + DETAILED_CHANGELOG batch-5.

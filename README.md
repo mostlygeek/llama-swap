@@ -45,8 +45,9 @@ reference; issues and pull requests are welcome but may sit untouched.
   are queued for dedicated sessions; this fork carries its own equivalents
   (sysfs GPU provider, sqlite-backed activity store).
 - **`internal/server/usage` package** (pluggable usage-metric extraction,
-  #1292) and the per-upstream metric handlers built on it (hipfire,
-  FastFlowLM, 1cat-vllm) — queued.
+  #1292) — the architecture stays queued with the sqlite session; the
+  per-upstream metric *reading* it would provide (hipfire, FastFlowLM,
+  1cat-vllm) is already carried inline in `buildMetrics` (batch 5).
 - Upstream's changelog/release automation, `cmd/svg-generator`, `evals/`,
   and the docs-agent fine-tuning pipeline (this fork ships its own docs
   agent UI/backend).
