@@ -1001,12 +1001,25 @@ func install(root *os.Root, part, final string) (linked bool, err error) {
 	}
 	claim, err := root.OpenFile(final, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if errors.Is(err, fs.ErrExist) {
+		info, statErr := root.Lstat(final)
+		if statErr == nil && info.Mode().IsRegular() && info.Size() == 0 {
+			if removeErr := root.Remove(final); removeErr != nil {
+				return false, removeErr
+			}
+			return install(root, part, final)
+		}
+		if statErr != nil {
+			return false, statErr
+		}
 		return false, fmt.Errorf("%s already exists", filepath.Base(final))
 	}
 	if err != nil {
 		return false, err
 	}
-	claim.Close()
+	if err := claim.Close(); err != nil {
+		_ = root.Remove(final)
+		return false, err
+	}
 	if err := root.Rename(part, final); err != nil {
 		root.Remove(final)
 		return false, err

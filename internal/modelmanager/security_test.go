@@ -1259,6 +1259,30 @@ func TestModelManager_InstallWithoutHardLinks(t *testing.T) {
 	}
 }
 
+func TestModelManager_InstallReplacesEmptyFallbackPlaceholder(t *testing.T) {
+	old := linkFile
+	linkFile = func(*os.Root, string, string) error { return &os.LinkError{Op: "link", Err: syscall.EPERM} }
+	defer func() { linkFile = old }()
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.WriteFile(filepath.Join(dir, "model.part"), []byte("complete model"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "model.gguf"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if linked, err := install(root, "model.part", "model.gguf"); err != nil || linked {
+		t.Fatalf("retry after empty placeholder: linked=%v err=%v", linked, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "model.gguf")); err != nil || string(got) != "complete model" {
+		t.Fatalf("installed file = %q, err=%v", got, err)
+	}
+}
+
 func TestModelManager_LocalSourceRelinkedDuringTask(t *testing.T) {
 	d := t.TempDir()
 	a, b := filepath.Join(d, "a", "m.gguf"), filepath.Join(d, "b", "m.gguf")
