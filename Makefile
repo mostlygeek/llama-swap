@@ -174,24 +174,22 @@ simple-responder-windows: $(BUILD_DIR)
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
-# Create a new release tag
+# Create an annotated release tag: make release VERSION=0.1.0-rc.1
+# Push the tag to publish the release.
 release:
-	@echo "Checking for unstaged changes..."
-	@if [ -n "$(shell git status --porcelain)" ]; then \
-		echo "Error: There are unstaged changes. Please commit or stash your changes before creating a release tag." >&2; \
-		exit 1; \
+	@if [ -n "$$(git status --porcelain)" ]; then \
+		echo "Error: uncommitted changes; commit or stash them before tagging." >&2; exit 1; \
 	fi
-
-# Get the highest tag in v{number} format, increment it, and create a new tag
-	@highest_tag=$$(git tag --sort=-v:refname | grep -E '^v[0-9]+$$' | head -n 1 || echo "v0"); \
-	new_tag="v$$(( $${highest_tag#v} + 1 ))"; \
-	echo "Checking for a changelog entry for: $$new_tag"; \
-	if [ ! -f "changelog/$$new_tag.md" ]; then \
-		echo "Error: changelog/$$new_tag.md does not exist. Add it (scripts/add-changelog.sh) and commit it." >&2; \
-		exit 1; \
-	fi; \
-	echo "tagging new version: $$new_tag"; \
-	git tag "$$new_tag"
+	@if ! echo "$(VERSION)" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]*)?$$'; then \
+		echo "Error: VERSION must be X.Y.Z or X.Y.Z-(alpha|beta|rc).N, got '$(VERSION)'." >&2; exit 1; \
+	fi
+	@if git rev-parse -q --verify "refs/tags/v$(VERSION)" >/dev/null || git ls-remote --exit-code --tags origin "refs/tags/v$(VERSION)" >/dev/null 2>&1; then \
+		echo "Error: tag v$(VERSION) already exists; published versions are immutable." >&2; exit 1; \
+	fi
+	@if [ ! -f "changelog/v$(VERSION).md" ]; then \
+		echo "Error: changelog/v$(VERSION).md does not exist. Add and commit it first." >&2; exit 1; \
+	fi
+	git tag -a "v$(VERSION)" -m "Fulcro v$(VERSION)"
 
 wol-proxy: $(BUILD_DIR)
 	@echo "Building wol-proxy"

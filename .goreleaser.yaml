@@ -41,3 +41,7 @@ archives:
       - goos: windows
         formats:
           - zip
+
+release:
+  # tags with a pre-release suffix are published as GitHub pre-releases
+  prerelease: auto
