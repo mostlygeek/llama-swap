@@ -368,6 +368,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		docagent.NewDocsProvider(refs),
 		mcptools.NewSysProvider(nil),
 		config.NewConfigProvider(cfg),
+		newSupportProvider(s),
 	}
 	if code != nil {
 		providers = append(providers, code)

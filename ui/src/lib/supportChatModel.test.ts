@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import {
+  chooseLoadedToolModel,
+  composeSupportMessages,
+  limitSupportToolResult,
+  MAX_SUPPORT_TOOL_RESULT_CHARS,
+  placementShowsQueuedModel,
+  trimSupportHistory,
+} from "./supportChatModel";
+import type { ChatMessage, Model } from "./types";
+
+const toolModel = (id: string, extra: Partial<Model> = {}): Model => ({
+  id, name: id, description: "", state: "unknown", unlisted: false, peerID: "",
+  capabilities: { function_calling: true }, ...extra,
+});
+
+describe("support chat model selection", () => {
+  it("keeps the selected tool model when it is already loaded, otherwise prefers a loaded tool model", () => {
+    const available = [toolModel("cold"), toolModel("hot", { aliases: ["hot-alias"] })];
+    const runtime = [toolModel("hot", { state: "ready" }), toolModel("cold", { state: "stopped" })];
+    expect(chooseLoadedToolModel(available, runtime, "cold")).toBe("hot");
+    expect(chooseLoadedToolModel(available, runtime, "hot-alias")).toBe("hot");
+  });
+
+  it("does not select an unloaded model", () => {
+    expect(chooseLoadedToolModel([toolModel("cold")], [toolModel("cold", { state: "stopped" })], "")).toBeUndefined();
+  });
+
+  it("recognizes placement saturation through a model alias", () => {
+    const available = [toolModel("model", { aliases: ["alias"] })];
+    const placement = { models: [], gpus: [], moves: [], requests: [], instances: [
+      { model: "model", id: "instance", role: "primary" as const, state: "ready", active: 2, slots: 2, gpus: [], draining: false },
+    ] };
+    expect(placementShowsQueuedModel("alias", available, placement)).toBe(true);
+    expect(placementShowsQueuedModel("alias", available, { ...placement, instances: [{ ...placement.instances[0], active: 1 }] })).toBe(false);
+  });
+});
+
+describe("support chat context trimming", () => {
+  it("keeps page context in the one leading system message, when enabled or in catalog mode", () => {
+    const regular = composeSupportMessages([
+      { role: "system", content: "docs agent prompt" },
+      { role: "user", content: "question" },
+    ], "page /models/qwen");
+    expect(regular.filter((message) => message.role === "system")).toHaveLength(1);
+    expect(regular[0].role).toBe("system");
+    expect(regular[0].content).toContain("docs agent prompt");
+    expect(regular[0].content).toContain("page /models/qwen");
+
+    const disabled = composeSupportMessages([
+      { role: "system", content: "docs agent prompt" },
+      { role: "user", content: "question" },
+    ]);
+    expect(disabled.filter((message) => message.role === "system")).toHaveLength(1);
+    expect(disabled[0].content).toBe("docs agent prompt");
+    expect(disabled[0].content).not.toContain("page /");
+
+    const catalog = composeSupportMessages([
+      { role: "system", content: "catalog prompt" },
+      { role: "user", content: "find a model" },
+    ], "page /manager");
+    expect(catalog.filter((message) => message.role === "system")).toHaveLength(1);
+    expect(catalog[0].role).toBe("system");
+    expect(catalog[0].content).toContain("catalog prompt");
+    expect(catalog[0].content).toContain("page /manager");
+  });
+
+  it("keeps system and newest complete turns within the input budget", () => {
+    const messages: ChatMessage[] = [
+      { role: "system", content: "system prompt" },
+      ...Array.from({ length: 10 }, (_, index) => [
+        { role: "user" as const, content: `${index}: ${"u".repeat(500)}` },
+        { role: "assistant" as const, content: `${index}: ${"a".repeat(500)}` },
+      ]).flat(),
+    ];
+    const trimmed = trimSupportHistory(messages, 2048, []);
+    expect(trimmed[0]).toEqual(messages[0]);
+    expect(trimmed.some((message) => message.content === messages[1].content)).toBe(false);
+    expect(trimmed.at(-1)?.content).toBe(messages.at(-1)?.content);
+    expect(trimmed.length).toBeGreaterThan(2);
+  });
+
+  it("leaves history untouched when model context is unknown", () => {
+    const messages = [{ role: "user" as const, content: "recent" }];
+    expect(trimSupportHistory(messages, undefined, [])).toBe(messages);
+  });
+
+  it("limits each tool result to a bounded size", () => {
+    expect(limitSupportToolResult("short result")).toBe("short result");
+    const result = limitSupportToolResult("x".repeat(MAX_SUPPORT_TOOL_RESULT_CHARS + 500));
+    expect(result.length).toBeLessThan(MAX_SUPPORT_TOOL_RESULT_CHARS + 100);
+    expect(result).toContain("Tool output shortened");
+  });
+});

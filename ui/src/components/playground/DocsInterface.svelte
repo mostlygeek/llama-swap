@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { hasListedModels, playgroundModels } from "../../stores/api";
+  import { hasListedModels, models, playgroundModels } from "../../stores/api";
   import { persistentStore } from "../../stores/persistent";
   import { showGenerationStats } from "../../stores/generationStats";
   import { streamChatCompletion, type ToolDefinition } from "../../lib/chatApi";
@@ -25,6 +25,15 @@
   import { createChatHistory } from "../../stores/chatHistory";
   import { useConversation } from "../../lib/hooks/conversation.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
+  import { supportChatOpen, supportChatUnread } from "../../stores/supportChat";
+  import { fetchManualPlacement } from "../../stores/manualPlacement";
+  import {
+    chooseLoadedToolModel,
+    composeSupportMessages,
+    limitSupportToolResult,
+    placementShowsQueuedModel,
+    trimSupportHistory,
+  } from "../../lib/supportChatModel";
 
   /**
    * The Docs Agent: a fixed agentic client for llama-swap's own documentation
@@ -65,6 +74,10 @@
   let suggestions = $state(pickSuggestions());
   let userInput = $state("");
   let isStreaming = $state(false);
+  let isQueued = $state(false);
+  let responseStarted = $state(false);
+  let pageContextEnabled = $state(true);
+  let modelSelectionTouched = $state(false);
   let isReasoning = $state(false);
   let reasoningStartTime = $state<number>(0);
   let abortController = $state<AbortController | null>(null);
@@ -77,9 +90,32 @@
   let catalog = $state(false);
   let signedIn = $derived($currentRoute === "/help" && !!sessionStorage.getItem(managerKeyPath));
   let toolDefs = $derived(catalog ? [catalogTool] : docsTools);
+  let pageContextRoute = $derived($currentRoute || "/");
+  let pageContextModel = $derived.by(() => {
+    const route = pageContextRoute.replace(/\/$/, "");
+    return [...$models].sort((a, b) => b.id.length - a.id.length).find((model) =>
+      route.endsWith(`/models/${encodeURIComponent(model.id)}`) || route.endsWith(`/models/${model.id}`)
+    )?.id;
+  });
+  let pageContextSummary = $derived(pageContextModel ? `${pageContextRoute} · ${pageContextModel}` : pageContextRoute);
+  let visibleSuggestions = $derived.by(() => {
+    if (messages.length > 0 || !pageContextEnabled) return suggestions;
+    const route = pageContextRoute.toLowerCase();
+    const question = route.includes("/models/") ? "Why is this model waiting or using this GPU?"
+      : route.includes("/manager") ? "What do my Model Manager tasks mean?"
+      : route.includes("/settings") ? "Which settings affect model loading and request routing?"
+      : route.includes("/activity") ? "What do the recent request errors tell me?"
+      : "What is happening on each GPU right now?";
+    return [{ number: 0, question }, ...suggestions.slice(0, 2)];
+  });
   let toolsLoaded = $state(false);
   let agentNotice = $state<string | null>(null);
   let showJinjaHint = $state(false);
+  let announcement = $derived.by(() => {
+    if (isStreaming) return "";
+    const last = messages.at(-1);
+    return last?.role === "assistant" ? `Support reply: ${getTextContent(last.content).slice(0, 240)}` : "";
+  });
 
   type DisplayMessage =
     | { kind: "message"; message: ChatMessage & { role: "user" | "system" }; idx: number }
@@ -242,6 +278,15 @@
   });
 
   let canSend = $derived(Boolean($selectedModelStore) && (!catalog || signedIn) && toolDefs.length > 0 && !isStreaming && !conversation.loading);
+  let selectedModelReady = $derived($models.some((model) =>
+    model.state === "ready" && (model.id === $selectedModelStore || model.aliases?.includes($selectedModelStore))
+  ));
+
+  $effect(() => {
+    if (modelSelectionTouched || messages.length > 0 || isStreaming || conversation.loading || !$models.length || !$playgroundModels.length) return;
+    const preferred = chooseLoadedToolModel($playgroundModels, $models, $selectedModelStore);
+    if (preferred && preferred !== $selectedModelStore) selectedModelStore.set(preferred);
+  });
 
   function selectHistory(id: string) {
     void conversation.open(id).then((ok) => {
@@ -340,11 +385,28 @@
 
   /** The conversation to send, with the Docs Agent's prompt prepended. */
   function requestMessages(): ChatMessage[] {
-    if (catalog) return catalogMessages(messages.slice(0, -1));
-    return [
+    const request: ChatMessage[] = catalog ? catalogMessages(messages.slice(0, -1)) : [
       { role: "system", content: DOCS_AGENT_SYSTEM_PROMPT },
       ...messages.slice(0, -1), // everything but the empty placeholder
     ];
+    const context = pageContextEnabled
+      ? `Current llama-swap UI page context (read-only, supplied by the user interface): route ${pageContextRoute}${pageContextModel ? `; open model ${pageContextModel}` : ""}. Use this only to make suggestions relevant. Do not infer hidden data from it.`
+      : undefined;
+    return composeSupportMessages(request, context);
+  }
+
+  async function monitorQueueStatus(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted && isStreaming && !responseStarted) {
+      try {
+        const placement = await fetchManualPlacement();
+        if (!placement || signal.aborted || responseStarted) return;
+        isQueued = placementShowsQueuedModel($selectedModelStore, $playgroundModels, placement);
+        if (isQueued) return;
+      } catch {
+        return;
+      }
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 500));
+    }
   }
 
   async function regenerateFromIndex(idx: number) {
@@ -355,10 +417,13 @@
     messages = [...messages, { role: "assistant", content: "" }];
 
     isStreaming = true;
+    isQueued = false;
+    responseStarted = false;
     isReasoning = false;
     reasoningStartTime = 0;
     agentNotice = null;
     abortController = new AbortController();
+    void monitorQueueStatus(abortController.signal);
 
     try {
       await runAgentTurn(abortController.signal);
@@ -366,13 +431,16 @@
       handleTurnError(error);
     } finally {
       isStreaming = false;
+      isQueued = false;
       isReasoning = false;
       abortController = null;
+      if (!$supportChatOpen) supportChatUnread.set(true);
     }
   }
 
   async function runAgentTurn(signal: AbortSignal) {
     const tools = toolDefs;
+    const invokeTool = catalog ? createCatalogTurn() : callTool;
     const deps = {
       streamChat: async function* (msgs: ChatMessage[], sig: AbortSignal) {
         const tracker = startTracking(performance.now(), selectedContextLength());
@@ -381,7 +449,8 @@
         }, 200);
 
         try {
-          for await (const chunk of streamChatCompletion($selectedModelStore, msgs, sig, {
+          const boundedMessages = trimSupportHistory(msgs, selectedContextLength(), tools);
+          for await (const chunk of streamChatCompletion($selectedModelStore, boundedMessages, sig, {
             endpoint: "v1/chat/completions" as const,
             tools,
             // Keep llama-server's per-chunk timings on for every agent
@@ -402,7 +471,10 @@
           patchLast({ stats: currentStats(tracker, performance.now(), false) });
         }
       },
-      callTool: catalog ? createCatalogTurn() : callTool,
+      callTool: async (name: string, args: unknown, sig: AbortSignal) => {
+        const result = await invokeTool(name, args, sig);
+        return { ...result, text: limitSupportToolResult(result.text) };
+      },
     };
 
     let sawToolCall = false;
@@ -423,6 +495,8 @@
 
         case "content":
         case "reasoning":
+          responseStarted = true;
+          isQueued = false;
           appendDelta(event.type === "content" ? "content" : "reasoning", event.delta);
           break;
 
@@ -443,6 +517,8 @@
           break;
 
         case "tool_start":
+          responseStarted = true;
+          isQueued = false;
           messages = [
             ...messages,
             { role: "tool", tool_call_id: event.call.id, name: event.call.function.name, content: "" },
@@ -499,6 +575,7 @@
 </script>
 
 <div class="flex h-full flex-col">
+  <div class="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
   <!-- Model selector and controls -->
   <div class="mb-3 shrink-0">
     <div class="flex gap-2">
@@ -508,11 +585,24 @@
         placeholder="Select a tool-capable model..."
         disabled={isStreaming}
         match={{ capabilities: ["function_calling"] }}
+        onchange={() => (modelSelectionTouched = true)}
       />
       <Button variant="outline" class="shrink-0" onclick={newChat} disabled={messages.length === 0 && !isStreaming} title="New chat">
         <SquarePen />
         <span class="hidden sm:inline">New Chat</span>
       </Button>
+    </div>
+    {#if $selectedModelStore && $models.length > 0 && !selectedModelReady}
+      <p class="text-muted-foreground mt-2 text-xs" role="status">
+        {$selectedModelStore} is not loaded. Sending a request will ask llama-swap to load it; it may wait for capacity.
+      </p>
+    {/if}
+    <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+      <label class="flex items-center gap-1.5">
+        <input type="checkbox" bind:checked={pageContextEnabled} />
+        Use page context
+      </label>
+      {#if pageContextEnabled}<span class="text-muted-foreground" title={pageContextSummary}>Page: {pageContextSummary}</span>{/if}
     </div>
     <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
       <label class="flex items-center gap-2 font-medium">
@@ -560,7 +650,7 @@
               Choose a topic below or ask a question to get started.
             </p>
             <div class="mt-4 flex flex-col gap-2">
-              {#each suggestions as suggestion (suggestion.number)}
+              {#each visibleSuggestions as suggestion (suggestion.number)}
                 <button
                   type="button"
                   class="hover:bg-muted/70 disabled:hover:bg-transparent min-h-14 rounded-md border px-3 py-2 text-left text-sm transition-colors disabled:opacity-50"
@@ -570,7 +660,7 @@
                   <!-- The number is the topic's place in the pool, not this
                        button's place on screen, so it stays muted: it labels
                        the question rather than competing with it. -->
-                  <span class="text-muted-foreground tabular-nums">#{suggestion.number}.</span>
+                {#if suggestion.number > 0}<span class="text-muted-foreground tabular-nums">#{suggestion.number}.</span>{/if}
                   {suggestion.question}
                 </button>
               {/each}
@@ -600,6 +690,7 @@
               content={item.content}
               workItems={item.workItems}
               isStreaming={isStreaming && item.isCurrent}
+              isQueued={isQueued && item.isCurrent}
               isReasoning={isReasoning && item.isCurrent}
               stats={$showGenerationStats ? item.stats : undefined}
               statsLive={isStreaming && item.isCurrent && $showGenerationStats}

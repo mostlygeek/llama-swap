@@ -15,9 +15,10 @@
     disabled?: boolean;
     /** What the tab needs from a model; matches are listed first. */
     match?: ModelMatcher;
+    onchange?: (value: string) => void;
   }
 
-  let { value = $bindable(), placeholder = "Select a model...", disabled = false, match }: Props = $props();
+  let { value = $bindable(), placeholder = "Select a model...", disabled = false, match, onchange }: Props = $props();
 
   let open = $state(false);
   // What has been typed into the search box. Cleared whenever the list opens,
@@ -79,6 +80,7 @@
   function handleValueChange(next: string) {
     value = next;
     query = "";
+    onchange?.(next);
   }
 
   function handleKeyDown(event: KeyboardEvent) {

@@ -23,6 +23,7 @@
     reasoning_content?: string;
     reasoningTimeMs?: number;
     isStreaming?: boolean;
+    isQueued?: boolean;
     isReasoning?: boolean;
     toolResults?: ToolWorkResult[];
     workItems?: WorkItem[];
@@ -59,6 +60,7 @@
     reasoning_content = "",
     reasoningTimeMs = 0,
     isStreaming = false,
+    isQueued = false,
     isReasoning = false,
     toolResults = [],
     workItems = [],
@@ -293,7 +295,9 @@
             {@html block.html}
           {/each}
           {@html renderedParts.pendingHtml}
-          {#if isStreaming && !isReasoning}
+          {#if isStreaming && isQueued}
+            <span class="text-muted-foreground text-xs" role="status">Queued</span>
+          {:else if isStreaming && !isReasoning}
             <span class="inline-block w-2 h-4 bg-current animate-pulse ml-0.5"></span>
           {/if}
         </div>

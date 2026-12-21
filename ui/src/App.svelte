@@ -263,7 +263,7 @@
         {/if}
       </header>
 
-      <main class="min-h-0 flex-1 overflow-auto p-2 sm:p-4">
+      <main class="relative min-h-0 flex-1 overflow-auto p-2 sm:p-4">
         <div class="h-full" class:hidden={$currentRoute !== "/playground"}>
           {#if PlaygroundComponent}
             <PlaygroundComponent />
@@ -272,7 +272,7 @@
           {/if}
         </div>
         {#if $helpAgentEnabled}
-          <div class="h-full" class:hidden={$currentRoute !== "/help"}>
+          <div class="contents">
             {#if HelpComponent}
               <HelpComponent />
             {:else}
