@@ -1320,6 +1320,9 @@ func (s *FIFO) placementPlanForContext(canonical string, contextTokens int, now 
 	if contextTokens > 0 {
 		request.Signature.Context = contextTokens
 	}
+	if request.Split == nil {
+		request.SingleByGPU = learnedDemandByGPU(s.placement.learned, request.Signature, snapshot.GPUs, request.Single)
+	}
 	decision := s.planReplicasWithUnavailableGPUs(canonical, now, snapshot, request, model.MaxReplicas, s.plannerForPolicy(model.Policy))
 	decision.Context = request.Signature.Context
 	if decision.Action == ActionReject && s.maybeDrainReplicaFor(canonical, contextTokens, now) {
@@ -1428,6 +1431,9 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 	request.LogicalID = canonical
 	if req.ContextTokens > 0 {
 		request.Signature.Context = req.ContextTokens
+	}
+	if request.Split == nil {
+		request.SingleByGPU = learnedDemandByGPU(s.placement.learned, request.Signature, snapshot.GPUs, request.Single)
 	}
 	maxReplicas := model.MaxReplicas
 	if req.placementRetries > 0 {

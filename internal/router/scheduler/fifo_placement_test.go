@@ -1523,6 +1523,45 @@ func TestFIFO_PlacementMeasuresSaturatedResidentMemory(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementLearnsVRAMByEffectiveContext(t *testing.T) {
+	now := placementNow
+	gpus := placementFreshGPUs(now)
+	gpus[1].Capacity = 9 * placementGiB
+	f := newFakePlacementEffects(gpus)
+	signature := placementSignature()
+	signature.Context = 4096
+	cfg := placementConfig(f, &now, map[string]PlacementModel{
+		"m": {Request: Request{LogicalID: "m", Signature: signature, Single: 8 * placementGiB}},
+	})
+	cfg.InstanceMemory = func() map[string]map[string]int64 {
+		return map[string]map[string]int64{"m": {"gpu-0": 20 * placementGiB}}
+	}
+	s := newPlacementFIFO(t, cfg, f)
+	override := signature
+	override.Context = 8192
+	s.placement.residents["m"] = &placementResident{
+		key: "m", logicalID: "m", signature: override,
+		vector: []int64{8 * placementGiB, 0}, state: InstanceReady,
+	}
+
+	if _, ok := s.placementSnapshot(); !ok {
+		t.Fatal("placement snapshot unavailable")
+	}
+	delete(s.placement.residents, "m")
+
+	overrideDecision, ok := s.placementPlanForContext("m", 8192, now)
+	if !ok || overrideDecision.Action != ActionLoad || overrideDecision.Vector[0] != 20*placementGiB {
+		t.Fatalf("override context decision = %+v, ok=%t; want learned 20 GiB", overrideDecision, ok)
+	}
+	defaultDecision, ok := s.placementPlanForContext("m", 0, now)
+	if !ok || defaultDecision.Action != ActionLoad || defaultDecision.Vector[0] != 8*placementGiB {
+		t.Fatalf("default context decision = %+v, ok=%t; want configured 8 GiB", defaultDecision, ok)
+	}
+	if got := s.placement.cfg.Models["m"].Request.Single; got != 8*placementGiB {
+		t.Fatalf("configured estimate changed to %d, want 8 GiB", got/placementGiB)
+	}
+}
+
 // A split load never starts one GPU's half while the other half cannot fit: it
 // waits, then commits the full vector only after both GPUs have room.
 func TestFIFO_PlacementDirectSplitNoPartialStart(t *testing.T) {
