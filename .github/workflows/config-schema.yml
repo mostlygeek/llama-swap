@@ -13,6 +13,8 @@ on:
 
 jobs:
   validate-schema:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
