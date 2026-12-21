@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -237,7 +238,7 @@ func main() {
 
 		c.Header("Content-Type", "text/plain")
 		for _, char := range echo {
-			c.Writer.Write([]byte(string(char)))
+			c.Writer.Write([]byte(html.EscapeString(string(char))))
 			c.Writer.Flush()
 
 			// wait
