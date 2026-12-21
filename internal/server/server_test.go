@@ -23,6 +23,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/mcptools"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
+	"github.com/mostlygeek/llama-swap/internal/router/scheduler"
 	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -75,6 +76,10 @@ func (s *stubRouter) Unload(timeout time.Duration, models ...string) {
 	s.unloadTimeout = timeout
 	s.unloadModels = append([]string(nil), models...)
 }
+func (s *stubRouter) Evictions(ctx context.Context, targets ...string) (map[string]scheduler.Eviction, error) {
+	return map[string]scheduler.Eviction{}, nil
+}
+
 func (s *stubRouter) ProcessLogger(modelID string) (*logmon.Monitor, bool) {
 	if s.loggers != nil {
 		if lg, ok := s.loggers[modelID]; ok {

@@ -191,3 +191,90 @@ Higher numbers are serviced first. Models default to 0.
 
 - `reference/config/routing` — the full annotated section
 - `guides/model-runtime/ttl-and-unloading` — reclaiming VRAM from idle models
+
+## `capacity` — declared resource pools
+
+— declared resource pools
+
+Any combination that fits every pool's limit may coexist, without listing
+combinations. Pool names and units are yours to choose: RAM, individual GPUs,
+or other resources. Use the same unit for a pool's limit and its model
+requirements, including context and backend overhead. llama-swap does not
+measure usage or assign GPUs; configure device placement in each model's `cmd`.
+
+```yaml
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        pools:
+          ram: 20000
+          gpu0: 12000
+models:
+  a:
+    cmd: llama-server -m /models/a.gguf --port ${PORT}
+    capacities:
+      ram: 10000
+      gpu0: 6000
+    evict_cost: 100
+  b:
+    cmd: llama-server -m /models/b.gguf --port ${PORT}
+    capacities:
+      ram: 5000
+    evict_cost: 1
+  c:
+    cmd: llama-server -m /models/c.gguf --port ${PORT}
+    capacities:
+      ram: 5000
+    evict_cost: 1
+  d:
+    cmd: llama-server -m /models/d.gguf --port ${PORT}
+    capacities:
+      ram: 10000
+      gpu0: 6000
+```
+
+A, B and C fit exactly. Requesting D evicts B+C (cost 2), retaining A
+(cost 100). A request that already fits causes no eviction. Only the requested
+model starts. The planner chooses a complete eviction set by:
+
+1. Prefer plans that keep every model with requests in flight.
+2. Choose the lowest summed `evict_cost`, like matrix's `evict_costs`.
+3. Evict the fewest models for equal cost.
+4. Break remaining ties by lexicographically comparing the sorted evicted model IDs.
+
+`evict_cost` is an optional nonnegative integer, default 0. Higher costs favor
+keeping a model resident, even when that requires more evictions elsewhere.
+It expresses your workload preference and is not measured from load time.
+With equal costs, a required large victim is evicted alone; adding an unneeded
+small utility model would lose the eviction-count tie.
+
+`capacities` is optional, defaulting to an empty dictionary. Omitted pools
+consume zero; an omitted or empty dictionary declares no resource usage and
+does not force other models out. Declare all resources a model actually needs
+to avoid exceeding hardware limits. Peer models consume no local capacity.
+
+Pool limits must be positive integers; requirements and eviction costs must be
+nonnegative integers within int64. Unknown pool names, requirements exceeding
+a pool's limit, fractions, and overflowing sums of requirements or costs are
+configuration errors. Other engines' settings may remain under
+`routing.router.settings`; `use` selects the active engine. Migrate legacy
+top-level `groups`/`matrix` into `routing` before using the new routing block.
+
+Pending starts count against the budget. If idle models cannot free enough
+capacity across all pools, the request waits and the planner retries when a
+model finishes its remaining requests. TTL and explicit unload release capacity
+when the process stops. Preload uses the same router and may evict earlier
+preloads. Profiles and selectors resolve to the concrete model before accounting. Local spillover
+targets must fit together. Reload builds a fresh router using the new budget,
+and the old server shuts down through the existing reload lifecycle.
+Accounting is per router instance: reload constructs the new server before
+stopping the old one, so new requests or preloads can briefly overlap old
+processes. Allow headroom when reloading near the physical memory limit.
+
+Search operates only on resident models, with exponential worst-case work. It
+stops after 100,000 search nodes and uses the best feasible plan found, which
+may not have the lowest cost or fewest evictions. Eviction logs include
+`search_limited=true` when this happens. The fallback still fits every pool,
+and models whose eviction is unnecessary are retained.

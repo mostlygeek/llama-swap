@@ -891,6 +891,32 @@
                         "type": "boolean",
                         "default": false,
                         "description": "Temporarily disable the model. A disabled model cannot be loaded or requested (requests return 403), is excluded from /v1/models, preload and restore, and does not appear in the running list."
+                    },
+                    "evict_cost": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9223372036854775807,
+                        "default": 0,
+                        "description": "Manual cost of evicting this model in the capacity router. Higher costs favor retention. Minimize summed cost, then eviction count, then sorted model IDs; a bounded search may return a feasible nonoptimal plan."
+                    },
+                    "capacities": {
+                        "type": "object",
+                        "description": "Resource requirements for the capacity router, in each pool's units. Keys must name declared pools. Omitted pools consume zero; an omitted or empty dictionary declares no usage.",
+                        "default": {},
+                        "propertyNames": {
+                            "pattern": "\\S"
+                        },
+                        "additionalProperties": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9223372036854775807
+                        },
+                        "examples": [
+                            {
+                                "gpu0": 12,
+                                "ram": 128
+                            }
+                        ]
                     }
                 }
             }
@@ -1275,16 +1301,17 @@
                 },
                 "router": {
                     "type": "object",
-                    "description": "Router configuration. Selects between the group and matrix swapping strategies.",
+                    "description": "Router configuration. Selects between the group, matrix and capacity swapping strategies.",
                     "properties": {
                         "use": {
                             "type": "string",
                             "enum": [
                                 "group",
-                                "matrix"
+                                "matrix",
+                                "capacity"
                             ],
                             "default": "group",
-                            "description": "Router to use. 'group' uses static groups, 'matrix' uses the solver-based swap matrix."
+                            "description": "Router to use. 'group' uses static groups, 'matrix' uses the solver-based swap matrix, 'capacity' routes by resource pools in settings.capacity."
                         },
                         "settings": {
                             "type": "object",
@@ -1294,12 +1321,60 @@
                                 },
                                 "matrix": {
                                     "$ref": "#/definitions/matrixConfig"
+                                },
+                                "capacity": {
+                                    "type": "object",
+                                    "description": "Independent resource limits in operator-chosen integer units. Model capacities use the same units as their referenced pools. No automatic measurement.",
+                                    "required": [
+                                        "pools"
+                                    ],
+                                    "properties": {
+                                        "pools": {
+                                            "type": "object",
+                                            "minProperties": 1,
+                                            "propertyNames": {
+                                                "pattern": "\\S"
+                                            },
+                                            "additionalProperties": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 9223372036854775807
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
                                 }
                             },
                             "additionalProperties": false
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "allOf": [
+                        {
+                            "if": {
+                                "required": [
+                                    "use"
+                                ],
+                                "properties": {
+                                    "use": {
+                                        "const": "capacity"
+                                    }
+                                }
+                            },
+                            "then": {
+                                "required": [
+                                    "settings"
+                                ],
+                                "properties": {
+                                    "settings": {
+                                        "required": [
+                                            "capacity"
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    ]
                 }
             },
             "additionalProperties": false
@@ -1341,6 +1416,67 @@
         }
     },
     "allOf": [
+        {
+            "if": {
+                "required": [
+                    "auth"
+                ],
+                "properties": {
+                    "auth": {
+                        "type": "array"
+                    }
+                }
+            },
+            "then": {
+                "properties": {
+                    "apiKeys": {
+                        "maxItems": 0
+                    }
+                }
+            }
+        },
+        {
+            "if": {
+                "required": [
+                    "routing"
+                ],
+                "properties": {
+                    "routing": {
+                        "required": [
+                            "router"
+                        ],
+                        "properties": {
+                            "router": {
+                                "required": [
+                                    "use"
+                                ],
+                                "properties": {
+                                    "use": {
+                                        "const": "capacity"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "then": {
+                "not": {
+                    "anyOf": [
+                        {
+                            "required": [
+                                "groups"
+                            ]
+                        },
+                        {
+                            "required": [
+                                "matrix"
+                            ]
+                        }
+                    ]
+                }
+            }
+        },
         {
             "if": {
                 "required": [

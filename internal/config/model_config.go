@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"gopkg.in/yaml.v3"
 	"runtime"
 	"strings"
 )
@@ -264,6 +265,11 @@ type ModelConfig struct {
 	Disabled      bool     `yaml:"disabled"`
 	UseModelName  string   `yaml:"useModelName"`
 
+	// Capacities declares resource usage for the capacity router. Missing
+	// pools consume zero; higher EvictCost favors keeping this model resident.
+	Capacities map[string]int64 `yaml:"capacities"`
+	EvictCost  int64            `yaml:"evict_cost"`
+
 	// PassthroughAnthropic forwards an inbound Anthropic /v1/messages request to
 	// the backend unchanged instead of translating it to OpenAI. Set this when
 	// the backend natively speaks the Anthropic Messages API.
@@ -326,7 +332,24 @@ type ModelConfig struct {
 	HealthCheckTimeout int `yaml:"healthCheckTimeout"`
 }
 
-func (m *ModelConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
+func (m *ModelConfig) UnmarshalYAML(value *yaml.Node) error {
+	unmarshal := func(out any) error { return value.Decode(out) }
+
+	// Capacity fields are validated at the YAML node level so fractional,
+	// quoted, null or duplicated values fail the load instead of being
+	// silently truncated or defaulted (upstream #1242).
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		key, v := value.Content[i].Value, value.Content[i+1]
+		if key == "capacities" {
+			if err := validateCapacityMap(v, "capacities"); err != nil {
+				return err
+			}
+		}
+		if key == "evict_cost" && v.Tag != "!!int" {
+			return fmt.Errorf("evict_cost must be an integer")
+		}
+	}
+
 	type rawModelConfig ModelConfig
 	defaults := rawModelConfig{
 		Cmd:              "",
