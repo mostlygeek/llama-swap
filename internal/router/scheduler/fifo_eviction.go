@@ -159,6 +159,10 @@ func (s *FIFO) finishPlacementEvictionStop(req HandlerReq, canonical string, key
 		s.updateManualRequest(req, "cancelled", "", "client cancelled during placement eviction")
 		return false
 	}
+	if s.expiredPlacementWaiter(req, p.cfg.Clock()) {
+		s.releasePlacementClaim(req)
+		return false
+	}
 	if p.unaccounted {
 		return true
 	}
@@ -292,6 +296,10 @@ func sameVictims(a, b []Victim) bool {
 // stopped. Only a complete direct load or a reuse can start; anything else
 // stays queued so the next drain replans instead of spinning here.
 func (s *FIFO) startAfterPlacementEviction(req HandlerReq, canonical string, decision Decision, now time.Time) bool {
+	if s.expiredPlacementWaiter(req, s.placement.cfg.Clock()) {
+		s.releasePlacementClaim(req)
+		return false
+	}
 	model := s.placement.cfg.Models[canonical]
 	switch decision.Action {
 	case ActionLoad:

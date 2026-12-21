@@ -247,6 +247,25 @@ func TestFIFO_PlacementSlowEvictionDoesNotBlockReadyRequest(t *testing.T) {
 	}
 }
 
+func TestFIFO_PlacementEvictionChecksDeadlineAfterStop(t *testing.T) {
+	now := placementNow
+	f := newEvictionEffects(placementFreshGPUs(now))
+	f.onStop = func() { now = now.Add(2 * time.Second) }
+	s := newEvictionFIFO(t, f, map[string]PlacementModel{"m": placementModel(20 * placementGiB)}, &now, 0)
+	s.placement.cfg.QueueTimeout = time.Second
+	seedEvictionResident(s, f, "victim", "victim", 18*placementGiB, 0, placementAgo(60))
+	seedEvictionResident(s, f, "other-victim", "other-victim", 18*placementGiB, 1, placementAgo(30))
+
+	req := reqCh("m")
+	s.OnRequest(req)
+	if len(f.starts) != 0 {
+		t.Fatalf("expired waiter started a load after stop: %+v", f.starts)
+	}
+	if s.reserved["m"] != 0 || s.queuedPlacementRequestExists(req) {
+		t.Fatalf("expired waiter retained admission state: reserved=%d queued=%v", s.reserved["m"], s.queuedPlacementRequestExists(req))
+	}
+}
+
 func TestFIFO_PlacementEvictionPreservesContextOverride(t *testing.T) {
 	now := placementNow
 	f := newEvictionEffects(placementFreshGPUs(now))
