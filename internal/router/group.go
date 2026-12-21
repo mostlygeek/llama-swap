@@ -42,7 +42,7 @@ func NewGroup(conf config.Config, logs *logmon.Group) (*Group, error) {
 			return nil, fmt.Errorf("no model config for %q", mid)
 		}
 		procLog := logmon.NewWriter(logs.UpstreamLogs)
-		p, err := process.New(base.procCtx, mid, modelCfg, procLog, logs.ProxyLogs)
+		p, err := process.New(base.procCtx, base.shutdownStartCtx, mid, modelCfg, procLog, logs.ProxyLogs)
 		if err != nil {
 			base.shutdownFn()
 			base.procCancel()

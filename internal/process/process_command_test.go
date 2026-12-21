@@ -29,7 +29,7 @@ const (
 func newProcessCommand(t *testing.T, conf config.ModelConfig) *ProcessCommand {
 	t.Helper()
 	logger := logmon.NewWriter(io.Discard)
-	p, err := New(context.Background(), t.Name(), conf, logger, logger)
+	p, err := New(context.Background(), context.Background(), t.Name(), conf, logger, logger)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestProcessCommand_EnsureReadyIsIdempotent(t *testing.T) {
 	parentCtx, cancelParent := context.WithCancel(context.Background())
 	logger := logmon.NewWriter(io.Discard)
 	cmd, port := simpleResponderCmd(t, "-silent")
-	p, err := New(parentCtx, t.Name(), config.ModelConfig{
+	p, err := New(parentCtx, context.Background(), t.Name(), config.ModelConfig{
 		Cmd:                cmd,
 		Proxy:              fmt.Sprintf("http://127.0.0.1:%d", port),
 		CheckEndpoint:      "/health",
@@ -349,7 +349,7 @@ func TestProcessCommand_ParentCtxCancelDuringStart(t *testing.T) {
 	parentCtx, cancelParent := context.WithCancel(context.Background())
 	logger := logmon.NewWriter(io.Discard)
 	cmd, _ := simpleResponderCmd(t, "-silent")
-	p, err := New(parentCtx, t.Name(), config.ModelConfig{
+	p, err := New(parentCtx, context.Background(), t.Name(), config.ModelConfig{
 		Cmd:                cmd,
 		Proxy:              mock.URL,
 		CheckEndpoint:      "/health",
@@ -451,7 +451,7 @@ func TestProcessCommand_StripsUpstreamCORSHeaders(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	cmd, _ := simpleResponderCmd(t, "-silent")
-	p, err := New(context.Background(), t.Name(), config.ModelConfig{
+	p, err := New(context.Background(), context.Background(), t.Name(), config.ModelConfig{
 		Cmd:                cmd,
 		Proxy:              upstream.URL,
 		CheckEndpoint:      "/health",
@@ -501,7 +501,7 @@ func TestProcessCommand_DisablePassthroughAuth(t *testing.T) {
 			t.Cleanup(upstream.Close)
 
 			cmd, _ := simpleResponderCmd(t, "-silent")
-			p, err := New(context.Background(), t.Name(), config.ModelConfig{
+			p, err := New(context.Background(), context.Background(), t.Name(), config.ModelConfig{
 				Cmd:                    cmd,
 				Proxy:                  upstream.URL,
 				CheckEndpoint:          "/health",
@@ -578,7 +578,7 @@ func TestProcessCommand_ReverseProxyPanicIsRecovered(t *testing.T) {
 	procLogger := logmon.NewWriter(io.Discard)
 
 	cmd, _ := simpleResponderCmd(t, "-silent")
-	p, err := New(context.Background(), t.Name(), config.ModelConfig{
+	p, err := New(context.Background(), context.Background(), t.Name(), config.ModelConfig{
 		Cmd:                cmd,
 		Proxy:              upstream.URL,
 		CheckEndpoint:      "/health",

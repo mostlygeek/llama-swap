@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -110,6 +113,10 @@ type ProcessCommand struct {
 	id        string
 	config    config.ModelConfig
 	parentCtx context.Context
+	// cmdStopCtx ends a stop's wait for CmdStop once the upstream has
+	// exited. The router cancels it as it starts shutting down, so shutdown
+	// never queues behind a slow CmdStop.
+	cmdStopCtx context.Context
 
 	processLogger *logmon.Monitor
 	proxyLogger   *logmon.Monitor
@@ -146,6 +153,7 @@ var _ Process = (*ProcessCommand)(nil)
 
 func New(
 	parentCtx context.Context,
+	cmdStopCtx context.Context,
 	id string,
 	conf config.ModelConfig,
 	processLogger *logmon.Monitor,
@@ -155,6 +163,7 @@ func New(
 		id:            id,
 		config:        conf,
 		parentCtx:     parentCtx,
+		cmdStopCtx:    cmdStopCtx,
 		processLogger: processLogger,
 		proxyLogger:   proxyLogger,
 
@@ -544,7 +553,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	cmd.Stderr = p.processLogger
 	cmd.Stdout = p.processLogger
 	cmd.Env = append(cmd.Environ(), p.config.Env...)
-	cmd.Cancel = func() error { return p.sendStopSignal(cmd) }
+	cmd.Cancel = func() error { return p.sendStopSignal(cmd, nil) }
 	cmd.WaitDelay = p.waitDelay
 	setProcAttributes(cmd)
 
@@ -676,9 +685,10 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 }
 
 // sendStopSignal runs the configured CmdStop (if any) or sends SIGTERM to
-// the upstream process. Wired up as cmd.Cancel so it fires whenever the
-// cmd's context is cancelled.
-func (p *ProcessCommand) sendStopSignal(cmd *exec.Cmd) error {
+// the upstream process. exited, if set, is called as soon as CmdStop exits,
+// before its remaining output is drained. Wired up as cmd.Cancel so it fires
+// whenever the cmd's context is cancelled.
+func (p *ProcessCommand) sendStopSignal(cmd *exec.Cmd, exited func()) error {
 	if cmd == nil || cmd.Process == nil {
 		p.processLogger.Debugf("<%s> sendStopSignal() called with nil cmd or process, nothing to stop", p.id)
 		return nil
@@ -691,20 +701,45 @@ func (p *ProcessCommand) sendStopSignal(cmd *exec.Cmd) error {
 		)
 		if err == nil {
 			p.processLogger.Debugf("<%s> sendStopSignal() running stop command: %s", p.id, strings.Join(stopArgs, " "))
+			// Hand CmdStop a pipe we drain ourselves instead of a writer, so
+			// Wait returns when it exits even if a child it backgrounded
+			// still holds its output open.
+			pr, pw, err := os.Pipe()
+			if err != nil {
+				p.processLogger.Errorf("<%s> sendStopSignal() stop command failed: %v", p.id, err)
+				return err
+			}
+			copied := make(chan error, 1)
+			go func() {
+				_, err := io.Copy(p.processLogger, pr)
+				// Closing on a failed write keeps CmdStop from blocking
+				// on a full pipe nobody reads.
+				pr.Close()
+				copied <- err
+			}()
 			stopCmd := exec.Command(stopArgs[0], stopArgs[1:]...)
-			stopCmd.Stderr = p.processLogger
-			stopCmd.Stdout = p.processLogger
-			// Bound the pipe copy so a CmdStop that backgrounds a child
-			// holding stdout/stderr cannot block Run() indefinitely.
-			stopCmd.WaitDelay = p.waitDelay
+			stopCmd.Stderr = pw
+			stopCmd.Stdout = pw
 			stopCmd.Env = cmd.Env
 			setProcAttributes(stopCmd)
-			runErr := stopCmd.Run()
-			// ErrWaitDelay is only returned when the stop command itself
-			// succeeded, so it is not a failure to stop the process.
-			if errors.Is(runErr, exec.ErrWaitDelay) {
+			runErr := stopCmd.Start()
+			pw.Close()
+			if runErr == nil {
+				runErr = stopCmd.Wait()
+			}
+			if exited != nil {
+				exited()
+			}
+			// Bound the output copy so a child that CmdStop left holding its
+			// output cannot keep it open indefinitely.
+			select {
+			case copyErr := <-copied:
+				if runErr == nil {
+					runErr = copyErr
+				}
+			case <-time.After(p.waitDelay):
 				p.processLogger.Warnf("<%s> sendStopSignal() stop command exited but a child held its output open; output may be truncated", p.id)
-				runErr = nil
+				pr.Close()
 			}
 			if runErr != nil {
 				p.processLogger.Errorf("<%s> sendStopSignal() stop command failed: %v", p.id, runErr)
@@ -734,9 +769,13 @@ func (p *ProcessCommand) sendStopSignal(cmd *exec.Cmd) error {
 //     immediately, which force-kills the process WaitDelay after the signal
 //     and would silently cap gracefulTimeout at WaitDelay whenever
 //     gracefulTimeout is the longer of the two.
-//  2. We wait up to gracefulTimeout for the process to exit on its own.
+//  2. We wait up to gracefulTimeout for the process to exit on its own and
+//     for a configured CmdStop to exit: a CmdStop such as `docker stop` can
+//     still be releasing the upstream's resources after the process exits.
+//     Once the process has exited, cancelling cmdStopCtx ends the wait.
 //  3. If still alive, we SIGKILL the process group directly (Unix) so any
-//     forked descendant is force-terminated alongside the parent.
+//     forked descendant is force-terminated alongside the parent. A CmdStop
+//     still running is left to finish on its own.
 //  4. We wait on cmdDone. cmd.WaitDelay (set when the cmd was built) is the
 //     critical backstop here: once the process exits, if a forked grandchild
 //     inherited the stdout/stderr pipes and is still holding them, the runtime
@@ -757,30 +796,65 @@ func (p *ProcessCommand) killProcess(cmd *exec.Cmd, cancel context.CancelFunc, c
 	// Deliver CmdStop / SIGTERM in a goroutine so a slow or hanging CmdStop
 	// cannot block the run() goroutine; the gracefulTimeout + Process.Kill
 	// path below still guarantees teardown.
+	var cmdStopExited chan struct{}
 	if cmd != nil {
+		exited := func() {}
+		if p.config.CmdStop != "" {
+			ch := make(chan struct{})
+			cmdStopExited = ch
+			exited = sync.OnceFunc(func() { close(ch) })
+		}
 		go func() {
 			p.proxyLogger.Debugf("[%s] sending stop signal with timeout %v", p.id, gracefulTimeout)
-			if err := p.sendStopSignal(cmd); err != nil {
+			if err := p.sendStopSignal(cmd, exited); err != nil {
 				p.proxyLogger.Warnf("[%s] stop signal failed: %v", p.id, err)
 			}
+			exited()
 		}()
 	}
 
 	timer := time.NewTimer(gracefulTimeout)
 	defer timer.Stop()
 
-	select {
-	case <-cmdDone:
-		return
-	case <-timer.C:
+wait:
+	for cmdDone != nil || cmdStopExited != nil {
+		var shutdown <-chan struct{}
+		if cmdDone == nil {
+			shutdown = p.cmdStopCtx.Done()
+		}
+		select {
+		case <-cmdDone:
+			// The upstream has exited, so cancelling cmdCtx cannot re-fire
+			// cmd.Cancel; it stops work tied to the upstream such as
+			// capability detection while we wait for CmdStop.
+			cancel()
+			cmdDone = nil
+		case <-cmdStopExited:
+			cmdStopExited = nil
+		case <-shutdown:
+			// Only reachable once the upstream has exited.
+			return
+		case <-timer.C:
+			break wait
+		}
 	}
 
-	if cmd != nil {
-		// SIGKILL the whole process group on Unix so any descendant that
-		// ignored or outlived the graceful signal is force-terminated too.
-		_ = killProcessTree(cmd)
+	if cmdDone != nil {
+		if cmd != nil {
+			// SIGKILL the whole process group on Unix so any descendant that
+			// ignored or outlived the graceful signal is force-terminated too.
+			_ = killProcessTree(cmd)
+		}
+		<-cmdDone
 	}
-	<-cmdDone
+	if cmdStopExited != nil {
+		// CmdStop may have exited while the upstream was being killed.
+		select {
+		case <-cmdStopExited:
+		default:
+			p.proxyLogger.Warnf("[%s] stop command still running, not waiting for it", p.id)
+		}
+	}
 }
 
 func (p *ProcessCommand) ID() string {

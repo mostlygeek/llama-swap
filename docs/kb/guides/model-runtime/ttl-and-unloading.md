@@ -4,7 +4,7 @@ summary: How ttl, globalTTL, unloadTimeout and Docker cmdStop interact, plus how
 category: guides
 tags: [ttl, unload, vram, memory, idle, docker, container, cmd-stop, pause, resume, gaming]
 config_keys: [globalTTL, unloadTimeout, models.*.ttl, models.*.unloadTimeout, models.*.cmdStop, models.*.compat.ignoreWebsockets]
-updated: 2026-12-19
+updated: 2026-12-21
 ---
 
 # Automatic model unloading with ttl
@@ -57,12 +57,16 @@ models:
     unloadTimeout: 30    # docker stop is slow
 ```
 
-It applies to every unload — TTL expiry, a manual unload, or a swap. A model
-whose `unloadTimeout` is `0` uses the global value.
+It applies to TTL expiry and a manual unload. A model whose `unloadTimeout` is
+`0` uses the global value. A swap stops the previous model within
+`healthCheckTimeout` instead.
 
 Raise it for anything slow to shut down: containers, vLLM, anything with a
 `cmdStop` that talks to another daemon. Too low and llama-swap force-kills a
 process mid-shutdown, which can leave a container running and its VRAM held.
+Stopping a model also waits, up to that deadline, for `cmdStop` to exit; a
+`cmdStop` still running then is left to finish on its own. On shutdown
+llama-swap stops waiting for `cmdStop` once the process has exited.
 
 For Docker, set `cmdStop: docker stop ${MODEL_ID}`. llama-swap otherwise stops
 the local Docker client process, which can leave the container running. A

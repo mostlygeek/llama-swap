@@ -111,7 +111,7 @@ func startKeepAliveProxy(t *testing.T, upstreamURL string, disableKeepAlives boo
 	t.Helper()
 	logBuf := &syncBuffer{}
 	cmd, _ := simpleResponderCmd(t, "-silent")
-	p, err := New(context.Background(), t.Name(), config.ModelConfig{
+	p, err := New(context.Background(), context.Background(), t.Name(), config.ModelConfig{
 		Cmd:                cmd,
 		Proxy:              upstreamURL,
 		CheckEndpoint:      "/health",

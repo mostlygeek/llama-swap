@@ -938,6 +938,57 @@ func TestBaseRouter_Shutdown_StopsAllProcesses(t *testing.T) {
 	}
 }
 
+// TestBaseRouter_Shutdown_EndsCmdStopWaitOfUnload verifies that Shutdown does
+// not queue behind an unload that is waiting for a slow cmdStop after the
+// upstream has already exited.
+func TestBaseRouter_Shutdown_EndsCmdStopWaitOfUnload(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("cmdStop uses sh")
+	}
+	processes := map[string]process.Process{}
+	b := newTestBase(t, processes, &stubPlanner{})
+	logger := logmon.NewWriter(io.Discard)
+	p, err := process.New(b.procCtx, b.shutdownStartCtx, "m", config.ModelConfig{
+		Cmd:           "sleep 30",
+		CmdStop:       `sh -c 'kill -TERM ${PID}; sleep 3'`,
+		Proxy:         "http://127.0.0.1:1", // unused: health check disabled
+		CheckEndpoint: "none",
+	}, logger, logger)
+	if err != nil {
+		t.Fatalf("process.New: %v", err)
+	}
+	processes["m"] = p
+	if err := p.EnsureReady(context.Background(), 5*time.Second); err != nil {
+		t.Fatalf("EnsureReady: %v", err)
+	}
+
+	unloadDone := make(chan struct{})
+	go func() {
+		b.Unload(10*time.Second, "m")
+		close(unloadDone)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for p.State() != process.StateStopping {
+		if time.Now().After(deadline) {
+			t.Fatalf("unload did not start stopping m; state %s", p.State())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	start := time.Now()
+	if err := b.Shutdown(5 * time.Second); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Errorf("Shutdown took %v, expected it not to wait for the unload's cmdStop", elapsed)
+	}
+	select {
+	case <-unloadDone:
+	case <-time.After(time.Second):
+		t.Errorf("Unload did not return after Shutdown")
+	}
+}
+
 func TestBaseRouter_SetsLocalHint(t *testing.T) {
 	a := newFakeProcess("a")
 	a.autoReady = true

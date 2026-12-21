@@ -51,7 +51,7 @@ func NewMatrix(conf config.Config, logs *logmon.Group) (*Matrix, error) {
 
 	for mid, modelCfg := range conf.Models {
 		procLog := logmon.NewWriter(logs.UpstreamLogs)
-		p, err := process.New(base.procCtx, mid, modelCfg, procLog, logs.ProxyLogs)
+		p, err := process.New(base.procCtx, base.shutdownStartCtx, mid, modelCfg, procLog, logs.ProxyLogs)
 		if err != nil {
 			base.shutdownFn()
 			base.procCancel()
