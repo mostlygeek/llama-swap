@@ -344,7 +344,7 @@ func (m *Manager) handleRoutingGet(w http.ResponseWriter, cfg config.Config, sug
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	cfg, err = m.snapshot(raw)
+	cfg, err = m.snapshotForReadOnly(raw, cfg)
 	if err != nil {
 		writeErr(w, 409, errors.New("cannot validate routing configuration"))
 		return

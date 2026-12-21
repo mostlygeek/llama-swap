@@ -471,6 +471,18 @@ func (m *Manager) snapshot(raw []byte) (config.Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	return m.verifySnapshot(raw, cfg)
+}
+
+func (m *Manager) snapshotForReadOnly(raw []byte, running config.Config) (config.Config, error) {
+	cfg, err := config.LoadConfigSourcesForReadOnly(m.configPath, m.configDir, running)
+	if err != nil {
+		return cfg, err
+	}
+	return m.verifySnapshot(raw, cfg)
+}
+
+func (m *Manager) verifySnapshot(raw []byte, cfg config.Config) (config.Config, error) {
 	now, err := m.readConfig()
 	if err != nil || !bytes.Equal(raw, now) {
 		return cfg, errors.New("configuration changed while reading")

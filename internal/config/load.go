@@ -18,6 +18,10 @@ var placementDriverQuery = hw.QueryNvidiaPlacement
 // LoadConfigFromReader expands macros, applies defaults, and validates the
 // configuration, normalizing legacy and selected router settings.
 func LoadConfigFromReader(r io.Reader) (Config, error) {
+	return loadConfigFromReader(r, true, nil)
+}
+
+func loadConfigFromReader(r io.Reader, resolveAutomaticPlacement bool, fallback *PlacementConfig) (Config, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return Config{}, err
@@ -236,12 +240,22 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		rs := config.Routing.Router.Settings
 		switch config.Routing.Router.Use {
 		case "capacity":
+			unresolvedAutomaticPlacement := false
 			if rs.Capacity != nil && rs.Capacity.Placement != nil {
-				if err := ResolveAutomaticPlacementGPUs(rs.Capacity.Placement); err != nil {
-					return Config{}, fmt.Errorf("routing.router.settings.capacity.placement: %w", err)
+				if resolveAutomaticPlacement {
+					if err := ResolveAutomaticPlacementGPUs(rs.Capacity.Placement); err != nil {
+						return Config{}, fmt.Errorf("routing.router.settings.capacity.placement: %w", err)
+					}
+				} else {
+					applyAutomaticPlacementFallback(rs.Capacity.Placement, fallback)
+					unresolvedAutomaticPlacement = automaticPlacementNeedsDetection(rs.Capacity.Placement)
 				}
 			}
-			if err := ValidateCapacity(rs.Capacity, config.Models); err != nil {
+			if unresolvedAutomaticPlacement {
+				if rs.Capacity.Pools != nil {
+					return Config{}, fmt.Errorf("routing.router.settings.capacity: capacity.pools and capacity.placement are mutually exclusive")
+				}
+			} else if err := ValidateCapacity(rs.Capacity, config.Models); err != nil {
 				return Config{}, fmt.Errorf("routing.router.settings.capacity: %w", err)
 			}
 		case "matrix":
@@ -393,13 +407,7 @@ func ResolveAutomaticPlacementGPUs(placement *PlacementConfig) error {
 	if placement == nil {
 		return nil
 	}
-	needDetection := len(placement.GPUs) == 0
-	for _, gpu := range placement.GPUs {
-		if gpu.CapacityMiB == 0 && !gpu.CapacityExplicitZero {
-			needDetection = true
-		}
-	}
-	if !needDetection {
+	if !automaticPlacementNeedsDetection(placement) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -431,6 +439,52 @@ func ResolveAutomaticPlacementGPUs(placement *PlacementConfig) error {
 		placement.GPUs[i].AutoCapacity = true
 	}
 	return nil
+}
+
+func automaticPlacementNeedsDetection(placement *PlacementConfig) bool {
+	if placement == nil {
+		return false
+	}
+	if len(placement.GPUs) == 0 {
+		return true
+	}
+	for _, gpu := range placement.GPUs {
+		if gpu.CapacityMiB == 0 && !gpu.CapacityExplicitZero {
+			return true
+		}
+	}
+	return false
+}
+
+func applyAutomaticPlacementFallback(placement, fallback *PlacementConfig) {
+	if placement == nil || fallback == nil {
+		return
+	}
+	byUUID := make(map[string]PlacementGPU, len(fallback.GPUs))
+	for _, gpu := range fallback.GPUs {
+		if gpu.AutoCapacity {
+			byUUID[gpu.UUID] = gpu
+		}
+	}
+	if len(placement.GPUs) == 0 {
+		for _, gpu := range fallback.GPUs {
+			if !gpu.AutoCapacity {
+				return
+			}
+			placement.GPUs = append(placement.GPUs, gpu)
+		}
+		return
+	}
+	for i := range placement.GPUs {
+		gpu := &placement.GPUs[i]
+		if gpu.CapacityMiB != 0 || gpu.CapacityExplicitZero {
+			continue
+		}
+		if resolved, ok := byUUID[gpu.UUID]; ok {
+			gpu.CapacityMiB = resolved.CapacityMiB
+			gpu.AutoCapacity = true
+		}
+	}
 }
 
 func validateProfiles(config Config) error {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -32,6 +33,23 @@ var identityMapPaths = map[string]bool{
 // merged in sorted filename order. The merged document is passed through the
 // existing LoadConfigFromReader pipeline unchanged.
 func LoadConfigSources(configPath, configDir string) (Config, error) {
+	return loadConfigSources(configPath, configDir, LoadConfigFromReader)
+}
+
+// LoadConfigSourcesForReadOnly loads the merged configuration without a live
+// NVIDIA query, reusing previously validated automatic GPU capacities where
+// the configured UUIDs still match.
+func LoadConfigSourcesForReadOnly(configPath, configDir string, fallback Config) (Config, error) {
+	var placement *PlacementConfig
+	if capacity := fallback.Routing.Router.Settings.Capacity; capacity != nil {
+		placement = capacity.Placement
+	}
+	return loadConfigSources(configPath, configDir, func(r io.Reader) (Config, error) {
+		return loadConfigFromReader(r, false, placement)
+	})
+}
+
+func loadConfigSources(configPath, configDir string, load func(io.Reader) (Config, error)) (Config, error) {
 	if configPath == "" && configDir == "" {
 		return Config{}, fmt.Errorf("at least one of -config or -config-dir must be provided")
 	}
@@ -92,14 +110,14 @@ func LoadConfigSources(configPath, configDir string) (Config, error) {
 	if merged == nil {
 		// All sources were empty; run the pipeline on empty input so defaults
 		// and validation still apply (e.g. startPort, performance defaults).
-		return LoadConfigFromReader(strings.NewReader(""))
+		return load(strings.NewReader(""))
 	}
 
 	out, err := yaml.Marshal(merged)
 	if err != nil {
 		return Config{}, fmt.Errorf("failed to marshal merged config: %w", err)
 	}
-	return LoadConfigFromReader(strings.NewReader(string(out)))
+	return load(strings.NewReader(string(out)))
 }
 
 // listYAMLFiles returns the top-level *.yml and *.yaml files in dir, sorted by

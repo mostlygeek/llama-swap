@@ -104,6 +104,97 @@ func newPlacementEditManager(t *testing.T) (*Manager, string, string, *fakeRunti
 	return m, path, raw, rt
 }
 
+func TestRoutingPlacementReadUsesValidatedCapacityAfterDriverFailure(t *testing.T) {
+	binDir := t.TempDir()
+	statePath := filepath.Join(binDir, "state")
+	logPath := filepath.Join(binDir, "queries")
+	if err := os.WriteFile(statePath, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+echo "$*" >> "$NVIDIA_FAKE_LOG"
+case "$*" in
+  *--query-compute-apps=*) printf 'No running processes found.\n' ;;
+  *--query-gpu=*)
+    if [ "$(cat "$NVIDIA_FAKE_STATE")" = fail ]; then
+      echo 'driver unavailable' >&2
+      exit 1
+    fi
+    printf 'GPU-11111111-1111-1111-1111-111111111111, 24576, 1000, 512\n'
+    ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(binDir, "nvidia-smi"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("NVIDIA_FAKE_STATE", statePath)
+	t.Setenv("NVIDIA_FAKE_LOG", logPath)
+
+	dir := t.TempDir()
+	modelsDir := filepath.Join(dir, "models")
+	if err := os.Mkdir(modelsDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`models:
+  model:
+    cmd: llama-server --model /m/model.gguf
+    proxy: http://localhost:9999
+    placement:
+      singleMiB: 1024
+modelManager:
+  enabled: true
+  apiKeys: [secret]
+  dirs:
+    - {id: cold, path: %q}
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        placement:
+          gpus:
+            - uuid: %s
+`, modelsDir, placementGPUA)
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(raw), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Routing.Router.Settings.Capacity.Placement.GPUs[0].CapacityMiB; got != 24064 {
+		t.Fatalf("initial automatic capacity = %d, want 24064", got)
+	}
+	m := New(path, "", func() {})
+	t.Cleanup(m.queue.closePersistence)
+	m.Attach(cfg, &fakeRuntime{})
+
+	if err := os.WriteFile(statePath, []byte("fail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := call(m, http.MethodGet, "/api/manager/routing", "secret", nil, nil)
+	if got.Code != http.StatusOK {
+		t.Fatalf("routing GET failed after driver loss: %d %s", got.Code, got.Body)
+	}
+	if !strings.Contains(got.Body.String(), `"capacityMiB":24064`) {
+		t.Fatalf("routing GET omitted cached automatic capacity: %s", got.Body)
+	}
+	after, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("read-only routing GET queried the unavailable driver: before=%q after=%q", before, after)
+	}
+}
+
 func TestRoutingPlacementReadRejectsPoolWriteAndRequiresGroupConfirmation(t *testing.T) {
 	m, path, raw, _ := newPlacementEditManager(t)
 	get := call(m, http.MethodGet, "/api/manager/routing", "secret", nil, nil)
