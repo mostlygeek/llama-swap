@@ -101,6 +101,34 @@ func TestPlacementDriver_RejectsStaleMemorySample(t *testing.T) {
 	require.Equal(t, "driver memory sample is stale", got.UnavailableReason)
 }
 
+func TestPlacementDriver_SharedMemoryDeviceKeepsExplicitBudget(t *testing.T) {
+	now := time.Now()
+	makeSource := func(auto bool) *placementDriverSource {
+		return &placementDriverSource{
+			base: func() []scheduler.GPU {
+				return []scheduler.GPU{{UUID: driverTestGPU, Capacity: 16000 * placementBytesPerMiB, External: 100 * placementBytesPerMiB, AutoCapacity: auto}}
+			},
+			query: func(context.Context, []string) ([]hw.NvidiaPlacementGPU, error) {
+				return []hw.NvidiaPlacementGPU{{UUID: driverTestGPU, MemoryUnavailable: true, SampledAt: now}}, nil
+			},
+		}
+	}
+
+	explicit := makeSource(false)
+	require.NoError(t, explicit.refresh(context.Background()))
+	got := explicit.GPUs()[0]
+	require.False(t, got.Suspect)
+	require.False(t, got.MemoryFresh)
+	require.Equal(t, int64(16000)*placementBytesPerMiB, got.Capacity)
+	require.Equal(t, int64(100)*placementBytesPerMiB, got.External)
+
+	automatic := makeSource(true)
+	require.NoError(t, automatic.refresh(context.Background()))
+	got = automatic.GPUs()[0]
+	require.True(t, got.Suspect)
+	require.Contains(t, got.UnavailableReason, "automatic capacity")
+}
+
 func TestPlacementDriver_LostCardDoesNotHideHealthySibling(t *testing.T) {
 	other := "GPU-22222222-2222-2222-2222-222222222222"
 	base := func() []scheduler.GPU {

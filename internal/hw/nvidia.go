@@ -114,13 +114,14 @@ type nvidiaRecord struct {
 // placement. Process memory is grouped by GPU UUID so the router can subtract
 // its own children without counting their allocations as external pressure.
 type NvidiaPlacementGPU struct {
-	UUID        string
-	TotalMiB    int64
-	ReservedMiB int64
-	UsedMiB     int64
-	Processes   []NvidiaPlacementProcess
-	SampledAt   time.Time
-	Err         string
+	UUID              string
+	TotalMiB          int64
+	ReservedMiB       int64
+	UsedMiB           int64
+	MemoryUnavailable bool
+	Processes         []NvidiaPlacementProcess
+	SampledAt         time.Time
+	Err               string
 }
 
 type NvidiaPlacementProcess struct {
@@ -223,12 +224,22 @@ func parseNvidiaPlacementDevices(output string) ([]NvidiaPlacementGPU, error) {
 		}
 		seen[uuid] = true
 		values := make([]int64, 3)
+		memoryUnavailable := false
 		for j := range values {
-			v, parseErr := strconv.ParseInt(strings.TrimSpace(row[j+1]), 10, 64)
+			value := strings.TrimSpace(row[j+1])
+			if isNvidiaMemoryUnavailable(value) {
+				memoryUnavailable = true
+				continue
+			}
+			v, parseErr := strconv.ParseInt(value, 10, 64)
 			if parseErr != nil || v < 0 {
 				return nil, fmt.Errorf("parsing NVIDIA placement device row %d: invalid memory value %q", i+1, row[j+1])
 			}
 			values[j] = v
+		}
+		if memoryUnavailable {
+			result = append(result, NvidiaPlacementGPU{UUID: uuid, MemoryUnavailable: true})
+			continue
 		}
 		if values[0] <= values[2] || values[1] > values[0] {
 			return nil, fmt.Errorf("parsing NVIDIA placement device row %d: invalid total, used, or reserved memory", i+1)
@@ -239,6 +250,11 @@ func parseNvidiaPlacementDevices(output string) ([]NvidiaPlacementGPU, error) {
 		return nil, errors.New("NVIDIA driver returned no placement devices")
 	}
 	return result, nil
+}
+
+func isNvidiaMemoryUnavailable(value string) bool {
+	value = strings.TrimSpace(value)
+	return strings.EqualFold(value, "N/A") || strings.EqualFold(strings.Trim(value, "[]"), "N/A")
 }
 
 func applyNvidiaPlacementProcesses(gpus []NvidiaPlacementGPU, output string) error {

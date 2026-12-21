@@ -188,6 +188,8 @@ func (s *placementDriverSource) GPUs() []scheduler.GPU {
 			reason = "GPU UUID is absent from the current driver inventory"
 		case device.Err != "":
 			reason = "driver sample failed: " + device.Err
+		case device.MemoryUnavailable && gpus[i].AutoCapacity:
+			reason = "driver does not report memory required for automatic capacity"
 		case device.SampledAt.IsZero() || time.Since(device.SampledAt) < 0 || time.Since(device.SampledAt) > placementDriverMaxAge:
 			reason = "driver memory sample is stale"
 		}
@@ -196,6 +198,10 @@ func (s *placementDriverSource) GPUs() []scheduler.GPU {
 			gpus[i].UnavailableReason = reason
 			gpus[i].MemoryFresh = false
 			s.warn(reason)
+			continue
+		}
+		if device.MemoryUnavailable {
+			gpus[i].MemoryFresh = false
 			continue
 		}
 		if gpus[i].AutoCapacity {

@@ -81,6 +81,19 @@ func TestNvidiaPlacement_ProcessAccounting(t *testing.T) {
 	}
 }
 
+func TestNvidiaPlacement_SharedMemoryDeviceWithoutMetrics(t *testing.T) {
+	gpus, err := parseNvidiaPlacementDevices("GPU-A, [N/A], [N/A], [N/A]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gpus) != 1 || !gpus[0].MemoryUnavailable {
+		t.Fatalf("shared-memory placement device = %#v", gpus)
+	}
+	if _, err := parseNvidiaPlacementDevices("GPU-A, unknown, 9000, 512\n"); err == nil {
+		t.Fatal("unsupported memory field unexpectedly accepted")
+	}
+}
+
 func TestNvidiaPlacementFor_SlowGPUDoesNotExhaustSiblingDeadline(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake nvidia-smi uses a POSIX shell")
