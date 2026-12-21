@@ -16,6 +16,10 @@ const (
 	StateReady    ProcessState = ProcessState("ready")
 	StateStopping ProcessState = ProcessState("stopping")
 
+	// process belongs to a model with disabled: true; it never starts and
+	// requests to it are refused (PR #738)
+	StateDisabled ProcessState = ProcessState("disabled")
+
 	// process is shutdown and will not be restarted
 	StateShutdown ProcessState = ProcessState("shutdown")
 )

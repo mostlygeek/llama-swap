@@ -372,12 +372,12 @@ func (b *baseRouter) RunningModels() map[string]process.ProcessState {
 }
 
 // RunningStatus returns the status snapshot of every process that is not
-// stopped or shut down.
+// stopped, shut down, or disabled.
 func (b *baseRouter) RunningStatus() map[string]process.Status {
 	running := make(map[string]process.Status)
 	for id, p := range b.processes {
 		st := p.Status()
-		if st.State == process.StateStopped || st.State == process.StateShutdown {
+		if st.State == process.StateStopped || st.State == process.StateShutdown || st.State == process.StateDisabled {
 			continue
 		}
 		running[id] = st
@@ -474,6 +474,14 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// A disabled model must be refused before any swap machinery runs, or a
+	// single request would evict loaded models and then fail (PR #738).
+	// FetchContext resolved aliases, so this also covers disabled aliases.
+	if mc, ok := b.config.Models[data.ModelID]; ok && mc.Disabled {
+		swaputil.SendResponse(w, req, http.StatusForbidden, "model is disabled")
+		return
+	}
+
 	// Ignored websocket connections are deliberately kept outside the
 	// scheduler: they cannot start or queue a model, consume concurrency, or
 	// prevent another request from swapping the process out. A process may stop
@@ -503,6 +511,7 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		Admit:      make(chan error, 1),
 		Respond:    make(chan scheduler.HandlerResp),
 		PositionCh: make(chan int, 1),
+		NoEvict:    data.NoEvict,
 	}
 
 	select {

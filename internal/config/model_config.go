@@ -213,6 +213,7 @@ type ModelConfig struct {
 	UnloadAfter   int      `yaml:"ttl"`
 	UnloadTimeout int      `yaml:"unloadTimeout"`
 	Unlisted      bool     `yaml:"unlisted"`
+	Disabled      bool     `yaml:"disabled"`
 	UseModelName  string   `yaml:"useModelName"`
 
 	// PassthroughAnthropic forwards an inbound Anthropic /v1/messages request to
@@ -285,6 +286,7 @@ func (m *ModelConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		UnloadAfter:      MODEL_CONFIG_DEFAULT_TTL, // use GlobalTTL
 		UnloadTimeout:    0,                        // use global UnloadTimeout
 		Unlisted:         false,
+		Disabled:         false,
 		UseModelName:     "",
 		ConcurrencyLimit: 0,
 		Name:             "",

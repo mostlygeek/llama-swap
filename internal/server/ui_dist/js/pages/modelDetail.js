@@ -123,8 +123,10 @@ export function ModelDetailPage(getModelId) {
       m.aliases && m.aliases.length
         ? `<p class="muted model-detail-aliases">Aliases: ${escapeHtml(m.aliases.join(", "))}</p>`
         : "";
-    const action =
-      m.state === "stopped"
+    // A disabled model cannot load or unload: no action button (PR #738).
+    const action = m.disabled
+      ? ""
+      : m.state === "stopped"
         ? `<button class="btn btn--sm" data-load="${escapeHtml(m.id)}">Load</button>`
         : `<button class="btn btn--sm" data-unload="${escapeHtml(m.id)}" ${m.state !== "ready" ? "disabled" : ""}>Unload</button>`;
     headEl.innerHTML = `

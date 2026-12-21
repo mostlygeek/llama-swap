@@ -18,3 +18,11 @@ f1d38508742852af6316f07dc60e21231cf8c953:docs/kb/guides/operations/tailcat-playg
 65b210fbf6203115e9b293c7680bda053c98a223:docs/kb/guides/operations/tailcat.md:generic-api-key:45
 3caf637ffaf996dfefd5e0f49dcbc11bbe19032a:docs/config.example.yaml:generic-api-key:275
 3caf637ffaf996dfefd5e0f49dcbc11bbe19032a:docs/kb/guides/operations/tailcat.md:generic-api-key:45
+# working-tree scans (--no-git) of this fork's own files: documented
+# placeholder keys in docs/config.example.yaml and
+# docs/kb/guides/operations/tailcat.md (same values already allowlisted for
+# upstream history blobs above), and the upstream test fixture's fake Google
+# API key used to pin the redactor.
+docs/config.example.yaml:generic-api-key:275
+docs/kb/guides/operations/tailcat.md:generic-api-key:45
+internal/config/redact_test.go:gcp-api-key:250

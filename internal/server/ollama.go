@@ -27,7 +27,7 @@ func (od *ollamaDispatcher) ListModels() []ollama.ModelInfo {
 	cfg := od.s.cfg
 	out := make([]ollama.ModelInfo, 0, len(cfg.Models))
 	for id, mc := range cfg.Models {
-		if mc.Unlisted {
+		if mc.Unlisted || mc.Disabled {
 			continue
 		}
 		out = append(out, ollama.ModelInfo{

@@ -1261,3 +1261,40 @@ func TestProcessCommand_DisablePassthroughAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestProcessCommand_DisabledModel(t *testing.T) {
+	cmd, _ := simpleResponderCmd(t, "-silent")
+	p, err := New(context.Background(), t.Name(), config.ModelConfig{
+		Cmd:                cmd,
+		Proxy:              "http://127.0.0.1:1",
+		CheckEndpoint:      "/health",
+		HealthCheckTimeout: 10,
+		Disabled:           true,
+	}, logmon.NewWriter(io.Discard), logmon.NewWriter(io.Discard))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { p.Stop(testStopTimeout) })
+
+	if got := p.State(); got != StateDisabled {
+		t.Fatalf("initial state = %s, want %s", got, StateDisabled)
+	}
+
+	// A disabled model refuses to start.
+	if err := p.Run(2 * time.Second); err == nil || !strings.Contains(err.Error(), "is disabled") {
+		t.Fatalf("Run err = %v, want a disabled-model error", err)
+	}
+	if got := p.State(); got != StateDisabled {
+		t.Fatalf("state after Run = %s, want %s", got, StateDisabled)
+	}
+
+	// Requests are refused with 403.
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`)))
+	if w.Code != http.StatusForbidden {
+		t.Errorf("ServeHTTP status = %d, want 403", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "model is disabled") {
+		t.Errorf("body = %q, want the disabled message", w.Body.String())
+	}
+}

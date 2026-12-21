@@ -727,3 +727,60 @@ func TestBaseRouter_Shutdown_StopsAllProcesses(t *testing.T) {
 		t.Errorf("second Shutdown returned nil, want error")
 	}
 }
+
+// TestBaseRouter_DisabledModelRequestRefused pins the PR #738 dispatch gate:
+// a request for a disabled model (or alias) is refused 403 before any swap
+// machinery runs, so loaded sibling models are never evicted by it.
+func TestBaseRouter_DisabledModelRequestRefused(t *testing.T) {
+	yml := `
+models:
+  enabled-model:
+    cmd: serve --port ${PORT}
+  disabled-model:
+    cmd: serve --port ${PORT}
+    disabled: true
+    aliases: [disabled-alias]
+`
+	conf, err := config.LoadConfigFromReader(strings.NewReader(yml))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+	conf.HealthCheckTimeout = 5
+	enabled := newFakeProcess("enabled-model")
+	enabled.markReady()
+	disabled := newFakeProcess("disabled-model")
+	disabled.setState(process.StateDisabled)
+
+	b := newTestBaseWithConfig(t, conf, map[string]process.Process{
+		"enabled-model":  enabled,
+		"disabled-model": disabled,
+	}, &stubPlanner{})
+
+	for _, name := range []string{"disabled-model", "disabled-alias"} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			b.ServeHTTP(w, newRequest(name))
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403 body=%s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), "model is disabled") {
+				t.Errorf("body = %q, want the disabled message", w.Body.String())
+			}
+		})
+	}
+
+	// The loaded sibling must not have been touched.
+	if got := enabled.State(); got != process.StateReady {
+		t.Errorf("enabled model state = %s after refused requests, want ready", got)
+	}
+	if disabled.State() != process.StateDisabled {
+		t.Errorf("disabled model state = %s, want disabled", disabled.State())
+	}
+
+	// An enabled model still routes normally through the same router.
+	w := httptest.NewRecorder()
+	b.ServeHTTP(w, newRequest("enabled-model"))
+	if w.Code != http.StatusOK {
+		t.Errorf("enabled model request status = %d, want 200", w.Code)
+	}
+}

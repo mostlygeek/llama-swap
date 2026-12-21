@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -238,7 +239,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			modelIDs[alias] = struct{}{}
 		}
 
-		if mc.Unlisted {
+		if mc.Unlisted || mc.Disabled {
 			continue
 		}
 		status := modelStatus(id)
@@ -464,16 +465,13 @@ func (s *Server) startPreload() {
 				s.logs.ProxyLogs.Warnf("preload: model %s is not a local model, skipping", modelID)
 				continue
 			}
-			s.logs.ProxyLogs.Infof("preloading model: %s", modelID)
-
-			req, err := http.NewRequestWithContext(s.shutdownCtx, http.MethodGet, "/", nil)
-			if err != nil {
+			if s.cfg.Models[modelID].Disabled {
+				s.logs.ProxyLogs.Warnf("preload: model %s is disabled, skipping", modelID)
 				continue
 			}
-			req = req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: modelID, ModelID: modelID, Metadata: make(map[string]string)}))
+			s.logs.ProxyLogs.Infof("preloading model: %s", modelID)
 
-			dw := &discardResponseWriter{status: http.StatusOK}
-			s.local.ServeHTTP(dw, req)
+			status := s.warmModel(s.shutdownCtx, modelID, false)
 
 			if s.shutdownCtx.Err() != nil {
 				return
@@ -481,11 +479,31 @@ func (s *Server) startPreload() {
 
 			success := s.local.RunningModels()[modelID] == process.StateReady
 			if !success {
-				s.logs.ProxyLogs.Errorf("failed to preload model %s: not ready (status %d)", modelID, dw.status)
+				s.logs.ProxyLogs.Errorf("failed to preload model %s: not ready (status %d)", modelID, status)
 			}
 			event.Emit(swaputil.ModelPreloadedEvent{ModelName: modelID, Success: success})
 		}
 	}()
+}
+
+// warmModel loads modelID by sending a background GET / through the local
+// router, the way a client request would, and returns the HTTP status the
+// request ended with. noEvict makes the scheduler refuse (409) instead of
+// stopping another model. The upstream's own answer to GET / counts too, so a
+// server without a root route reports 404 after loading fine. Cancelling ctx
+// abandons the request; a load it already started still completes.
+func (s *Server) warmModel(ctx context.Context, modelID string, noEvict bool) int {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+	if err != nil {
+		return http.StatusInternalServerError
+	}
+	req = req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{
+		Model: modelID, ModelID: modelID, NoEvict: noEvict, Metadata: make(map[string]string),
+	}))
+
+	dw := &discardResponseWriter{status: http.StatusOK}
+	s.local.ServeHTTP(dw, req)
+	return dw.status
 }
 
 // handleMetrics serves Prometheus-format performance metrics. Returns 503 when

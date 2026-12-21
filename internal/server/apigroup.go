@@ -27,6 +27,7 @@ type apiModel struct {
 	Description   string         `json:"description"`
 	State         string         `json:"state"`
 	Unlisted      bool           `json:"unlisted"`
+	Disabled      bool           `json:"disabled"`
 	PeerID        string         `json:"peerID"`
 	Aliases       []string       `json:"aliases,omitempty"`
 	Capabilities  map[string]any `json:"capabilities,omitempty"`
@@ -139,6 +140,10 @@ func (s *Server) modelStatus() []apiModel {
 			if st.State == process.StateStarting && st.Loading != nil {
 				loading = *st.Loading
 			}
+		} else if mc.Disabled {
+			// A disabled model never starts, so its process state is not in
+			// the running snapshot; report the configured state (PR #738).
+			state = "disabled"
 		}
 		// Same resolution /v1/models uses, so the dashboard and the OpenAI
 		// listing never disagree about what a model can do. Bound by
@@ -152,6 +157,7 @@ func (s *Server) modelStatus() []apiModel {
 			Description:     mc.Description,
 			State:           state,
 			Unlisted:        mc.Unlisted,
+			Disabled:        mc.Disabled,
 			Aliases:         mc.Aliases,
 			Capabilities:    capsMap,
 			ContextLength:   ctxLen,
@@ -195,6 +201,9 @@ func (s *Server) unloadLocalModel(requested string) (int, string) {
 	realName, found := s.cfg.RealModelName(requested)
 	if !found {
 		return http.StatusNotFound, "model not found"
+	}
+	if s.cfg.Models[realName].Disabled {
+		return http.StatusForbidden, "model is disabled"
 	}
 	if !s.local.Handles(realName) {
 		return http.StatusNotFound, "no local server found for requested model"
@@ -469,6 +478,10 @@ func (s *Server) tailcatExposedModelIDs() []string {
 
 	candidates := make(map[string]struct{})
 	for id, mc := range s.cfg.Models {
+		// A disabled model must not be advertised as requestable (PR #738).
+		if mc.Disabled {
+			continue
+		}
 		candidates[id] = struct{}{}
 		for _, alias := range mc.Aliases {
 			candidates[alias] = struct{}{}

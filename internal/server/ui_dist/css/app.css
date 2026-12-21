@@ -166,6 +166,7 @@ table td { padding: 0.5rem; }
 .status--starting,
 .status--stopping { background: color-mix(in srgb, var(--color-warning) 10%, transparent); color: var(--color-warning); }
 .status--stopped { background: color-mix(in srgb, var(--color-error) 10%, transparent); color: var(--color-error); }
+.status--disabled { background: color-mix(in srgb, var(--color-txt-secondary, #888) 10%, transparent); color: var(--color-txt-secondary, #888); }
 
 .btn {
   background: var(--color-surface);

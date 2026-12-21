@@ -59,6 +59,13 @@ type Server struct {
 	// would otherwise leave the retired Server probing alongside the new one.
 	capcompatCancel context.CancelFunc
 
+	// restore reloads hooks.on_unload.restore models after other models stop.
+	// nil when the hook is not configured. See restore.go.
+	restore *restorer
+	// restoreArmed makes startRestore idempotent: StartPreload may be called
+	// more than once and must not stack event subscriptions.
+	restoreArmed atomic.Bool
+
 	// tools is the MCP tool surface served at /api/mcp. Providers are
 	// aggregated here rather than enumerated in the handler, so a future
 	// provider that proxies an upstream MCP endpoint plugs in without
@@ -301,7 +308,13 @@ func New(cfg config.Config, logs *logmon.Group, perfMon *perf.Monitor, st *store
 // invoke it only once the server is ready to claim upstream ports and GPUs
 // (for example, after the previous server finishes Shutdown during a config
 // reload). Safe to call repeatedly; a no-op once Shutdown has begun.
+//
+// This also arms the hooks.on_unload.restore hook: arming here (rather than
+// in New) means a replacement server starts listening for stop events only
+// after the old server finished shutting down, so a reload's teardown does
+// not seed a spurious restore pass.
 func (s *Server) StartPreload() {
+	s.startRestore()
 	s.startPreload()
 }
 
@@ -560,6 +573,7 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 	if s.capcompatCancel != nil {
 		s.capcompatCancel()
 	}
+	s.restore.stop()
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex

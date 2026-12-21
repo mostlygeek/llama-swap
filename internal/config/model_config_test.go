@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConfig_ModelConfigSanitizedCommand(t *testing.T) {
@@ -780,4 +781,19 @@ models:
 	assert.Equal(t, []string{"voicea", "voiceb", "voicec"}, caps.Voices)
 	assert.True(t, caps.Empty(), "voices are not advertised in /v1/models")
 	assert.Equal(t, caps.Voices, caps.Merge(ModelCapConfig{Tools: true}).Voices)
+}
+
+func TestConfig_DisabledModel(t *testing.T) {
+	yml := `
+models:
+  off:
+    cmd: serve --port ${PORT}
+    disabled: true
+  on:
+    cmd: serve --port ${PORT}
+`
+	cfg, err := LoadConfigFromReader(strings.NewReader(yml))
+	require.NoError(t, err)
+	assert.True(t, cfg.Models["off"].Disabled, "disabled: true should parse")
+	assert.False(t, cfg.Models["on"].Disabled, "disabled defaults to false")
 }

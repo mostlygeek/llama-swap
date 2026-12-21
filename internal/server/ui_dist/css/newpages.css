@@ -134,6 +134,7 @@
   font-size: 0.6875rem; background: var(--color-secondary); white-space: nowrap;
 }
 .model-tag--active { background: rgba(33, 128, 141, 0.15); color: var(--color-success); }
+.model-tag--disabled { background: rgba(128, 128, 128, 0.15); color: var(--color-txt-secondary, #888); }
 .model-cap-badges { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.25rem; }
 .model-cap-badge {
   display: inline-block; padding: 0.0625rem 0.4375rem; border-radius: 999px;

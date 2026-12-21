@@ -702,6 +702,18 @@ models:
     unlisted: true
     cmd: some-upstream-server
 
+  # Disabled model example:
+  "disabled-model":
+    # disabled: boolean, true or false
+    # - optional, default: false
+    # - disabled models cannot be loaded or requested (requests return 403)
+    # - they remain in the configuration but act as if they don't exist
+    # - useful for temporarily disabling models without removing config
+    # - excluded from /v1/models, preload and restore; /api/models shows
+    #   them with disabled: true and a greyed-out entry in the UI
+    disabled: true
+    cmd: some-upstream-server
+
   # Docker example:
   # container runtimes like Docker and Podman can be used reliably with
   # a combination of cmd, cmdStop, and ${MODEL_ID}
@@ -770,7 +782,7 @@ models:
 
 # hooks: a dictionary of event triggers and actions
 # - optional, default: empty dictionary
-# - the only supported hook is on_startup
+# - the supported hooks are on_startup and on_unload
 hooks:
   # on_startup: a dictionary of actions to perform on startup
   # - optional, default: empty dictionary
@@ -788,6 +800,22 @@ hooks:
     #   otherwise models will be loaded and swapped out
     preload:
       - "llama"
+
+  # on_unload: actions to perform after a model stops
+  # - optional, default: empty dictionary
+  on_unload:
+    # restore: models to load again after another model stops (unload, ttl,
+    # eviction, crash), e.g. a default model that something swapped out
+    # - optional, default: empty list
+    # - each model is loaded only if that evicts nothing, so a model someone
+    #   requested is never displaced; it is retried after the next stop
+    # - a model that fails to start is not retried until another model stops
+    restore:
+      - "llama"
+
+    # delay: seconds without another model stopping before restoring
+    # - optional, default: 30
+    delay: 30
 
 # routing:
 # Controls how llama-swap decides which models can run at the same time and

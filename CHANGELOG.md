@@ -12,6 +12,26 @@ Long-form entries with full context live in
 
 ### Added
 
+- **`hooks.on_unload.restore`** (upstream PR #1301): after any model stops
+  (unload, ttl, eviction, crash) and no other model has stopped for
+  `hooks.on_unload.delay` seconds (default 30), each `restore` model that is
+  not running is loaded again, in order — but only if loading it evicts
+  nothing, so a model someone requested is never displaced and queued
+  requests always go first. A burst of stops debounces into one pass; a pass
+  waits at most `healthCheckTimeout` + 30s per model so a silent upstream
+  cannot block later restores; unknown names in `restore` fail the config
+  load. Built on a new internal no-evict admission path: internal warm-up
+  requests are rejected with 409 `ErrWouldEvict` instead of evicting.
+  (Adapted: the resume-from-pause trigger is upstream-only — this fork does
+  not carry pause/resume #1273.)
+- **Disabled models** (upstream PR #738, redesigned for this fork): a
+  `disabled: true` model cannot be loaded or requested — starts are refused,
+  requests get 403 `model is disabled` (aliases included), management
+  unloads return 403, it is excluded from `/v1/models` and the ollama
+  listing, preloading and restore skip it with a warning, it never appears
+  in the running list, and `modelStatus` reports `state: "disabled"` with a
+  `disabled: true` flag so the UI greys it out and hides the Load/Unload
+  button. Useful for switching a model off without deleting its config.
 - **`-print-config` flag** (upstream PR #1512): prints the resolved config —
   macros expanded, `${PORT}` filled in, credentials redacted — then exits.
   Takes `.` for everything or a dotted path for one part

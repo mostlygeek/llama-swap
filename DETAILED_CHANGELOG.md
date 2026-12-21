@@ -5,6 +5,123 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-20 — Upstream catch-up batch 3: on_unload.restore, disabled models, PR triage
+
+### What
+
+Two feature ports plus one verification:
+
+**PR #1301 — `hooks.on_unload.restore`** (full port, one adaptation):
+
+- config: `HookOnUnload{Restore []string, Delay int}`; loader resolves
+  restore names via `RealModelName` (aliases allowed, blanks dropped),
+  rejects unknown names and negative delays, defaults Delay to 30 when
+  restore is set (internal/config/config.go, load.go, hooks_test.go)
+- swaputil: `ReqContextData.NoEvict`, `ErrWouldEvict`,
+  `SendError` 409 mapping
+- scheduler: `HandlerReq.NoEvict`; FIFO `loadsWithoutEviction` (join
+  in-flight swap → serve; queued work present → reject; planner evicts
+  nothing and no collision → serve; else reject) — called before `admit`,
+  so no-evict requests never queue. Adapted to this fork's `EvictionFor`
+  signature (passes `s.inFlight` — the PR predates upstream #1419).
+- base router forwards `data.NoEvict` into `HandlerReq`
+- server: `warmModel(ctx, modelID, noEvict)` extracted from the preload
+  loop (preload keeps the process-state success judgment from #1389);
+  `restore.go` restorer: debounced quiet-period timer with generation
+  counters, serialized passes, `ProcessStateChangeEvent` subscription,
+  bounded warm-ups, 409/timeout/state-based logging; wired in
+  `New`/`Shutdown` (nil-safe stop)
+- adaptation: upstream's `InferencePausedEvent` trigger and the
+  `s.pause.Paused()` guard are omitted — this fork has no pause/resume
+  (#1273, scheduled separately); `TestServer_Restore_WaitsForResume`
+  dropped accordingly
+
+**PR #738 — disabled models** (upstream PR targets the pre-refactor
+`proxy/` architecture; redesigned for internal/router + internal/process):
+
+- config: `ModelConfig.Disabled` (+ default false, schema, example)
+- process: `StateDisabled` initial state for disabled configs; `doStart`
+  refuses with "model is disabled"; after a refused start the state
+  returns to disabled instead of stopped; `ServeHTTP` answers 403
+- router: `RunningStatus` excludes disabled processes
+- server: `/v1/models` and the ollama listing exclude disabled models;
+  `modelStatus` reports `state: "disabled"` + `disabled: true`
+  (config-derived fallback, since a disabled process never appears in the
+  running snapshot); `unloadLocalModel` returns 403 (aliases included);
+  preload and restore skip disabled models with warnings
+- UI: models panel hides disabled entries behind the unlisted toggle,
+  shows a grey "disabled" tag, drops the Load/Unload button; new
+  `.model-tag--disabled` / `.status--disabled` styles
+- note: upstream's matrix "solver ignores disabled" is inherent here — a
+  disabled process never reaches a runnable state, so it never enters the
+  running set the solver plans against
+
+**PR #924 — Open WebUI unload**: verified already ported (POST
+`/models/unload`, 19 tests green) — no change.
+
+Deferred to Block 4: PR #1253 busyCheck (881 lines; per-model endpoint
+polling to hold busy upstreams, fixes upstream #1252).
+
+### Why
+
+`restore` closes the "my default model never comes back" gap with a
+never-displaces guarantee; `disabled` gives per-model kill switches
+without config surgery. Both are long-open upstream PRs whose semantics
+this fork wants regardless of upstream merge status.
+
+### Commands
+
+    go build ./... && go vet ./...
+    go test -short ./...
+    GOOS=linux gosec ./...
+    aidc-scan
+
+### Verification
+
+- 5 `TestFIFO_NoEvict_*` (start / reject-on-evict / reject-while-queued /
+  serve-ready / join-in-flight), 5 `TestConfig_Hooks*`, 7
+  `TestServer_Restore_*` (stop, debounce, failed-start, running skip,
+  bounded warm-up, superseded pass, stop-with-server),
+  `TestProcessCommand_DisabledModel` (initial state, refused start with
+  state restore, 403 serve), `TestServer_DisabledModel_Listings`
+  (/v1/models exclusion incl. alias; modelStatus flag+state),
+  `_UnloadRefused` (ID + alias, no unload call), `_PreloadSkipped`
+  (enabled preloads, disabled skipped without event),
+  `TestConfig_DisabledModel` (parse + default).
+- Full `go test -short ./...` green; vet clean; gosec clean.
+
+### Review fixes (fresh-eyes subagent, all applied)
+
+- **H1**: the 403 guard lived only in `ProcessCommand.ServeHTTP`, which on
+  the dispatch path runs *after* a successful swap — a request for a
+  disabled model would first evict loaded siblings, then fail. Fixed with a
+  gate in `baseRouter.ServeHTTP` right after `FetchContext` (aliases
+  resolved), before any swap machinery; regression test
+  `TestBaseRouter_DisabledModelRequestRefused` asserts the sibling stays
+  ready and enabled routing still works. The process-level 403 stays as
+  defense-in-depth.
+- **M2**: `TestServer_Restore_SupersededPassIsSkipped` raced event delivery
+  with a 50ms sleep — replaced with a bounded poll on the generation
+  counter; `restoreTestServer` now writes `restore.delay` under `r.mu`.
+- **M3**: `tailcatExposedModelIDs` advertised disabled models (and their
+  aliases) as requestable — skipped now.
+- **L4**: `Stop()` returned a disabled process to `StateStopped` — new
+  `idleState()` helper used by both the refused-start and Stop paths.
+- **L5**: model detail page still rendered an inert Unload button for a
+  disabled model — action dropped like the panel.
+- **L6**: every config reload seeded a spurious restore pass (the restorer
+  subscribed in `New` before the old server's teardown events). The restorer
+  is now armed in `StartPreload` — after old-server shutdown on reload —
+  with a `restoreArmed` CAS making it idempotent; documented on
+  `StartPreload`.
+
+### Notes
+
+- README refreshed in the same batch (fork relationship, port status,
+  new features, upstream-PR provenance) — the session's point 5.
+
+---
+
 ## 2026-12-20 — Upstream catch-up batch 2: swaputil/server/router fixes + PR shortlist ports
 
 ### What

@@ -168,7 +168,11 @@ func New(
 		waitReadyCh: make(chan waitReadyReq),
 		waitDelay:   cmdWaitDelay,
 	}
-	p.status.Store(&Status{State: StateStopped})
+	initial := StateStopped
+	if conf.Disabled {
+		initial = StateDisabled
+	}
+	p.status.Store(&Status{State: initial})
 
 	go p.run() // #nosec G118 -- lifecycle goroutine intentionally outlives the per-request context
 	return p, nil
@@ -392,7 +396,10 @@ func (p *ProcessCommand) run() {
 						}()
 					}
 				} else {
-					setState(StateStopped)
+					// A disabled model returns to its permanent disabled state
+					// instead of the stopped one, so /api/models keeps
+					// reporting "disabled" after a refused start.
+					setState(p.idleState())
 					notifyWaiters(res.err)
 					req.respond <- res.err
 				}
@@ -410,7 +417,7 @@ func (p *ProcessCommand) run() {
 				if res.cmd != nil {
 					p.killProcess(res.cmd, res.cancel, res.cmdDone, stop.timeout)
 				}
-				setState(StateStopped)
+				setState(p.idleState())
 				notifyWaiters(ErrStartAborted)
 				req.respond <- ErrStartAborted
 				pendingStop = &stop
@@ -455,7 +462,7 @@ func (p *ProcessCommand) run() {
 			}
 			// Stop is a no-op (and not an error) when already Stopped — this
 			// is what makes it idempotent for callers that don't track state.
-			setState(StateStopped)
+			setState(p.idleState())
 			if toreDown {
 				// A process we just killed is not going to become ready, so
 				// release anyone parked on that question rather than leaving
@@ -483,7 +490,20 @@ func (p *ProcessCommand) resolveAbortGrace(abortGrace *atomic.Int64) time.Durati
 	return defaultAbortGraceTimeout
 }
 
+// idleState is the settled state a process returns to when it is not
+// starting, ready, or stopping: disabled models stay disabled (PR #738),
+// everything else reports stopped.
+func (p *ProcessCommand) idleState() ProcessState {
+	if p.config.Disabled {
+		return StateDisabled
+	}
+	return StateStopped
+}
+
 func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout time.Duration, abortGrace *atomic.Int64) startResult {
+	if p.config.Disabled {
+		return startResult{err: fmt.Errorf("model %s is disabled", p.id)}
+	}
 	if p.config.Proxy == "" {
 		return startResult{err: fmt.Errorf("upstream proxy missing")}
 	}
@@ -1056,6 +1076,10 @@ func (p *ProcessCommand) Status() Status {
 }
 
 func (p *ProcessCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if p.config.Disabled {
+		swaputil.SendResponse(w, r, http.StatusForbidden, "model is disabled")
+		return
+	}
 	fn := p.handler.Load()
 	if fn == nil {
 		swaputil.SendResponse(w, r, http.StatusServiceUnavailable, fmt.Sprintf("[%s] process is not ready", p.id))

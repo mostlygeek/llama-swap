@@ -84,3 +84,27 @@ Adaptations to fork architecture:
   package + metric upstreams (#1292, #1393, #1399, #1377, #1369, #1288);
   5 = UI small wins; 6+ = big subsystems one per session; README/docs pass
   at the end.
+
+## Block 3 addendum (same session, 2026-12-20)
+
+- PR #1301 (on_unload.restore + NoEvict admission) fully ported; pause
+  trigger omitted (fork has no #1273). PR #738 (disabled models) redesigned
+  for internal/router+internal/process (upstream PR targeted the old proxy/
+  package). PR #924 verified already ported. PR #1253 deferred to Block 4.
+- README refreshed (point 5): port status through v285-era main,
+  "Intentionally not carried" section, new features, reliability-fix list.
+- Fresh-eyes review found 6 issues, all fixed — most notably **H1**: the
+  disabled-model 403 lived in ProcessCommand.ServeHTTP which runs only
+  *after* a successful swap, so a disabled request would first evict loaded
+  siblings. Moved to a gate in baseRouter.ServeHTTP before swap machinery +
+  regression test. Also: tailcat exposure leak (M3), Stop() state restore
+  (L4), reload-seeded spurious restore pass (L6 — restorer now armed in
+  StartPreload with a CAS), restore-test sleep race (M2), detail-page
+  button (L5).
+- New working-tree gitleaks findings from edited blobs (doc placeholder
+  nodekey + upstream's fake AIza test fixture) allowlisted by fingerprint in
+  .gitleaksignore; `gitleaks detect --no-git` now clean.
+- Gates: `go test -short ./...` green (26 pkgs), vet clean, gosec 0 on
+  linux/darwin/windows, semgrep clean, aidc-scan otherwise clean.
+  Review record: aidc-review-record binary absent in this container; the
+  outcome is recorded here and in DETAILED_CHANGELOG batch-3.

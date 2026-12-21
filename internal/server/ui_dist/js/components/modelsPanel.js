@@ -112,7 +112,7 @@ export function ModelsPanel() {
       (m.name && m.name.toLowerCase().includes(q)) ||
       (m.description && m.description.toLowerCase().includes(q)) ||
       (m.aliases ?? []).some((a) => a.toLowerCase().includes(q));
-    const visibleAll = all.filter((m) => showUnlisted.get() || !m.unlisted);
+    const visibleAll = all.filter((m) => showUnlisted.get() || (!m.unlisted && !m.disabled));
     const filteredAll = visibleAll.filter(matches);
     // A peer group whose name matches shows all of its models.
     const peers = visibleAll
@@ -155,10 +155,13 @@ export function ModelsPanel() {
         ? `<p class="model-aliases">Aliases: ${escapeHtml(m.aliases.join(", "))}</p>`
         : "";
     const unlistedTag = m.unlisted ? `<span class="model-tag model-tag--unlisted">unlisted</span>` : "";
+    const disabledTag = m.disabled ? `<span class="model-tag model-tag--disabled">disabled</span>` : "";
     const rowCls =
       m.state === "ready" ? " models-row-loaded" : m.state !== "stopped" ? " models-row-transition" : "";
-    const action =
-      m.state === "stopped"
+    // A disabled model cannot load or unload: no action button, muted row.
+    const action = m.disabled
+      ? ""
+      : m.state === "stopped"
         ? `<button class="btn btn--sm" data-load="${escapeHtml(m.id)}">Load</button>`
         : `<button class="btn btn--sm" data-unload="${escapeHtml(m.id)}" ${m.state !== "ready" ? "disabled" : ""}>Unload</button>`;
     // Uptime ticks client-side from the server-provided uptimeMs so a
@@ -186,7 +189,7 @@ export function ModelsPanel() {
           <div class="models-name-row">
             <span class="${statusDotClass(m)}" title="${escapeHtml(m.state)}"></span>
             <a class="models-link" href="#/models/${encodeURIComponent(m.id)}">${display}</a>
-            ${unlistedTag}
+            ${unlistedTag}${disabledTag}
             <a class="models-open" href="${modelServerPath(m.id)}" target="_blank" rel="noopener" title="Open model server">↗</a>
           </div>
           ${desc}${aliases}
