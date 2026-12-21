@@ -2,9 +2,18 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -137,7 +146,7 @@ models:
 	assert.Equal(t, "config is valid: 1 model(s), 0 peer(s)\n", buf.String())
 }
 
-func TestServeUnixHTTP_SocketLifecycle(t *testing.T) {
+func TestServeHTTP_UnixSocketLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses Unix filesystem socket semantics")
 	}
@@ -149,8 +158,10 @@ func TestServeUnixHTTP_SocketLifecycle(t *testing.T) {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})}
+	listener, _, err := listenHTTP("unix://"+path, "", "")
+	require.NoError(t, err)
 	done := make(chan error, 1)
-	go func() { done <- serveUnixHTTP(srv, path, "", "") }()
+	go func() { done <- serveHTTP(srv, listener, nil) }()
 	t.Cleanup(func() { srv.Close() })
 
 	client := &http.Client{
@@ -173,13 +184,15 @@ func TestServeUnixHTTP_SocketLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
 
-	require.Error(t, serveUnixHTTP(&http.Server{}, path, "", ""))
+	_, _, err = listenHTTP("unix://"+path, "", "")
+	require.Error(t, err)
 	require.NoError(t, srv.Shutdown(t.Context()))
 	require.ErrorIs(t, <-done, http.ErrServerClosed)
 	assert.NoFileExists(t, path)
 
 	require.NoError(t, os.WriteFile(path, []byte("keep"), 0600))
-	require.Error(t, serveUnixHTTP(&http.Server{}, path, "", ""))
+	_, _, err = listenHTTP("unix://"+path, "", "")
+	require.Error(t, err)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "keep", string(data))
@@ -191,19 +204,131 @@ func TestServeUnixHTTP_SocketLifecycle(t *testing.T) {
 		{"key only", "", "missing.key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := &http.Server{}
-			// Bound the test if an incomplete TLS configuration starts an HTTP server.
-			timeout := time.AfterFunc(5*time.Second, func() { srv.Close() })
-			defer timeout.Stop()
 			var fileErr *os.PathError
-			require.ErrorAs(t, serveUnixHTTP(srv, path, tc.cert, tc.key), &fileErr)
+			_, _, err := listenHTTP("unix://"+path, tc.cert, tc.key)
+			require.ErrorAs(t, err, &fileErr)
 			assert.NoFileExists(t, path)
 		})
 	}
 }
 
-func TestServeUnixHTTP_RequiresAbsolutePath(t *testing.T) {
-	require.ErrorContains(t, serveUnixHTTP(&http.Server{}, "relative.sock", "", ""), "absolute")
+func TestListenHTTP_RequiresAbsoluteUnixPath(t *testing.T) {
+	_, _, err := listenHTTP("unix://relative.sock", "", "")
+	require.ErrorContains(t, err, "absolute")
+}
+
+// TestServeHTTP_TLSUsesCertificateLoadedAtListen removes the certificate and
+// key files after listenHTTP returns: serving must not need to read them again.
+func TestServeHTTP_TLSUsesCertificateLoadedAtListen(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotAfter:     time.Now().Add(time.Hour),
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "tls.crt")
+	keyFile := filepath.Join(dir, "tls.key")
+	require.NoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}), 0600))
+	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0600))
+
+	listener, cert, err := listenHTTP("127.0.0.1:0", certFile, keyFile)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(certFile))
+	require.NoError(t, os.Remove(keyFile))
+
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	done := make(chan error, 1)
+	go func() { done <- serveHTTP(srv, listener, cert) }()
+	t.Cleanup(func() { srv.Close() })
+
+	roots := x509.NewCertPool()
+	parsed, err := x509.ParseCertificate(certDER)
+	require.NoError(t, err)
+	roots.AddCert(parsed)
+	client := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}},
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	resp, err := client.Get("https://" + listener.Addr().String() + "/")
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+	assert.Equal(t, certDER, resp.TLS.PeerCertificates[0].Raw)
+
+	require.NoError(t, srv.Shutdown(t.Context()))
+	require.ErrorIs(t, <-done, http.ErrServerClosed)
+}
+
+// TestLlamaSwap_ListenFailureSkipsPreload runs main with a listener that
+// cannot start. llama-swap must exit without starting the preloaded model,
+// whose process would otherwise outlive it.
+func TestLlamaSwap_ListenFailureSkipsPreload(t *testing.T) {
+	if os.Getenv("LLAMA_SWAP_TEST_RUN_MAIN") == "1" {
+		os.Args = append([]string{os.Args[0]}, strings.Split(os.Getenv("LLAMA_SWAP_TEST_ARGS"), "\n")...)
+		main()
+		return
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the preloaded model's cmd uses touch")
+	}
+
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer held.Close()
+	missingCert := filepath.Join(t.TempDir(), "missing.crt")
+
+	for _, tc := range []struct {
+		name, wantErr string
+		args          []string
+	}{
+		{"address in use", held.Addr().String(), []string{"-listen", held.Addr().String()}},
+		{"missing TLS files", missingCert, []string{"-listen", "127.0.0.1:0", "-tls-cert-file", missingCert, "-tls-key-file", missingCert}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "started")
+			configPath := filepath.Join(dir, "config.yaml")
+			require.NoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf(`
+hooks:
+  on_startup:
+    preload: [model1]
+models:
+  model1:
+    cmd: touch %q
+    proxy: http://127.0.0.1:9
+`, marker)), 0644))
+
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLlamaSwap_ListenFailureSkipsPreload$")
+			args := append([]string{"-config", configPath}, tc.args...)
+			cmd.Env = append(os.Environ(),
+				"LLAMA_SWAP_TEST_RUN_MAIN=1",
+				"LLAMA_SWAP_TEST_ARGS="+strings.Join(args, "\n"),
+			)
+			out, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, "output:\n%s", out)
+			require.Equal(t, 1, exitErr.ExitCode(), "output:\n%s", out)
+			require.Contains(t, string(out), "http server error")
+			require.Contains(t, string(out), tc.wantErr)
+			assert.NotContains(t, string(out), "listening")
+			assert.NotContains(t, string(out), "preloading model")
+			assert.Never(t, func() bool {
+				_, err := os.Stat(marker)
+				return err == nil
+			}, 500*time.Millisecond, 10*time.Millisecond, "the preloaded model's cmd ran")
+		})
+	}
 }
 
 func TestListenURL(t *testing.T) {
