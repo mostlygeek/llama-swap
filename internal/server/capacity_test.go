@@ -29,6 +29,7 @@ func TestServer_PlacementAliasFiltersRemainPerRequest_T02(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test model process uses a POSIX shell")
 	}
+	installPlacementNvidiaDriver(t, "GPU-11111111-1111-1111-1111-111111111111")
 	processScript := filepath.Join(t.TempDir(), "llama-server")
 	require.NoError(t, os.WriteFile(processScript, []byte("#!/bin/sh\nwhile :; do sleep 1; done\n"), 0o755))
 	var mu sync.Mutex
@@ -285,11 +286,13 @@ models:
 	s.StartPreload()
 	select {
 	case e := <-preloaded:
-		require.Equal(t, "m", e.ModelName)
-		require.False(t, e.Success, "offline GPU preload must fail")
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for offline GPU preload result")
+		t.Fatalf("unavailable GPU preload returned early: %+v", e)
+	case <-time.After(250 * time.Millisecond):
 	}
+	if s.local.RunningModels()["m"] == process.StateReady {
+		t.Fatal("preload launched despite unavailable GPU")
+	}
+	s.Shutdown(time.Second)
 	if _, err := os.Stat(launchLog); !os.IsNotExist(err) {
 		contents, _ := os.ReadFile(launchLog)
 		t.Fatalf("llama-server launched despite offline GPU; log=%s, stat err=%v", contents, err)

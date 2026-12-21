@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -22,6 +23,7 @@ type PlacementModel struct {
 	Request   Request
 	Protected bool
 	Policy    PlacementPolicy
+	Slots     int
 	// MaxReplicas opts into a second replica of this logical model. Zero (or
 	// one) is the legacy single-copy behavior; values above two are rejected
 	// at EnablePlacement.
@@ -70,6 +72,7 @@ type PlacementConfig struct {
 	Aliases           map[string]string
 	Clock             func() time.Time
 	GPUs              func() []GPU
+	InstanceMemory    func() map[string]map[string]int64
 	GPUStartBlocked   func(modelID, gpuUUID string) bool
 	EvictionPolicy    string
 	UtilizationMaxAge time.Duration
@@ -152,6 +155,7 @@ type placementState struct {
 	planner     PhysicalPlanner
 	effects     PlacementEffects
 	residents   map[string]*placementResident
+	learned     map[learnedMemoryKey]int64
 	demand      map[string]float64
 	demandAt    map[string]time.Time
 	unaccounted bool
@@ -176,6 +180,11 @@ type placementState struct {
 	moves              map[string]PlacementPolicy
 	manualRequests     map[string]ManualRequestStatus
 	manualRequestOrder []string
+}
+
+type learnedMemoryKey struct {
+	signature ProcessSignature
+	gpuUUID   string
 }
 
 // EnablePlacement opts an otherwise ordinary FIFO into placement mode. It is
@@ -296,6 +305,7 @@ func (s *FIFO) EnablePlacement(cfg PlacementConfig) error {
 		planner:            PhysicalPlanner{UtilizationMaxAge: cfg.UtilizationMaxAge, EvictionPolicy: cfg.EvictionPolicy},
 		effects:            effects,
 		residents:          make(map[string]*placementResident),
+		learned:            make(map[learnedMemoryKey]int64),
 		demand:             make(map[string]float64),
 		demandAt:           make(map[string]time.Time),
 		logicalByPhysical:  make(map[string]string),
@@ -1116,6 +1126,10 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 		return Snapshot{}, false
 	}
 	snapshot := Snapshot{GPUs: gpus}
+	actualByInstance := map[string]map[string]int64(nil)
+	if p.cfg.InstanceMemory != nil {
+		actualByInstance = p.cfg.InstanceMemory()
+	}
 
 	ids := make([]string, 0, len(p.residents))
 	for id := range p.residents {
@@ -1132,6 +1146,24 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 		active := s.inFlight[resident.key]
 		if state == InstanceReady && active >= s.limit(resident.logicalID) {
 			state = InstanceSaturated
+		}
+		if state == InstanceReady && !resident.committed {
+			if model, ok := p.cfg.Models[resident.logicalID]; ok && model.Request.Split == nil {
+				for gpuIndex, gpu := range gpus {
+					if resident.vector[gpuIndex] <= 0 {
+						continue
+					}
+					actual := actualByInstance[resident.key][gpu.UUID]
+					if actual <= resident.vector[gpuIndex] {
+						continue
+					}
+					resident.vector[gpuIndex] = actual
+					key := learnedMemoryKey{signature: resident.signature, gpuUUID: gpu.UUID}
+					if actual > p.learned[key] {
+						p.learned[key] = actual
+					}
+				}
+			}
 		}
 		snapshot.Instances = append(snapshot.Instances, Instance{
 			Key:                 resident.key,
@@ -1150,6 +1182,17 @@ func (s *FIFO) placementSnapshot() (Snapshot, bool) {
 			Opportunistic:       resident.key == ReplicaKey(resident.logicalID) && s.residentCount(resident.logicalID) > 1,
 			LastActive:          resident.lastActive,
 		})
+	}
+	for modelID, model := range p.cfg.Models {
+		if model.Request.Split != nil {
+			continue
+		}
+		for key, actual := range p.learned {
+			if key.signature == model.Request.Signature && actual > model.Request.Single {
+				model.Request.Single = actual
+			}
+		}
+		p.cfg.Models[modelID] = model
 	}
 	return snapshot, true
 }
@@ -1330,8 +1373,7 @@ func (s *FIFO) unavailableGPUReason(now time.Time, fullSnapshot Snapshot, decisi
 		return decision
 	}
 	if offline {
-		decision.Reason = ReasonGPUOffline
-		decision.Detail = "the requested model placement requires an offline GPU"
+		return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Detail: "waiting for an unavailable GPU to recover"}
 	} else {
 		decision.Reason = ReasonCircuitOpen
 		decision.Detail = "GPU placement has failed three consecutive starts; retry is blocked for 60 seconds"
@@ -1397,7 +1439,7 @@ func (s *FIFO) planPlacementRequestSnapshot(req HandlerReq, canonical string, no
 					continue
 				}
 				if gpu.Offline {
-					return Decision{Action: ActionReject, Reason: ReasonGPUOffline, Detail: "forced GPU " + uuid + " is offline"}, true
+					return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Detail: "forced GPU " + uuid + " is unavailable; waiting for recovery"}, false
 				}
 				if gpu.Suspect {
 					return Decision{Action: ActionWait, Reason: ReasonTemporaryCapacity, Detail: "forced GPU " + uuid + " is being probed"}, false
@@ -2452,7 +2494,7 @@ func (s *FIFO) onSwapDonePlacement(ev SwapDone) {
 	}
 
 	if !ready {
-		if s.retryFailedPlacement(sw, logical, live, confirmedStopped, inventoryOK, now) {
+		if s.retryFailedPlacement(sw, logical, live, confirmedStopped, inventoryOK, ev.Err, now) {
 			return
 		}
 		for _, waiter := range live {
@@ -2499,7 +2541,11 @@ func (s *FIFO) onSwapDonePlacement(ev SwapDone) {
 // GPU load, but only after the process is confirmed stopped and the inventory
 // still matches. The retry keeps the original reservation/deadline and rules
 // out both the failed GPU and split/replica fallbacks.
-func (s *FIFO) retryFailedPlacement(sw *activeSwap, canonical string, waiters []HandlerReq, confirmedStopped, inventoryOK bool, now time.Time) bool {
+func (s *FIFO) retryFailedPlacement(sw *activeSwap, canonical string, waiters []HandlerReq, confirmedStopped, inventoryOK bool, loadErr error, now time.Time) bool {
+	var decisionErr PlacementDecisionError
+	if errors.As(loadErr, &decisionErr) && (decisionErr.Reason == ReasonGPUOffline || decisionErr.Reason == ReasonCircuitOpen) {
+		return false
+	}
 	if sw == nil || sw.placement == nil || sw.placementRetries > 0 || !confirmedStopped || !inventoryOK || len(waiters) == 0 {
 		return false
 	}

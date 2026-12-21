@@ -106,10 +106,7 @@
         },
         "placementGPU": {
             "type": "object",
-            "required": [
-                "uuid",
-                "capacityMiB"
-            ],
+            "required": ["uuid"],
             "properties": {
                 "uuid": {
                     "type": "string",
@@ -120,7 +117,7 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 8796093022207,
-                    "description": "Effective GPU memory budget in MiB. Must be positive and fit in int64 bytes."
+                    "description": "Optional effective GPU memory budget in MiB. When omitted, llama-swap reads memory.total minus memory.reserved from the NVIDIA driver at startup and refreshes it during placement. Must be positive and fit in int64 bytes when provided."
                 },
                 "marginMiB": {
                     "type": "integer",
@@ -134,24 +131,20 @@
                     "minimum": 0,
                     "maximum": 8796093022207,
                     "default": 0,
-                    "description": "Memory already used outside llama-swap on this GPU in MiB. marginMiB plus externalMiB must be less than capacityMiB."
+                    "description": "Optional minimum external-memory floor in MiB. Live external usage is measured from the driver and replaces a smaller configured value. marginMiB plus externalMiB must be less than capacityMiB."
                 }
             },
             "additionalProperties": false
         },
         "capacityPlacement": {
             "type": "object",
-            "required": [
-                "gpus"
-            ],
             "properties": {
                 "gpus": {
                     "type": "array",
-                    "minItems": 1,
                     "items": {
                         "$ref": "#/definitions/placementGPU"
                     },
-                    "description": "Ordered GPU budgets. Each UUID may appear only once."
+                    "description": "Optional ordered GPU budgets. When omitted, GPUs and capacities are detected from the NVIDIA driver. Each UUID may appear only once."
                 },
 				"evictionPolicy": {
 					"type": "string",

@@ -38,10 +38,12 @@ type PlacementConfig struct {
 
 // PlacementGPU declares one GPU's effective memory budget in MiB.
 type PlacementGPU struct {
-	UUID        string `yaml:"uuid"`
-	CapacityMiB int64  `yaml:"capacityMiB"`
-	MarginMiB   int64  `yaml:"marginMiB"`
-	ExternalMiB int64  `yaml:"externalMiB"`
+	UUID                 string `yaml:"uuid"`
+	CapacityMiB          int64  `yaml:"capacityMiB"`
+	MarginMiB            int64  `yaml:"marginMiB"`
+	ExternalMiB          int64  `yaml:"externalMiB"`
+	CapacityExplicitZero bool   `yaml:"-" json:"-"`
+	AutoCapacity         bool   `yaml:"-" json:"capacityAuto,omitempty"`
 }
 
 // ModelPlacement declares how a model may be placed on configured GPUs.
@@ -135,6 +137,7 @@ func (g *PlacementGPU) UnmarshalYAML(node *yaml.Node) error {
 		return fmt.Errorf("GPU placement must be a mapping")
 	}
 	seen := make(map[string]struct{}, len(node.Content)/2)
+	capacitySet := false
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key, value := node.Content[i], node.Content[i+1]
 		if key.Tag != "!!str" {
@@ -156,12 +159,19 @@ func (g *PlacementGPU) UnmarshalYAML(node *yaml.Node) error {
 			if err := requirePlacementInteger(value, "GPU placement "+key.Value); err != nil {
 				return err
 			}
+			if key.Value == "capacityMiB" {
+				capacitySet = true
+			}
 		default:
 			return fmt.Errorf("unknown GPU placement setting %q", key.Value)
 		}
 	}
 	type rawPlacementGPU PlacementGPU
-	return node.Decode((*rawPlacementGPU)(g))
+	if err := node.Decode((*rawPlacementGPU)(g)); err != nil {
+		return err
+	}
+	g.CapacityExplicitZero = capacitySet && g.CapacityMiB == 0
+	return nil
 }
 
 // UnmarshalYAML rejects unknown model placement fields and non-integer memory
@@ -297,7 +307,7 @@ func validatePlacementBudget(p *PlacementConfig) (map[string]int64, error) {
 			return nil, fmt.Errorf("GPU uuid %q must match format GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (lowercase hex)", gpu.UUID)
 		}
 		if gpu.CapacityMiB <= 0 {
-			return nil, fmt.Errorf("GPU %q capacityMiB must be a positive integer", gpu.UUID)
+			return nil, fmt.Errorf("GPU %q capacityMiB must be a positive integer after driver detection", gpu.UUID)
 		}
 		if gpu.CapacityMiB > maxPlacementMiB {
 			return nil, fmt.Errorf("GPU %q capacityMiB overflows byte conversion", gpu.UUID)

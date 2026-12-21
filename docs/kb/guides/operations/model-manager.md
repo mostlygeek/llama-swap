@@ -205,10 +205,16 @@ Two cards under **Settings**, signed in with the same key, each with its own
   weights or KV cache on the CPU, and stays one while the file has a RAM
   pool or a model with a RAM reservation.
 
-Capacity can also use explicit per-GPU memory budgets instead of shared
-resource pools. These values are operator-provided; llama-swap does not
-measure free VRAM for admission. In a config that defines the `server-p40`
-macro, a placement router can be set up like this:
+Capacity can also use per-GPU memory budgets instead of shared resource pools.
+Omit `gpus` to detect NVIDIA GPUs and their effective capacity (`memory.total`
+minus `memory.reserved`) from the driver. Omit an individual `capacityMiB` to
+auto-detect that GPU's capacity while keeping an explicit GPU selection. A
+written `capacityMiB` remains an operator override. Runtime placement measures
+memory used by other GPU processes and subtracts it from each fresh budget;
+when the driver sample is missing or stale, new loads on that GPU are blocked.
+Placement never falls back to CPU when driver detection or GPU admission fails.
+In a config that defines the `server-p40` macro, a placement router can be
+set up like this:
 
 ```yaml
 routing:
@@ -217,8 +223,9 @@ routing:
     settings:
       capacity:
         placement:
+          # Omit gpus to detect all supported NVIDIA GPUs automatically.
           gpus:
-            - {uuid: GPU-11111111-1111-1111-1111-111111111111, capacityMiB: 24576, marginMiB: 1024}
+            - {uuid: GPU-11111111-1111-1111-1111-111111111111, marginMiB: 1024}
             - {uuid: GPU-22222222-2222-2222-2222-222222222222, capacityMiB: 24576, marginMiB: 1024}
 models:
   qwen:
@@ -229,8 +236,13 @@ models:
       maxContextTokens: 65536
 ```
 
-`singleMiB` must cover the whole single-GPU process at the largest context you
-allow, including its KV cache. `maxReplicas: 2` opts into at most one extra
+`singleMiB` is the minimum whole-process reservation. After a successful load,
+llama-swap records higher measured process VRAM for that effective launch
+configuration and GPU. A changed GGUF, quantization, context, `-np`, KV type,
+MTP/draft options, environment, or GPU starts from the configured estimate
+again. The measured value never lowers `singleMiB`; own process memory is
+subtracted before external pressure is applied, so it is not counted twice.
+`maxReplicas: 2` opts into at most one extra
 single-GPU copy when a second GPU has enough budget; it does not duplicate a
 split model. Leave it at 0 or 1 to disable replicas. Concurrent requests
 otherwise share the same resident up to its configured concurrency limit and

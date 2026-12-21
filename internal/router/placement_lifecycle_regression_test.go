@@ -16,6 +16,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/hw"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router/scheduler"
 	"github.com/stretchr/testify/require"
@@ -125,12 +126,25 @@ func newControlledPlacementCapacity(t *testing.T, models map[string]config.Model
 	fifo, ok := b.schedule.(*scheduler.FIFO)
 	require.True(t, ok)
 	gpuSnapshot := placementConfig.GPUs
+	driverSource := &placementDriverSource{base: gpuSnapshot, query: func(context.Context, []string) ([]hw.NvidiaPlacementGPU, error) {
+		var observed []hw.NvidiaPlacementGPU
+		for _, gpu := range gpuSnapshot() {
+			observed = append(observed, hw.NvidiaPlacementGPU{UUID: gpu.UUID, TotalMiB: gpu.Capacity / (1 << 20), SampledAt: time.Now()})
+		}
+		return observed, nil
+	}}
+	driverSource.instanceIDs = func() map[int]string { return nil }
+	placementConfig.InstanceMemory = driverSource.InstanceMemory
 	placementConfig.GPUs = func() []scheduler.GPU {
 		gpus := gpuSnapshot()
+		if driverSource.started.Load() {
+			gpus = driverSource.GPUs()
+		}
 		if monitor := b.gpuMonitor.Load(); monitor != nil {
 			offline := monitor.Snapshot()
 			for i := range gpus {
 				gpus[i].Offline = offline[gpus[i].UUID]
+				gpus[i].Suspect = monitor.Suspect(gpus[i].UUID)
 			}
 		}
 		return gpus
@@ -141,7 +155,7 @@ func newControlledPlacementCapacity(t *testing.T, models map[string]config.Model
 	b.testProcessed = make(chan struct{}, 64)
 	go b.run()
 
-	r := &Capacity{baseRouter: b}
+	r := &Capacity{baseRouter: b, driverSource: driverSource}
 	t.Cleanup(func() {
 		for _, fake := range fakes {
 			releaseFakeBlock(fake.serveBlock)
@@ -212,7 +226,7 @@ exit 2
 	require.Eventually(t, func() bool { return lost.State() == process.StateStopped }, 2*time.Second, 10*time.Millisecond)
 	require.Equal(t, process.StateReady, survivor.State(), "the other GPU's process must stay resident")
 	result := servePlacementAsync(r, newRequest("lost"))
-	require.Equal(t, http.StatusServiceUnavailable, waitPlacementHTTP(t, result).code)
+	require.Equal(t, http.StatusServiceUnavailable, waitPlacementHTTPFor(t, result, 7*time.Second).code)
 }
 
 func TestRouterPlacement_SuspectDuringStateStartingLetsLoadFinish(t *testing.T) {
@@ -285,16 +299,28 @@ func TestRouterPlacement_SuspectAtStartRequeuesUntilProbeRecovers(t *testing.T) 
 	require.NoError(t, err)
 
 	probeOnline.Store(false)
+	_, err = monitor.Poll(context.Background())
+	require.NoError(t, err)
+	require.True(t, monitor.Suspect(testGPU0))
 	done := servePlacementAsync(r, newRequest("forced"))
 	select {
 	case result := <-done:
-		known, online := monitor.Online(testGPU0)
-		t.Fatalf("SUSPECT GPU failed request with HTTP %d (suspect=%t known=%t online=%t)", result.code, monitor.Suspect(testGPU0), known, online)
-	case <-time.After(50 * time.Millisecond):
+		t.Fatalf("suspect GPU returned HTTP %d instead of waiting", result.code)
+	case plan := <-p.placements:
+		t.Fatalf("started a load on a suspect GPU: %+v", plan)
+	case <-time.After(100 * time.Millisecond):
 	}
-	require.Eventually(t, func() bool { return monitor.Suspect(testGPU0) }, time.Second, time.Millisecond)
 	probeOnline.Store(true)
-	require.Equal(t, []string{testGPU0}, waitPlacementPlan(t, p).UUIDs)
+	_, err = monitor.Poll(context.Background())
+	require.NoError(t, err)
+	fifo := r.schedule.(*scheduler.FIFO)
+	require.NoError(t, r.runControl(t.Context(), fifo.OnPlacementInventoryChanged))
+	select {
+	case plan := <-p.placements:
+		require.Equal(t, []string{testGPU0}, plan.UUIDs)
+	case <-time.After(time.Second):
+		t.Fatal("healthy GPU did not start a new placement")
+	}
 	p.markReady()
 	require.Equal(t, http.StatusOK, waitPlacementHTTP(t, done).code)
 }
@@ -344,11 +370,15 @@ func waitPlacementPlan(t *testing.T, p *controlledPlacementProcess) process.GPUP
 }
 
 func waitPlacementHTTP(t *testing.T, done <-chan placementHTTPResult) placementHTTPResult {
+	return waitPlacementHTTPFor(t, done, 5*time.Second)
+}
+
+func waitPlacementHTTPFor(t *testing.T, done <-chan placementHTTPResult, timeout time.Duration) placementHTTPResult {
 	t.Helper()
 	select {
 	case result := <-done:
 		return result
-	case <-time.After(5 * time.Second):
+	case <-time.After(timeout):
 		t.Fatal("HTTP request did not complete")
 		return placementHTTPResult{}
 	}

@@ -146,7 +146,7 @@ func TestPlacement_ReuseAndWait(t *testing.T) {
 	}
 }
 
-func TestPlacement_OfflineOnlyFeasibleGPURejectsWithUnavailable(t *testing.T) {
+func TestPlacement_OfflineOnlyFeasibleGPUWaitsForRecovery(t *testing.T) {
 	gpus := []GPU{
 		{UUID: "gpu-0", Rank: 0, Capacity: 24 * placementGiB, Margin: placementGiB, Offline: true},
 		{UUID: "gpu-1", Rank: 1, Capacity: 20 * placementGiB, Margin: placementGiB},
@@ -154,12 +154,8 @@ func TestPlacement_OfflineOnlyFeasibleGPURejectsWithUnavailable(t *testing.T) {
 	f := &FIFO{placement: &placementState{cfg: PlacementConfig{GPUStartBlocked: func(string, string) bool { return false }}, planner: PhysicalPlanner{}}}
 	request := Request{LogicalID: "m", Signature: placementSignature(), Single: 22 * placementGiB}
 	got := f.planReplicasWithUnavailableGPUs("m", placementNow, Snapshot{GPUs: gpus}, request, 1, f.placement.planner)
-	if got.Action != ActionReject || got.Reason != ReasonGPUOffline {
-		t.Fatalf("decision=%s/%s (%s), want immediate offline rejection", got.Action, got.Reason, got.Detail)
-	}
-	err := PlacementDecisionError{Model: "m", Reason: got.Reason, Detail: got.Detail}
-	if err.StatusCode() != 503 {
-		t.Fatalf("offline status=%d, want 503", err.StatusCode())
+	if got.Action != ActionWait || got.Reason != ReasonTemporaryCapacity {
+		t.Fatalf("decision=%s/%s (%s), want wait for recovery", got.Action, got.Reason, got.Detail)
 	}
 }
 

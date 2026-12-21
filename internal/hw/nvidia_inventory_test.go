@@ -64,3 +64,19 @@ func TestNvidiaInventory_GlobalFailureCanProbeDevicesIndividually(t *testing.T) 
 		t.Fatalf("individual probe after recovery: %v", err)
 	}
 }
+
+func TestNvidiaPlacement_ProcessAccounting(t *testing.T) {
+	gpus, err := parseNvidiaPlacementDevices("GPU-A, 24576, 9000, 512\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyNvidiaPlacementProcesses(gpus, "GPU-A, 123, 7000\nGPU-A, 456, 2000\n"); err != nil {
+		t.Fatal(err)
+	}
+	if len(gpus) != 1 || len(gpus[0].Processes) != 2 || gpus[0].Processes[0].PID != 123 || gpus[0].Processes[0].UsedMiB != 7000 {
+		t.Fatalf("parsed process accounting = %#v", gpus)
+	}
+	if err := applyNvidiaPlacementProcesses(gpus, "No running processes found.\n"); err != nil {
+		t.Fatalf("empty process table: %v", err)
+	}
+}

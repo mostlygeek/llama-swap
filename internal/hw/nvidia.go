@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 )
@@ -106,6 +107,159 @@ type nvidiaRecord struct {
 	memoryBytes  uint64
 	driver       string
 	powerLimit   float64
+}
+
+// NvidiaPlacementGPU is one direct, timestamped driver reading for capacity
+// placement. Process memory is grouped by GPU UUID so the router can subtract
+// its own children without counting their allocations as external pressure.
+type NvidiaPlacementGPU struct {
+	UUID        string
+	TotalMiB    int64
+	ReservedMiB int64
+	UsedMiB     int64
+	Processes   []NvidiaPlacementProcess
+	SampledAt   time.Time
+	Err         string
+}
+
+type NvidiaPlacementProcess struct {
+	PID     int
+	UsedMiB int64
+}
+
+// QueryNvidiaPlacement reads both device capacity and per-process allocations
+// directly from nvidia-smi. Any failed or malformed query is an error so
+// callers can fail closed instead of treating a missing reading as free VRAM.
+func QueryNvidiaPlacement(ctx context.Context) ([]NvidiaPlacementGPU, error) {
+	if _, err := exec.LookPath("nvidia-smi"); err != nil {
+		return nil, errNvidiaSMINotAvailable
+	}
+	deviceOutput, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=uuid,memory.total,memory.used,memory.reserved", "--format=csv,noheader,nounits").CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("querying NVIDIA placement devices: %w: %s", err, strings.TrimSpace(string(deviceOutput)))
+	}
+	gpus, err := parseNvidiaPlacementDevices(string(deviceOutput))
+	if err != nil {
+		return nil, err
+	}
+	processOutput, err := exec.CommandContext(ctx, "nvidia-smi", "--query-compute-apps=gpu_uuid,pid,used_memory", "--format=csv,noheader,nounits").CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("querying NVIDIA compute processes: %w: %s", err, strings.TrimSpace(string(processOutput)))
+	}
+	if err := applyNvidiaPlacementProcesses(gpus, string(processOutput)); err != nil {
+		return nil, err
+	}
+	sampledAt := time.Now()
+	for i := range gpus {
+		gpus[i].SampledAt = sampledAt
+	}
+	return gpus, nil
+}
+
+// QueryNvidiaPlacementFor refreshes configured devices independently. A lost
+// card does not hide healthy siblings when a global nvidia-smi query fails.
+func QueryNvidiaPlacementFor(ctx context.Context, uuids []string) ([]NvidiaPlacementGPU, error) {
+	if len(uuids) == 0 {
+		return QueryNvidiaPlacement(ctx)
+	}
+	if _, err := exec.LookPath("nvidia-smi"); err != nil {
+		return nil, errNvidiaSMINotAvailable
+	}
+	const deviceFields = "uuid,memory.total,memory.used,memory.reserved"
+	const processFields = "gpu_uuid,pid,used_memory"
+	result := make([]NvidiaPlacementGPU, 0, len(uuids))
+	for _, uuid := range uuids {
+		deviceOutput, err := exec.CommandContext(ctx, "nvidia-smi", "-i", uuid, "--query-gpu="+deviceFields, "--format=csv,noheader,nounits").CombinedOutput()
+		if err != nil {
+			result = append(result, NvidiaPlacementGPU{UUID: uuid, Err: fmt.Sprintf("querying GPU: %v: %s", err, strings.TrimSpace(string(deviceOutput)))})
+			continue
+		}
+		devices, err := parseNvidiaPlacementDevices(string(deviceOutput))
+		if err != nil || len(devices) != 1 || devices[0].UUID != uuid {
+			if err == nil {
+				err = fmt.Errorf("driver returned an unexpected GPU identity")
+			}
+			result = append(result, NvidiaPlacementGPU{UUID: uuid, Err: err.Error()})
+			continue
+		}
+		processOutput, err := exec.CommandContext(ctx, "nvidia-smi", "-i", uuid, "--query-compute-apps="+processFields, "--format=csv,noheader,nounits").CombinedOutput()
+		if err != nil {
+			devices[0].Err = fmt.Sprintf("querying GPU processes: %v: %s", err, strings.TrimSpace(string(processOutput)))
+		} else if err := applyNvidiaPlacementProcesses(devices, string(processOutput)); err != nil {
+			devices[0].Err = err.Error()
+		}
+		if devices[0].Err == "" {
+			devices[0].SampledAt = time.Now()
+		}
+		result = append(result, devices[0])
+	}
+	return result, nil
+}
+
+func parseNvidiaPlacementDevices(output string) ([]NvidiaPlacementGPU, error) {
+	records, err := csv.NewReader(strings.NewReader(output)).ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("parsing NVIDIA placement devices: %w", err)
+	}
+	var result []NvidiaPlacementGPU
+	seen := make(map[string]bool, len(records))
+	for i, row := range records {
+		if len(row) != 4 {
+			return nil, fmt.Errorf("parsing NVIDIA placement device row %d: expected 4 columns", i+1)
+		}
+		uuid := strings.TrimSpace(row[0])
+		if !strings.HasPrefix(uuid, "GPU-") || seen[uuid] {
+			return nil, fmt.Errorf("parsing NVIDIA placement device row %d: invalid or duplicate UUID %q", i+1, uuid)
+		}
+		seen[uuid] = true
+		values := make([]int64, 3)
+		for j := range values {
+			v, parseErr := strconv.ParseInt(strings.TrimSpace(row[j+1]), 10, 64)
+			if parseErr != nil || v < 0 {
+				return nil, fmt.Errorf("parsing NVIDIA placement device row %d: invalid memory value %q", i+1, row[j+1])
+			}
+			values[j] = v
+		}
+		if values[0] <= values[2] || values[1] > values[0] {
+			return nil, fmt.Errorf("parsing NVIDIA placement device row %d: invalid total, used, or reserved memory", i+1)
+		}
+		result = append(result, NvidiaPlacementGPU{UUID: uuid, TotalMiB: values[0], UsedMiB: values[1], ReservedMiB: values[2]})
+	}
+	if len(result) == 0 {
+		return nil, errors.New("NVIDIA driver returned no placement devices")
+	}
+	return result, nil
+}
+
+func applyNvidiaPlacementProcesses(gpus []NvidiaPlacementGPU, output string) error {
+	byUUID := make(map[string]int, len(gpus))
+	for i := range gpus {
+		byUUID[gpus[i].UUID] = i
+	}
+	if strings.TrimSpace(output) == "" || strings.EqualFold(strings.TrimSpace(output), "No running processes found.") {
+		return nil
+	}
+	records, err := csv.NewReader(strings.NewReader(output)).ReadAll()
+	if err != nil {
+		return fmt.Errorf("parsing NVIDIA compute processes: %w", err)
+	}
+	for i, row := range records {
+		if len(row) != 3 {
+			return fmt.Errorf("parsing NVIDIA compute process row %d: expected 3 columns", i+1)
+		}
+		uuid := strings.TrimSpace(row[0])
+		idx, ok := byUUID[uuid]
+		if !ok {
+			return fmt.Errorf("parsing NVIDIA compute process row %d: unknown GPU %q", i+1, uuid)
+		}
+		pid, pidErr := strconv.Atoi(strings.TrimSpace(row[1]))
+		used, usedErr := strconv.ParseInt(strings.TrimSpace(row[2]), 10, 64)
+		if pidErr != nil || pid <= 0 || usedErr != nil || used < 0 {
+			return fmt.Errorf("parsing NVIDIA compute process row %d: invalid PID or memory", i+1)
+		}
+		gpus[idx].Processes = append(gpus[idx].Processes, NvidiaPlacementProcess{PID: pid, UsedMiB: used})
+	}
+	return nil
 }
 
 func detectNvidia(ctx context.Context, snapshot *HardwareSnapshot) ([]detectedAccelerator, error) {

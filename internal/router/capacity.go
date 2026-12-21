@@ -6,15 +6,24 @@ import (
 	"slices"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/hw"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router/scheduler"
 )
 
 // Capacity shares process and scheduling machinery with Group and Matrix.
-type Capacity struct{ *baseRouter }
+type Capacity struct {
+	*baseRouter
+	driverSource *placementDriverSource
+}
 
-func (c *Capacity) StartGPUInventoryMonitor() { c.baseRouter.startGPUInventoryMonitor() }
+func (c *Capacity) StartGPUInventoryMonitor() {
+	c.baseRouter.startGPUInventoryMonitor()
+	if c.driverSource != nil {
+		c.driverSource.Start(c.shutdownCtx, func() { c.handleGPUInventoryChange() })
+	}
+}
 
 // NewCapacity validates resource limits and starts a router using the shared
 // process lifecycle and scheduler with capacity-based eviction planning. When
@@ -29,6 +38,11 @@ func NewCapacity(conf config.Config, logs *logmon.Group) (*Capacity, error) {
 // UUID; a nil metrics source keeps the legacy behavior.
 func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics MetricSnapshot) (*Capacity, error) {
 	capacity := conf.Routing.Router.Settings.Capacity
+	if capacity != nil && capacity.Placement != nil {
+		if err := config.ResolveAutomaticPlacementGPUs(capacity.Placement); err != nil {
+			return nil, fmt.Errorf("resolving placement GPUs: %w", err)
+		}
+	}
 	if err := config.ValidateCapacity(capacity, conf.Models); err != nil {
 		return nil, err
 	}
@@ -36,6 +50,7 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 	placementEnabled := capacity.Placement != nil
 	var placementGPUs []scheduler.GPU
 	var placementConfig scheduler.PlacementConfig
+	var driverSource *placementDriverSource
 	var replicaIDs []string
 	var replicaModels map[string]config.ModelConfig
 	if placementEnabled {
@@ -110,16 +125,38 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 		if metrics != nil {
 			placementConfig.GPUs = placementGPUsWithMetrics(placementConfig.GPUs, metrics)
 		}
+		baseGPUs := placementConfig.GPUs
+		driverSource = &placementDriverSource{base: baseGPUs, query: hw.QueryNvidiaPlacementFor, warnf: logs.ProxyLogs.Warnf}
+		driverSource.instanceIDs = func() map[int]string {
+			owned := make(map[int]string, len(processes))
+			for id, proc := range processes {
+				if provider, ok := proc.(interface{ CurrentPID() int }); ok {
+					if pid := provider.CurrentPID(); pid > 0 {
+						owned[pid] = id
+					}
+				}
+			}
+			return owned
+		}
+		placementConfig.InstanceMemory = driverSource.InstanceMemory
 		base.placementGPUs = placementGPUs
+		staticGPUs := placementConfig.GPUs
 		placementConfig.GPUStartBlocked = base.gpuStartBlocked
-		gpuSnapshot := placementConfig.GPUs
 		placementConfig.GPUs = func() []scheduler.GPU {
-			gpus := gpuSnapshot()
+			gpus := staticGPUs()
+			if driverSource.started.Load() {
+				gpus = driverSource.GPUs()
+			}
 			if inventory := base.gpuMonitor.Load(); inventory != nil {
 				offline := inventory.Snapshot()
 				for i := range gpus {
-					gpus[i].Offline = offline[gpus[i].UUID]
-					gpus[i].Suspect = inventory.Suspect(gpus[i].UUID)
+					gpus[i].Offline = gpus[i].Offline || offline[gpus[i].UUID]
+					gpus[i].Suspect = gpus[i].Suspect || inventory.Suspect(gpus[i].UUID)
+					if gpus[i].UnavailableReason == "" && gpus[i].Offline {
+						gpus[i].UnavailableReason = "GPU inventory probe reports the device offline"
+					} else if gpus[i].UnavailableReason == "" && gpus[i].Suspect {
+						gpus[i].UnavailableReason = "GPU inventory probe is uncertain"
+					}
 				}
 			}
 			return gpus
@@ -130,7 +167,7 @@ func NewCapacityWithMetrics(conf config.Config, logs *logmon.Group, metrics Metr
 		}
 	}
 	go base.run()
-	return &Capacity{baseRouter: base}, nil
+	return &Capacity{baseRouter: base, driverSource: driverSource}, nil
 }
 
 type capacitySwapper struct {

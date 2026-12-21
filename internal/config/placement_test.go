@@ -1,14 +1,66 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/mostlygeek/llama-swap/internal/hw"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
+
+func TestPlacementConfig_AutoGPUCapacityFromDriver(t *testing.T) {
+	oldQuery := placementDriverQuery
+	placementDriverQuery = func(context.Context) ([]hw.NvidiaPlacementGPU, error) {
+		return []hw.NvidiaPlacementGPU{{UUID: "GPU-11111111-1111-1111-1111-111111111111", TotalMiB: 24576, ReservedMiB: 384}}, nil
+	}
+	t.Cleanup(func() { placementDriverQuery = oldQuery })
+
+	placement := &PlacementConfig{}
+	require.NoError(t, ResolveAutomaticPlacementGPUs(placement))
+	require.Equal(t, []PlacementGPU{{UUID: "GPU-11111111-1111-1111-1111-111111111111", CapacityMiB: 24192, CapacityExplicitZero: false, AutoCapacity: true}}, placement.GPUs)
+}
+
+func TestPlacementConfig_LoadDetectsGPUsAndOmittedCapacity(t *testing.T) {
+	oldQuery := placementDriverQuery
+	placementDriverQuery = func(context.Context) ([]hw.NvidiaPlacementGPU, error) {
+		return []hw.NvidiaPlacementGPU{
+			{UUID: "GPU-11111111-1111-1111-1111-111111111111", TotalMiB: 24576, ReservedMiB: 576},
+			{UUID: "GPU-22222222-2222-2222-2222-222222222222", TotalMiB: 12288, ReservedMiB: 288},
+		}, nil
+	}
+	t.Cleanup(func() { placementDriverQuery = oldQuery })
+
+	routing := strings.Replace(placementRouting, "          gpus:\n            - uuid: GPU-11111111-1111-1111-1111-111111111111\n              capacityMiB: 24000\n              marginMiB: 1000\n              externalMiB: 1000\n            - uuid: GPU-22222222-2222-2222-2222-222222222222\n              capacityMiB: 12000\n              marginMiB: 500\n              externalMiB: 500\n", "          queueTimeoutSeconds: 120\n", 1)
+	cfg, err := LoadConfigFromReader(strings.NewReader(placementModels + routing))
+	require.NoError(t, err)
+	require.Equal(t, []PlacementGPU{
+		{UUID: "GPU-11111111-1111-1111-1111-111111111111", CapacityMiB: 24000, AutoCapacity: true},
+		{UUID: "GPU-22222222-2222-2222-2222-222222222222", CapacityMiB: 12000, AutoCapacity: true},
+	}, cfg.Routing.Router.Settings.Capacity.Placement.GPUs)
+}
+
+func TestPlacementConfig_LoadEmptyGPUsDetectsGPUs(t *testing.T) {
+	oldQuery := placementDriverQuery
+	placementDriverQuery = func(context.Context) ([]hw.NvidiaPlacementGPU, error) {
+		return []hw.NvidiaPlacementGPU{
+			{UUID: "GPU-11111111-1111-1111-1111-111111111111", TotalMiB: 24576, ReservedMiB: 576},
+			{UUID: "GPU-22222222-2222-2222-2222-222222222222", TotalMiB: 12288, ReservedMiB: 288},
+		}, nil
+	}
+	t.Cleanup(func() { placementDriverQuery = oldQuery })
+
+	routing := strings.Replace(placementRouting, "          gpus:\n            - uuid: GPU-11111111-1111-1111-1111-111111111111\n              capacityMiB: 24000\n              marginMiB: 1000\n              externalMiB: 1000\n            - uuid: GPU-22222222-2222-2222-2222-222222222222\n              capacityMiB: 12000\n              marginMiB: 500\n              externalMiB: 500\n", "          gpus: []\n", 1)
+	cfg, err := LoadConfigFromReader(strings.NewReader(placementModels + routing))
+	require.NoError(t, err)
+	require.Equal(t, []PlacementGPU{
+		{UUID: "GPU-11111111-1111-1111-1111-111111111111", CapacityMiB: 24000, AutoCapacity: true},
+		{UUID: "GPU-22222222-2222-2222-2222-222222222222", CapacityMiB: 12000, AutoCapacity: true},
+	}, cfg.Routing.Router.Settings.Capacity.Placement.GPUs)
+}
 
 const placementModels = `models:
   alpha:
@@ -548,13 +600,13 @@ func TestConfig_PlacementValidation(t *testing.T) {
 			"empty GPUs",
 			gpusBlock,
 			"          gpus: []\n",
-			"at least one GPU",
+			"healthy NVIDIA driver",
 		},
 		{
 			"missing GPUs",
 			gpusBlock,
 			"          queueTimeoutSeconds: 10\n",
-			"at least one GPU",
+			"healthy NVIDIA driver",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -123,11 +124,12 @@ func placementGPUList(placement *config.PlacementConfig) []scheduler.GPU {
 	gpus := make([]scheduler.GPU, len(placement.GPUs))
 	for i, gpu := range placement.GPUs {
 		gpus[i] = scheduler.GPU{
-			UUID:     gpu.UUID,
-			Rank:     i,
-			Capacity: gpu.CapacityMiB * placementBytesPerMiB,
-			Margin:   gpu.MarginMiB * placementBytesPerMiB,
-			External: gpu.ExternalMiB * placementBytesPerMiB,
+			UUID:         gpu.UUID,
+			Rank:         i,
+			Capacity:     gpu.CapacityMiB * placementBytesPerMiB,
+			Margin:       gpu.MarginMiB * placementBytesPerMiB,
+			External:     gpu.ExternalMiB * placementBytesPerMiB,
+			AutoCapacity: gpu.AutoCapacity,
 		}
 	}
 	return gpus
@@ -319,6 +321,7 @@ func newPlacementConfig(conf config.Config, gpus []scheduler.GPU) (scheduler.Pla
 				Split:     split,
 			},
 			Protected:             model.Placement.Protected,
+			Slots:                 placementSlots(model),
 			Policy:                schedulerPolicy(model.Placement.Policy),
 			MaxReplicas:           model.Placement.MaxReplicas,
 			ReplicaMinSavings:     time.Duration(model.Placement.ReplicaMinSavingsSeconds) * time.Second,
@@ -357,6 +360,34 @@ func newPlacementConfig(conf config.Config, gpus []scheduler.GPU) (scheduler.Pla
 	}, nil
 }
 
+func placementSlots(model config.ModelConfig) int {
+	args, err := model.SanitizedCommand()
+	if err != nil {
+		return model.ConcurrencyLimit
+	}
+	for i := 0; i < len(args); i++ {
+		value := ""
+		switch {
+		case args[i] == "-np" || args[i] == "--parallel":
+			if i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+		case strings.HasPrefix(args[i], "-np="):
+			value = strings.TrimPrefix(args[i], "-np=")
+		case strings.HasPrefix(args[i], "--parallel="):
+			value = strings.TrimPrefix(args[i], "--parallel=")
+		}
+		if n, parseErr := strconv.Atoi(value); parseErr == nil && n > 0 {
+			return n
+		}
+	}
+	if model.ConcurrencyLimit > 0 {
+		return model.ConcurrencyLimit
+	}
+	return 10
+}
+
 func schedulerPolicy(policy *config.ManualPlacementPolicy) scheduler.PlacementPolicy {
 	if policy == nil {
 		return scheduler.PlacementPolicy{Mode: "auto"}
@@ -377,41 +408,6 @@ func (b *baseRouter) StartPlacement(modelID string, generation uint64, plan sche
 			if err := (*gate)(); err != nil {
 				b.reportSwapDone(ctx, modelID, generation, err)
 				return
-			}
-		}
-		if monitor := b.gpuMonitor.Load(); monitor != nil {
-			probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
-			changed, probeErr := monitor.Poll(probeCtx)
-			probeCancel()
-			if probeErr != nil {
-				b.logger.Warnf("%s: GPU inventory probe failed: %v", b.name, probeErr)
-			}
-			if changed {
-				go b.handleGPUInventoryChange()
-			}
-			for _, uuid := range plan.GPUs {
-				for monitor.Suspect(uuid) {
-					timer := time.NewTimer(time.Second)
-					select {
-					case <-ctx.Done():
-						timer.Stop()
-						return
-					case <-timer.C:
-					}
-					probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
-					changed, probeErr := monitor.Poll(probeCtx)
-					probeCancel()
-					if probeErr != nil {
-						b.logger.Warnf("%s: GPU inventory probe failed while waiting for %s: %v", b.name, uuid, probeErr)
-					}
-					if changed {
-						go b.handleGPUInventoryChange()
-					}
-				}
-				if known, online := monitor.Online(uuid); known && !online {
-					b.reportSwapDone(ctx, modelID, generation, scheduler.PlacementDecisionError{Model: b.logicalPlacementID(modelID), Reason: scheduler.ReasonGPUOffline, Detail: "assigned GPU " + uuid + " is offline"})
-					return
-				}
 			}
 		}
 		for _, uuid := range plan.GPUs {

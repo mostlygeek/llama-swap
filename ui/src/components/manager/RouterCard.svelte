@@ -67,12 +67,15 @@
             {#each d.placement.gpus as budget (budget.uuid)}
               {@const detected = d.detectedGPUs.find((gpu) => gpu.uuid === budget.uuid)}
               {@const actual = d.placementRuntime?.gpus?.find((gpu) => gpu.uuid === budget.uuid)}
+              {@const externalMiB = actual?.externalBytes != null ? Math.ceil(actual.externalBytes / 1048576) : budget.externalMiB}
               {@const loaded = d.placementRuntime?.instances?.filter((instance) => instance.gpus.includes(budget.uuid)) ?? []}
               <div class="rounded border p-2 text-xs" title={budget.uuid}>
                 <strong>GPU{detected?.index ?? "?"} · {detected?.name ?? budget.uuid}</strong>
-                <p>Capacity {mib(budget.capacityMiB)} · margin {mib(budget.marginMiB)} · external {mib(budget.externalMiB)}</p>
-                <p>Usable {mib(Math.max(0, budget.capacityMiB - budget.marginMiB - budget.externalMiB))}</p>
+                <p>Capacity {budget.capacityAuto ? `auto (driver: ${mib(budget.capacityMiB)})` : mib(budget.capacityMiB)} · margin {mib(budget.marginMiB)} · external {mib(externalMiB)}</p>
+                <p>Usable {mib(Math.max(0, budget.capacityMiB - budget.marginMiB - externalMiB))}</p>
                 <p>Measured use: {actual?.usedBytes != null ? mib(Math.ceil(actual.usedBytes / 1048576)) : "Unavailable"}</p>
+                {#if actual?.unavailableReason}<p role="status" class="text-destructive">Unavailable: {actual.unavailableReason}</p>{/if}
+                {#if actual?.memoryFresh === false}<p role="status" class="text-destructive">Driver memory sample is stale or unavailable; new loads are blocked.</p>{/if}
                 <p class="text-muted-foreground">Loaded models: {loaded.length ? loaded.map((instance) => instance.model).join(", ") : "None reported"}</p>
               </div>
             {/each}
