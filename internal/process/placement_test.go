@@ -232,6 +232,37 @@ func TestProcessPlacement_ManualSplitModeAndMTPFixture(t *testing.T) {
 	}
 }
 
+func TestProcessPlacement_StripInlineContextFlags(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "long equals",
+			args: []string{"llama-server", "--ctx-size=4096", "positional"},
+			want: []string{"llama-server", "positional"},
+		},
+		{
+			name: "short equals",
+			args: []string{"llama-server", "-c=4096", "positional"},
+			want: []string{"llama-server", "positional"},
+		},
+		{
+			name: "short attached",
+			args: []string{"llama-server", "-c4096", "positional"},
+			want: []string{"llama-server", "positional"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := stripContextFlags(tt.args); !slices.Equal(got, tt.want) {
+				t.Fatalf("stripContextFlags(%q) = %q, want %q", tt.args, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestProcessPlacement_InvalidPlans(t *testing.T) {
 	conf, argsFile, envFile := placedFakeModel(t, "-m model.gguf")
 	p := newProcessCommand(t, conf)

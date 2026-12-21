@@ -360,8 +360,20 @@ func tensorSplitRatios(bytes []int64) string {
 func stripContextFlags(args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
-		switch normalizePlacedFlag(args[i]) {
-		case "ctx-size", "c":
+		arg := args[i]
+		if len(arg) > 2 && arg[0] == '-' && arg[1] == 'c' && arg[2] >= '0' && arg[2] <= '9' {
+			continue
+		}
+		switch normalizePlacedFlag(arg) {
+		case "ctx-size":
+			if !strings.Contains(arg, "=") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
+			continue
+		case "c":
+			if strings.Contains(arg, "=") {
+				continue
+			}
 			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 			}
