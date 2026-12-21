@@ -89,6 +89,9 @@ func (s *FIFO) applyPlacementEviction(req HandlerReq, canonical string, decision
 		StopProcessesAsync(time.Duration, []string, func())
 	}); ok {
 		p.pendingEvictions[req.Respond] = true
+		for _, key := range keys {
+			p.stoppingVictims[key] = true
+		}
 		asyncStopper.StopProcessesAsync(p.stopTimeout(), keys, func() {
 			s.onPlacementEvictionStopped(req, canonical, keys, now, s.queuedPlacementRequestExists(req))
 		})
@@ -100,6 +103,9 @@ func (s *FIFO) applyPlacementEviction(req HandlerReq, canonical string, decision
 
 func (s *FIFO) onPlacementEvictionStopped(req HandlerReq, canonical string, keys []string, now time.Time, queued bool) {
 	delete(s.placement.pendingEvictions, req.Respond)
+	for _, key := range keys {
+		delete(s.placement.stoppingVictims, key)
+	}
 	stayQueued := s.finishPlacementEvictionStop(req, canonical, keys, now, queued)
 	if !stayQueued {
 		s.removeQueuedPlacementRequest(req)

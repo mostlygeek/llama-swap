@@ -17,6 +17,20 @@ type slowAsyncEvictionEffects struct {
 	done    chan func()
 }
 
+type heldAsyncEvictionEffects struct {
+	*evictionEffects
+	started chan struct{}
+	done    chan func()
+}
+
+func (f *heldAsyncEvictionEffects) StopProcessesAsync(timeout time.Duration, ids []string, done func()) {
+	close(f.started)
+	f.done <- func() {
+		f.evictionEffects.StopProcesses(timeout, ids)
+		done()
+	}
+}
+
 func (f *slowAsyncEvictionEffects) StopProcesses(timeout time.Duration, ids []string) {
 	close(f.started)
 	time.Sleep(300 * time.Millisecond)
@@ -244,6 +258,35 @@ func TestFIFO_PlacementSlowEvictionDoesNotBlockReadyRequest(t *testing.T) {
 	case <-processed:
 	case <-time.After(time.Second):
 		t.Fatal("eviction completion event was not processed")
+	}
+}
+
+func TestFIFO_PlacementPendingEvictionBlocksVictimDispatch(t *testing.T) {
+	now := placementNow
+	base := newEvictionEffects(placementFreshGPUs(now))
+	s := newEvictionFIFO(t, base, map[string]PlacementModel{
+		"m": placementModel(20 * placementGiB),
+		"x": placementModel(20 * placementGiB),
+	}, &now, 0)
+	held := &heldAsyncEvictionEffects{
+		evictionEffects: base,
+		started:         make(chan struct{}),
+		done:            make(chan func(), 1),
+	}
+	s.placement.effects = held
+	seedEvictionResident(s, base, "x", "x", 20*placementGiB, 0, placementAgo(30))
+	seedEvictionResident(s, base, "y", "y", 20*placementGiB, 1, placementAgo(10))
+
+	s.OnRequest(reqCh("m"))
+	<-held.started
+
+	victimRequest := reqCh("x")
+	s.OnRequest(victimRequest)
+	if got := base.served("x"); got != 0 {
+		t.Fatalf("victim request dispatched to stopping instance %d times", got)
+	}
+	if !s.queuedPlacementRequestExists(victimRequest) {
+		t.Fatal("request for the pending eviction victim was not queued")
 	}
 }
 

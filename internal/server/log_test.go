@@ -132,18 +132,7 @@ func TestServer_ClientIP(t *testing.T) {
 		want  string
 	}{
 		{"remote addr", func(r *http.Request) { r.RemoteAddr = "10.0.0.5:1234" }, "10.0.0.5"},
-		{"x-forwarded-for", func(r *http.Request) {
-			r.Header.Set("X-Forwarded-For", "1.2.3.4, 5.6.7.8")
-		}, "1.2.3.4"},
-		{"x-real-ip", func(r *http.Request) { r.Header.Set("X-Real-IP", "9.9.9.9") }, "9.9.9.9"},
-		{"x-forwarded-for whitespace-only first entry falls back to x-real-ip", func(r *http.Request) {
-			r.Header.Set("X-Forwarded-For", "   , 5.6.7.8")
-			r.Header.Set("X-Real-IP", "9.9.9.9")
-		}, "9.9.9.9"},
-		{"x-forwarded-for empty first entry falls back to remote addr", func(r *http.Request) {
-			r.Header.Set("X-Forwarded-For", ",5.6.7.8")
-			r.RemoteAddr = "10.0.0.9:1234"
-		}, "10.0.0.9"},
+		{"unparseable remote addr", func(r *http.Request) { r.RemoteAddr = "unknown" }, "unknown"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -154,6 +143,17 @@ func TestServer_ClientIP(t *testing.T) {
 				t.Errorf("clientIP() = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+func TestClientIP_IgnoresForwardedHeaders(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "10.0.0.5:1234"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4")
+	r.Header.Set("X-Real-IP", "9.9.9.9")
+
+	if got := clientIP(r); got != "10.0.0.5" {
+		t.Errorf("clientIP() = %q, want RemoteAddr host 10.0.0.5", got)
 	}
 }
 

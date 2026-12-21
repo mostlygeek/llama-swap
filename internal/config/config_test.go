@@ -44,6 +44,36 @@ groups:
 	assert.Contains(t, err.Error(), "model member model2 is used in multiple groups:")
 }
 
+func TestConfig_RejectsUnknownYAMLKeys(t *testing.T) {
+	tests := map[string]string{
+		"root": `
+models: {}
+unknownRoot: true
+`,
+		"model": `
+models:
+  m:
+    cmd: llama-server --port 5800
+    proxy: http://localhost:5800
+    unknownModel: true
+`,
+		"routing": `
+models: {}
+routing:
+  router:
+    use: group
+    unknownRouting: true
+`,
+	}
+	for name, content := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadConfigFromReader(strings.NewReader(content))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "field")
+		})
+	}
+}
+
 func TestConfig_GroupMemberIsNotAlias(t *testing.T) {
 	models := `
 models:

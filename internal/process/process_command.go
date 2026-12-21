@@ -71,6 +71,39 @@ func newProxyErrorHandler(id string, proxyLogger *logmon.Monitor) func(http.Resp
 // the stop request, and stays independent of the caller's graceful timeout.
 const cmdWaitDelay = 10 * time.Second
 
+func redactStartCommandArgs(args []string) []string {
+	redacted := append([]string(nil), args...)
+	for i := 0; i < len(redacted); i++ {
+		flag, _, hasValue := strings.Cut(redacted[i], "=")
+		normalized := strings.ReplaceAll(strings.ToLower(strings.TrimLeft(flag, "-")), "_", "-")
+		if normalized != "api-key" && normalized != "hf-token" {
+			continue
+		}
+		if hasValue {
+			redacted[i] = flag + "=[REDACTED]"
+			continue
+		}
+		if i+1 < len(redacted) {
+			i++
+			redacted[i] = "[REDACTED]"
+		}
+	}
+	return redacted
+}
+
+func redactStartCommandEnv(env []string) []string {
+	redacted := make([]string, len(env))
+	for i, entry := range env {
+		key, _, hasValue := strings.Cut(entry, "=")
+		if hasValue {
+			redacted[i] = key + "=[REDACTED]"
+		} else {
+			redacted[i] = entry
+		}
+	}
+	return redacted
+}
+
 // parentCancelGraceTimeout is the graceful timeout used when the process is
 // torn down because parentCtx was cancelled (final router teardown or app
 // shutdown). In the normal flow the process has already been stopped via
@@ -599,16 +632,19 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	cmd.WaitDelay = p.waitDelay
 	setProcAttributes(cmd)
 
-	p.proxyLogger.Debugf("<%s> Executing start command: %s, env: %s", p.id, strings.Join(args, " "), strings.Join(p.config.Env, ", "))
+	redactedArgs := redactStartCommandArgs(args)
+	p.proxyLogger.Debugf("<%s> Executing start command: %s, env: %s", p.id, strings.Join(redactedArgs, " "), strings.Join(redactStartCommandEnv(p.config.Env), ", "))
 
 	cmdDone := make(chan struct{})
-	if err := cmd.Start(); err != nil {
+	releaseParentThread, err := startProcess(cmd)
+	if err != nil {
 		cmdCancel()
-		return startResult{err: fmt.Errorf("failed to start command '%s': %w", strings.Join(args, " "), err)}
+		return startResult{err: fmt.Errorf("failed to start command '%s': %w", strings.Join(redactedArgs, " "), err)}
 	}
 	p.childPID.Store(int64(cmd.Process.Pid))
 
 	go func() {
+		defer releaseParentThread()
 		defer p.childPID.CompareAndSwap(int64(cmd.Process.Pid), 0)
 		waitErr := cmd.Wait()
 		switch st := p.State(); {

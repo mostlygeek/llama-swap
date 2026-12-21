@@ -258,6 +258,13 @@ func main() {
 		slog.Error("failed to load config", "config", *flagConfig, "config-dir", *flagConfigDir, "error", err)
 		os.Exit(1)
 	}
+	initialConfigHash, err := hashConfigSources(*flagConfig, *flagConfigDir)
+	if err != nil {
+		slog.Error("failed to hash config sources", "error", err)
+		os.Exit(1)
+	}
+	var reloadHashes reloadHashTracker
+	reloadHashes.markApplied(initialConfigHash)
 	if err := configureTailcatListener(&cfg, *flagListenTailcat); err != nil {
 		slog.Error("invalid Tailcat listener configuration", "error", err)
 		os.Exit(1)
@@ -385,8 +392,14 @@ func main() {
 	activeSrv := initialSrv
 	activeStore := initialStore
 	activeStorePaths := initialStorePaths
+	requestGate := newRequestDrainGate()
 
 	tailcatHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		release, err := requestGate.enter(r.Context())
+		if err != nil {
+			return
+		}
+		defer release()
 		activeMu.RLock()
 		srv := activeSrv
 		activeMu.RUnlock()
@@ -427,6 +440,11 @@ func main() {
 	httpServer := &http.Server{
 		Addr: listenAddr,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			release, err := requestGate.enter(r.Context())
+			if err != nil {
+				return
+			}
+			defer release()
 			activeMu.RLock()
 			srv := activeSrv
 			activeMu.RUnlock()
@@ -439,9 +457,19 @@ func main() {
 
 	var reloadMu sync.Mutex
 
-	reload := func() {
+	reload := func(force bool) {
 		reloadMu.Lock()
 		defer reloadMu.Unlock()
+
+		configHash, err := hashConfigSources(*flagConfig, *flagConfigDir)
+		if err != nil {
+			proxyLog.Warnf("failed to hash config sources before reload: %v", err)
+			return
+		}
+		if !force && !reloadHashes.needsReload(configHash) {
+			proxyLog.Debug("ignoring duplicate config watcher event")
+			return
+		}
 
 		proxyLog.Info("reloading configuration")
 
@@ -490,6 +518,14 @@ func main() {
 			currentTailcat.SetLogger(tailcatLogger(newCfg))
 		}
 
+		drainDeadline := time.Now().Add(shutdownTimeout)
+		drainCtx, cancelDrain := context.WithDeadline(context.Background(), drainDeadline)
+		drained := requestGate.beginDrain(drainCtx)
+		cancelDrain()
+		if !drained {
+			proxyLog.Warnf("in-flight requests did not drain within %v; stopping the old server", shutdownTimeout)
+		}
+
 		activeMu.Lock()
 		old := activeSrv
 		oldStore := activeStore
@@ -506,7 +542,13 @@ func main() {
 		if storeChanged {
 			storeToClose = oldStore
 		}
-		finalizeReload(old, newSrv, storeToClose, shutdownTimeout, proxyLog, modelManager.Retired)
+		remaining := time.Until(drainDeadline)
+		if remaining <= 0 {
+			remaining = time.Millisecond
+		}
+		finalizeReload(old, newSrv, storeToClose, remaining, proxyLog, modelManager.Retired)
+		requestGate.endDrain()
+		reloadHashes.markApplied(configHash)
 
 		// Notify UI after a short delay so it can refresh model state.
 		time.AfterFunc(3*time.Second, func() {
@@ -524,7 +566,7 @@ func main() {
 			case <-watcherCtx.Done():
 				return
 			case <-reloadRequests:
-				reload()
+				reload(true)
 			}
 		}
 	}()
@@ -542,7 +584,7 @@ func main() {
 				(&configwatcher.Watcher{
 					Path:     absConfigPath,
 					Interval: configwatcher.DefaultInterval,
-					OnChange: reload,
+					OnChange: func() { reload(false) },
 				}).Run(watcherCtx)
 			}()
 		}
@@ -557,7 +599,7 @@ func main() {
 				(&configwatcher.DirWatcher{
 					Path:     absConfigDir,
 					Interval: configwatcher.DefaultInterval,
-					OnChange: reload,
+					OnChange: func() { reload(false) },
 				}).Run(watcherCtx)
 			}()
 		}
@@ -599,7 +641,7 @@ func main() {
 			switch sig {
 			case syscall.SIGHUP:
 				proxyLog.Info("received SIGHUP, reloading config")
-				go reload()
+				go reload(true)
 			case syscall.SIGINT, syscall.SIGTERM:
 				proxyLog.Infof("received signal %v, shutting down", sig)
 				watcherCancel()

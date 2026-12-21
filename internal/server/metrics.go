@@ -213,6 +213,21 @@ func (mp *metricsMonitor) Close() error {
 	return nil
 }
 
+func forwardedIP(r *http.Request) (ip string, ok bool) {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		first, _, _ := strings.Cut(xff, ",")
+		if trimmed := strings.TrimSpace(first); trimmed != "" {
+			return trimmed, true
+		}
+	}
+	if xr := r.Header.Get("X-Real-IP"); xr != "" {
+		if trimmed := strings.TrimSpace(xr); trimmed != "" {
+			return trimmed, true
+		}
+	}
+	return "", false
+}
+
 // activitySource returns connection metadata for activity records. It
 // prefers Tailcat's authenticated source, then falls back to the
 // X-Forwarded-For/X-Real-IP headers (prefixed with "xff:" since a proxy
@@ -502,11 +517,91 @@ func filterAcceptEncoding(acceptEncoding string) string {
 	return strings.Join(filtered, ", ")
 }
 
-// responseBodyCopier tees the upstream response to the client while buffering
-// it for metrics parsing. Status defaults to 200 until WriteHeader is called.
+const (
+	maxBodyCaptureBytes = 1 << 20
+	bodyCaptureHeadSize = maxBodyCaptureBytes / 2
+	bodyCaptureTailSize = maxBodyCaptureBytes - bodyCaptureHeadSize
+)
+
+type responseBodyCapture struct {
+	head      []byte
+	tail      []byte
+	tailStart int
+	tailLen   int
+	total     int64
+}
+
+func newResponseBodyCapture() *responseBodyCapture {
+	return &responseBodyCapture{}
+}
+
+func (c *responseBodyCapture) Write(p []byte) (int, error) {
+	n := len(p)
+	c.total += int64(n)
+	if len(c.head) < bodyCaptureHeadSize {
+		headBytes := min(len(p), bodyCaptureHeadSize-len(c.head))
+		c.head = append(c.head, p[:headBytes]...)
+		p = p[headBytes:]
+	}
+	c.writeTail(p)
+	return n, nil
+}
+
+func (c *responseBodyCapture) writeTail(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	if c.tail == nil {
+		c.tail = make([]byte, bodyCaptureTailSize)
+	}
+	if len(p) >= len(c.tail) {
+		copy(c.tail, p[len(p)-len(c.tail):])
+		c.tailStart = 0
+		c.tailLen = len(c.tail)
+		return
+	}
+	if overflow := c.tailLen + len(p) - len(c.tail); overflow > 0 {
+		c.tailStart = (c.tailStart + overflow) % len(c.tail)
+		c.tailLen -= overflow
+	}
+	writeAt := (c.tailStart + c.tailLen) % len(c.tail)
+	first := min(len(p), len(c.tail)-writeAt)
+	copy(c.tail[writeAt:], p[:first])
+	copy(c.tail, p[first:])
+	c.tailLen += len(p)
+}
+
+func (c *responseBodyCapture) Bytes() []byte {
+	separatorLen := 0
+	if c.total > maxBodyCaptureBytes {
+		separatorLen = 2
+	}
+	out := make([]byte, len(c.head)+separatorLen+c.tailLen)
+	copy(out, c.head)
+	if c.tailLen == 0 {
+		return out
+	}
+	tailOffset := len(c.head) + separatorLen
+	if separatorLen != 0 {
+		out[len(c.head)] = '\n'
+		out[len(c.head)+1] = '\n'
+	}
+	first := min(c.tailLen, len(c.tail)-c.tailStart)
+	copy(out[tailOffset:], c.tail[c.tailStart:c.tailStart+first])
+	copy(out[tailOffset+first:], c.tail[:c.tailLen-first])
+	return out
+}
+
+func (c *responseBodyCapture) Len() int {
+	return len(c.head) + c.tailLen
+}
+
+// responseBodyCopier tees the upstream response to the client while keeping a
+// bounded head and tail for metrics parsing. Status defaults to 200 until
+// WriteHeader is called.
 type responseBodyCopier struct {
 	http.ResponseWriter
-	body        *bytes.Buffer
+	body        *responseBodyCapture
 	tee         io.Writer
 	status      int
 	wroteHeader bool
@@ -518,7 +613,7 @@ type responseBodyCopier struct {
 }
 
 func newBodyCopier(w http.ResponseWriter) *responseBodyCopier {
-	buf := &bytes.Buffer{}
+	buf := newResponseBodyCapture()
 	return &responseBodyCopier{
 		ResponseWriter: w,
 		body:           buf,

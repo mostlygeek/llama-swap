@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package process
 
@@ -14,6 +14,10 @@ import (
 // that holds the inherited stdout/stderr pipes open.
 func setProcAttributes(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
+func startProcess(cmd *exec.Cmd) (func(), error) {
+	return func() {}, cmd.Start()
 }
 
 // terminateProcessTree sends SIGTERM to the whole process group led by the

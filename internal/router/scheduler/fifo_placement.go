@@ -176,6 +176,7 @@ type placementState struct {
 	arrivals           map[chan HandlerResp]time.Time
 	contextTransitions map[string]contextTransition
 	pendingEvictions   map[chan HandlerResp]bool
+	stoppingVictims    map[string]bool
 	placementRetryAt   time.Time
 	timings            map[string]replicaTiming
 	serviceStarts      map[string]placementServiceStart
@@ -316,6 +317,7 @@ func (s *FIFO) EnablePlacement(cfg PlacementConfig) error {
 		arrivals:           make(map[chan HandlerResp]time.Time),
 		contextTransitions: make(map[string]contextTransition),
 		pendingEvictions:   make(map[chan HandlerResp]bool),
+		stoppingVictims:    make(map[string]bool),
 		timings:            make(map[string]replicaTiming),
 		serviceStarts:      make(map[string]placementServiceStart),
 		moves:              make(map[string]PlacementPolicy),
@@ -2091,6 +2093,9 @@ func (s *FIFO) replicaAdmissionAllowed(canonical string, queued int) bool {
 func (s *FIFO) placementVictimizes(instanceKey string) bool {
 	if instanceKey == "" {
 		return false
+	}
+	if s.placement.stoppingVictims[instanceKey] {
+		return true
 	}
 	for _, sw := range s.active {
 		if sw.placement == nil {

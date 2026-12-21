@@ -116,6 +116,30 @@ func TestProcessCommand_EnsureReadyDuringStop(t *testing.T) {
 	}
 }
 
+func TestProcessCommand_RedactsStartCommandSecrets(t *testing.T) {
+	args := []string{"llama-server", "--api-key", "api-secret", "--hf-token=hf-secret", "--port", "5800"}
+	env := []string{"HF_TOKEN=env-secret", "PORT=5800"}
+
+	gotArgs := redactStartCommandArgs(args)
+	gotEnv := redactStartCommandEnv(env)
+	for _, secret := range []string{"api-secret", "hf-secret"} {
+		if strings.Contains(strings.Join(gotArgs, " "), secret) {
+			t.Errorf("redacted command still contains %q: %v", secret, gotArgs)
+		}
+	}
+	if strings.Contains(strings.Join(gotEnv, ","), "env-secret") {
+		t.Errorf("redacted environment still contains secret: %v", gotEnv)
+	}
+	if !strings.Contains(strings.Join(gotArgs, " "), "--api-key [REDACTED]") ||
+		!strings.Contains(strings.Join(gotArgs, " "), "--hf-token=[REDACTED]") {
+		t.Errorf("secret flags are not visibly redacted: %v", gotArgs)
+	}
+	if !strings.Contains(strings.Join(gotEnv, ","), "HF_TOKEN=[REDACTED]") ||
+		!strings.Contains(strings.Join(gotEnv, ","), "PORT=[REDACTED]") {
+		t.Errorf("environment values should all be redacted: %v", gotEnv)
+	}
+}
+
 // TestProcessCommand_EnsureReadyIsIdempotent covers the settled states:
 // EnsureReady on a ready process is a no-op, and it reports an error once the
 // process has been shut down.

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -40,6 +41,136 @@ func TestConfigureTailcatListener_RequiresModels(t *testing.T) {
 	cfg.Tailcat.Models = []string{"model"}
 	require.NoError(t, configureTailcatListener(&cfg, "/path/to/server.private.json"))
 	assert.True(t, cfg.TailcatEnabled())
+}
+
+func TestConfigReloadDeduplicatesManagerSaveAndWatcher(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("models: {}\n"), 0o600))
+	initial, err := hashConfigSources(configPath, "")
+	require.NoError(t, err)
+	var tracker reloadHashTracker
+	tracker.markApplied(initial)
+	reloads := 0
+
+	require.NoError(t, os.WriteFile(configPath, []byte("models: {}\nstartPort: 5801\n"), 0o600))
+	saved, err := hashConfigSources(configPath, "")
+	require.NoError(t, err)
+	reload := func(hash [32]byte, force bool) {
+		if !force && !tracker.needsReload(hash) {
+			return
+		}
+		reloads++
+		tracker.markApplied(hash)
+	}
+	reload(saved, true)
+	reload(saved, false)
+
+	require.Equal(t, 1, reloads)
+}
+
+func TestReloadDrainWaitsForSlowUpstreamBeforeReplacingServer(t *testing.T) {
+	oldStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseOld:
+		default:
+			close(releaseOld)
+		}
+	}()
+	oldUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(oldStarted)
+		<-releaseOld
+		_, _ = io.WriteString(w, "old")
+	}))
+	defer oldUpstream.Close()
+	newUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "new")
+	}))
+	defer newUpstream.Close()
+
+	gate := newRequestDrainGate()
+	var activeMu sync.RWMutex
+	active := oldUpstream
+	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		release, err := gate.enter(r.Context())
+		if err != nil {
+			http.Error(w, "request cancelled", http.StatusServiceUnavailable)
+			return
+		}
+		defer release()
+		activeMu.RLock()
+		upstream := active
+		activeMu.RUnlock()
+		resp, err := upstream.Client().Get(upstream.URL)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(w, resp.Body)
+	})
+
+	oldResponse := httptest.NewRecorder()
+	oldRequest := httptest.NewRequest(http.MethodGet, "/", nil)
+	oldDone := make(chan struct{})
+	go func() {
+		dispatch.ServeHTTP(oldResponse, oldRequest)
+		close(oldDone)
+	}()
+	<-oldStarted
+
+	drainDone := make(chan bool, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		drainDone <- gate.beginDrain(ctx)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		gate.mu.Lock()
+		draining := gate.draining
+		gate.mu.Unlock()
+		if draining {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("reload drain did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	newResponse := httptest.NewRecorder()
+	newRequest := httptest.NewRequest(http.MethodGet, "/", nil)
+	newDone := make(chan struct{})
+	go func() {
+		dispatch.ServeHTTP(newResponse, newRequest)
+		close(newDone)
+	}()
+	select {
+	case <-newDone:
+		t.Fatal("new request was dispatched before the old upstream drained")
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	close(releaseOld)
+	select {
+	case <-oldDone:
+	case <-time.After(time.Second):
+		t.Fatal("old request did not finish")
+	}
+	require.True(t, <-drainDone)
+	activeMu.Lock()
+	active = newUpstream
+	activeMu.Unlock()
+	gate.endDrain()
+	select {
+	case <-newDone:
+	case <-time.After(time.Second):
+		t.Fatal("new request did not resume after server replacement")
+	}
+	assert.Equal(t, "old", oldResponse.Body.String())
+	assert.Equal(t, "new", newResponse.Body.String())
 }
 
 func TestConfigureTailcatListener_DisabledWithoutFlag(t *testing.T) {

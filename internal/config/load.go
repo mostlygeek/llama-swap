@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -39,9 +40,10 @@ func loadConfigFromReader(r io.Reader, resolveAutomaticPlacement bool, fallback 
 	if err != nil {
 		return Config{}, err
 	}
+	delete(raw, "defs")
 
-	var node yaml.Node
-	if err = node.Encode(raw); err != nil {
+	resolvedYAML, err := yaml.Marshal(raw)
+	if err != nil {
 		return Config{}, err
 	}
 
@@ -62,7 +64,9 @@ func loadConfigFromReader(r io.Reader, resolveAutomaticPlacement bool, fallback 
 			"X-Litellm-Session-Id",
 		}}},
 	}
-	if err = node.Decode(&config); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(resolvedYAML))
+	decoder.KnownFields(true)
+	if err = decoder.Decode(&config); err != nil {
 		return Config{}, err
 	}
 	config.Macros = macroConfig.Macros

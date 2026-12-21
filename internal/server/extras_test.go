@@ -77,6 +77,28 @@ func TestServer_BodyCopier_Flush(t *testing.T) {
 	}
 }
 
+func TestServer_BodyCopier_BoundsSSEBuffer(t *testing.T) {
+	bc := newBodyCopier(&discardResponseWriter{})
+	bc.Header().Set("Content-Type", "text/event-stream")
+	chunk := bytes.Repeat([]byte("x"), 64<<10)
+	for written := 0; written < 100<<20; written += len(chunk) {
+		if _, err := bc.Write(chunk); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+	const marker = "data: {\"usage\":{\"completion_tokens\":7}}"
+	if _, err := bc.Write([]byte(marker)); err != nil {
+		t.Fatalf("Write final event: %v", err)
+	}
+
+	if got := bc.body.Len(); got > 2<<20 {
+		t.Fatalf("captured %d bytes from a 100 MiB SSE body; want at most 2 MiB", got)
+	}
+	if !bytes.Contains(bc.body.Bytes(), []byte(marker)) {
+		t.Errorf("captured SSE body does not retain its final usage event")
+	}
+}
+
 // hijackRecorder is an httptest.ResponseRecorder that also implements
 // http.Hijacker, returning a pipe so Hijack forwarding can be exercised.
 type hijackRecorder struct {

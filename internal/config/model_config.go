@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime"
 	"strings"
 
@@ -332,6 +333,9 @@ type ModelConfig struct {
 // UnmarshalYAML applies model defaults and checks capacity values before YAML
 // numeric conversions can truncate fractional requirements or eviction costs.
 func (m *ModelConfig) UnmarshalYAML(node *yaml.Node) error {
+	if err := validateModelConfigFields(node); err != nil {
+		return err
+	}
 	type rawModelConfig ModelConfig
 	defaults := rawModelConfig{
 		Cmd:              "",
@@ -383,6 +387,28 @@ func (m *ModelConfig) UnmarshalYAML(node *yaml.Node) error {
 	}
 
 	*m = ModelConfig(defaults)
+	return nil
+}
+
+func validateModelConfigFields(node *yaml.Node) error {
+	known := make(map[string]struct{})
+	modelType := reflect.TypeOf(ModelConfig{})
+	for i := 0; i < modelType.NumField(); i++ {
+		field := modelType.Field(i)
+		name := strings.Split(field.Tag.Get("yaml"), ",")[0]
+		if name == "" {
+			name = strings.ToLower(field.Name)
+		}
+		if name != "-" {
+			known[name] = struct{}{}
+		}
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key := node.Content[i]
+		if _, ok := known[key.Value]; !ok {
+			return fmt.Errorf("field %q not found in type config.ModelConfig", key.Value)
+		}
+	}
 	return nil
 }
 

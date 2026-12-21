@@ -17,6 +17,10 @@ func setProcAttributes(cmd *exec.Cmd) {
 	}
 }
 
+func startProcess(cmd *exec.Cmd) (func(), error) {
+	return func() {}, cmd.Start()
+}
+
 // terminateProcessTree requests a graceful shutdown of the whole process tree
 // rooted at cmd.Process. Windows has no SIGTERM or process-group signalling, so
 // we shell out to `taskkill /t`, which walks the child tree by PID — the

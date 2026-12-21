@@ -204,15 +204,19 @@ type TestdataSmiSettings struct {
 
 func (p *PerformanceConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	type rawPerformanceConfig PerformanceConfig
-	defaults := rawPerformanceConfig{
-		Every: 5 * time.Second,
+	type configWithLegacyEnable struct {
+		rawPerformanceConfig `yaml:",inline"`
+		Enable               bool `yaml:"enable"`
+	}
+	defaults := configWithLegacyEnable{
+		rawPerformanceConfig: rawPerformanceConfig{Every: 5 * time.Second},
 	}
 
 	if err := unmarshal(&defaults); err != nil {
 		return err
 	}
 
-	*p = PerformanceConfig(defaults)
+	*p = PerformanceConfig(defaults.rawPerformanceConfig)
 	return nil
 }
 
