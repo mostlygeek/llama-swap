@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/tailscale/tailcat"
@@ -30,8 +32,8 @@ func TestNewPeer_EmptyPeers(t *testing.T) {
 	if pr == nil {
 		t.Fatal("expected non-nil Peer")
 	}
-	if len(pr.peers) != 0 {
-		t.Fatalf("expected empty peers map, got %d entries", len(pr.peers))
+	if len(peerRoutes(pr)) != 0 {
+		t.Fatalf("expected empty peers map, got %d entries", len(peerRoutes(pr)))
 	}
 }
 
@@ -50,22 +52,22 @@ func TestNewPeer_SinglePeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pr.peers) != 4 {
-		t.Fatalf("expected 4 entries, got %d", len(pr.peers))
+	if len(peerRoutes(pr)) != 4 {
+		t.Fatalf("expected 4 entries, got %d", len(peerRoutes(pr)))
 	}
-	if _, ok := pr.peers["model-a"]; !ok {
+	if _, ok := peerRoutes(pr)["model-a"]; !ok {
 		t.Error("expected model-a to be mapped")
 	}
-	if _, ok := pr.peers["model-b"]; !ok {
+	if _, ok := peerRoutes(pr)["model-b"]; !ok {
 		t.Error("expected model-b to be mapped")
 	}
-	if _, ok := pr.peers["peer1/model-a"]; !ok {
+	if _, ok := peerRoutes(pr)["peer1/model-a"]; !ok {
 		t.Error("expected peer1/model-a to be mapped")
 	}
-	if _, ok := pr.peers["peer1/model-b"]; !ok {
+	if _, ok := peerRoutes(pr)["peer1/model-b"]; !ok {
 		t.Error("expected peer1/model-b to be mapped")
 	}
-	if _, ok := pr.peers["model-c"]; ok {
+	if _, ok := peerRoutes(pr)["model-c"]; ok {
 		t.Error("expected model-c to not be mapped")
 	}
 }
@@ -90,16 +92,16 @@ func TestNewPeer_MultiplePeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pr.peers) != 8 {
-		t.Fatalf("expected 8 entries, got %d", len(pr.peers))
+	if len(peerRoutes(pr)) != 8 {
+		t.Fatalf("expected 8 entries, got %d", len(peerRoutes(pr)))
 	}
 	for _, m := range []string{"model-a", "model-b", "model-c", "model-d"} {
-		if _, ok := pr.peers[m]; !ok {
+		if _, ok := peerRoutes(pr)[m]; !ok {
 			t.Errorf("expected %s to be mapped", m)
 		}
 	}
 	for _, m := range []string{"peer1/model-a", "peer1/model-b", "peer2/model-c", "peer2/model-d"} {
-		if _, ok := pr.peers[m]; !ok {
+		if _, ok := peerRoutes(pr)[m]; !ok {
 			t.Errorf("expected %s to be mapped", m)
 		}
 	}
@@ -149,16 +151,16 @@ func TestNewPeer_DuplicateModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pr.peers) != 2 {
-		t.Fatalf("expected 2 qualified entries for duplicate model, got %d", len(pr.peers))
+	if len(peerRoutes(pr)) != 2 {
+		t.Fatalf("expected 2 qualified entries for duplicate model, got %d", len(peerRoutes(pr)))
 	}
-	if _, ok := pr.peers["duplicate-model"]; ok {
+	if _, ok := peerRoutes(pr)["duplicate-model"]; ok {
 		t.Error("duplicate bare model should not be mapped")
 	}
-	if _, ok := pr.peers["alpha-peer/duplicate-model"]; !ok {
+	if _, ok := peerRoutes(pr)["alpha-peer/duplicate-model"]; !ok {
 		t.Error("expected alpha-peer/duplicate-model to be mapped")
 	}
-	if _, ok := pr.peers["beta-peer/duplicate-model"]; !ok {
+	if _, ok := peerRoutes(pr)["beta-peer/duplicate-model"]; !ok {
 		t.Error("expected beta-peer/duplicate-model to be mapped")
 	}
 }
@@ -179,10 +181,10 @@ func TestNewPeer_FQNPrecedesCollidingBareModel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := pr.peers["p1/model"]; got == nil || got.member.peerID != "p1" || got.modelID != "model" {
+	if got := peerRoutes(pr)["p1/model"]; got == nil || got.member.peerID != "p1" || got.modelID != "model" {
 		t.Fatalf("p1/model route = %#v, want p1 model", got)
 	}
-	if got := pr.peers["p2/p1/model"]; got == nil || got.member.peerID != "p2" || got.modelID != "p1/model" {
+	if got := peerRoutes(pr)["p2/p1/model"]; got == nil || got.member.peerID != "p2" || got.modelID != "p1/model" {
 		t.Fatalf("p2/p1/model route = %#v, want p2 p1/model", got)
 	}
 }
@@ -815,7 +817,7 @@ func TestNewPeer_CustomTimeouts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	member, ok := pr.peers["model1"]
+	member, ok := peerRoutes(pr)["model1"]
 	if !ok {
 		t.Fatal("expected model1 to be mapped")
 	}
@@ -860,7 +862,7 @@ peers:
 	if err != nil {
 		t.Fatal(err)
 	}
-	member := pr.peers["cat/remote"].member
+	member := peerRoutes(pr)["cat/remote"].member
 	if member.tailcat == nil {
 		t.Fatal("Tailcat client was not attached")
 	}
@@ -875,5 +877,100 @@ peers:
 	}
 	if err := pr.Shutdown(time.Second); err != nil {
 		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
+func TestPeer_ServeHTTP_SetsPeerHint(t *testing.T) {
+	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer testServer.Close()
+
+	proxyURL, _ := url.Parse(testServer.URL)
+	pr, err := NewPeer(config.Config{Peers: config.PeerDictionaryConfig{
+		"peer1": config.PeerConfig{Proxy: testServer.URL, ProxyURL: proxyURL, Models: []string{"test-model"}},
+	}}, testLogger)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, h := hint.New(context.Background())
+	ctx = swaputil.SetContext(ctx, swaputil.ReqContextData{Model: "test-model", ModelID: "test-model"})
+	req := httptest.NewRequest("POST", "/v1/chat/completions", nil).WithContext(ctx)
+	pr.ServeHTTP(httptest.NewRecorder(), req)
+
+	// A local test server matches no host rule, so the upstream is unknown.
+	if h.Route != hint.RoutePeer || h.PeerID != "peer1" || h.Upstream != hint.Unknown {
+		t.Errorf("hint = %+v, want peer1 with unknown upstream", *h)
+	}
+}
+
+func TestNewPeer_UpstreamFromProxyHost(t *testing.T) {
+	openai, _ := url.Parse("https://api.openai.com/v1")
+	other, _ := url.Parse("http://10.0.0.5:8080")
+	pr, err := NewPeer(config.Config{Peers: config.PeerDictionaryConfig{
+		"oai":   config.PeerConfig{Proxy: openai.String(), ProxyURL: openai, Models: []string{"gpt"}},
+		"other": config.PeerConfig{Proxy: other.String(), ProxyURL: other, Models: []string{"local"}},
+	}}, testLogger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := peerRoutes(pr)["gpt"].member.upstream; got != hint.OpenAI {
+		t.Errorf("oai upstream = %q, want openai", got)
+	}
+	if got := peerRoutes(pr)["local"].member.upstream; got != hint.Unknown {
+		t.Errorf("other upstream = %q, want unknown", got)
+	}
+}
+
+func TestPeer_ServeHTTP_PassthroughAuth(t *testing.T) {
+	tests := []struct {
+		name        string
+		passthrough bool
+		apiKey      string
+		wantAuth    string
+		wantXAPIKey string
+	}{
+		{"stripped by default", false, "", "", ""},
+		{"stripped then peer key set", false, "peer-key", "Bearer peer-key", "peer-key"},
+		{"forwarded when enabled", true, "", "Bearer client-key", "client-key"},
+		{"peer key wins when enabled", true, "peer-key", "Bearer peer-key", "peer-key"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got http.Header
+			testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got = r.Header.Clone()
+			}))
+			defer testServer.Close()
+
+			proxyURL, _ := url.Parse(testServer.URL)
+			peers := config.PeerDictionaryConfig{
+				"peer1": config.PeerConfig{
+					Proxy:                 testServer.URL,
+					ProxyURL:              proxyURL,
+					ApiKey:                tt.apiKey,
+					EnablePassthroughAuth: tt.passthrough,
+					Models:                []string{"test-model"},
+				},
+			}
+			pr, err := NewPeer(config.Config{Peers: peers}, testLogger)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			req.Header.Set("Authorization", "Bearer client-key")
+			req.Header.Set("x-api-key", "client-key")
+			*req = *req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: "test-model", ModelID: "test-model"}))
+			pr.ServeHTTP(httptest.NewRecorder(), req)
+
+			if v := got.Get("Authorization"); v != tt.wantAuth {
+				t.Errorf("Authorization=%q want %q", v, tt.wantAuth)
+			}
+			if v := got.Get("x-api-key"); v != tt.wantXAPIKey {
+				t.Errorf("x-api-key=%q want %q", v, tt.wantXAPIKey)
+			}
+		})
 	}
 }

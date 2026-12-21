@@ -394,6 +394,8 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		return Config{}, err
 	}
 
+	config.peerModels = newPeerModels(config)
+
 	if err := validateSelectors(config); err != nil {
 		return Config{}, err
 	}

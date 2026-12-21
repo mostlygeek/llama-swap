@@ -76,6 +76,13 @@ func (s *stubRouter) Unload(timeout time.Duration, models ...string) {
 	s.unloadTimeout = timeout
 	s.unloadModels = append([]string(nil), models...)
 }
+
+func (s *stubRouter) CatalogStatus() []router.PeerCatalogStatus { return nil }
+
+func (s *stubRouter) RefreshCatalog(ctx context.Context, peerID string) (bool, error) {
+	return false, router.ErrPeerNotFound
+}
+
 func (s *stubRouter) Evictions(ctx context.Context, targets ...string) (map[string]scheduler.Eviction, error) {
 	return map[string]scheduler.Eviction{}, nil
 }
@@ -111,6 +118,7 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 	if err != nil {
 		panic(err)
 	}
+	peerRouter := &peerStub{Router: peer}
 	s := &Server{
 		cfg:         cfg,
 		authHooks:   hooks,
@@ -120,12 +128,23 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 		store:       st,
 		capcompat:   capcompat.New(st.Cache(), proxylog),
 		local:       local,
-		peer:        peer,
+		peer:        peerRouter,
 		shutdownCtx: ctx,
 		shutdownFn:  cancel,
 	}
 	s.routes()
 	return s
+}
+
+// peerStub adapts a plain Router into the PeerRouter interface for tests.
+type peerStub struct {
+	router.Router
+}
+
+func (p *peerStub) CatalogStatus() []router.PeerCatalogStatus { return nil }
+
+func (p *peerStub) RefreshCatalog(ctx context.Context, peerID string) (bool, error) {
+	return false, router.ErrPeerNotFound
 }
 
 // newTestServerWithReference is newTestServer plus an indexed documentation

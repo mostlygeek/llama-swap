@@ -167,8 +167,8 @@ func (s *Server) modelStatus() []apiModel {
 		})
 	}
 
-	for peerID, peer := range s.cfg.Peers {
-		for _, modelID := range peer.Models {
+	for peerID := range s.cfg.Peers {
+		for _, modelID := range s.cfg.PeerModelIDs(peerID) {
 			models = append(models, apiModel{Id: config.PeerModelFQN(peerID, modelID), PeerID: peerID})
 		}
 	}
@@ -446,8 +446,8 @@ func (s *Server) tailcatExposedModelIDs() []string {
 	for selectorID := range s.cfg.Selectors {
 		candidates[selectorID] = struct{}{}
 	}
-	for peerID, peer := range s.cfg.Peers {
-		for _, modelID := range peer.Models {
+	for peerID := range s.cfg.Peers {
+		for _, modelID := range s.cfg.PeerModelIDs(peerID) {
 			candidates[config.PeerModelFQN(peerID, modelID)] = struct{}{}
 			if resolvedPeer, resolvedModel, found := s.cfg.ResolvePeerModel(modelID); found &&
 				resolvedPeer == peerID && resolvedModel == modelID {

@@ -10,6 +10,7 @@ const InFlightRequestsEventID = 0x07
 const ProfileChangedEventID = 0x08
 const ModelCapabilitiesChangedEventID = 0x09
 const ProcessLoadingEventID = 0x0A
+const PeerCatalogChangedEventID = 0x0D
 
 // ProcessStateChangeEvent is emitted whenever a process transitions between
 // lifecycle states. States are carried as strings so this package stays a leaf
@@ -105,4 +106,14 @@ type ModelCapabilitiesChangedEvent struct {
 
 func (e ModelCapabilitiesChangedEvent) Type() uint32 {
 	return ModelCapabilitiesChangedEventID
+}
+
+// PeerCatalogChangedEvent is emitted when catalog discovery changes the
+// models a peer provides, so model listings are pushed again.
+type PeerCatalogChangedEvent struct {
+	PeerID string
+}
+
+func (e PeerCatalogChangedEvent) Type() uint32 {
+	return PeerCatalogChangedEventID
 }

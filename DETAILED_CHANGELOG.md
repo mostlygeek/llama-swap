@@ -5,6 +5,65 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-21 — Hard session part 5: peer model catalogs
+
+### What
+
+Ported upstream #1363 — peers discover models from each other's listings.
+
+- `internal/config/peer_models.go` (new): catalog config (`path`, `refresh`,
+  `limit`, `transitive`), `add <regex>`/`remove <regex>` model rules,
+  `normalizePeerModels` (an omitted models list defaults to discovery of
+  everything the peer lists), `PeerModelIDs`/`PeerModelRecord`/
+  `DiscoveryPeerFor`, and a shared atomic peer model index
+  (`config.peerModels`) that catalog updates propagate to every Config
+  copy holder.
+- `internal/config/peer.go` replaced with upstream's: `ResolvePeerModel`
+  served from the index, `ValidatePeerNamespace` covering literal +
+  discovered models against local models/aliases/selectors/profile pins,
+  and `Catalog` in PeerConfig.
+- `internal/router/peer_catalog.go` (new): per-peer fetch loop with
+  status tracking (source live/cache, fetched/attempt times, last error),
+  store persistence via KeyValueRepository, manual refresh coalescing and
+  rate limiting, and `Prune` interplay through `peerCatalogCacheTTL`.
+- `internal/router/peer.go` replaced with upstream's by-member routing:
+  FQN and bare-name routes, catalog models routed like literal ones.
+- Server: `peer.StartCatalog(st.Cache(), onChange)` emits
+  `PeerCatalogChangedEvent` (new swaputil event 0x0D) so model listings
+  push again; new `/api/peers` and `/api/peers/{peer}/refresh` endpoints;
+  `/v1/models` renders catalog records through `peerCatalogRecord`, which
+  carries the peer's name/description/context/capabilities into
+  `meta.llamaswap` (fork note: upstream's reasoning-shape normalization
+  omitted — this fork's modelRecord predates it).
+- UI-adjacent: `PeerModelIDs` used for candidate/model listings;
+  `SelectorEnabled` gates fit selectors to the capacity router.
+
+### Commands
+
+    go build ./... && go vet ./...
+    go test -short ./...
+    aidc-scan
+
+### Verification
+
+- Upstream peer/peer_catalog tests green (peer.go 357 lines,
+  peer_catalog.go 391 lines + ported suites).
+- `peerRoutes` test helper mirrors the fork's FQN+bare routing model.
+- Semgrep clean (test-fake upstream echo handlers suppressed inline);
+  gosec 0 ×3 GOOS; gitleaks working-tree clean.
+
+### Notes
+
+- Upstream's peer_test/helpers reference `process.Status.Upstream`, which
+  this fork's process plumbing does not populate yet (upstream fills it
+  from in-process capcompat detection, #1290-era design). The fork's peer
+  hint filling uses `hint.ForURL` of the peer's proxy host instead — same
+  signal for remote providers.
+- Remaining upstream deltas after this block: realtime (#1299/#1310),
+  inference locking (#1521), perf UI, activity graphs UI.
+
+---
+
 ## 2026-12-21 — Hard session part 4: perf monitors ported to upstream's pluggable architecture
 
 ### What

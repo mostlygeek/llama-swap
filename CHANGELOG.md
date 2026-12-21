@@ -251,6 +251,17 @@ Long-form entries with full context live in
 
 ### Added
 
+- **Peer model catalogs** (upstream #1363): peers fetch their model list
+  (`peers.*.catalog`: path, refresh seconds, limit, transitive toggle) so
+  `add <regex>`/`remove <regex>` rules can discover models beyond literal
+  IDs. A peer with no models list discovers everything it serves; peers
+  with only literal models still fetch the catalog to attach metadata to
+  their models. Catalogs persist in the store's key-value table, refresh
+  on a loop and on demand (`POST /api/peers/{peer}/refresh`), and their
+  models appear in `/v1/models` with the peer's own name, description,
+  context length and capabilities carried through (`meta.llamaswap.type:
+  peer`). New `/api/peers` endpoint reports per-peer model counts and
+  discovery state.
 - **Pluggable performance monitors** (upstream #1382): `performance.monitors`
   config lists the monitors to run (sysmon, nvidia-smi, rocm-smi, lactd,
   mactop, ioreg, d3dkmt, sysfs, xpu-smi; empty auto-detects by platform),

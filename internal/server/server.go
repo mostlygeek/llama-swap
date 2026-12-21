@@ -88,7 +88,7 @@ type Server struct {
 	activeProfile string
 
 	local router.LocalRouter
-	peer  router.Router
+	peer  router.PeerRouter
 
 	mux     *http.ServeMux
 	handler http.Handler
@@ -316,6 +316,9 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 	if err != nil {
 		return nil, fmt.Errorf("creating peer router: %w", err)
 	}
+	peer.StartCatalog(st.Cache(), func(peerID string) {
+		event.Emit(swaputil.PeerCatalogChangedEvent{PeerID: peerID})
+	})
 
 	if st == nil {
 		return nil, fmt.Errorf("store is required")
@@ -648,6 +651,8 @@ func (s *Server) routes() {
 	rt.handleFunc("GET /api/version", grant.Operator, s.handleAPIVersion)
 	rt.handleFunc("GET /api/hardware", grant.Operator, s.handleAPIHardware)
 	rt.handleFunc("GET /api/tailcat", grant.Operator, s.handleAPITailcat)
+	rt.handleFunc("GET /api/peers", grant.Operator, s.handleAPIPeers)
+	rt.handleFunc("POST /api/peers/{peer}/refresh", grant.Operator, s.handleAPIRefreshPeer)
 	rt.handleFunc("GET /api/captures/{id}", grant.Operator, s.handleAPICapture)
 	rt.handleFunc("POST /api/captures/{id}/pin", grant.Operator, s.handleAPICapturePin)
 	rt.handleFunc("DELETE /api/captures/{id}/pin", grant.Operator, s.handleAPICaptureUnpin)

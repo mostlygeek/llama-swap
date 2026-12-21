@@ -190,8 +190,11 @@ Adaptations to fork architecture:
 - gosec ledger: G115 ×36, G124 ×3, G407 ×1, G304 ×12 added/updated with
   reasons (ui_auth seal round-trips, computed cookie attributes, nil-nonce
   AES-GCM, authFile read).
-- Remaining: perf rewrite session, realtime/capacity/peer-catalog, activity
-  graphs UI.
+- Gates green: 31 pkgs short tests, vet, gosec ×3, semgrep clean, gitleaks
+  working-tree clean.
+- Remaining: realtime (#1299/#1310) + inference locking (#1521), activity
+  graphs UI (#1435), perf rewrite UI follow-ups (Performance page reads
+  the legacy adapter contract).
 
 ## Block 9 addendum (2026-12-21) — perf monitors hard session
 
@@ -203,5 +206,21 @@ Adaptations to fork architecture:
   unchanged); cmd/monitor-test removed with the old API.
 - gosec: new upstream monitors' findings ledgered per-line (G115/G204/G304/
   G104/G703); ledger rebalanced after old perf markers retired.
-- Remaining: realtime/capacity/peer-catalog, activity graphs UI, auth-chain
-  follow-ups (ui session polish), usage rebase nits.
+## Block 11 addendum (2026-12-21) — peer model catalogs
+
+- internal/config peer_models.go + peer.go replaced with upstream's catalog
+  architecture (atomic shared peer model index, discovery rules, namespace
+  validation over literal+discovered models); load.go initializes
+  config.peerModels after building it; config.go gains DiscoveryPeerFor in
+  ResolveBaseModel so selectors/pins may name discovery models.
+- internal/router peer.go replaced (byID routing, FQN+bare names) and
+  peer_catalog.go added (fetch loops, status, store persistence, manual
+  refresh coalescing); PeerRouter interface added to router.go; server
+  StartCatalog wiring + /api/peers endpoints + PeerCatalogChangedEvent
+  (swaputil 0x0D); /v1/models renders catalog records via peerCatalogRecord
+  (fork-simplified: no reasoning-shape normalization, modelRecord predates).
+- helpers_test.go gains peerRoutes/testPeerRoute; stubRouter gains
+  CatalogStatus/RefreshCatalog; peerStub adapter wraps Router for
+  newTestServerWithConfig.
+- Gates green: 31 pkgs short tests, vet, gosec ×3, semgrep clean, gitleaks
+  working-tree clean.
