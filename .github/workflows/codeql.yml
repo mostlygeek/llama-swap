@@ -6,11 +6,18 @@ name: "CodeQL Advanced"
 on:
   push:
     branches: ["main"]
+    paths-ignore: ["docs/**", "**/*.md", "changelog/**"]
   pull_request:
     branches: ["main"]
+    paths-ignore: ["docs/**", "**/*.md", "changelog/**"]
   schedule:
     - cron: "24 15 * * 1"
   workflow_dispatch:
+
+# A newer push or PR update cancels the analysis still running for the same ref.
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   analyze:
