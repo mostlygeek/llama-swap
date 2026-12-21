@@ -231,14 +231,6 @@ func (m *Manager) restoreDownloadTask(ctx context.Context, task Task, dir config
 	return nil
 }
 
-func totalDownloadSize(items []downloadItem) int64 {
-	var total int64
-	for _, item := range items {
-		total += item.size
-	}
-	return total
-}
-
 func reusableSource(ctx context.Context, mm config.ModelManagerConfig, targetID, repo, file string, size int64, sum string, progress func(int64)) (string, error) {
 	if size <= 0 || sum == "" {
 		return "", nil

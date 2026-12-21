@@ -2,7 +2,6 @@ package modelmanager
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -264,25 +263,6 @@ func registeredByUsage(cfg config.Config, path string, used map[fileIdentity][]s
 	}
 	sort.Strings(ids)
 	return ids
-}
-
-func modelsUsingPath(cfg config.Config, path string) ([]string, error) {
-	ids := registeredBy(cfg, path)
-	used, uncertain := filesInUse(cfg)
-	if len(uncertain) > 0 {
-		return ids, fmt.Errorf("cannot verify model usage at %s", uncertain[0])
-	}
-	if info, err := os.Stat(path); err == nil {
-		for _, id := range used[identityOf(path, info)] {
-			if !slices.Contains(ids, id) {
-				ids = append(ids, id)
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		return ids, err
-	}
-	sort.Strings(ids)
-	return ids, nil
 }
 
 // pathArg holds a path argument as written and as an absolute path.

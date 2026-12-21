@@ -109,7 +109,7 @@ func TestProcessPlacement_ValidateGPUCommand(t *testing.T) {
 		{name: "accepted gpu layers all", cmd: "llama-server --gpu-layers=all"},
 		{name: "accepted gpu layers auto", cmd: "llama-server --n-gpu-layers auto"},
 		{name: "reject ngl partial", cmd: "llama-server -ngl 98", wantErr: true},
-		{name: "accepted ot cuda", cmd: `llama-server -ot '^token_embd[.]weight$=CUDA0'`},
+		{name: "accepted ot cuda", cmd: `llama-server -ot "^token_embd[.]weight$=CUDA0"`},
 		{name: "reject ot cpu", cmd: `llama-server -ot '^token_embd[.]weight$=CPU'`, wantErr: true},
 		{name: "non llama sd", cmd: "sd-server"},
 		{name: "non llama env ace", cmd: "env FOO=bar ace-server"},

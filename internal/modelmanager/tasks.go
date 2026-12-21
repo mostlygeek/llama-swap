@@ -814,10 +814,6 @@ type downloadHTTPError struct {
 func (e downloadHTTPError) Error() string { return fmt.Sprintf("download %s: HTTP %d", e.File, e.Code) }
 
 // commit, when set, replaces the last cancellation check before installing.
-func downloadUnder(ctx context.Context, c *hfClient, url, base, dest string, size int64, sum string, progress func(int64), commit func() error) error {
-	return downloadUnderRate(ctx, c, url, base, dest, size, sum, 0, progress, commit)
-}
-
 func downloadUnderRate(ctx context.Context, c *hfClient, url, base, dest string, size int64, sum string, limitMBps float64, progress func(int64), commit func() error) error {
 	root, err := os.OpenRoot(base)
 	if err != nil {
