@@ -12,6 +12,15 @@ Long-form entries with full context live in
 
 ### Added
 
+- **`busyCheck`** (upstream PR #1253): keep a model loaded while its
+  upstream reports unfinished work no open HTTP request represents — a
+  queued ComfyUI job, for example. A per-model `busyCheck` block polls a
+  JSON endpoint (`endpoint` + `fields`) once a second and right after every
+  proxied request; while busy a swap queues instead of evicting and the TTL
+  holds off; optional `hold` seconds grace after the queue empties lets
+  clients fetch results; a dead endpoint releases the model after a few
+  failed polls; explicit Unload still stops it. Requests deferred by a busy
+  model retry on a one-second scheduler tick.
 - **`hooks.on_unload.restore`** (upstream PR #1301): after any model stops
   (unload, ttl, eviction, crash) and no other model has stopped for
   `hooks.on_unload.delay` seconds (default 30), each `restore` model that is
@@ -48,12 +57,12 @@ Long-form entries with full context live in
   forwarded to a peer — peer forwarding is now opt-in, which is a deliberate
   default change: peer requests no longer carry the client's key unless
   configured.
-- **`on_unload` restore hook deferred; wol-proxy `-broadcast`, `make native`**:
-  wol-proxy gains `-broadcast` to target a directed broadcast address on
-  multi-homed hosts (upstream #1504); `make native` builds for the current
-  host (upstream PR #1050). The `hooks.on_unload.restore` feature
-  (upstream PR #1301), busyCheck (PR #1253), Open WebUI unload (PR #924) and
-  disabled models (PR #738) are queued for the next port block.
+- **wol-proxy `-broadcast`, `make native`**: wol-proxy gains `-broadcast`
+  to target a directed broadcast address on multi-homed hosts (upstream
+  #1504); `make native` builds for the current host (upstream PR #1050).
+  (The `hooks.on_unload.restore`, busyCheck, Open WebUI unload and disabled
+  models features listed here as queued have since landed — see the batch-3
+  and batch-4 Added entries.)
 - **Preload ordering on config reload** (upstream PR #1496): a config reload
   now shuts the old server down (and closes a replaced store) *before*
   preloading on the replacement, so old upstream processes release their

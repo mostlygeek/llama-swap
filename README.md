@@ -133,6 +133,15 @@ reference; issues and pull requests are welcome but may sit untouched.
 
 ### Proxy & configuration features
 
+- **`busyCheck`** (upstream PR #1253): keep a model loaded while its upstream
+  reports unfinished work that no open HTTP request represents — a queued
+  ComfyUI job, for example. Polls a JSON endpoint once a second and right
+  after every proxied request; while busy, swaps queue instead of evicting
+  and the TTL holds off; `hold` seconds grace lets clients fetch results.
+  Unloading from the API/UI still stops the model; a dead endpoint releases
+  it after a few failed polls. Known limitation: the matrix solver's
+  preference for sets that keep busy models looks at in-flight requests
+  only, not busyCheck — such swaps may wait one extra retry tick.
 - **`hooks.on_unload.restore`** — reload a default model after another model
   stops (unload, ttl, eviction, crash), after a quiet period (default 30s),
   and only when that loads without evicting anything, so a model someone

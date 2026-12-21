@@ -23,7 +23,7 @@ To list the live markers at any time:
 grep -rn "#nosec" internal/
 ```
 
-Total: **95** suppressions across **13** rules (G115 ×29, G103 ×27, G304 ×11, G204 ×8, G404 ×4, G202 ×5, G117 ×2, G120 ×2, G710 ×3, G118 ×1, G104 ×1, G703 ×1, G705 ×1).
+Total: **96** suppressions across **13** rules (G115 ×29, G103 ×27, G304 ×11, G204 ×8, G404 ×4, G202 ×5, G117 ×2, G120 ×2, G710 ×3, G118 ×2, G104 ×1, G703 ×1, G705 ×1).
 
 ---
 
@@ -121,10 +121,12 @@ temp-file removal (upstream #1409). It runs in a `defer` while returning the
 real result; a removal failure leaves an orphaned temp file but cannot affect
 the request outcome, and there is no meaningful recovery action.
 
-## G118 — goroutine uses context.Background · 1 site · MEDIUM
+## G118 — goroutine uses context.Background · 2 sites · MEDIUM
 
 **Verdict: by design.** `internal/process/process_command.go` starts the process
 lifecycle goroutine, which intentionally outlives any single request context.
+`internal/process/busy.go` starts the busy-check poller the same way; it is
+bounded by generation checks (`busyGen`) and the process leaving `StateReady`.
 
 ## G703 — path traversal via taint · 1 site · HIGH
 

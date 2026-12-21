@@ -176,6 +176,10 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 			return Config{}, fmt.Errorf("model %s: %w", modelId, err)
 		}
 
+		if err := modelConfig.BusyCheck.Validate(); err != nil {
+			return Config{}, fmt.Errorf("model %s: %w", modelId, err)
+		}
+
 		if modelConfig.Pricing != nil {
 			if err := modelConfig.Pricing.Validate(fmt.Sprintf("model %s pricing", modelId)); err != nil {
 				return Config{}, err

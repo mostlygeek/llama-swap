@@ -1,4 +1,4 @@
-# 2026-12-20 — Upstream catch-up session: 232-commit survey, blocks 1–2 landed
+# 2026-12-20/21 — Upstream catch-up session: 232-commit survey, blocks 1–4 landed
 
 ## Symptom
 
@@ -108,3 +108,16 @@ Adaptations to fork architecture:
   linux/darwin/windows, semgrep clean, aidc-scan otherwise clean.
   Review record: aidc-review-record binary absent in this container; the
   outcome is recorded here and in DETAILED_CHANGELOG batch-3.
+
+## Block 4 addendum (2026-12-21)
+
+- PR #1253 busyCheck ported end-to-end: config validation, per-process
+  poller (kick/generation protocol, hold window, failure fallback), TTL
+  skip, scheduler evictsBusy + OnBusyTick retry, router busyTick, docs
+  (schema/example/ComfyUI guide/README), gosec ledger G118 ×2.
+- Fresh-eyes review: M1 changelog gaps (fixed), L1 matrix keepsBusy
+  limitation (documented, matches upstream), L2 probe-timeout test (added;
+  its first version deadlocked in cleanup ordering — fixed by unblocking
+  before Close), L3 wall-clock note (accepted, consistent with TTL).
+- Record: aidc-review-record binary absent; outcome recorded here and in
+  DETAILED_CHANGELOG batch-4.

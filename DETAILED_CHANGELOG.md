@@ -5,6 +5,95 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-21 — Upstream catch-up batch 4: busyCheck
+
+### What
+
+Ported open upstream PR #1253 (fixes upstream issue #1252): a per-model
+`busyCheck` that keeps a model loaded while its upstream reports unfinished
+work no open HTTP request represents — the ComfyUI queued-job case.
+
+- config: `BusyCheckConfig{Endpoint, Fields, Hold}` with `Validate()`
+  (endpoint must start with `/`, ≥1 non-empty field when enabled,
+  fields/hold require endpoint, hold ≥ 0); wired into the loader
+  (`internal/config/model_config.go`, `load.go`)
+- `internal/process/busy.go` (new, upstream-faithful): poller started when
+  the process becomes ready; probes the endpoint through the process's own
+  reverse-proxy handler once a second and on kicks from finished requests;
+  `Busy()` = pending probe ∨ busy-now ∨ hold window, expressed as a single
+  atomic deadline plus a pending marker so readers never see an idle gap;
+  generation counters isolate pollers across restarts; 5 consecutive probe
+  failures fall back to idle; hold keeps the model busy N seconds after the
+  queue empties
+- `process_command.go`: busy state fields; poll starts on ready (before the
+  TTL goroutine); TTL skips while `Busy()`; `ServeHTTP` defer kicks the
+  poller (a job submission usually queues work right as its request ends)
+- `internal/router/base.go`: `busyReporter` interface + `Effects.Busy` +
+  a one-second `busyTick` on the router loop (nil channel when no model
+  configures a check, so idle configs pay nothing)
+- `internal/router/scheduler`: `Scheduler.OnBusyTick` retries the queue;
+  `evictsBusy` replaces `conflictsWithInFlight` at both call sites (request
+  admission and queue drain) — a busy model defers the swap, the tick
+  retries once it reports idle; explicit Unload is unaffected
+- docs: schema, example config, ComfyUI guide section ("Do not swap out a
+  model that is rendering"), README feature bullet with the known matrix
+  limitation (solver preference looks at in-flight only, matching upstream)
+
+### Why
+
+ComfyUI answers `POST /prompt` immediately and renders with no request
+open, so a conflicting swap stopped renders mid-job (#1252). This fork runs
+ComfyUI behind `comfyui_auto`, so the fix matters here as much as upstream.
+
+### Commands
+
+    go build ./... && go vet ./...
+    go test -short ./...
+    GOOS=linux gosec ./...
+    aidc-scan
+
+### Verification
+
+- 21 process-level tests (`TestProcessCommand_Busy*`,
+  `TestProcessCommand_ParseBusy`): poller tracking, failure release, no
+  busyCheck safety, hold semantics, no-hold drop, pending-probe coverage,
+  no-idle-gap spin (3000 transitions), stale-generation isolation, and a
+  real-hanging-upstream test driving the probe timeout through actual
+  network handlers (cleanup ordered to unblock before Close).
+- 2 scheduler tests (`TestFIFO_NoSwapWhileBusy`,
+  `TestFIFO_BusyDoesNotBlockUnrelatedSwap`): busy eviction defers and the
+  tick retries; unrelated swaps unaffected.
+- 2 config tests (`TestConfig_ModelBusyCheck[Invalid]`).
+- Full `go test -short ./...` green (26 packages); vet clean; gosec 0 on
+  linux/darwin/windows; semgrep clean; working-tree gitleaks clean
+  (`aidc-scan` gitleaks = upstream-history only, as flagged in batch 2).
+
+### Review fixes (fresh-eyes subagent, all applied)
+
+- **M1**: changelog gaps — batch-4 entries added (this entry), the stale
+  "queued for the next port block" bullet corrected (restore/busyCheck/
+  #924/disabled all landed), README bullet added.
+- **L1**: matrix solver's keepsBusy preference ignores busyCheck state —
+  documented in README and guide as a known limitation matching upstream
+  behavior; enforcement (evictsBusy) is unaffected.
+- **L2**: no test exercised the 2s probe timeout through real network I/O —
+  added `TestProcessCommand_BusyCheckProbeTimeoutWithRealUpstream` (hanging
+  upstream behind a proxying handler; cleanup unblocks before Close to
+  avoid a teardown deadlock — caught and fixed during bring-up).
+- **L3**: wall-clock `busyUntil` exposure matches the existing TTL
+  behavior; accepted as consistent.
+
+### Notes
+
+- `probeBusy` reuses `httptest.NewRecorder()` in production code (upstream
+  shipped it this way); verified safe in a non-test binary — `httptest`'s
+  init only registers its flag when `-httptest.serve=` is on argv, and
+  `testing` flags register only via `testing.Init()`.
+- gosec ledger: G118 gains its second site (busy poller goroutine),
+  ledgered with rationale.
+
+---
+
 ## 2026-12-20 — Upstream catch-up batch 3: on_unload.restore, disabled models, PR triage
 
 ### What
