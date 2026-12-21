@@ -133,8 +133,8 @@ Con placement activo **no** se usa `CUDA_VISIBLE_DEVICES` ni `capacities` en los
   "5% selected → 15% applied".
 - No deja borrar un GGUF que esté usando un modelo cargado (aunque el PID no sea visible en el contenedor).
 - Cada guardado escribe la config de forma atómica con copia `config.yaml.bak-manager-*` y **recarga**
-  llama-swap. ⚠️ Hoy la recarga reinicia todos los modelos cargados (pendiente en el lote 3: drenar
-  peticiones y conservar los modelos sin cambios).
+  llama-swap. La recarga espera a que terminen las peticiones en curso (las nuevas esperan) y no se repite si
+  el contenido no cambió. ⚠️ Sigue reiniciando todos los modelos cargados aunque no hayan cambiado.
 
 ## 8. Chat de ayuda
 
@@ -155,9 +155,14 @@ modelo se ve como texto (p. ej. `Option<String>`), sin ejecutar scripts ni atrib
 
 ## 10. Limitaciones conocidas y pendiente
 
-- Lote 3 (issue #19): límite de memoria en la captura de métricas, recarga que espera a las peticiones en
-  curso, doble recarga con `-watch-config`, procesos `llama-server` huérfanos si llama-swap muere de golpe,
-  secretos en el log de depuración, claves YAML desconocidas ignoradas, víctima de desalojo aún seleccionable
-  durante la parada asíncrona, `clientIP` confiando en `X-Forwarded-For`.
-- La memoria aprendida y la atribución en LXC son estimaciones; `singleMiB` debe medirse para modelos nuevos.
+- La config se lee en **modo estricto**: una clave desconocida (o mal escrita) hace que no cargue. Revisa el
+  log tras editar a mano.
+- La recarga reinicia todos los modelos, aunque solo cambie uno.
+- El reparto automático entre GPUs solo funciona con NVIDIA (`nvidia-smi`); ver #21.
+- La memoria aprendida y la atribución en contenedores son estimaciones; `singleMiB` debe medirse para
+  modelos nuevos.
 - Las réplicas elásticas están sin validar en carga real.
+
+Resuelto en el lote 3 (#19): captura de métricas con límite de memoria, recarga que drena peticiones y sin
+duplicados, procesos `llama-server` que mueren con llama-swap, secretos ocultos en el log de depuración,
+víctima de desalojo no seleccionable durante la parada, `clientIP` solo por `RemoteAddr`.
