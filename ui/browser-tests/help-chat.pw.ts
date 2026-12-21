@@ -25,6 +25,8 @@ test("support chat stays mounted across navigation and is keyboard, reload, and 
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(chat).toBeVisible();
   await expect(page.getByPlaceholder("Ask about llama-swap...")).toHaveValue("draft survives navigation");
+  // Escape only closes the non-modal chat while focus is inside it.
+  await page.getByPlaceholder("Ask about llama-swap...").focus();
   await page.keyboard.press("Escape");
   await expect(chat).toBeHidden();
   await expect(page.getByRole("button", { name: "Open support chat" })).toBeFocused();

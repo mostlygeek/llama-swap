@@ -5,11 +5,19 @@
   import { Input } from "$lib/components/ui/input";
   import { Button } from "$lib/components/ui/button";
   import type { SettingsStore } from "$lib/managerSettingsStore.svelte";
-  import { useManager } from "$lib/managerStore.svelte";
+  import { useManager, type ManagerStore } from "$lib/managerStore.svelte";
   import { placement } from "$lib/modelEditor";
   import RoutingPartCard from "./RoutingPartCard.svelte";
   let { m }: { m: SettingsStore } = $props();
-  const manager = useManager();
+  // The Settings page renders this card without the Model Manager context;
+  // there the suggested value is shown instead of the edit shortcut.
+  const manager: ManagerStore | undefined = (() => {
+    try {
+      return useManager();
+    } catch {
+      return undefined;
+    }
+  })();
   onMount(() => m.startPlacementRuntimePolling());
   const modes = [
     { value: "group", label: "Groups", help: "The groups decide which models unload each other." },
@@ -93,7 +101,7 @@
                       {#if row.estimated && declarationMismatch(row.placementSingleMiB, row.vram)}
                         <div role="status" class="mt-1 max-w-lg whitespace-normal rounded border border-amber-500/40 bg-amber-500/5 p-2 font-sans text-amber-800 dark:text-amber-200">
                           Declared memory differs from the estimate by more than 15%.
-                          {#if row.suggestedSingleMiB}<Button class="mt-1" size="sm" variant="outline" disabled={manager.loading} onclick={async () => { await manager.edit(row.id); if (manager.editor) manager.editor.values[placement.single] = String(row.suggestedSingleMiB); }}>Use suggested value ({mib(row.suggestedSingleMiB)})</Button>{/if}
+                          {#if row.suggestedSingleMiB}{#if manager}{@const mm = manager}<Button class="mt-1" size="sm" variant="outline" disabled={mm.loading} onclick={async () => { await mm.edit(row.id); if (mm.editor) mm.editor.values[placement.single] = String(row.suggestedSingleMiB); }}>Use suggested value ({mib(row.suggestedSingleMiB)})</Button>{:else}<p class="mt-1 text-xs text-muted-foreground">Suggested: {mib(row.suggestedSingleMiB)}</p>{/if}{/if}
                         </div>
                       {/if}
                     </td>
