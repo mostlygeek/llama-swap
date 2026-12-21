@@ -893,7 +893,8 @@ func launchPath(path string) string {
 		return "\"" + path + "\""
 	}
 	if strings.ContainsAny(path, " \t'\"\\") {
-		return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(path) + "\""
+		escaped, _ := json.Marshal(path)
+		return string(escaped)
 	}
 	return path
 }

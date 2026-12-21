@@ -897,7 +897,9 @@ func (m *Manager) repointModel(ctx context.Context, t *Task, actor string, paths
 				for oldPath, newPath := range paths {
 					var alts []string
 					for _, p := range append(fileArgs(updated, oldPath), oldPath) {
-						alts = append(alts, regexp.QuoteMeta(launchPath(p)), regexp.QuoteMeta("\""+p+"\""), regexp.QuoteMeta("'"+p+"'"), regexp.QuoteMeta(p))
+						qp, _ := json.Marshal(p)
+						sqp, _ := json.Marshal("'" + p + "'")
+						alts = append(alts, regexp.QuoteMeta(launchPath(p)), string(qp), string(sqp), regexp.QuoteMeta(p))
 					}
 					re := regexp.MustCompile("(^|[[:space:]=,])(?:" + strings.Join(alts, "|") + ")($|[[:space:],])")
 					next := re.ReplaceAllString(updated, "${1}"+strings.ReplaceAll(launchPath(newPath), "$", "$$")+"${2}")
