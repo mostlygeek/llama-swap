@@ -5,6 +5,43 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Fleet page hardware view (issue #31 feedback)
+
+**What.** Per-peer hardware graphs and state on the Fleet tab: CPU, RAM,
+VRAM, GPU-util sparklines, disk available, and which models are loaded.
+
+**How.**
+- perf: disk.total/disk.free system metrics sampled by sysmon (gopsutil
+  disk.Usage on the process filesystem).
+- perf_legacy: sys_stats gain disk_total_mb/disk_free_mb.
+- fleet: live peers forward /api/performance (trimmed to the last 40
+  ticks per series — re-emitted from raw JSON after the first version
+  marshaled gjson.Result structs and dropped every field) and /running
+  (model+state only).
+- ui: sparkline cards + Disk line + Loaded: models row; VRAM/GPU sparks
+  render only when the peer reports GPUs.
+
+**Verification.** fleet tests (classification, passthrough, non-leak,
+trim), legacy adapter disk mapping test, sysmon fixture tests updated;
+two-instance live fleet verified in Chromium (mem/CPU/disk live values,
+176/176 selftests green).
+
+## 2026-12-22 — Hotfix 4: BusyCheckHold race (Windows CI round 2)
+
+**Root cause.** Busy() returns true while a busy-check kick is pending
+(kickSeq != probedSeq), so the test's first Eventually passed before the
+poller had observed busy=true. The test then flipped the queue to empty;
+the poller's first probe saw that, busyActive never went true, no hold
+was armed (busyUntil stayed 0), and the "must stay busy during the
+hold" assertion failed. Fast Linux machines won the schedule race; slow
+-race Windows runners lost it.
+
+**Fix.** The test now waits for the poller to have OBSERVED busy=true
+(busyActiveFlag() && Busy()) before flipping the queue, and the hold
+assertions observe windows (Never !Busy for 1s inside the 2s hold, then
+Eventually !Busy within 4s) instead of point-in-time checks. Verified:
+BusyCheckHold x10 plus the whole process package x3, all green.
+
 ## 2026-12-22 — Hotfix 3: two Windows-only test failures (PR #32 CI)
 
 1. auth: writeAuthFile retries os.Rename on Windows ("Access is denied")

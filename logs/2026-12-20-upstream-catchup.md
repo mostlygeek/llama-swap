@@ -329,6 +329,47 @@ Adaptations to fork architecture:
   verification on the new concurrent code (fleet) is by inspection; the
   CI run provides it.
 
+## Block 19 addendum (2026-12-22) — fleet page hardware view (user feedback)
+
+- User expectation for #31: VRAM+RAM graph, CPU usage graph, GPU usage
+  graph, disk available, and which model is loaded — per peer.
+- perf: new disk.total/disk.free system metrics (sysmon reads the
+  filesystem the process runs from; gopsutil disk.Usage, "/" resolves to
+  the working directory's drive on Windows).
+- perf_legacy: sys_stats gain disk_total_mb/disk_free_mb; the fixture
+  tests assert the other metrics exactly and the disk readings for
+  presence+sanity (real filesystem, machine-specific values).
+- fleet: live peers now also forward /api/performance (TRIMMED to the
+  last 40 ticks per series — a peer keeps hours of history; the first
+  implementation marshaled []gjson.Result structs and silently dropped
+  every field, caught by verifying against a real two-instance fleet)
+  and /running (flattened to model+state pairs; peer cmd/proxy lines
+  deliberately dropped, asserted non-leak).
+- ui: fleet cards render CPU/RAM/VRAM/GPU-util sparklines from the
+  forwarded series (VRAM+GPU only when the peer has GPUs — CPU+RAM on
+  every live peer), a Disk line, and a Loaded: models row with process
+  states. Selftest stub extended; runner green (176/176) in Chromium
+  against the built binary AND against a real two-instance fleet
+  (verified live values: mem 5.8/15.7 GB, disk 379.7/518.1 GB free).
+
+## Hotfix addendum 4 (2026-12-22) — BusyCheckHold flake (Windows CI round 2)
+
+- After hotfixes 1-2, Windows CI still failed:
+  TestProcessCommand_BusyCheckHold "must stay busy during the hold".
+- Root cause (instrumented with field-level snapshots): Busy() returns
+  true while a KICK IS PENDING (kickSeq != probedSeq), so step 1 of the
+  test passed before the poller ever observed busy=true. The test then
+  flipped running=false; the poller's first probe saw the empty queue,
+  busyActive never went true, no hold was armed (busyUntil stayed 0),
+  and every hold assertion failed. Fast Linux machines win the
+  schedule race; slow -race runners lose it.
+- Fix: step 1 waits for busyActiveFlag() && Busy() (the poller OBSERVED
+  busy), and the hold assertions were rewritten to observe windows
+  (assert.Never !Busy for 1s after the flag clears = inside the 2s
+  hold, then Eventually !Busy within 4s) instead of point-in-time
+  checks at the hold boundary. Verified: BusyCheckHold x10 and the
+  whole process package x3, all green.
+
 ## Hotfix addendum 3 (2026-12-22) — two genuine Windows test failures
 
 From the PR #32 Windows CI log (run 50975094547):

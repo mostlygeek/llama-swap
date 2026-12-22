@@ -177,26 +177,40 @@ func TestProcessCommand_BusyCheckHold(t *testing.T) {
 
 	running.Store(true)
 	p.kickBusyCheck()
-	assert.Eventually(t, p.Busy, time.Second, 10*time.Millisecond)
+	// Wait for the poller to have OBSERVED busy=true, not just Busy(): the
+	// pending-probe short-circuit in Busy() makes it true the instant a kick
+	// is queued, and the test below depends on the flag having actually gone
+	// busy first — otherwise the flag drop races the first probe and no hold
+	// is ever armed.
+	require.Eventually(t, func() bool { return p.busyActiveFlag() && p.Busy() }, 2*time.Second, 10*time.Millisecond)
 
 	// The job finishes: the flag drops but Busy() stays true during the hold.
+	// The job finishes: the flag clears and Busy() holds for the hold
+	// period. Both are observed over windows rather than at instants: under
+	// -race on slow runners a point-in-time check can land past the hold's
+	// end (this flaked on Windows CI).
 	running.Store(false)
 	p.kickBusyCheck()
-	assert.Eventually(t, func() bool { return !p.busyActiveFlag() }, time.Second, 10*time.Millisecond)
-	assert.True(t, p.Busy(), "must stay busy during the hold")
+	require.Eventually(t, func() bool { return !p.busyActiveFlag() }, 2*time.Second, 10*time.Millisecond,
+		"the busy flag must clear once the queue empties")
+	assert.Never(t, func() bool { return !p.Busy() }, time.Second, 50*time.Millisecond,
+		"must stay busy during the hold")
+	assert.Eventually(t, func() bool { return !p.Busy() }, 4*time.Second, 50*time.Millisecond,
+		"Busy() must drop after the hold runs out")
 
 	// A new job during the hold ends it and the flag takes over again.
 	running.Store(true)
 	p.kickBusyCheck()
-	assert.Eventually(t, func() bool { return p.busyActiveFlag() }, time.Second, 10*time.Millisecond)
+	assert.Eventually(t, func() bool { return p.busyActiveFlag() }, 2*time.Second, 10*time.Millisecond)
 	assert.Equal(t, int64(math.MaxInt64), p.busyUntil.Load())
 
 	// Without new work the hold runs out.
 	running.Store(false)
 	p.kickBusyCheck()
-	assert.Eventually(t, func() bool { return !p.busyActiveFlag() }, time.Second, 10*time.Millisecond)
-	assert.True(t, p.Busy())
-	assert.Eventually(t, func() bool { return !p.Busy() }, 4*time.Second, 50*time.Millisecond)
+	assert.Never(t, func() bool { return !p.Busy() }, time.Second, 50*time.Millisecond,
+		"must stay busy during the hold")
+	assert.Eventually(t, func() bool { return !p.Busy() }, 4*time.Second, 50*time.Millisecond,
+		"Busy() must drop after the hold runs out")
 }
 
 // TestProcessCommand_BusyCheckNoHold verifies Busy() drops right away when no

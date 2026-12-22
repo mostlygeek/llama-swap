@@ -12,6 +12,12 @@ Long-form entries with full context live in
 
 ### Added
 
+- **Fleet hardware view** (issue #31 feedback): per-peer cards show
+  CPU/RAM/VRAM/GPU-util sparklines and the disk space of live llama-swap
+  peers, plus which models are loaded with their process state. New
+  `disk.total`/`disk.free` system metrics feed the disk reading
+  (`sys_stats.disk_total_mb`/`disk_free_mb`); the fleet forwards each
+  peer's recent performance history (last 40 ticks per series).
 - **Fleet tab** (issue #31): a new UI tab aggregating the configured
   peers. The backend (`GET /api/fleet`, operator grant) probes each peer's
   `/api/version` server-side with a short timeout — peer API keys and proxy
@@ -393,6 +399,10 @@ Long-form entries with full context live in
   serving peer ID.
 
 ### Fixed
+- **BusyCheckHold test race fixed** (Windows CI): the test waited on
+  Busy(), which is true while a busy-check probe is merely pending — it
+  now waits until the poller actually observed the busy queue, and the
+  hold assertions observe windows instead of single instants.
 - **Windows CI fixed**: the auth-file concurrent-reload test retries
   rename-over-open-file (Windows denies what POSIX allows), and the
   Windows config test resets the derived peer-model index before
