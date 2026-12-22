@@ -833,6 +833,13 @@ table td { padding: 0.5rem; }
 .ag-section { margin: 0.9rem 0; }
 .ag-section-title { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-txtsecondary); margin-bottom: 0.3rem; }
 .ag-svg { width: 100%; height: auto; display: block; }
+/* Chart tick labels: smaller than .hist-label (26px, sized for the wide
+   token histograms); 16px in viewBox units keeps axis text readable without
+   clipping or dwarfing the chart. */
+.ag-tick { font-size: 16px; }
+/* The weekday×hour heatmap has a compact viewBox; uncapped it scales ~2x on
+   wide screens and dwarfs the rest of the page. */
+.ag-svg-heat { max-width: 40rem; }
 .ag-bar { fill: var(--color-accent, #4e9afe); opacity: 0.65; }
 .ag-bar:hover { opacity: 0.9; }
 .ag-bar-err { fill: #ef4444; opacity: 0.85; }

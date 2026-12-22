@@ -36,7 +36,7 @@ function escapeHtml(s) {
 // ── sparkline helpers (#31 round 2) ────────────────────────────────────────
 
 // sparkSVG renders a small line chart for a values series. The current value
-// is the label; `max` pins the scale (for memory/percent series).
+// is the label; `max` pins the scale (for memory/percent/temperature series).
 function sparkSVG(values, max, unit) {
   if (!values || values.length < 2) return "";
   const W = 220;
@@ -55,10 +55,10 @@ function sparkSVG(values, max, unit) {
     <div class="fleet-spark-now">${escapeHtml(unit)}</div>`;
 }
 
-function sparkCard(title, values, max, unit) {
+function sparkCard(title, values, max, unit, extraClass = "") {
   if (!values || values.length < 2) return "";
   return `
-    <div class="fleet-spark">
+    <div class="fleet-spark ${extraClass}">
       <div class="fleet-spark-title">${escapeHtml(title)}</div>
       ${sparkSVG(values, max, unit)}
     </div>`;
@@ -71,7 +71,7 @@ function sparkCard(title, values, max, unit) {
 function perfSeries(perf) {
   const out = {
     cpu: [], ramUsed: [], ramTotal: null, vramUsed: [], vramTotal: null,
-    gpuUtil: [], disk: null,
+    gpuUtil: [], gpuTemp: [], disk: null,
   };
   if (!perf || !perf.enabled) return out;
 
@@ -87,24 +87,32 @@ function perfSeries(perf) {
     }
   }
 
-  // gpu_stats is one snapshot per GPU per tick; fold by timestamp.
+  // gpu_stats is one snapshot per GPU per tick; fold by timestamp. Temp is
+  // averaged over the GPUs that report it: unreported temps serialize as 0
+  // (legacyGpuStat.TempC is a plain int), and 0°C is not a real reading
+  // (same sentinel convention as performance.js's vram_temp_c > 0).
   const byTs = new Map();
   for (const g of perf.gpu_stats ?? []) {
     const ts = g.timestamp;
     let agg = byTs.get(ts);
     if (!agg) {
-      agg = { util: 0, memUsed: 0, memTotal: 0, n: 0 };
+      agg = { util: 0, memUsed: 0, memTotal: 0, tempSum: 0, tempN: 0, n: 0 };
       byTs.set(ts, agg);
     }
     agg.util += g.gpu_util_pct ?? 0;
     agg.memUsed += g.mem_used_mb ?? 0;
     agg.memTotal += g.mem_total_mb ?? 0;
+    if (g.temp_c > 0) {
+      agg.tempSum += g.temp_c;
+      agg.tempN += 1;
+    }
     agg.n += 1;
   }
   const ticks = [...byTs.entries()].sort((a, b) => new Date(a[0]) - new Date(b[0]));
   for (const [, agg] of ticks) {
     out.gpuUtil.push(agg.n ? agg.util / agg.n : 0);
     out.vramUsed.push(agg.memUsed);
+    if (agg.tempN > 0) out.gpuTemp.push(agg.tempSum / agg.tempN);
     if (agg.memTotal) out.vramTotal = agg.memTotal;
   }
   return out;
@@ -208,11 +216,14 @@ export function FleetPage() {
             ? `<div class="fleet-error">${escapeHtml(p.error || "unreachable")}</div>`
             : `<div class="fleet-error">not a llama-swap — no stats available</div>`;
 
-        // Hardware trend graphs + disk (live llama-swap peers only).
+        // Hardware trend graphs + disk (live llama-swap peers only). GPU
+        // TEMP leads and spans the full row (fleet-spark--wide): five
+        // same-size cards would orphan one in the 2-column grid.
         let graphs = "";
         if (p.status === "live") {
           const ser = perfSeries(p.performance);
           const sparkRows = [
+            sparkCard("GPU TEMP", ser.gpuTemp, 100, ser.gpuTemp.length ? ser.gpuTemp[ser.gpuTemp.length - 1].toFixed(0) + "°C" : "", "fleet-spark--wide"),
             sparkCard("CPU", ser.cpu, 100, ser.cpu.length ? ser.cpu[ser.cpu.length - 1].toFixed(0) + "%" : ""),
             sparkCard("RAM", ser.ramUsed, ser.ramTotal ?? 0, ser.ramTotal ? `${gb(ser.ramUsed[ser.ramUsed.length - 1])} / ${gb(ser.ramTotal)}` : ""),
             sparkCard("VRAM", ser.vramUsed, ser.vramTotal ?? 0, ser.vramTotal ? `${gb(ser.vramUsed[ser.vramUsed.length - 1])} / ${gb(ser.vramTotal)}` : ""),

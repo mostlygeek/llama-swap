@@ -96,7 +96,7 @@ export function ActivityGraphs() {
       btn.className = "ag-window-btn" + (window_.get() === w.id ? " ag-window-active" : "");
       btn.textContent = w.label;
       btn.addEventListener("click", () => {
-        window_.update(w.id);
+        window_.set(w.id); // update() takes a function; update(w.id) threw
         renderWindows();
         refresh();
       });
@@ -185,7 +185,11 @@ export function ActivityGraphs() {
   function timelineSVG(buckets, bucketSeconds, pick, unit, overlay) {
     if (!buckets || buckets.length === 0) return "";
     const H = 160;
-    const PAD = { top: 10, right: 8, bottom: 18, left: 44 };
+    // left/bottom padding leaves room for the tick labels (ag-tick, 16px in
+    // viewBox units — up to ~49 units wide for "123.4k") so they are not
+    // clipped by the viewBox edge, and keeps the "0" y-tick clear of the
+    // x-axis time labels.
+    const PAD = { top: 10, right: 8, bottom: 26, left: 64 };
     const W = 1200;
     const CH = H - PAD.top - PAD.bottom;
     const CW = W - PAD.left - PAD.right;
@@ -197,7 +201,7 @@ export function ActivityGraphs() {
     const ticks = [0, 0.5, 1].map((f) => {
       const ty = H - PAD.bottom - f * CH;
       return `<line x1="${PAD.left - 6}" y1="${ty}" x2="${PAD.left}" y2="${ty}" class="hist-tick" />` +
-        `<text x="${PAD.left - 9}" y="${ty + 4}" class="hist-label" text-anchor="end">${compact(max * f)}</text>`;
+        `<text x="${PAD.left - 9}" y="${ty + 4}" class="hist-label ag-tick" text-anchor="end">${compact(max * f)}</text>`;
     }).join("");
 
     const bars = buckets.map((b, i) => {
@@ -205,8 +209,12 @@ export function ActivityGraphs() {
       const h = (v / max) * CH;
       const x = PAD.left + i * bw;
       const w = Math.max(bw - 1, 1);
-      const label = i % Math.ceil(buckets.length / 8) === 0
-        ? `<text x="${x + bw / 2}" y="${H - 4}" class="hist-label" text-anchor="middle">${fmtClock(b.start, bucketSeconds)}</text>`
+      // i=0 is skipped: its label lands on the "from" corner label. Labels
+      // whose text would reach the "to" corner label (a date is ~49 units
+      // wide) are skipped too — the corner label already marks that edge
+      // (30d daily buckets label i=n-2 otherwise).
+      const label = i > 0 && i % Math.ceil(buckets.length / 8) === 0 && x + bw / 2 <= W - PAD.right - 82
+        ? `<text x="${x + bw / 2}" y="${H - 4}" class="hist-label ag-tick" text-anchor="middle">${fmtClock(b.start, bucketSeconds)}</text>`
         : "";
       let overlayRect = "";
       let overlayTip = "";
@@ -239,8 +247,8 @@ export function ActivityGraphs() {
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" class="ag-svg">
         <line x1="${PAD.left}" y1="${H - PAD.bottom}" x2="${W - PAD.right}" y2="${H - PAD.bottom}" class="hist-axis" />
         ${ticks}${bars}
-        <text x="${PAD.left}" y="${H - 4}" class="hist-label" text-anchor="start">${from}</text>
-        <text x="${W - PAD.right}" y="${H - 4}" class="hist-label" text-anchor="end">${to}</text>
+        <text x="${PAD.left}" y="${H - 4}" class="hist-label ag-tick" text-anchor="start">${from}</text>
+        <text x="${W - PAD.right}" y="${H - 4}" class="hist-label ag-tick" text-anchor="end">${to}</text>
       </svg>`;
   }
 
@@ -286,7 +294,9 @@ export function ActivityGraphs() {
     }
     const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const cell = 26;
-    const gutter = 34;
+    // gutter fits the day labels ("Sun" at ag-tick size, end-anchored at
+    // gutter-6) without clipping at the viewBox edge.
+    const gutter = 44;
     const W = gutter + 24 * cell + 8;
     const H = 24 + 7 * cell + 8;
     const rect = cells.map((row, dow) => row.map((v, hour) => {
@@ -298,11 +308,11 @@ export function ActivityGraphs() {
     }).join("")).join("");
     const hours = Array.from({ length: 24 }, (_, h) =>
       (h % 3 === 0
-        ? `<text x="${gutter + h * cell + 11}" y="16" class="hist-label" text-anchor="middle">${String(h).padStart(2, "0")}</text>`
+        ? `<text x="${gutter + h * cell + 11}" y="16" class="hist-label ag-tick" text-anchor="middle">${String(h).padStart(2, "0")}</text>`
         : "")).join("");
     const labels = days.map((d, dow) =>
-      `<text x="${gutter - 6}" y="${24 + dow * cell + 16}" class="hist-label" text-anchor="end">${d}</text>`).join("");
-    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" class="ag-svg">${hours}${labels}${rect}</svg>`;
+      `<text x="${gutter - 6}" y="${24 + dow * cell + 16}" class="hist-label ag-tick" text-anchor="end">${d}</text>`).join("");
+    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" class="ag-svg ag-svg-heat">${hours}${labels}${rect}</svg>`;
   }
 
   function section(title, inner, extraClass = "") {
