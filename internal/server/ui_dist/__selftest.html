@@ -1043,6 +1043,16 @@
                 peers: [
                   { id: "box-a", status: "live", kind: "llama-swap", version: "v1.2.3 (abcdef1)",
                     models: ["model_a", "model_b"],
+                    performance: { enabled: true,
+                      sys_stats: [
+                        { timestamp: "2026-01-01T00:00:00Z", cpu_util_per_core: [10, 30], mem_total_mb: 16384, mem_used_mb: 4096, disk_total_mb: 512000, disk_free_mb: 102400 },
+                        { timestamp: "2026-01-01T00:00:10Z", cpu_util_per_core: [50, 70], mem_total_mb: 16384, mem_used_mb: 6144, disk_total_mb: 512000, disk_free_mb: 102400 },
+                      ],
+                      gpu_stats: [
+                        { timestamp: "2026-01-01T00:00:00Z", gpu_util_pct: 10, mem_used_mb: 2048, mem_total_mb: 24576 },
+                        { timestamp: "2026-01-01T00:00:10Z", gpu_util_pct: 65, mem_used_mb: 4096, mem_total_mb: 24576 },
+                      ] },
+                    loaded_models: [{ model: "model_a", state: "loaded" }],
                     stats: { total_requests: 42, total_input_tokens: 100, total_output_tokens: 200, total_cache_tokens: 5 } },
                   { id: "box-b", status: "upstream", models: ["relay/model"] },
                   { id: "box-c", status: "unreachable", error: "dial tcp: refused" },
@@ -1069,6 +1079,14 @@
             expect(page.el.textContent).toContain("model_a");
             expect(page.el.textContent).toContain("not a llama-swap");
             expect(page.el.textContent).toContain("refused");
+          });
+          await atest("fleet hardware graphs, disk and loaded models render", () => {
+            const liveCard = [...page.el.querySelectorAll(".fleet-peer")][0];
+            expect(liveCard.querySelectorAll(".fleet-spark").length).toBe(4);
+            expect(liveCard.querySelector(".fleet-spark-now").textContent).toContain("%");
+            expect(liveCard.textContent).toContain("Disk:");
+            expect(liveCard.textContent).toContain("100.0 GB free");
+            expect(liveCard.querySelector(".fleet-loaded-model").textContent).toBe("model_a");
           });
           page.destroy();
           page.el.remove();

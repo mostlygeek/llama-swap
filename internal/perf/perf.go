@@ -140,8 +140,12 @@ const (
 	MetricLoad1        = "load.1m"
 	MetricLoad5        = "load.5m"
 	MetricLoad15       = "load.15m"
-	MetricNetRecv      = "net.recv" // bytes since boot, per DeviceNet
-	MetricNetSent      = "net.sent" // bytes since boot, per DeviceNet
+	// Disk metrics describe the filesystem the server runs from (the drive
+	// of the working directory on Windows), not any GPU-attached store.
+	MetricDiskTotal = "disk.total" // bytes
+	MetricDiskFree  = "disk.free"  // bytes
+	MetricNetRecv   = "net.recv"   // bytes since boot, per DeviceNet
+	MetricNetSent   = "net.sent"   // bytes since boot, per DeviceNet
 
 	MetricGPUUtil       = "gpu.util"        // percent
 	MetricGPUMemUsed    = "gpu.mem.used"    // bytes of dedicated VRAM, or unified memory used by the GPU

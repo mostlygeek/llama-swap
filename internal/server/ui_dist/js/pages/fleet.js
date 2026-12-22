@@ -32,6 +32,88 @@ function escapeHtml(s) {
     .replace(/'/g, "&#39;");
 }
 
+
+// ── sparkline helpers (#31 round 2) ────────────────────────────────────────
+
+// sparkSVG renders a small line chart for a values series. The current value
+// is the label; `max` pins the scale (for memory/percent series).
+function sparkSVG(values, max, unit) {
+  if (!values || values.length < 2) return "";
+  const W = 220;
+  const H = 44;
+  const peak = max > 0 ? max : Math.max(...values, 1);
+  const step = W / (values.length - 1);
+  const pts = values
+    .map((v, i) => `${(i * step).toFixed(1)},${(H - 6 - (Math.min(v, peak) / peak) * (H - 12)).toFixed(1)}`)
+    .join(" ");
+  const last = values[values.length - 1];
+  return `
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="fleet-spark-svg">
+      <polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.5" class="fleet-spark-line"/>
+      <circle cx="${W}" cy="${(H - 6 - (Math.min(last, peak) / peak) * (H - 12)).toFixed(1)}" r="2.5" class="fleet-spark-dot"/>
+    </svg>
+    <div class="fleet-spark-now">${escapeHtml(unit)}</div>`;
+}
+
+function sparkCard(title, values, max, unit) {
+  if (!values || values.length < 2) return "";
+  return `
+    <div class="fleet-spark">
+      <div class="fleet-spark-title">${escapeHtml(title)}</div>
+      ${sparkSVG(values, max, unit)}
+    </div>`;
+}
+
+// perfSeries flattens the peer's /api/performance payload into chart series:
+// cpu (avg of per-core utils, %), ram used/total (MB), vram used/total (MB,
+// summed across GPUs), gpu util (avg %), and the disk state from the last
+// system tick.
+function perfSeries(perf) {
+  const out = {
+    cpu: [], ramUsed: [], ramTotal: null, vramUsed: [], vramTotal: null,
+    gpuUtil: [], disk: null,
+  };
+  if (!perf || !perf.enabled) return out;
+
+  const sys = perf.sys_stats ?? [];
+  for (const t of sys) {
+    const cores = t.cpu_util_per_core ?? [];
+    const avg = cores.length > 0 ? cores.reduce((a, b) => a + b, 0) / cores.length : 0;
+    out.cpu.push(avg);
+    out.ramUsed.push(t.mem_used_mb ?? 0);
+    if (t.mem_total_mb) out.ramTotal = t.mem_total_mb;
+    if (t.disk_total_mb || t.disk_free_mb) {
+      out.disk = { total: t.disk_total_mb ?? 0, free: t.disk_free_mb ?? 0 };
+    }
+  }
+
+  // gpu_stats is one snapshot per GPU per tick; fold by timestamp.
+  const byTs = new Map();
+  for (const g of perf.gpu_stats ?? []) {
+    const ts = g.timestamp;
+    let agg = byTs.get(ts);
+    if (!agg) {
+      agg = { util: 0, memUsed: 0, memTotal: 0, n: 0 };
+      byTs.set(ts, agg);
+    }
+    agg.util += g.gpu_util_pct ?? 0;
+    agg.memUsed += g.mem_used_mb ?? 0;
+    agg.memTotal += g.mem_total_mb ?? 0;
+    agg.n += 1;
+  }
+  const ticks = [...byTs.entries()].sort((a, b) => new Date(a[0]) - new Date(b[0]));
+  for (const [, agg] of ticks) {
+    out.gpuUtil.push(agg.n ? agg.util / agg.n : 0);
+    out.vramUsed.push(agg.memUsed);
+    if (agg.memTotal) out.vramTotal = agg.memTotal;
+  }
+  return out;
+}
+
+function gb(mb) {
+  return (mb / 1024).toFixed(1) + " GB";
+}
+
 export function FleetPage() {
   const root = el(`
     <div class="page page-fleet">
@@ -126,6 +208,32 @@ export function FleetPage() {
             ? `<div class="fleet-error">${escapeHtml(p.error || "unreachable")}</div>`
             : `<div class="fleet-error">not a llama-swap — no stats available</div>`;
 
+        // Hardware trend graphs + disk (live llama-swap peers only).
+        let graphs = "";
+        if (p.status === "live") {
+          const ser = perfSeries(p.performance);
+          const sparkRows = [
+            sparkCard("CPU", ser.cpu, 100, ser.cpu.length ? ser.cpu[ser.cpu.length - 1].toFixed(0) + "%" : ""),
+            sparkCard("RAM", ser.ramUsed, ser.ramTotal ?? 0, ser.ramTotal ? `${gb(ser.ramUsed[ser.ramUsed.length - 1])} / ${gb(ser.ramTotal)}` : ""),
+            sparkCard("VRAM", ser.vramUsed, ser.vramTotal ?? 0, ser.vramTotal ? `${gb(ser.vramUsed[ser.vramUsed.length - 1])} / ${gb(ser.vramTotal)}` : ""),
+            sparkCard("GPU", ser.gpuUtil, 100, ser.gpuUtil.length ? ser.gpuUtil[ser.gpuUtil.length - 1].toFixed(0) + "%" : ""),
+          ].join("");
+          graphs = `<div class="fleet-sparks">${sparkRows}</div>`;
+          if (ser.disk && ser.disk.total > 0) {
+            graphs += `<div class="fleet-disk">Disk: ${gb(ser.disk.free)} free of ${gb(ser.disk.total)}</div>`;
+          }
+        }
+
+        // Loaded models with their process state.
+        const loaded = (p.loaded_models ?? []);
+        const loadedLine = p.status === "live"
+          ? (loaded.length > 0
+            ? `<div class="fleet-loaded"><span class="fleet-loaded-label">Loaded:</span>${loaded
+                .map((m) => `<span class="fleet-loaded-model" title="${escapeHtml(m.state)}">${escapeHtml(m.model)}</span>`)
+                .join("")}</div>`
+            : `<div class="fleet-loaded muted">No model loaded</div>`)
+          : "";
+
         return `
           <div class="card fleet-peer fleet-peer--${p.status}">
             <div class="fleet-peer-head">
@@ -134,6 +242,8 @@ export function FleetPage() {
               ${p.version ? `<span class="fleet-version">${escapeHtml(p.version)}</span>` : ""}
             </div>
             ${detail}
+            ${graphs}
+            ${loadedLine}
             ${gpu ? `<div class="fleet-gpu">${gpu}</div>` : ""}
             ${catalog}
             ${modelList}

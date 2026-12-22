@@ -20,6 +20,8 @@ func TestSeriesToLegacySnapshots_System(t *testing.T) {
 		perf.NewMetricAt(perf.MetricMemTotal, sys, 16<<30, perf.UnitBytes, t0),
 		perf.NewMetricAt(perf.MetricMemUsed, sys, 8<<30, perf.UnitBytes, t0),
 		perf.NewMetricAt(perf.MetricMemFree, sys, 8<<30, perf.UnitBytes, t0),
+		perf.NewMetricAt(perf.MetricDiskTotal, sys, 500<<30, perf.UnitBytes, t0),
+		perf.NewMetricAt(perf.MetricDiskFree, sys, 100<<30, perf.UnitBytes, t0),
 		perf.NewMetricAt(perf.MetricLoad1, sys, 1.5, perf.UnitNone, t0),
 		perf.NewMetricAt(perf.MetricCPUUtil, core0, 12.5, perf.UnitPercent, t1),
 		perf.NewMetricAt(perf.MetricCPUUtil, core1, 87.5, perf.UnitPercent, t1),
@@ -34,6 +36,8 @@ func TestSeriesToLegacySnapshots_System(t *testing.T) {
 	assert.Equal(t, 16384, first.MemTotalMB)
 	assert.Equal(t, 8192, first.MemUsedMB)
 	assert.Equal(t, 1.5, first.LoadAvg1)
+	assert.Equal(t, 512000, first.DiskTotalMB)
+	assert.Equal(t, 102400, first.DiskFreeMB)
 
 	second := sysStats[1]
 	require.Len(t, second.CpuUtilPerCore, 2)

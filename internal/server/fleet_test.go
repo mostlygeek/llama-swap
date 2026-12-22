@@ -48,6 +48,10 @@ func TestServer_Fleet_ClassifiesPeers(t *testing.T) {
 			_, _ = w.Write([]byte(`{"total_requests":7,"total_input_tokens":10,"total_output_tokens":20}`))
 		case "/api/hardware":
 			_, _ = w.Write([]byte(`{"gpus":1}`))
+		case "/api/performance":
+			_, _ = w.Write([]byte(`{"enabled":true,"sys_stats":[{"timestamp":"2026-01-01T00:00:00Z","cpu_util_per_core":[12.5,87.5],"mem_total_mb":16384,"mem_used_mb":8192,"disk_total_mb":512000,"disk_free_mb":102400}],"gpu_stats":[{"gpu_util_pct":35,"mem_used_mb":4096,"mem_total_mb":24576}]}`))
+		case "/running":
+			_, _ = w.Write([]byte(`{"running":[{"model":"remote-model","state":"loaded","cmd":"secret-cmd-line","proxy":"http://secret"}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -97,6 +101,11 @@ func TestServer_Fleet_ClassifiesPeers(t *testing.T) {
 			Models  []string        `json:"models"`
 			Stats   json.RawMessage `json:"stats"`
 			Hw      json.RawMessage `json:"hardware"`
+			Perf    json.RawMessage `json:"performance"`
+			Loaded  []struct {
+				Model string `json:"model"`
+				State string `json:"state"`
+			} `json:"loaded_models"`
 		} `json:"peers"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
@@ -110,7 +119,10 @@ func TestServer_Fleet_ClassifiesPeers(t *testing.T) {
 	var order []string
 	for _, p := range got.Peers {
 		order = append(order, p.ID)
-		byID[p.ID] = map[string]any{"status": p.Status, "kind": p.Kind, "version": p.Version, "error": p.Error, "stats": string(p.Stats), "hw": string(p.Hw)}
+		byID[p.ID] = map[string]any{
+			"status": p.Status, "kind": p.Kind, "version": p.Version, "error": p.Error,
+			"stats": string(p.Stats), "hw": string(p.Hw), "perf": string(p.Perf), "loaded": p.Loaded,
+		}
 	}
 
 	// Sorted by peer ID.
@@ -130,6 +142,13 @@ func TestServer_Fleet_ClassifiesPeers(t *testing.T) {
 	if h, _ := byID["z-live"]["hw"].(string); !strings.Contains(h, "gpus") {
 		t.Fatalf("live hardware = %q", h)
 	}
+	if pf, _ := byID["z-live"]["perf"].(string); !strings.Contains(pf, "sys_stats") || !strings.Contains(pf, "disk_free_mb") {
+		t.Fatalf("live performance = %q", pf)
+	}
+	loadedJSON, _ := json.Marshal(byID["z-live"]["loaded"])
+	if !strings.Contains(string(loadedJSON), "remote-model") {
+		t.Fatalf("loaded models = %s", loadedJSON)
+	}
 
 	if byID["a-upstream"]["status"] != "upstream" || byID["a-upstream"]["kind"] != "" {
 		t.Fatalf("upstream peer = %+v", byID["a-upstream"])
@@ -143,8 +162,10 @@ func TestServer_Fleet_ClassifiesPeers(t *testing.T) {
 
 	// The proxy URL and API key never reach the response.
 	body := w.Body.String()
-	if strings.Contains(body, "apiKey") || strings.Contains(body, "peer-key") || strings.Contains(body, "proxy") {
-		t.Fatalf("response leaks peer credentials: %s", body)
+	for _, secret := range []string{"apiKey", "peer-key", "proxy", "secret-cmd-line"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("response leaks %q: %s", secret, body)
+		}
 	}
 
 	if versionHits.Load() == 0 || statsHits.Load() == 0 {

@@ -49,6 +49,8 @@ type legacySysStat struct {
 	LoadAvg1       float64           `json:"load_avg_1"`
 	LoadAvg5       float64           `json:"load_avg_5"`
 	LoadAvg15      float64           `json:"load_avg_15"`
+	DiskTotalMB    int               `json:"disk_total_mb"`
+	DiskFreeMB     int               `json:"disk_free_mb"`
 	NetIO          []legacyNetIOStat `json:"net_io"`
 }
 
@@ -125,6 +127,10 @@ func seriesToLegacySnapshots(history []perf.Metric) map[string]any {
 				st.LoadAvg5 = v
 			case perf.MetricLoad15:
 				st.LoadAvg15 = v
+			case perf.MetricDiskTotal:
+				st.DiskTotalMB = int(v / 1024 / 1024)
+			case perf.MetricDiskFree:
+				st.DiskFreeMB = int(v / 1024 / 1024)
 			}
 		case perf.DeviceCPU:
 			st := setSys(ts)

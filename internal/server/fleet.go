@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,6 +65,18 @@ type FleetPeer struct {
 	Stats json.RawMessage `json:"stats,omitempty"`
 	// Hardware is the peer's /api/hardware payload verbatim.
 	Hardware json.RawMessage `json:"hardware,omitempty"`
+	// Performance is the peer's /api/performance payload verbatim: rolling
+	// sys_stats (CPU/mem/swap/load/disk) and gpu_stats time series.
+	Performance json.RawMessage `json:"performance,omitempty"`
+	// LoadedModels lists the models the peer currently has loaded (from its
+	// /running listing), with each model's process state.
+	LoadedModels []FleetLoadedModel `json:"loaded_models"`
+}
+
+// FleetLoadedModel is one loaded model on a peer.
+type FleetLoadedModel struct {
+	Model string `json:"model"`
+	State string `json:"state"`
 }
 
 // FleetResponse is the /api/fleet payload. It never contains a peer's proxy
@@ -140,7 +153,7 @@ func (s *Server) handleAPIFleet(w http.ResponseWriter, r *http.Request) {
 // fleetPeer probes one peer and fills its row. Every error is isolated to
 // the row: one bad peer never fails the response.
 func (s *Server) fleetPeer(ctx context.Context, peerID string) FleetPeer {
-	row := FleetPeer{ID: peerID, Status: fleetUnreachable, Models: []string{}}
+	row := FleetPeer{ID: peerID, Status: fleetUnreachable, Models: []string{}, LoadedModels: []FleetLoadedModel{}}
 
 	peerCfg, ok := s.cfg.Peers[peerID]
 	if !ok || peerCfg.ProxyURL == nil {
@@ -186,7 +199,58 @@ func (s *Server) fleetPeer(ctx context.Context, peerID string) FleetPeer {
 	if hw, err := s.fleetGetJSON(ctx, peerCfg, *peerCfg.ProxyURL, "api/hardware", fleetStatsTimeout); err == nil && hw != nil {
 		row.Hardware = json.RawMessage(hw.Raw)
 	}
+	if perf, err := s.fleetGetJSON(ctx, peerCfg, *peerCfg.ProxyURL, "api/performance", fleetStatsTimeout); err == nil && perf != nil {
+		row.Performance = trimPerformance(perf)
+	}
+	if loaded, err := s.fleetGetJSON(ctx, peerCfg, *peerCfg.ProxyURL, "running", fleetStatsTimeout); err == nil && loaded != nil {
+		row.LoadedModels = fleetLoadedModels(loaded)
+	}
 	return row
+}
+
+// fleetPerformanceTicks bounds how many history ticks per series the fleet
+// payload forwards. A peer keeps hours of history; the dashboard wants a
+// recent trend, not the whole window.
+const fleetPerformanceTicks = 40
+
+// trimPerformance rebuilds the peer's performance payload with only the last
+// fleetPerformanceTicks entries of each series, so one fleet round does not
+// carry megabytes of history. Each element is re-emitted from its original
+// JSON text (gjson.Result.Raw) — marshaling the Result structs directly would
+// serialize gjson's own fields instead of the peer's data.
+func trimPerformance(perf *gjson.Result) json.RawMessage {
+	if perf == nil {
+		return nil
+	}
+	join := func(name string) string {
+		arr := perf.Get(name).Array()
+		if len(arr) > fleetPerformanceTicks {
+			arr = arr[len(arr)-fleetPerformanceTicks:]
+		}
+		parts := make([]string, 0, len(arr))
+		for _, e := range arr {
+			parts = append(parts, e.Raw)
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	}
+	out := fmt.Sprintf(`{"enabled":%t,"sys_stats":%s,"gpu_stats":%s}`,
+		perf.Get("enabled").Bool(), join("sys_stats"), join("gpu_stats"))
+	return json.RawMessage(out)
+}
+
+// fleetLoadedModels flattens the peer's /running listing into model+state
+// pairs. Command lines and peer config paths are deliberately dropped: the
+// fleet response never carries peer configuration.
+func fleetLoadedModels(running *gjson.Result) []FleetLoadedModel {
+	out := make([]FleetLoadedModel, 0, 4)
+	for _, entry := range running.Get("running").Array() {
+		model := entry.Get("model").String()
+		if model == "" {
+			continue
+		}
+		out = append(out, FleetLoadedModel{Model: model, State: entry.Get("state").String()})
+	}
+	return out
 }
 
 // fleetGetJSON issues one authenticated GET against a peer endpoint. It

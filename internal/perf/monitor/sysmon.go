@@ -12,6 +12,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/perf"
 	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 	psnet "github.com/shirou/gopsutil/v4/net"
@@ -93,6 +94,13 @@ func (s *Sysmon) Collect(ctx context.Context) ([]perf.Metric, error) {
 	} else if swap, err := mem.SwapMemoryWithContext(ctx); err == nil {
 		sys(perf.MetricSwapTotal, float64(swap.Total), perf.UnitBytes)
 		sys(perf.MetricSwapUsed, float64(swap.Used), perf.UnitBytes)
+	}
+
+	// Disk space of the filesystem the process runs from. On Windows gopsutil
+	// resolves "/" to the drive of the working directory.
+	if du, err := disk.UsageWithContext(ctx, "/"); err == nil {
+		sys(perf.MetricDiskTotal, float64(du.Total), perf.UnitBytes)
+		sys(perf.MetricDiskFree, float64(du.Free), perf.UnitBytes)
 	}
 
 	// Windows has no load average; gopsutil only approximates it.

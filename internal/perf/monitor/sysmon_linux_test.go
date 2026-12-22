@@ -55,12 +55,32 @@ func sysmonCores(t *testing.T, devices map[string][]perf.Metric) int {
 	return cores
 }
 
+// sysmonSystemExact asserts the fixture's exact system metrics after pulling
+// the disk readings out: they read the real filesystem, so only their presence
+// and sanity can be checked.
+func sysmonSystemExact(t *testing.T, ms []perf.Metric, want map[string]float64) {
+	t.Helper()
+	got := byName(t, ms)
+	disk := map[string]float64{}
+	for _, name := range []string{perf.MetricDiskTotal, perf.MetricDiskFree} {
+		if v, ok := got[name]; ok {
+			disk[name] = v
+			delete(got, name)
+		}
+	}
+	assert.Equal(t, want, got, "system metrics (disk excluded)")
+
+	assert.NotEmpty(t, disk[perf.MetricDiskTotal], "disk.total should be present")
+	assert.NotEmpty(t, disk[perf.MetricDiskFree], "disk.free should be present")
+	assert.LessOrEqual(t, disk[perf.MetricDiskFree], disk[perf.MetricDiskTotal], "disk.free must not exceed disk.total")
+}
+
 func TestSysmon_StrixHaloR9700(t *testing.T) {
 	devices := collectSysmonFixture(t, "strix-halo-r9700")
 	assert.Equal(t, 32, sysmonCores(t, devices))
 
 	const kib = 1024
-	assert.Equal(t, map[string]float64{
+	sysmonSystemExact(t, devices["system"], map[string]float64{
 		perf.MetricMemTotal:     128799464 * kib,
 		perf.MetricMemUsed:      (128799464 - 125579352) * kib, // total - available
 		perf.MetricMemFree:      97761528 * kib,
@@ -70,7 +90,7 @@ func TestSysmon_StrixHaloR9700(t *testing.T) {
 		perf.MetricLoad1:        0.18,
 		perf.MetricLoad5:        0.16,
 		perf.MetricLoad15:       0.11,
-	}, byName(t, devices["system"]))
+	})
 
 	assert.NotContains(t, devices, "net:lo")
 	assert.Equal(t, map[string]float64{
@@ -85,7 +105,7 @@ func TestSysmon_P40RTX3090(t *testing.T) {
 	assert.Equal(t, 44, sysmonCores(t, devices))
 
 	const kib = 1024
-	assert.Equal(t, map[string]float64{
+	sysmonSystemExact(t, devices["system"], map[string]float64{
 		perf.MetricMemTotal:     131798516 * kib,
 		perf.MetricMemUsed:      (131798516 - 128968556) * kib, // total - available
 		perf.MetricMemFree:      128390496 * kib,
@@ -95,7 +115,7 @@ func TestSysmon_P40RTX3090(t *testing.T) {
 		perf.MetricLoad1:        0.19,
 		perf.MetricLoad5:        0.12,
 		perf.MetricLoad15:       0.07,
-	}, byName(t, devices["system"]))
+	})
 
 	assert.NotContains(t, devices, "net:lo")
 	assert.Equal(t, map[string]float64{
