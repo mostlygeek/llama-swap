@@ -98,3 +98,12 @@ func TestServer_ServeUI_MissingFile(t *testing.T) {
 		t.Errorf("status = %d, want 404", w.Code)
 	}
 }
+
+func TestServer_ServeUI_ContentSecurityPolicy(t *testing.T) {
+	for _, path := range []string{"/ui/", "/ui/models", "/ui/app.js", "/ui/missing.js"} {
+		w := serveUIRequest(t, path, "")
+		if got := w.Header().Get("Content-Security-Policy"); got != uiContentSecurityPolicy {
+			t.Errorf("%s: Content-Security-Policy = %q", path, got)
+		}
+	}
+}

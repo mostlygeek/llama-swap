@@ -2,6 +2,49 @@ import { describe, it, expect } from "vitest";
 import { renderMarkdown, escapeHtml, splitCompleteBlocks, closePendingBlock, normalizeLatexDelimiters, renderStreamingMarkdown, createStreamingCache } from "./markdown";
 
 describe("renderMarkdown", () => {
+  describe("untrusted html", () => {
+    it.each([
+      "<img src=x onerror=alert(1)>",
+      "<script>alert(1)</script>",
+      "text <svg onload=alert(1)> inline",
+      "| a |\n|---|\n| <iframe srcdoc='x'></iframe> |",
+    ])("renders raw html as text: %s", (input) => {
+      const result = renderMarkdown(input);
+      expect(result).not.toMatch(/<(img|script|svg|iframe)/i);
+      expect(result).toContain("&#x3C;");
+    });
+
+    it.each([
+      "[x](javascript:alert(1))",
+      "[x](JaVaScRiPt:alert(1))",
+      "[x](<java\tscript:alert(1)>)",
+      "[x](data:text/html,<script>alert(1)</script>)",
+      "[x](vbscript:msgbox)",
+      "![x](javascript:alert(1))",
+      "[x][r]\n\n[r]: javascript:alert(1)",
+    ])("drops unsafe urls: %s", (input) => {
+      const result = renderMarkdown(input);
+      expect(result).not.toMatch(/(href|src)=/);
+    });
+
+    it.each([
+      ["[x](https://example.com)", 'href="https://example.com"'],
+      ["[x](mailto:a@b.c)", 'href="mailto:a@b.c"'],
+      ["[x](#top)", 'href="#top"'],
+      ["[x](/ui/models)", 'href="/ui/models"'],
+      ["[x](docs/a.md)", 'href="docs/a.md"'],
+    ])("keeps safe urls: %s", (input, expected) => {
+      expect(renderMarkdown(input)).toContain(expected);
+    });
+
+    it("keeps code highlighting and math", () => {
+      const result = renderMarkdown("```html\n<script>x</script>\n```\n\n$x^2$");
+      expect(result).toContain("hljs");
+      expect(result).not.toContain("<script>");
+      expect(result).toContain("katex");
+    });
+  });
+
   describe("basic markdown", () => {
     it("renders plain text", () => {
       const result = renderMarkdown("Hello world");
