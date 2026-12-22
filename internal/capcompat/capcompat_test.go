@@ -774,6 +774,22 @@ func TestCapcompat_DetectCrucibleVision(t *testing.T) {
 	require.NoError(t, info.Capabilities.Validate())
 }
 
+func TestCapcompat_DetectOneCatRT(t *testing.T) {
+	up := newUpstream(t, map[string][]byte{
+		"/v1/models": fixture(t, "onecat", "v1_models.json"),
+	})
+
+	info, err := Detect(context.Background(), up.client(t), "qwen4")
+	require.NoError(t, err)
+
+	assert.Equal(t, hint.VLLM, info.Upstream, "1CatRT lists its models as owned_by 1cat-vllm")
+	assert.Equal(t, 1048576, info.Capabilities.Context, "max_model_len is the KV-resolved limit")
+	assert.Equal(t, []string{"text"}, info.Capabilities.In)
+	assert.Equal(t, []string{"text"}, info.Capabilities.Out)
+	assert.False(t, info.Capabilities.Tools, "1cat-vllm exposes nothing about tool support in /v1/models")
+	require.NoError(t, info.Capabilities.Validate())
+}
+
 func TestCapcompat_DetectHalogen(t *testing.T) {
 	up := newUpstream(t, map[string][]byte{
 		"/v1/models": fixture(t, "halogen", "v1_models.json"),
