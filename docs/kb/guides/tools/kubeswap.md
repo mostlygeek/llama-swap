@@ -4,7 +4,7 @@ summary: Use the kubeswap wrapper as cmd/cmdStop so llama-swap starts and stops 
 category: guides
 tags: [kubernetes, kubeswap, deployment, k8s, operator, pod, namespace, pvc, gpu, dra, resourceclaim, multi-backend, sd-server, whisper-server, audiocpp_server]
 config_keys: [models.*.cmd, models.*.cmdStop, models.*.proxy, models.*.checkEndpoint, models.*.capabilities, healthCheckTimeout, unloadTimeout, routing]
-updated: 2026-12-07
+updated: 2026-12-10
 ---
 
 # Running inference servers in Kubernetes with kubeswap
@@ -294,6 +294,8 @@ config:
     evict_costs:               # optional: model id -> cost (default 1); a
       krea2-turbo: 10           # high cost makes the router evict other
       ideogram4: 10             # models first
+    eviction_tiebreaker: lru   # optional: lexical | lru; lru evicts the
+                               # longest-idle model when costs tie
     exclusive: []              # optional: models that run alone, outside the budget
 ```
 
@@ -329,6 +331,74 @@ verbatim, exactly as you would write them under `config.top.routing`.
 
 `exclusive:` models are left out of the generated pools and get their own
 single-member set, so they evict everything and are evicted by everything.
+
+`eviction_tiebreaker:` orders candidates whose eviction costs score exactly
+equal — `lexical` (the default) keeps the first candidate in evaluation
+order, `lru` turns over the longest-idle model (time since it became ready
+or finished its last request; models with requests in flight are never
+idle). The chart enum-validates the value, so a typo fails rendering instead
+of silently dropping the knob. The groups-and-matrix article covers the
+solver side.
+
+Evaluation order is not definition order: the compiler evaluates referenced
+sets before their referrers. With
+
+```yaml
+sets:
+  beta: (t & a) | +gamma   # defined first — but references gamma
+  gamma: (t & b)           # defined second
+```
+
+a request for `t` while `a` and `b` run has two cost-1 candidates:
+`beta`'s own branch evicts `b`, `gamma`'s evicts `a`. `gamma` is evaluated
+first, so lexical selection evicts `a` even though `beta` is defined first.
+
+That validation covers the generated builders (`gpu-budget`, `pools`),
+which render the setting next to `evict_costs`. `builder: manual` renders
+`config.matrix.manual` verbatim and ignores the builder-level value — the
+router runs with `lexical` unless the manual block carries the setting
+itself:
+
+```yaml
+config:
+  matrix:
+    builder: manual
+    manual:
+      sets:
+        llm: (gemma-model | qwen-model)
+      eviction_tiebreaker: lru
+  defaults:
+    image: ghcr.io/mostlygeek/llama-swap:unified-vulkan
+    command: llama-server
+    volumes:
+      - pvc:model-cache:/models
+  models:
+    - id: gemma-model
+      args: --host 0.0.0.0 --port 8080 --model /models/gemma.gguf
+    - id: qwen-model
+      args: --host 0.0.0.0 --port 8080 --model /models/qwen.gguf
+```
+
+The roster is what makes the set references resolve: the chart generates
+the routing section from `config.models` and refuses to render without it.
+The `defaults` carry what each generated serve command needs for its
+backend pod: an `image`; a `command` — the unified image's entrypoint runs
+llama-swap, so without one the backend would start llama-swap instead of
+the server; and a volume for the model files, which are not in the image.
+The args bind each backend to the pod interface on the port kubeswap
+proxies to — llama-server defaults to loopback, and `kubeswap serve --port`
+(default 8080) must match the backend's `--port`.
+
+The example assumes `model-cache` already holds `gemma.gguf` and
+`qwen.gguf`: a PVC kubeswap creates on demand is empty, and a backend that
+cannot find its model file never becomes ready. Populate the volume — or
+point it at one that is populated — before starting.
+
+The chart does not validate the nested value during rendering; llama-swap
+validates it at startup: a policy that is neither `lexical` nor `lru` is
+refused, but an empty value is not — `ValidateMatrix` normalizes it to the
+default `lexical`.
+
 Model ids used by the generated builders must match the matrix identifier
 charset (`[A-Za-z0-9._-]`); anything else fails rendering with a message
 instead of breaking the router at runtime. The full values table, including

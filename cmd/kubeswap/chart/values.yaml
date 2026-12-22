@@ -167,6 +167,8 @@ config:
   #     evict_costs:
   #       krea2-turbo: 10
   #       ideogram4: 10
+  #     eviction_tiebreaker: lru  # lexical | lru; lru evicts the
+  #                               # longest-idle model when costs tie
   #     exclusive: []
   #
   #   # No builder: the same routing hand-written under top.routing

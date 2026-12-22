@@ -3,8 +3,8 @@ title: Running several models at once with groups, matrix and capacity
 summary: Choosing between group, matrix and capacity routers, and how each decides what gets unloaded.
 category: guides
 tags: [routing, groups, matrix, capacity, concurrency, swap, vram, memory]
-config_keys: [routing, routing.router.use, routing.router.settings.groups, routing.router.settings.matrix, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost, routing.scheduler.settings.fifo.priority]
-updated: 2026-12-07
+config_keys: [routing, routing.router.use, routing.router.settings.groups, routing.router.settings.matrix, routing.router.settings.matrix.eviction_tiebreaker, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost, routing.scheduler.settings.fifo.priority]
+updated: 2026-12-10
 ---
 
 # Running several models at once: groups, matrix and capacity
@@ -109,7 +109,7 @@ How the solver works when a request for model X arrives:
 3. For each set, sum the `evict_costs` of running models *not* in that set.
 4. Prefer sets that keep every running model with requests in flight. Pick the
    lowest-cost set among those, or among all candidates if none qualify. Break
-   ties by definition order.
+   ties by `eviction_tiebreaker` (evaluation order by default).
 5. If the chosen set requires a busy model to stop, queue X and retry when a
    model finishes its remaining requests. Otherwise evict the models outside
    the set, start X, and forward the request.
@@ -122,6 +122,56 @@ Two things worth internalising:
 
 `evict_costs` (default 1) is how you express "this one is painful to reload".
 Give slow cold-starting backends a high cost.
+
+### Choosing which model to evict (`eviction_tiebreaker`)
+
+`evict_costs` orders candidates by how much eviction would hurt. When two
+candidates score **exactly the same cost** — the common case when costs are
+not configured, since most models default to 1 — the solver still has to pick
+one. `eviction_tiebreaker` chooses how; it lives under `routing.router.settings.matrix`:
+
+```yaml
+routing:
+  router:
+    use: matrix
+    settings:
+      matrix:
+        eviction_tiebreaker: lru   # default: lexical
+        sets:
+          llms: (gemma-model | qwen-model)
+```
+
+- **`lexical`** (default): the first equal-cost candidate in evaluation
+  order wins. Evaluation order is not definition order: the compiler
+  walks the definitions depth-first, visiting each set's dependencies
+  before the set itself, so a referenced set is always evaluated before
+  its referrer. The walk can pull a later-defined set ahead of earlier,
+  unrelated ones: with sets `A`, `B`, `C` defined in that order and `A`
+  referencing `C`, the evaluation order is `C`, `A`, `B` — `C` wins a
+  tie against `B` even though `B` was defined first. The outcome is
+  deterministic; if you never set the key, nothing changes.
+- **`lru`**: the candidate that evicts the **longest-idle** model wins
+  (idle = time since the model became ready or last finished a request). A
+  cost tie between evicting a model idle for an hour and one idle for a
+  minute evicts the hour-old one, so the model you just used stays warm.
+
+Busy-model protection outranks cost: choosing between evicting a busy
+model at cost 1 and an idle model at cost 10, the solver evicts the idle
+one — cost is compared only among candidates that keep every busy model
+running (step 4), and a request that would have to stop one is queued
+until it finishes (step 5). Lru cannot override either comparison: it
+orders candidates only after busy preference and cost tie. A model with
+requests in flight contributes zero idle time to the ranking, however old
+its baseline — it is serving, not idle — and that zero only matters in the
+residual case where every candidate must evict a busy model.
+
+Models that are still loading are never idle either — their baseline starts
+when they become ready. When idle times are also equal, the decision falls
+back to evaluation order, so outcomes stay deterministic either way.
+
+This setting applies to the matrix router only: the group router evicts its
+whole swap set (no equal-cost choices), and capacity has its own tie-break
+rules.
 
 When you deploy the head end with the kubeswap Helm chart, the chart's
 `config.matrix` values can *generate* this whole section from the model

@@ -3,6 +3,7 @@ package matrix
 import (
 	"fmt"
 	"sort"
+	"time"
 )
 
 // OrphanSetName is the reserved reference target for automatic orphan models.
@@ -317,9 +318,50 @@ func topologicalOrder(definitions []Definition, deps map[string][]string) ([]str
 	return order, nil
 }
 
+// Tie-breaker policies for candidates that tie on the two ranking keys:
+// keeping every busy model running, then eviction cost. The tie-breaker
+// only orders candidates that tie on both.
+const (
+	// TieBreakerLexical keeps the first candidate in evaluation order —
+	// dependencies are evaluated before their referrers, which can pull
+	// a later-defined set ahead of earlier, unrelated ones. This is the
+	// historical behaviour and the default.
+	TieBreakerLexical = "lexical"
+	// TieBreakerLRU prefers the equal-cost candidate that evicts the
+	// longest-idle running model.
+	TieBreakerLRU = "lru"
+)
+
+// SolveOptions configures one Solve call.
+type SolveOptions struct {
+	// EvictCosts is the relative cost of evicting a running model; models
+	// not listed cost 1.
+	EvictCosts map[string]int
+	// InFlight is the number of requests each running model is currently
+	// serving. Sets that keep every in-service model running are preferred
+	// over all others.
+	InFlight map[string]int
+	// TieBreaker selects the policy for equal-cost candidates
+	// (TieBreakerLexical or TieBreakerLRU; the empty string behaves as
+	// lexical).
+	TieBreaker string
+	// Idle holds how long each running model has gone without finishing a
+	// request. It is consulted only when TieBreaker is TieBreakerLRU; a
+	// model absent from the map is treated as idle for zero, and a model
+	// with requests in flight always contributes zero idle time — it is
+	// serving, not idle, however old its baseline is.
+	Idle map[string]time.Duration
+}
+
 // Solve prefers sets that retain every running model serving a
-// request. Among those sets, or if none qualify, it minimizes eviction cost.
-func (p *Program) Solve(target string, running []string, evictionCosts, inFlight map[string]int) Decision {
+// request. Among those sets, or if none qualify, it minimizes eviction
+// cost. Equal-cost candidates are ordered by opts.TieBreaker: lexical
+// (the default) keeps the first in evaluation order (referenced sets are
+// evaluated before their referrers); lru prefers the
+// candidate that evicts the longest-idle running model. A candidate
+// evicting nothing ranks zero idle, so zero-cost ties keep the lexical
+// winner.
+func (p *Program) Solve(target string, running []string, opts SolveOptions) Decision {
 	if contains(running, target) {
 		setName, dsl := p.findContaining(running)
 		return Decision{
@@ -338,8 +380,10 @@ func (p *Program) Solve(target string, running []string, evictionCosts, inFlight
 	// Skip every set when the target appears in no set's expression.
 	globalTargetBit, targetKnown := p.modelBits[target]
 
+	lru := opts.TieBreaker == TieBreakerLRU
 	var bestCost int
 	var bestKeepsBusy bool
+	var bestIdleRank time.Duration
 	var bestSet *compiledSet
 	var bestState projectedState
 	for i := range p.sets {
@@ -354,15 +398,40 @@ func (p *Program) Solve(target string, running []string, evictionCosts, inFlight
 
 			cost := 0
 			keepsBusy := true
+			idleRank := time.Duration(0)
 			for _, model := range running {
 				if !state.mask.has(evaluator.modelBits[model]) {
-					cost += evictionCost(evictionCosts, model)
-					keepsBusy = keepsBusy && inFlight[model] <= 0
+					cost += evictionCost(opts.EvictCosts, model)
+					busy := opts.InFlight[model] > 0
+					keepsBusy = keepsBusy && !busy
+					// The idle rank of a candidate is the longest idle time
+					// among the models it evicts. A busy model contributes
+					// zero: it is serving, not idle.
+					if lru && !busy && opts.Idle[model] > idleRank {
+						idleRank = opts.Idle[model]
+					}
 				}
 			}
-			if bestSet == nil || (keepsBusy && !bestKeepsBusy) || (keepsBusy == bestKeepsBusy && cost < bestCost) {
+			better := false
+			switch {
+			case bestSet == nil:
+				better = true
+			case keepsBusy && !bestKeepsBusy:
+				better = true
+			case keepsBusy == bestKeepsBusy && cost < bestCost:
+				better = true
+			case lru && keepsBusy == bestKeepsBusy && cost == bestCost && idleRank > bestIdleRank:
+				// Cost precedes idle: a more expensive candidate never
+				// wins on idle age alone. Only equal-cost candidates
+				// compare by idle. A strict comparison keeps the first
+				// candidate on a residual tie, so outcomes stay
+				// deterministic.
+				better = true
+			}
+			if better {
 				bestCost = cost
 				bestKeepsBusy = keepsBusy
+				bestIdleRank = idleRank
 				bestSet = set
 				bestState = state
 			}
