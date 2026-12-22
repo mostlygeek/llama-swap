@@ -4,7 +4,7 @@ summary: Use the kubeswap wrapper as cmd/cmdStop so llama-swap starts and stops 
 category: guides
 tags: [kubernetes, kubeswap, deployment, k8s, operator, pod, namespace, pvc, gpu, dra, resourceclaim, multi-backend, sd-server, whisper-server, audiocpp_server]
 config_keys: [models.*.cmd, models.*.cmdStop, models.*.proxy, models.*.checkEndpoint, models.*.capabilities, healthCheckTimeout, unloadTimeout, routing]
-updated: 2026-12-07
+updated: 2026-12-22
 ---
 
 # Running inference servers in Kubernetes with kubeswap
@@ -54,6 +54,7 @@ models:
       --diffusion-model /models/krea-2-turbo-Q4_K_M.gguf
       --listen-port 8080
     cmdStop: kubeswap delete --model krea2-turbo --namespace {{ .Release.Namespace }} --wait 60s
+    unloadTimeout: 75   # longer than cmdStop's --wait
 ```
 
 `--namespace` must be the namespace the head-end runs in: kubeswap's

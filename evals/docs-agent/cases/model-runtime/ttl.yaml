@@ -29,8 +29,8 @@
   reference: |
     ttl decides *when* a model is unloaded (seconds of inactivity).
     unloadTimeout decides *how long to wait* for the process to exit once
-    unloading has started. unloadTimeout applies to every unload: TTL expiry, a
-    manual unload, or a swap.
+    unloading has started. unloadTimeout applies to TTL expiry and manual
+    unloads; a swap uses healthCheckTimeout instead.
   rubric:
     - Says ttl controls when unloading starts, based on idle time
     - Says unloadTimeout controls how long to wait for the process to exit

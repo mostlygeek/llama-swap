@@ -727,60 +727,60 @@ func (p *ProcessCommand) sendStopSignal(cmd *exec.Cmd) error {
 	return termErr
 }
 
-// killProcess terminates the upstream process. The flow:
+// killProcess terminates the upstream process and waits for CmdStop to return.
+// The process may only be a local client (e.g. `docker run`) that exits while
+// CmdStop (`docker stop`) is still waiting for the container to release its
+// GPU memory, name and port.
 //
-//  1. Send the graceful stop signal (CmdStop / SIGTERM) directly — NOT by
-//     cancelling cmdCtx. Cancelling the context would start cmd.WaitDelay
-//     immediately, which force-kills the process WaitDelay after the signal
-//     and would silently cap gracefulTimeout at WaitDelay whenever
-//     gracefulTimeout is the longer of the two.
-//  2. We wait up to gracefulTimeout for the process to exit on its own.
-//  3. If still alive, we SIGKILL the process group directly (Unix) so any
-//     forked descendant is force-terminated alongside the parent.
-//  4. We wait on cmdDone. cmd.WaitDelay (set when the cmd was built) is the
-//     critical backstop here: once the process exits, if a forked grandchild
-//     inherited the stdout/stderr pipes and is still holding them, the runtime
-//     force-closes the pipes WaitDelay after the exit and cmd.Wait() unblocks.
-//     Because we never cancelled the context, that WaitDelay timer measures
-//     from process exit (see os/exec awaitGoroutines), not from this call.
-//     Without WaitDelay this select would hang forever (the v219 bug).
+// The stop signal is sent directly rather than by cancelling the cmd context:
+// that would start cmd.WaitDelay immediately and cap gracefulTimeout at
+// WaitDelay. cancel must only be called once cmdDone is closed, so it never
+// re-fires cmd.Cancel.
 //
-// cancel() is still invoked (deferred) to release the context, but only after
-// the process has exited and os/exec's ctx watcher has already torn down, so it
-// never re-fires cmd.Cancel.
+// Waiting on cmdDone relies on cmd.WaitDelay to force-close stdout/stderr pipes
+// held open by a forked grandchild. Without it the wait hangs forever (the v219
+// bug).
+//
+// A CmdStop that outlives gracefulTimeout is left running, because interrupting
+// it could leave its container running.
 func (p *ProcessCommand) killProcess(cmd *exec.Cmd, cancel context.CancelFunc, cmdDone <-chan struct{}, gracefulTimeout time.Duration) {
 	if cancel == nil {
 		return
 	}
-	defer cancel()
 
-	// Deliver CmdStop / SIGTERM in a goroutine so a slow or hanging CmdStop
-	// cannot block the run() goroutine; the gracefulTimeout + Process.Kill
-	// path below still guarantees teardown.
-	if cmd != nil {
-		go func() {
-			p.proxyLogger.Debugf("[%s] sending stop signal with timeout %v", p.id, gracefulTimeout)
-			if err := p.sendStopSignal(cmd); err != nil {
-				p.proxyLogger.Warnf("[%s] stop signal failed: %v", p.id, err)
-			}
-		}()
-	}
+	ctx, cancelTimeout := context.WithTimeout(context.Background(), gracefulTimeout)
+	defer cancelTimeout()
 
-	timer := time.NewTimer(gracefulTimeout)
-	defer timer.Stop()
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		p.proxyLogger.Debugf("[%s] sending stop signal with timeout %v", p.id, gracefulTimeout)
+		if err := p.sendStopSignal(cmd); err != nil {
+			p.proxyLogger.Warnf("[%s] stop signal failed: %v", p.id, err)
+		}
+	}()
 
 	select {
 	case <-cmdDone:
-		return
-	case <-timer.C:
+	case <-ctx.Done():
+		_ = killProcessTree(cmd)
+		<-cmdDone
 	}
 
-	if cmd != nil {
-		// SIGKILL the whole process group on Unix so any descendant that
-		// ignored or outlived the graceful signal is force-terminated too.
-		_ = killProcessTree(cmd)
+	// Ends detection retries before the wait on CmdStop.
+	cancel()
+
+	select {
+	case <-stopDone:
+		return
+	case <-ctx.Done():
 	}
-	<-cmdDone
+	// Both cases above can be ready at once, so check again before warning.
+	select {
+	case <-stopDone:
+	default:
+		p.proxyLogger.Warnf("[%s] no longer waiting for the stop command after %v, the model's resources may still be in use", p.id, gracefulTimeout)
+	}
 }
 
 func (p *ProcessCommand) ID() string {
