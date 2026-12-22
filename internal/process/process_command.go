@@ -78,6 +78,11 @@ const cmdWaitDelay = 10 * time.Second
 // bounds the rare case where a process is still alive when its context is cut.
 const parentCancelGraceTimeout = time.Second
 
+// defaultAbortGraceTimeout is the minimum graceful timeout used when doStart
+// tears down a child on its own (e.g. health check timeout) and no larger
+// unloadTimeout is configured.
+const defaultAbortGraceTimeout = 5 * time.Second
+
 // startReq asks the run loop to bring the process up. Run and EnsureReady share
 // this one request type — and therefore one code path — so there is only ever a
 // single way to start a process. block selects the caller's semantics: Run parks
@@ -329,9 +334,11 @@ func (p *ProcessCommand) run() {
 			setState(StateStarting)
 
 			startCtx, cancelStart := context.WithCancel(context.Background())
+			var abortGrace atomic.Int64
+			abortGrace.Store(-1)
 			resultCh := make(chan startResult, 1)
 			go func() {
-				resultCh <- p.doStart(startCtx, req.timeout)
+				resultCh <- p.doStart(startCtx, req.timeout, &abortGrace)
 			}()
 
 			// pendingStop holds a Stop request that arrived mid-start, so we
@@ -400,6 +407,7 @@ func (p *ProcessCommand) run() {
 			// must kill ourselves. The Run caller gets ErrAbort; the Stop
 			// caller is parked in pendingStop and answered below.
 			case stop := <-p.stopCh:
+				abortGrace.Store(int64(stop.timeout))
 				cancelStart()
 				res := <-resultCh
 				if res.cmd != nil {
@@ -415,6 +423,7 @@ func (p *ProcessCommand) run() {
 			// done and never sends on stopCh, so we must handle shutdown
 			// here to avoid leaving doStart running indefinitely.
 			case <-p.parentCtx.Done():
+				abortGrace.Store(int64(parentCancelGraceTimeout))
 				cancelStart()
 				// Mark shutdown before tearing the process down: killProcess
 				// may block (e.g. taskkill on Windows is slow to spawn), and
@@ -465,7 +474,19 @@ func (p *ProcessCommand) run() {
 	}
 }
 
-func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout time.Duration) startResult {
+func (p *ProcessCommand) resolveAbortGrace(abortGrace *atomic.Int64) time.Duration {
+	if abortGrace != nil {
+		if grace := time.Duration(abortGrace.Load()); grace >= 0 {
+			return grace
+		}
+	}
+	if t := time.Duration(p.config.UnloadTimeout) * time.Second; t > defaultAbortGraceTimeout {
+		return t
+	}
+	return defaultAbortGraceTimeout
+}
+
+func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout time.Duration, abortGrace *atomic.Int64) startResult {
 	p.detected.Store(nil)
 	if p.config.Proxy == "" {
 		return startResult{err: fmt.Errorf("upstream proxy missing")}
@@ -577,7 +598,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	}()
 
 	abort := func(err error) startResult {
-		p.killProcess(cmd, cmdCancel, cmdDone, 5*time.Second)
+		p.killProcess(cmd, cmdCancel, cmdDone, p.resolveAbortGrace(abortGrace))
 		return startResult{err: err}
 	}
 	prematureExit := func() startResult {
