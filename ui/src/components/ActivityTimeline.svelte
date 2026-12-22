@@ -45,15 +45,20 @@
     // Keep surplus slots alive so their bars can shrink when the window changes.
     bucketSlots = Math.max(bucketSlots, starts.length);
   });
-  // Only stacked bars can hide a series: a small one is lost on top of a large
-  // one, and the band trend reads its two series by position.
-  const toggleable = $derived(!trend && (series.length > 1 || overlay !== undefined));
+  // Stacked bars and line trends can hide a series; the band trend reads
+  // its two series by position, so it keeps a static legend.
+  const toggleable = $derived(trend !== "band" && (series.length > 1 || overlay !== undefined));
   const hidden = new SvelteSet<string>();
   const visibleSeries = $derived(toggleable ? series.filter((item) => !hidden.has(item.label)) : series);
   const showOverlay = $derived(overlay !== undefined && !hidden.has(overlay.label));
   const visibleCount = $derived(visibleSeries.length + (showOverlay ? 1 : 0));
+  $effect(() => {
+    // A mode without the overlay (e.g. Tokens/sec) can inherit hidden
+    // selections that left only the overlay visible; restore one series.
+    if (toggleable && visibleCount === 0 && series.length) hidden.delete(series[0].label);
+  });
   const peak = $derived(Math.max(...starts.map((_, i) => trend
-    ? Math.max(...series.map((item) => item.values[i] ?? 0))
+    ? Math.max(0, ...visibleSeries.map((item) => item.values[i] ?? 0))
     : visibleSeries.reduce((sum, item) => sum + (item.values[i] ?? 0), 0))));
   const max = $derived(maximum ?? Math.ceil(niceMax(peak / 4)) * 4);
   const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
@@ -99,7 +104,7 @@
     const index = starts.length - 1 - offset;
     const x = trendX(index);
     const previousX = trendX(index - 1);
-    const points = series.map((item) => {
+    const points = visibleSeries.map((item) => {
       const current = item.values[index];
       const previous = item.values[index - 1];
       return {
@@ -117,7 +122,7 @@
   {#if series.length > 1 || overlay}
   <div class="text-muted-foreground mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
     {#each [...series, ...(overlay ? [overlay] : [])] as item (item.label)}
-      {@const line = item === overlay}
+      {@const line = item === overlay || trend === "line"}
       {#if toggleable}
         {@const shown = !hidden.has(item.label)}
         <button
@@ -129,7 +134,7 @@
         >
           <span class={line ? "h-0.5 w-3 rounded-full" : "size-2 rounded-[2px]"} class:opacity-40={!shown} style:background={item.color}></span>
           <span class:line-through={!shown}>{item.label}</span>
-          {#if line}<span class="sr-only">(right axis)</span>{/if}
+          {#if item === overlay}<span class="sr-only">(right axis)</span>{/if}
         </button>
       {:else}
         <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -186,7 +191,7 @@
                   fill={series[1].color} style:opacity={lower.joinsPrevious && upper.joinsPrevious ? 0.18 : 0} />
               {/each}
             {/if}
-            {#each series as item, line (item.label)}
+            {#each visibleSeries as item, line (item.label)}
               {#each trendSegments as segment, i (i)}
                 {@const point = segment.points[line]}
                 {@const path = `M${segment.previousX},${point.previousY} L${segment.x},${point.y}`}
