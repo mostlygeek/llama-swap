@@ -5,6 +5,59 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Hotfix 2: flaky streamed tool-call test (Windows CI)
+
+**Symptom.** go-ci-windows failed with exit 2 on PR #32 (head 330b9bf).
+
+**Root cause.** `toolCallsFromSSE` built its records by ranging over a
+Go map — iteration order is randomized — while
+`TestExtractToolRecords_StreamedCallsAccumulatePerIndex` asserted the
+records in `CallIndex` order. The test passed `-short` runs by luck and
+failed full-suite runs; reproduced locally with
+`go test -count=1 ./internal/...`.
+
+**Fix.** `toolCallsFromSSE` now collects the stream indexes, sorts them,
+and emits the records in `CallIndex` order — deterministic for the test
+and for API consumers reading activity metadata downstream. Verified
+with 4 consecutive full-suite runs (all green).
+
+## 2026-12-22 — CI wiring: UI selftests via Playwright
+
+**What.** The browser test suite embedded in the UI
+(`internal/server/ui_dist/__selftest.html`, 175 checks) now runs in CI:
+`.github/workflows/ui-selftest.yml` builds the binary, starts it with a
+minimal test config, and drives `scripts/ci/ui-selftest.py` (Playwright +
+headless Chromium).
+
+**Why.** The blank-UI hotfix shipped because the selftest page is
+browser-only and nobody ran it. Two guards now close that gap: the Go
+import-graph test (part of go-ci) and this workflow.
+
+**Design notes.**
+- The selftest page imports its own module set and never loads
+  `main.js`/`signinGate.js` — proven by running the suite against a
+  deliberately broken build: 175/175 green while the UI was blank. So the
+  runner has a dedicated app-mount phase: load `/ui/`, assert `#app`
+  mounted, zero console errors, zero 4xx/5xx subresource requests. That
+  phase catches the blank-page class; the selftests catch behavioral
+  regressions.
+- Probe-hardening from the review loop: the peer-response drain in the
+  fleet probe and this runner both bound reads; the runner fails when
+  fewer than `--min-tests` (default 150) tests ran, so a silently empty
+  page can't pass.
+- The workflow follows the house style: pinned action SHAs, path
+  filters (ui_dist, ui*.go, the runner script, the workflow itself),
+  Linux only, server logs on failure, server always stopped.
+- `make ui-selftest` runs the same thing locally (config printf order
+  fixed before first use: config is written before the server starts).
+
+**Verification.** The committed runner script was executed against the
+built binary in this container: PASS (175/175, exit 0) with the fixed
+UI, and FAIL (exit 1: empty #app + the 404 on /ui/uiAuth.js) against a
+deliberately broken rebuild. The workflow YAML parses; the recipe's
+shell logic was executed directly (make itself is not installed in this
+container — worth a local `make ui-selftest` sanity run).
+
 ## 2026-12-22 — Hotfix: blank web UI (bad import in signinGate.js)
 
 **Symptom.** The web UI rendered an empty `#app`: `/ui/uiAuth.js` 404,

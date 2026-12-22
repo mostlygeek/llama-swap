@@ -393,7 +393,15 @@ Long-form entries with full context live in
   serving peer ID.
 
 ### Fixed
+- **Flaky streamed tool-call test fixed** (Windows CI): streamed calls
+  are now emitted in `CallIndex` order instead of Go map order, making
+  extraction deterministic.
 
+- **UI selftests in CI** (Playwright): a new `ui-selftest.yml` workflow
+  builds the binary, starts it with a test config, and runs the embedded
+  `__selftest.html` browser suite plus a blank-page check (the SPA entry
+  must mount with no console errors and no failed subresource requests)
+  via `scripts/ci/ui-selftest.py`. Locally: `make ui-selftest`.
 - **Blank web UI fixed** (bad ES-module import): `js/signinGate.js` imported
   `../uiAuth.js`, resolving to `/ui/uiAuth.js` (404) instead of
   `./uiAuth.js`; one failed import unloads the whole module graph, so

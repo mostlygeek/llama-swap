@@ -315,6 +315,31 @@ Adaptations to fork architecture:
   failure clears the stale sub-line and empty-state. L3 (cold-cache
   stampede) accepted as-is.
 
+## Hotfix addendum 2 (2026-12-22) — Windows CI failure (issue via PR #32 CI)
+
+- Symptom: go-ci-windows `make test-all` exited 2 at head 330b9bf.
+- Root cause: TestExtractToolRecords_StreamedCallsAccumulatePerIndex
+  asserted records in CallIndex order, but toolCallsFromSSE built them by
+  iterating a Go map (random order). It passed -short runs by luck and
+  failed in full-suite runs — the CI failure was reproduced locally with
+  `go test -count=1 ./internal/...` (exit 1, -> make exit 2).
+- Fix: toolCallsFromSSE now emits streamed calls sorted by CallIndex
+  (deterministic output); the suite was run 4x consecutively, all green.
+- Local env note: -race cannot run in this container (no cgo) — race
+  verification on the new concurrent code (fleet) is by inspection; the
+  CI run provides it.
+
+## CI addendum (2026-12-22) — UI selftests via Playwright
+
+- .github/workflows/ui-selftest.yml + scripts/ci/ui-selftest.py +
+  make ui-selftest.
+- Key insight: __selftest.html imports its own modules and never loads
+  main.js — against a deliberately broken build it passed 175/175 while
+  the UI was blank. The runner's app-mount phase (#app mounted, no
+  console errors, no 4xx subresources) is the blank-page detector.
+- Both paths proven locally: PASS (175/175, exit 0) on the fixed build,
+  FAIL (exit 1) on a broken rebuild.
+
 ## Hotfix addendum (2026-12-22) — blank web UI
 
 - js/signinGate.js imported ../uiAuth.js (404); fixed to ./uiAuth.js.

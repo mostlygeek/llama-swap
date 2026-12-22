@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/mostlygeek/llama-swap/internal/mcptools"
@@ -170,8 +171,15 @@ func toolCallsFromSSE(respBody []byte) []store.ToolCallRecord {
 		}
 	}
 
+	indexes := make([]int, 0, len(streams))
+	for index := range streams {
+		indexes = append(indexes, index)
+	}
+	sort.Ints(indexes)
+
 	records := make([]store.ToolCallRecord, 0, len(streams))
-	for index, p := range streams {
+	for _, index := range indexes {
+		p := streams[index]
 		rec := calledRecord(p.name, p.args.String(), index)
 		if rec == nil {
 			continue
