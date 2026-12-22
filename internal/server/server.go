@@ -78,6 +78,10 @@ type Server struct {
 	// store's key-value table (upstream #1521).
 	locks *lock.Locks
 
+	// fleetCache memoizes /api/fleet probe rounds for a few seconds so open
+	// dashboards share one round (issue #31).
+	fleetCache fleetCache
+
 	restore *restorer
 	// restoreArmed makes startRestore idempotent: StartPreload may be called
 	// more than once and must not stack event subscriptions.
@@ -685,6 +689,7 @@ func (s *Server) routes() {
 	rt.handleFunc("GET /api/hardware", grant.Operator, s.handleAPIHardware)
 	rt.handleFunc("GET /api/tailcat", grant.Operator, s.handleAPITailcat)
 	rt.handleFunc("GET /api/peers", grant.Operator, s.handleAPIPeers)
+	rt.handleFunc("GET /api/fleet", grant.Operator, s.handleAPIFleet)
 	rt.handleFunc("POST /api/peers/{peer}/refresh", grant.Operator, s.handleAPIRefreshPeer)
 	rt.handleFunc("GET /api/captures/{id}", grant.Operator, s.handleAPICapture)
 	rt.handleFunc("DELETE /api/captures/{id}", grant.Operator, s.handleAPIDeleteCapture)

@@ -58,6 +58,7 @@
       import { ModelDetailPage } from "/ui/js/pages/modelDetail.js";
       import { LogPanel } from "/ui/js/components/logPanel.js";
       import { StatsPage } from "/ui/js/pages/stats.js";
+      import { FleetPage } from "/ui/js/pages/fleet.js";
       import { observable } from "/ui/js/store.js";
       import { models as modelsStore, playgroundModels as playgroundModelsStore } from "/ui/js/api.js";
 
@@ -1026,6 +1027,48 @@
             expect(texts).toContain("mcp:fs");
             expect(texts).toContain("/etc/hosts");
             expect(texts).toContain("2");
+          });
+          page.destroy();
+          page.el.remove();
+          window.fetch = realFetch;
+        }
+
+        group("fleet page — peer cards");
+        {
+          const realFetch = window.fetch;
+          window.fetch = function (url) {
+            if (String(url).includes("/api/fleet")) {
+              return Promise.resolve(new Response(JSON.stringify({
+                fetched_at: "2026-12-22T00:00:00Z",
+                peers: [
+                  { id: "box-a", status: "live", kind: "llama-swap", version: "v1.2.3 (abcdef1)",
+                    models: ["model_a", "model_b"],
+                    stats: { total_requests: 42, total_input_tokens: 100, total_output_tokens: 200, total_cache_tokens: 5 } },
+                  { id: "box-b", status: "upstream", models: ["relay/model"] },
+                  { id: "box-c", status: "unreachable", error: "dial tcp: refused" },
+                ],
+              }), { status: 200 }));
+            }
+            return realFetch.apply(this, arguments);
+          };
+          const page = FleetPage();
+          document.body.appendChild(page.el);
+          const settle = async () => {
+            for (let i = 0; i < 50 && !page.el.querySelector(".fleet-peer"); i++) {
+              await new Promise((r) => setTimeout(r, 20));
+            }
+          };
+          await settle();
+          await atest("fleet cards, totals and statuses render", () => {
+            const cards = [...page.el.querySelectorAll(".fleet-peer")];
+            expect(cards.length).toBe(3);
+            expect(page.el.querySelector(".fleet-status--live").textContent).toBe("Live");
+            expect([...page.el.querySelectorAll(".fleet-id")].map((el) => el.textContent)).toEqual(["box-a", "box-b", "box-c"]);
+            expect(page.el.querySelector("[data-totals]").textContent).toContain("1/3");
+            expect(page.el.querySelector("[data-totals]").textContent).toContain("42");
+            expect(page.el.textContent).toContain("model_a");
+            expect(page.el.textContent).toContain("not a llama-swap");
+            expect(page.el.textContent).toContain("refused");
           });
           page.destroy();
           page.el.remove();

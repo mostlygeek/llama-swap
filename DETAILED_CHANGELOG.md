@@ -5,6 +5,34 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Hard session part 11: fleet tab (issue #31)
+
+**What.** A Fleet UI tab plus `GET /api/fleet`: server-side probing of
+every configured peer with live/upstream/unreachable classification, per
+the user's decisions (reachable non-llama-swap peers shown as "upstream,
+no stats"; hardware panels fetched for live peers).
+
+**How.**
+- `internal/server/fleet.go`: concurrent probes (semaphore 8, request
+  context bounded), 3s version probe / 5s stats+hardware fetches
+  (deliberately NOT the peers' 60s responseHeader timeout), URL joining
+  via `ProxyURL.JoinPath` mirroring the ReverseProxy base-path semantics,
+  API key injected with the same headers routing uses. A non-2xx or
+  non-JSON version answer classifies "upstream"; transport errors are
+  "unreachable" with the error text. 4s TTL cache shares one probe round
+  across dashboards. Rows carry configured + catalog-discovered model IDs
+  and the peer's catalog status (block 11). Proxy URLs and API keys are
+  never serialized.
+- Limitation: tailcat-transport peers need the tailcat dialer and are not
+  probed by this plain client (documented in the handler comment).
+- UI: `pages/fleet.js` (10s polling, per-peer cards, fleet totals over
+  live peers only — each peer carries its own pricing so costs are never
+  summed), NAV entry, `getFleet()`, CSS in newpages.css, selftest group.
+
+**Verification.** `fleet_test.go`: classification (live/upstream/
+auth-failing/dead), sort order, credential non-leakage, TTL cache shares
+one probe round, empty-config shape. Full gate suite green.
+
 ## 2026-12-22 — Hard session part 10: tool & MCP stats (issue #30)
 
 **What.** Inline extraction and persistence of tool call observations, a

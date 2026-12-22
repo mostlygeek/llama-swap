@@ -349,6 +349,14 @@ export async function getTailcatStatus() {
   return await response.json();
 }
 
+// getFleet fetches the aggregated peer fleet status (issue #31). The
+// backend probes the peers server-side and caches rounds for a few seconds.
+export async function getFleet() {
+  const response = await fetch("/api/fleet");
+  if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+  return await response.json();
+}
+
 // getToolStats fetches the aggregated tool call statistics (issue #30).
 // params: { model, limit, after, before }.
 export async function getToolStats(params = {}) {

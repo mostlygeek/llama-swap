@@ -298,6 +298,23 @@ Adaptations to fork architecture:
   L3 toolSource comment softened (syntactic grouping, not registry
   membership).
 
+## Block 18 addendum (2026-12-22) — issue #31: fleet tab
+
+- GET /api/fleet (operator) + Fleet UI tab; user decisions: reachable
+  non-llama-swap peers show as "upstream, no stats"; hardware panels
+  fetched for live peers.
+- tailcat-transport peers are not probed (needs the tailcat dialer);
+  documented in the handler comment and changelog.
+- 4s TTL cache; probe timeouts 3s/5s, independent of the peers' 60s
+  responseHeader timeout; keys/URLs never serialized.
+- Fresh-eyes review #6 (ses_d643c8b60ffe0UanXWPc4cQc66): verdict SHIP.
+  M1 fixed — peer response drain bounded to 1MB. M2 fixed — the totals
+  card's model chip relabeled "Configured models" to match what it
+  counts. L1 — changelog wording notes a failed catalog fetch's error
+  text can name the peer's host (same as /api/peers). L2 fixed — fetch
+  failure clears the stale sub-line and empty-state. L3 (cold-cache
+  stampede) accepted as-is.
+
 ## Block 12 addendum (2026-12-21/22) — inference locking + pause/resume
 
 - internal/lock ported verbatim (#1521): persistent pause-all/per-model

@@ -527,3 +527,31 @@ details[open] > .agent-work-summary .agent-chevron { transform: rotate(90deg); }
 }
 .signin-btn { justify-content: center; }
 .signin-error { color: var(--color-error, #f66); font-size: 0.8125rem; margin: 0; }
+
+/* ── Fleet tab (issue #31) ────────────────────────────────────────────────── */
+
+.fleet-sub { color: var(--color-txtsecondary); font-size: 0.8rem; margin: -0.5rem 0 0.75rem; }
+.fleet-totals { display: flex; flex-wrap: wrap; gap: 1.5rem; padding: 0.75rem 1rem; margin-bottom: 0.9rem; }
+.fleet-chip { display: flex; flex-direction: column; }
+.fleet-chip-value { font-weight: 600; font-size: 1.05rem; }
+.fleet-chip-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-txtsecondary); }
+.fleet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 0.9rem; }
+.fleet-peer { padding: 0.75rem 0.9rem; border-left: 3px solid var(--color-border, #444); }
+.fleet-peer--live { border-left-color: #10b981; }
+.fleet-peer--upstream { border-left-color: #f59e0b; }
+.fleet-peer--unreachable { border-left-color: #ef4444; opacity: 0.85; }
+.fleet-peer-head { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.35rem; }
+.fleet-status { font-size: 0.65rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; padding: 0.12rem 0.45rem; border-radius: 999px; }
+.fleet-status--live { background: color-mix(in srgb, #10b981 18%, transparent); color: #10b981; }
+.fleet-status--upstream { background: color-mix(in srgb, #f59e0b 18%, transparent); color: #f59e0b; }
+.fleet-status--unreachable { background: color-mix(in srgb, #ef4444 18%, transparent); color: #ef4444; }
+.fleet-id { font-weight: 600; }
+.fleet-version { color: var(--color-txtsecondary); font-size: 0.75rem; }
+.fleet-stats { display: flex; flex-wrap: wrap; gap: 0.75rem; font-size: 0.78rem; color: var(--color-txtsecondary); }
+.fleet-error { font-size: 0.75rem; color: var(--color-txtsecondary); font-style: italic; overflow-wrap: anywhere; }
+.fleet-gpu { font-size: 0.72rem; color: var(--color-txtsecondary); margin-top: 0.3rem; }
+.fleet-catalog { font-size: 0.72rem; color: var(--color-txtsecondary); margin-top: 0.2rem; display: inline-block; }
+.fleet-models { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.45rem; }
+.fleet-model { font-size: 0.7rem; border: 1px solid var(--color-border, #444); border-radius: 999px; padding: 0.08rem 0.5rem; color: var(--color-txtsecondary); max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-model-more { font-style: italic; }
+.fleet-empty { padding: 1rem; }

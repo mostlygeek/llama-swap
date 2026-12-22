@@ -12,6 +12,17 @@ Long-form entries with full context live in
 
 ### Added
 
+- **Fleet tab** (issue #31): a new UI tab aggregating the configured
+  peers. The backend (`GET /api/fleet`, operator grant) probes each peer's
+  `/api/version` server-side with a short timeout — peer API keys and proxy
+  URLs never reach the browser (a failed catalog fetch's error text can
+  name the peer's host, same as the existing /api/peers endpoint) and
+  classifies peers as live llama-swap,
+  reachable upstream, or unreachable, and for live peers fetches their
+  stats and hardware snapshots. Rounds are cached a few seconds and run
+  concurrently. Cards show status, version, models, tokens and GPUs with
+  fleet totals over live peers. Tailcat-transport peers are not probed yet
+  (they show as unreachable).
 - **Tool & MCP call statistics** (issue #30): metered chat traffic now
   records which tools the client offered (`tools[]`) and which tools the
   model response called (non-streaming and streamed `tool_calls`,

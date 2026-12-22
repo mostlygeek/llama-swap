@@ -116,6 +116,7 @@ func TestServer_RouteAccess(t *testing.T) {
 		// usage pricing table
 		"GET /api/metrics/pricing": operator,
 		"GET /api/metrics/tools":   operator,
+		"GET /api/fleet":           operator,
 
 		// legacy unload alias
 		"POST /models/unload": operator,

@@ -19,6 +19,7 @@ import { HardwarePage } from "./pages/hardware.js";
 import { SettingsPage } from "./pages/settings.js";
 import { TailcatPage } from "./pages/tailcat.js";
 import { StatsPage } from "./pages/stats.js";
+import { FleetPage } from "./pages/fleet.js";
 import { currentPath } from "./router.js";
 import { initSessionGate } from "./signinGate.js";
 import { apiFetch, onLoginRequired, renewOnActivity } from "./uiAuth.js";
@@ -40,6 +41,7 @@ const routes = {
   "/tailcat": TailcatPage,
   "/settings": SettingsPage,
   "/stats": StatsPage,
+  "/fleet": FleetPage,
 };
 
 // data-theme attribute effect (App.svelte $effect)
