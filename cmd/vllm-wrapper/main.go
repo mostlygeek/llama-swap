@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -15,13 +18,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-)
-
-// sleepLevel represents the vLLM sleep level.
-type sleepLevel int
-
-const (
-	sleepLevel1 sleepLevel = 1
 )
 
 // vllmWrapper serves as a cmd/cmdStop wrapper for vLLM with sleep mode.
@@ -58,7 +54,7 @@ func serveCmd(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	fs.StringVar(&vllmURL, "vllm-url", "", "Base URL of vLLM server (e.g., http://127.0.0.1:8000)")
 	fs.StringVar(&listenAddr, "listen", "", "Address to listen on (e.g., :$PORT)")
-	fs.IntVar(&sleepLevel, "sleep-level", 1, "Sleep level to use when sleeping (default 1)")
+	fs.IntVar(&sleepLevel, "sleep-level", 1, "Sleep level to use for shutdown and wake-up")
 	fs.StringVar(&healthPath, "health-path", "/health", "Health check path (default /health)")
 	fs.DurationVar(&waitTimeout, "wait-timeout", 120*time.Second, "Timeout waiting for daemon to become healthy")
 	fs.StringVar(&journalUnit, "journal-unit", "", "User systemd unit whose logs should be forwarded to stdout")
@@ -86,39 +82,10 @@ func serveCmd(args []string) {
 		}
 	}
 
-	// Step 1: Ensure the daemon is running and awake.
-	// First, check if we can reach the daemon (liveness).
-	if err := checkHealthy(vllmURL, healthPath); err != nil {
-		// Not reachable, try to wake up (in case it's asleep but we couldn't reach? Actually, if not reachable, waking won't work)
-		log.Printf("vLLM daemon not reachable (%v), attempting to wake up", err)
-		if err := wakeUpVLLM(vllmURL); err != nil {
-			// Wake up failed (e.g., connection refused), assume daemon not running, try to start it.
-			log.Printf("Wake up failed: %v, attempting to start daemon", err)
-			if err := startDaemon(startArgs, vllmURL, healthPath, waitTimeout); err != nil {
-				log.Fatalf("Failed to start daemon: %v", err)
-			}
-		} else {
-			// Wake up succeeded, now wait for healthy (liveness).
-			log.Printf("Wake up sent, waiting for healthy state")
-			if err := waitForHealthyWithPath(vllmURL, healthPath, waitTimeout); err != nil {
-				log.Fatalf("vLLM health check failed after wake up: %v", err)
-			}
-		}
-	} else {
-		// Reachable (liveness ok). Now wake up to ensure it's not asleep.
-		log.Printf("vLLM daemon is reachable at %s%s, attempting to wake up if asleep", vllmURL, healthPath)
-		if err := wakeUpVLLM(vllmURL); err != nil {
-			// Log the error but continue because wake is idempotent and we might be already awake.
-			log.Printf("Warning: wake up failed (but continuing): %v", err)
-		}
-		// After waking, we wait for the daemon to become healthy again (liveness) to ensure it's ready.
-		log.Printf("Waiting for vLLM to be healthy after wake up")
-		if err := waitForHealthyWithPath(vllmURL, healthPath, 10*time.Second); err != nil {
-			log.Fatalf("vLLM health check failed after wake up: %v", err)
-		}
+	if err := prepareVLLM(vllmURL, healthPath, sleepLevel, startArgs, waitTimeout); err != nil {
+		log.Fatalf("Failed to prepare vLLM: %v", err)
 	}
 
-	// Step 2: Set up reverse proxy from listenAddr to vllmURL.
 	proxyURL, err := url.Parse(vllmURL)
 	if err != nil {
 		log.Fatalf("Invalid vLLM URL %q: %v", vllmURL, err)
@@ -193,69 +160,95 @@ func sleepCmd(args []string) {
 	}
 	vllmURL = strings.TrimRight(vllmURL, "/")
 
-	// Prepare sleep request body.
-	body := map[string]int{"level": sleepLevel}
-	jsonBody, err := json.Marshal(body)
-	if err != nil {
-		log.Fatalf("Failed to marshal sleep request: %v", err)
-	}
-
-	// Send POST to /sleep endpoint.
-	resp, err := http.Post(vllmURL+"/sleep", "application/json", strings.NewReader(string(jsonBody)))
-	if err != nil {
-		log.Fatalf("Failed to send sleep request: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		log.Fatalf("vLLM sleep request failed with status %d: %v", resp.StatusCode, resp.Status)
+	if err := sleepVLLM(vllmURL, sleepLevel); err != nil {
+		log.Fatalf("vLLM sleep request failed: %v", err)
 	}
 
 	log.Printf("Successfully put vLLM to sleep (level %d)", sleepLevel)
 
 	if stopPID > 0 {
-		if err := syscall.Kill(stopPID, syscall.SIGTERM); err != nil {
+		// The daemon is already asleep. SIGINT stops the proxy without sleeping it again.
+		if err := syscall.Kill(stopPID, syscall.SIGINT); err != nil {
 			log.Fatalf("Failed to stop serve proxy process %d: %v", stopPID, err)
 		}
-		log.Printf("Sent SIGTERM to serve proxy process %d", stopPID)
+		log.Printf("Sent SIGINT to serve proxy process %d", stopPID)
 	}
 }
 
-// sleepVLLM sends a POST to /sleep to put the vLLM daemon to sleep.
 func sleepVLLM(vllmURL string, sleepLevel int) error {
-	body := map[string]int{"level": sleepLevel}
-	jsonBody, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("failed to marshal sleep request: %w", err)
-	}
+	return postVLLM(vllmURL, fmt.Sprintf("/sleep?level=%d", sleepLevel), nil)
+}
 
-	resp, err := http.Post(vllmURL+"/sleep", "application/json", strings.NewReader(string(jsonBody)))
+func postVLLM(vllmURL, path string, body io.Reader) error {
+	resp, err := http.Post(vllmURL+path, "application/json", body)
 	if err != nil {
-		return fmt.Errorf("failed to send sleep request: %w", err)
+		return fmt.Errorf("POST %s: %w", path, err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("vLLM sleep request failed with status %d: %s", resp.StatusCode, resp.Status)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("POST %s: %s", path, resp.Status)
 	}
-
 	return nil
 }
 
-// wakeUpVLLM sends a POST to /wake_up to wake the vLLM daemon.
-func wakeUpVLLM(vllmURL string) error {
-	// The wake_up endpoint may not require a body; we'll send a POST with empty body.
-	resp, err := http.Post(vllmURL+"/wake_up", "application/json", strings.NewReader(""))
+func isVLLMSleeping(vllmURL string) (bool, error) {
+	resp, err := http.Get(vllmURL + "/is_sleeping")
 	if err != nil {
-		return fmt.Errorf("failed to POST /wake_up: %w", err)
+		return false, fmt.Errorf("GET /is_sleeping: %w", err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		// Some versions might return 204 No Content.
-		return fmt.Errorf("/wake_up returned unexpected status %d: %s", resp.StatusCode, resp.Status)
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("GET /is_sleeping: %s", resp.Status)
 	}
-	return nil
+	var state struct {
+		Sleeping *bool `json:"is_sleeping"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&state); err != nil {
+		return false, fmt.Errorf("decoding /is_sleeping: %w", err)
+	}
+	if state.Sleeping == nil {
+		return false, fmt.Errorf("/is_sleeping response is missing is_sleeping")
+	}
+	return *state.Sleeping, nil
+}
+
+func prepareVLLM(vllmURL, healthPath string, sleepLevel int, startArgs []string, waitTimeout time.Duration) error {
+	if sleepLevel == 2 {
+		// /health can succeed while asleep. Only a sleeping daemon needs its weights reloaded.
+		sleeping, err := isVLLMSleeping(vllmURL)
+		if err != nil {
+			var op *net.OpError
+			if errors.As(err, &op) && op.Op == "dial" {
+				return startDaemon(startArgs, vllmURL, healthPath, waitTimeout)
+			}
+			return err
+		}
+		if sleeping {
+			log.Print("Restoring vLLM weights and KV cache after level 2 sleep")
+			if err := postVLLM(vllmURL, "/wake_up?tags=weights", nil); err != nil {
+				return err
+			}
+			if err := postVLLM(vllmURL, "/collective_rpc", strings.NewReader(`{"method":"reload_weights"}`)); err != nil {
+				return err
+			}
+			if err := postVLLM(vllmURL, "/wake_up?tags=kv_cache", nil); err != nil {
+				return err
+			}
+		}
+	} else {
+		healthy := checkHealthy(vllmURL, healthPath) == nil
+		if err := postVLLM(vllmURL, "/wake_up", nil); err != nil {
+			if !healthy {
+				log.Printf("Wake up failed: %v, attempting to start daemon", err)
+				return startDaemon(startArgs, vllmURL, healthPath, waitTimeout)
+			}
+			log.Printf("Warning: wake up failed (but continuing): %v", err)
+		}
+		if healthy {
+			waitTimeout = 10 * time.Second
+		}
+	}
+	return waitForHealthyWithPath(vllmURL, healthPath, waitTimeout)
 }
 
 // waitForHealthyWithPath polls the vLLM daemon's health endpoint at the given path.

@@ -13,7 +13,7 @@ When using vLLM with llama-swap, you can leverage vLLM's sleep mode to drastical
 
 ## Prerequisites
 
-- vLLM server must be started with `--enable-sleep-mode`.
+- Start the vLLM daemon with `--enable-sleep-mode`. On releases that require `VLLM_SERVER_DEV_MODE=1`, enable the [management endpoints](https://docs.vllm.ai/en/stable/features/sleep_mode/) on a trusted backend.
 - The vLLM server must be reachable at the URL provided to the wrapper.
 - To enable automatic start‑if‑not‑running, provide the daemon executable and arguments after `--`.
 
@@ -86,8 +86,8 @@ models:
 ```
 
 When llama-swap stops the model, it will:
-1. Send a sleep request to the vLLM daemon (POST to `/sleep` with JSON `{"level": 1}`).
-2. If `--stop-pid` is provided, send SIGTERM to the specified `vllm-wrapper serve` process after the sleep request succeeds.
+1. Send `POST /sleep?level=1` to the vLLM daemon, or `POST /sleep?level=2` for deep sleep.
+2. If `--stop-pid` is set, send SIGINT to the specified `vllm-wrapper serve` process after the sleep request succeeds. This stops the proxy without sending a second sleep request.
 3. Exit with status 0, leaving the vLLM daemon running but asleep while allowing llama-swap to complete the unload operation.
 
 ## Example Configuration
@@ -204,15 +204,21 @@ sudo -u llama env \
 
 ### serve subcommand
 
+At the default sleep level (1), startup follows these steps.
+
 1. **Health check**: Sends a GET request to `${vllm-url}${health-path}` (default `/health`). If the response is HTTP 200, the daemon is reachable. It may still be asleep, so the wrapper sends it a wake-up request anyway (harmless if it is awake), waits up to 10 seconds for it to be healthy again, and proceeds to step 4.
 2. **Wake up**: If the health check fails (non‑200 or connection error), send a POST request to `${vllm-url}/wake_up`. If the wake‑up succeeds (HTTP 200 or 204), proceed to step 4.
 3. **Start daemon**: If the wake‑up fails (indicating the daemon is not running), use the command specified after `--` (argv-based, launched via `exec.Command`). The wrapper starts the command as a child process, then waits for the daemon to become healthy by polling the health path.
 4. **Reverse proxy**: Once the daemon is healthy, start an HTTP server listening on `${PORT}` (or the address provided to `--listen`) that proxies all requests to the vLLM upstream URL. The proxy preserves streaming responses by setting `X-Accel-Buffering: no`.
 
+With `--sleep-level 2`, `serve` first checks `GET /is_sleeping`. If the daemon is asleep, the wrapper calls `POST /wake_up?tags=weights`, then `POST /collective_rpc` with `{"method":"reload_weights"}`, then `POST /wake_up?tags=kv_cache`. A failed step stops startup before the proxy accepts requests. An awake daemon goes straight to the health check. If no connection can be established, the wrapper starts the configured daemon.
+
+Set `--sleep-level 2` on both `serve` and `sleep` so that the wake sequence matches how the daemon was unloaded. The daemon must expose the [vLLM sleep and weight-reload endpoints](https://docs.vllm.ai/en/stable/features/sleep_mode/).
+
 ### sleep subcommand
 
-1. Sends a POST request to `${vllm-url}/sleep` with a JSON body `{"level": <level>}` where `<level>` is the sleep level (default 1).
-2. If `--stop-pid` is provided, sends SIGTERM to the specified `vllm-wrapper serve` process after the sleep request succeeds.
+1. Sends `POST /sleep?level=<level>` with the requested sleep level (default 1).
+2. If `--stop-pid` is provided, sends SIGINT to the specified `vllm-wrapper serve` process after the sleep request succeeds.
 3. Exits with status 0, leaving the vLLM daemon running in sleep mode.
 
 ## Notes
