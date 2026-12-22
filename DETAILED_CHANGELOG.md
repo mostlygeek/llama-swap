@@ -5,6 +5,149 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Fleet GPU TEMP graph + gpu_stats time-series fix
+
+**What.** The first hardware graph on /fleet peer cards is now GPU
+temperature (full-width card, 0–100°C scale, current reading as
+label). Getting there uncovered a backend bug: `gpu_stats` carried no
+history at all.
+
+**Root cause.** `seriesToLegacySnapshots` (internal/server/perf_legacy.go)
+keyed GPU snapshots by device ID and overwrote one struct per tick, so
+the payload held one snapshot per GPU (latest values, shared
+timestamp) while `sys_stats` was a genuine per-tick series. Every
+frontend consumer that renders `gpu_stats` as a time series — the
+fleet VRAM/GPU sparklines (suppressed by the `values.length < 2`
+guard, so they never rendered against a real backend) and the
+Performance page's GPU charts — silently lost. Found by the fresh-eyes
+review, which executed the serializer to disprove the per-tick premise
+my first frontend-only change assumed.
+
+**Fix.**
+- perf_legacy.go: GPU snapshots keyed by (device ID, tick), emitted in
+  time order with stable device order within a tick; comment updated.
+- fleet.js: `perfSeries` folds `temp_c` per tick, averaged over the
+  GPUs reporting (a `temp_c` of 0 is an unreported reading — Go
+  serializes the int unconditionally; same sentinel as
+  performance.js's `vram_temp_c > 0`); GPU TEMP `sparkCard` leads with
+  `fleet-spark--wide` (`grid-column: span 2`) so the fixed 2-column
+  grid stays even (temp row 1, CPU+RAM row 2, VRAM+GPU row 3; peers
+  without temp keep the aligned 2×2).
+- `newpages.css`: `.fleet-spark--wide`.
+- perf_legacy_test.go: `TestSeriesToLegacySnapshots_GPUTimeSeries`
+  (2 GPUs × 2 ticks → 4 snapshots, ordering + values); selftest fleet
+  mock now 2 GPUs × 2 ticks incl. one `temp_c: 0`, asserting the
+  average (66°C), the unreported-exclusion, TEMP-first order, and the
+  GPU util average (55%).
+
+**Verification.** `go test ./internal/server/ ./internal/perf/` 678
+passed; selftests 180/180; playwright screenshots (1440px) show GPU
+TEMP leading with the current reading; `aidc-scan` clean; `go vet`
+clean (staticcheck unavailable in this container).
+
+---
+
+## 2026-12-22 — /activity + /fleet layout fixes, inert window switcher
+
+**Symptom.** On /activity the window-overview charts had broken text:
+y-axis tick labels clipped at the SVG edge, the bottom-left corner a
+mush of three overlapping labels ("0" tick + "from" time + first bucket
+label), and the weekday×hour heatmap scaled ~2x with day names cut off.
+Clicking the 1H–30D window buttons did nothing (silent TypeError). On
+/fleet the spark cards wrapped unevenly (3+1 with an orphan GPU card)
+and peers without hardware graphs stretched into huge blank boxes.
+
+**Root cause.**
+- Charts: `timelineSVG`/`heatmapSVG` reused `.hist-label` (26px in
+  viewBox units — sized for the wide token histograms that render at
+  ~0.55x). In the 1200-wide timeline (~1.14x) 26px tick text overflowed
+  `PAD.left=44`; the heatmap (666-unit viewBox) rendered ~2.05x at
+  1440px.
+- Switcher: `window_.update(w.id)` passes a string to `update(fn)`, so
+  `"30d"("7d")` threw before the refetch; the store has `set()` for
+  values.
+- Fleet: `repeat(auto-fit, minmax(11rem, 1fr))` wraps unevenly at some
+  card widths; the peers grid's default `stretch` inflated graph-less
+  cards.
+
+**Fix.**
+- `activityGraphs.js`: dedicated `ag-tick` class (16px), `PAD`
+  44→64 left / 18→26 bottom, bucket labels skip i=0 (landed on the
+  "from" corner) and skip labels within reach of the "to" corner (30d
+  daily buckets label i=n-2 otherwise); heatmap gutter 34→44 and
+  `ag-svg-heat` caps width at 40rem (~0.95x); window buttons use
+  `window_.set(w.id)`.
+- `app.css`: `.ag-tick`, `.ag-svg-heat { max-width: 40rem }`.
+- `newpages.css`: `.fleet-sparks` fixed `repeat(2, minmax(0, 1fr))`
+  (+`min-width: 0`), `.fleet-grid { align-items: start }`.
+
+**Verification.** Playwright harness (route-mocked `/api/fleet`,
+`/api/metrics/*`) screenshotted both pages at 1440/900/2600px before
+and after; label geometry asserted via DOM dump on the 30d window
+(last tick x=985 vs corner at 1192, no overlap). Selftest regression
+added for the window switcher — fails on `update()`, passes with
+`set()`. 180/180 selftests green; `aidc-scan` clean.
+
+**Notes.** The switcher bug was found *by* trying to verify the label
+fix on the 30d window — the click never refetched. `update()` misuse
+sweep over all of ui_dist found this single occurrence; everything
+else passes a function.
+
+---
+
+## 2026-12-22 — Activity page: fix `deletedCaptureIds` ReferenceError
+
+**Symptom.** The `/activity` page logged, on every refresh:
+
+```
+activityTable.js:454 Failed to refresh activity:
+  ReferenceError: deletedCaptureIds is not defined
+    at cellHtml (activityTable.js:114:7)
+```
+
+and the table stayed empty/stale. (The accompanying `table-sort.js`
+and `contentscript.js`/ObjectMultiplex console errors come from browser
+extensions — `table-sort.js` has never existed in this repo — not from
+the UI.)
+
+**Root cause.** `cellHtml` is a module-level helper, but the Capture
+column branch (`activityTable.js`) read `deletedCaptureIds.has(m.id)`,
+where that Set is a `const` declared inside `ActivityTable()` — out of
+scope for module code. Any render with rows threw; `refresh()`'s
+try/catch swallowed the error after logging it. The `ui-selftest` suite
+never caught it because it had no ActivityTable tests, and a live
+selftest server with zero activity rows takes the empty-message early
+return in `renderBody()`.
+
+**Fix.** Pass `deletedCaptureIds` into `cellHtml` as a parameter, the
+same way `loadingCaptureId`/`pinningId` already are. Per-instance state
+stays per-instance (two mounted tables no longer risk sharing it).
+
+**Tests.** Added two groups to `internal/server/ui_dist/__selftest.html`:
+"activity table — row rendering" (mocks `GET /api/metrics/activity`
+with two rows — capture present vs. absent — mounts `ActivityTable`,
+asserts rows render, model links/capture buttons land on the right
+rows, speeds format, pagination totals) and "activity table — deleted
+capture badge" (drives the full flow: View → capture dialog → Delete
+with `window.confirm` stubbed → row shows the transient `deleted`
+badge → next refresh restores the View button).
+Verified the row-rendering test fails on the unfixed code
+(`expected 0 === 2`) and passes with the fix.
+
+**Commands.**
+
+```
+go build -o build/llama-swap .
+python3 scripts/ci/ui-selftest.py --url http://127.0.0.1:8081   # 178/178 green
+aidc-scan                                                        # clean
+```
+
+**Notes.** `deletedCaptureIds` still clears on every refresh
+(`refresh()`), so a deleted capture shows "deleted" only until the
+next fetch — that behavior is unchanged, it simply works now.
+
+---
+
 ## 2026-12-22 — Fleet page hardware view (issue #31 feedback)
 
 **What.** Per-peer hardware graphs and state on the Fleet tab: CPU, RAM,

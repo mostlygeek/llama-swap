@@ -399,6 +399,41 @@ Long-form entries with full context live in
   serving peer ID.
 
 ### Fixed
+- **Fleet `gpu_stats` lost its history**: the legacy performance
+  serializer kept one snapshot per GPU, overwriting it on every tick,
+  so `gpu_stats` carried only latest-tick values. The fleet sparklines
+  (VRAM/GPU util) and the Performance page's GPU charts — which render
+  `gpu_stats` as a time series — could never draw a line against a
+  real backend. Snapshots are now keyed per GPU per tick (time order,
+  stable device order within a tick), with a serializer regression
+  test.
+- **Fleet GPU TEMP graph**: the first hardware graph on a peer card is
+  now the GPU temperature (averaged across GPUs that report it; a
+  `temp_c` of 0 counts as unreported), rendered full-width on a 0–100°C
+  scale with the current reading as its label.
+- **Activity window switcher was inert**: the 1H–30D buttons called
+  `store.update()` with a string, but `update()` takes a function — the
+  click threw a TypeError and the window never changed. Uses `set()`
+  now, with a selftest that clicks through to `window=30d`.
+- **Activity chart labels clipped and colliding**: the overview
+  timeline/heatmap SVGs reused the token-histogram label class
+  (26px in viewBox units), clipping y-axis tick labels off the viewBox
+  edge and stacking the "0" tick, the corner time label, and the first
+  bucket label on top of each other; the weekday×hour heatmap scaled to
+  ~2x on wide screens with day names cut off. Charts now use a
+  right-sized tick class, skip corner-colliding labels, and cap the
+  heatmap width.
+- **Fleet spark grid misaligned**: the CPU/RAM/VRAM/GPU spark cards
+  wrapped unevenly depending on card width (e.g. 3+1 with an orphan
+  GPU card). They now sit in a fixed 2×2 grid, and peers without
+  hardware graphs no longer stretch to match the tall live-peer cards.
+- **Activity table failed to render rows** (Capture column): `cellHtml`
+  referenced the per-instance `deletedCaptureIds` set from module scope,
+  so every row render threw `ReferenceError` and the table stayed empty.
+  The set is now passed to `cellHtml` as a parameter, and the UI
+  selftest suite mounts `ActivityTable` against mocked activity data so
+  row rendering (previously skipped when the table was empty) is
+  covered.
 - **BusyCheckHold test race fixed** (Windows CI): the test waited on
   Busy(), which is true while a busy-check probe is merely pending — it
   now waits until the poller actually observed the busy queue, and the

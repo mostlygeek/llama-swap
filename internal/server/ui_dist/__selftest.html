@@ -59,6 +59,8 @@
       import { LogPanel } from "/ui/js/components/logPanel.js";
       import { StatsPage } from "/ui/js/pages/stats.js";
       import { FleetPage } from "/ui/js/pages/fleet.js";
+      import { ActivityTable } from "/ui/js/components/activityTable.js";
+      import { ActivityGraphs } from "/ui/js/components/activityGraphs.js";
       import { observable } from "/ui/js/store.js";
       import { models as modelsStore, playgroundModels as playgroundModelsStore } from "/ui/js/api.js";
 
@@ -1049,8 +1051,10 @@
                         { timestamp: "2026-01-01T00:00:10Z", cpu_util_per_core: [50, 70], mem_total_mb: 16384, mem_used_mb: 6144, disk_total_mb: 512000, disk_free_mb: 102400 },
                       ],
                       gpu_stats: [
-                        { timestamp: "2026-01-01T00:00:00Z", gpu_util_pct: 10, mem_used_mb: 2048, mem_total_mb: 24576 },
-                        { timestamp: "2026-01-01T00:00:10Z", gpu_util_pct: 65, mem_used_mb: 4096, mem_total_mb: 24576 },
+                        { timestamp: "2026-01-01T00:00:00Z", gpu_util_pct: 10, mem_used_mb: 2048, mem_total_mb: 24576, temp_c: 48 },
+                        { timestamp: "2026-01-01T00:00:00Z", gpu_util_pct: 30, mem_used_mb: 1024, mem_total_mb: 24576, temp_c: 0 },
+                        { timestamp: "2026-01-01T00:00:10Z", gpu_util_pct: 65, mem_used_mb: 4096, mem_total_mb: 24576, temp_c: 62 },
+                        { timestamp: "2026-01-01T00:00:10Z", gpu_util_pct: 45, mem_used_mb: 2048, mem_total_mb: 24576, temp_c: 70 },
                       ] },
                     loaded_models: [{ model: "model_a", state: "loaded" }],
                     stats: { total_requests: 42, total_input_tokens: 100, total_output_tokens: 200, total_cache_tokens: 5 } },
@@ -1082,14 +1086,178 @@
           });
           await atest("fleet hardware graphs, disk and loaded models render", () => {
             const liveCard = [...page.el.querySelectorAll(".fleet-peer")][0];
-            expect(liveCard.querySelectorAll(".fleet-spark").length).toBe(4);
-            expect(liveCard.querySelector(".fleet-spark-now").textContent).toContain("%");
+            expect(liveCard.querySelectorAll(".fleet-spark").length).toBe(5);
+            // GPU TEMP leads as a full-row card on a 0-100°C scale: tick
+            // values are averaged across the GPUs that report a temp
+            // ((62+70)/2 = 66) and temp_c of 0 counts as unreported.
+            const tempCard = liveCard.querySelector(".fleet-spark--wide");
+            expect(tempCard).toBe(liveCard.querySelectorAll(".fleet-spark")[0]);
+            expect(tempCard.querySelector(".fleet-spark-title").textContent).toBe("GPU TEMP");
+            expect(tempCard.querySelector(".fleet-spark-now").textContent).toBe("66°C");
+            expect(liveCard.querySelectorAll(".fleet-spark")[1].querySelector(".fleet-spark-now").textContent).toContain("%");
+            expect(liveCard.querySelectorAll(".fleet-spark")[4].querySelector(".fleet-spark-now").textContent).toBe("55%");
             expect(liveCard.textContent).toContain("Disk:");
             expect(liveCard.textContent).toContain("100.0 GB free");
             expect(liveCard.querySelector(".fleet-loaded-model").textContent).toBe("model_a");
           });
           page.destroy();
           page.el.remove();
+          window.fetch = realFetch;
+        }
+
+        group("activity table — row rendering");
+        {
+          const realFetch = window.fetch;
+          window.fetch = function (url) {
+            if (String(url).includes("/api/metrics/activity")) {
+              return Promise.resolve(new Response(JSON.stringify({
+                data: [
+                  {
+                    id: 42, timestamp: new Date().toISOString(), src: "ui", model: "qwen3",
+                    req_path: "/v1/chat/completions", resp_content_type: "application/json",
+                    resp_status_code: 200,
+                    tokens: { cache_tokens: 128, input_tokens: 500, output_tokens: 250, draft_tokens: 0, draft_acc_tokens: 0, prompt_per_second: 900.5, tokens_per_second: 42.2 },
+                    duration_ms: 5900, has_capture: true, pinned: false, metadata: { route: "direct" },
+                  },
+                  {
+                    id: 41, timestamp: new Date().toISOString(), src: "ui", model: "embed",
+                    req_path: "/v1/embeddings", resp_content_type: "application/json",
+                    resp_status_code: 500,
+                    tokens: { cache_tokens: 0, input_tokens: 10, output_tokens: 0, draft_tokens: 0, draft_acc_tokens: 0, prompt_per_second: -1, tokens_per_second: -1 },
+                    duration_ms: 100, has_capture: false, pinned: false, metadata: {},
+                  },
+                ],
+                total: 2, page: 1, total_pages: 1,
+              }), { status: 200 }));
+            }
+            return realFetch.apply(this, arguments);
+          };
+          const table = ActivityTable({ storagePrefix: "selftest-activity" });
+          document.body.appendChild(table.el);
+          const settle = async () => {
+            for (let i = 0; i < 50 && !table.el.querySelector(".activity-tbody .activity-tr"); i++) {
+              await new Promise((r) => setTimeout(r, 20));
+            }
+          };
+          await settle();
+          await atest("rows render including the Capture column (regression: deletedCaptureIds scope)", () => {
+            const rows = [...table.el.querySelectorAll(".activity-tbody .activity-tr")];
+            expect(rows.length).toBe(2);
+            expect(rows[0].querySelector(".activity-td").textContent).toBe("42");
+            expect(rows[0].querySelector(".activity-model-link").textContent).toBe("qwen3");
+            expect(rows[0].querySelector("[data-view]")).toBeTruthy();
+            expect(rows[1].querySelector("[data-view]")).toBeNull();
+            expect(rows[0].textContent).toContain("42.20 t/s");
+            expect(rows[0].querySelector(".activity-meta")).toBeNull(); // Meta column hidden by default
+          });
+          await atest("pagination shows totals", () => {
+            expect(table.el.querySelector(".activity-page-info").textContent).toContain("Page 1 of 1");
+            expect(table.el.querySelector(".activity-page-info").textContent).toContain("2 total");
+          });
+          table.destroy();
+          table.el.remove();
+          window.fetch = realFetch;
+        }
+
+        group("activity table — deleted capture badge");
+        {
+          const realFetch = window.fetch;
+          const realConfirm = window.confirm;
+          const activityPayload = JSON.stringify({
+            data: [
+              {
+                id: 42, timestamp: new Date().toISOString(), src: "ui", model: "qwen3",
+                req_path: "/v1/chat/completions", resp_content_type: "application/json",
+                resp_status_code: 200,
+                tokens: { cache_tokens: 0, input_tokens: 500, output_tokens: 250, draft_tokens: 0, draft_acc_tokens: 0, prompt_per_second: -1, tokens_per_second: -1 },
+                duration_ms: 5900, has_capture: true, pinned: false, metadata: {},
+              },
+            ],
+            total: 1, page: 1, total_pages: 1,
+          });
+          window.fetch = function (url, opts) {
+            const u = String(url);
+            if (u.includes("/api/metrics/activity")) {
+              return Promise.resolve(new Response(activityPayload, { status: 200 }));
+            }
+            if (u.endsWith("/api/captures/42")) {
+              if (opts && opts.method === "DELETE") {
+                return Promise.resolve(new Response(null, { status: 200 }));
+              }
+              return Promise.resolve(new Response(JSON.stringify({
+                id: 42, req_path: "/v1/chat/completions", req_headers: {}, resp_headers: {},
+              }), { status: 200 }));
+            }
+            return realFetch.apply(this, arguments);
+          };
+          window.confirm = () => true;
+          const table = ActivityTable({ storagePrefix: "selftest-activity-del" });
+          document.body.appendChild(table.el);
+          const settle = async (pred) => {
+            for (let i = 0; i < 50 && !pred(); i++) {
+              await new Promise((r) => setTimeout(r, 20));
+            }
+          };
+          await settle(() => table.el.querySelector(".activity-tbody [data-view]"));
+          table.el.querySelector(".activity-tbody [data-view]").click();
+          await settle(() => document.querySelector(".capture-dlg [data-delete]"));
+          document.querySelector(".capture-dlg [data-delete]").click();
+          await atest("deleted capture shows 'deleted' until the next refresh", async () => {
+            await settle(() => {
+              const row = table.el.querySelector(".activity-tbody .activity-tr");
+              return row && row.textContent.includes("deleted");
+            });
+            const row = table.el.querySelector(".activity-tbody .activity-tr");
+            expect(row.textContent).toContain("deleted");
+            expect(row.querySelector("[data-view]")).toBeNull();
+            // The badge is transient: the next refresh rebuilds the rows (#1431).
+            await table.refresh();
+            expect(table.el.querySelector(".activity-tbody [data-view]")).toBeTruthy();
+          });
+          table.destroy(); // also removes the capture dialog from body
+          table.el.remove();
+          window.fetch = realFetch;
+          window.confirm = realConfirm;
+        }
+
+        group("activity graphs — window switcher");
+        {
+          const realFetch = window.fetch;
+          const seen = [];
+          window.fetch = function (url) {
+            const u = String(url);
+            if (u.includes("/api/metrics/overview")) {
+              seen.push(u);
+              return Promise.resolve(new Response(JSON.stringify({
+                window: "7d", start: 1, end: 2, bucket_seconds: 3600,
+                buckets: [{ start: 1, requests: 1, input_tokens: 1, output_tokens: 1, http_errors: 0 }],
+                models: [], recorded_models: [],
+              }), { status: 200 }));
+            }
+            if (u.includes("/api/metrics/diagnostics")) {
+              return Promise.resolve(new Response(JSON.stringify({
+                window: "7d", bucket_seconds: 3600, buckets: [],
+                prompt_sizes: [], routes: [], tasks: [], models: [], recorded_models: [],
+              }), { status: 200 }));
+            }
+            return realFetch.apply(this, arguments);
+          };
+          const graphs = ActivityGraphs();
+          document.body.appendChild(graphs.el);
+          const settle = async (pred) => {
+            for (let i = 0; i < 50 && !pred(); i++) {
+              await new Promise((r) => setTimeout(r, 20));
+            }
+          };
+          await settle(() => graphs.el.querySelector(".ag-svg"));
+          await atest("window switcher fetches the selected window (regression: update() vs set())", async () => {
+            [...graphs.el.querySelectorAll(".ag-window-btn")].pop().click(); // 30D
+            await settle(() => seen.some((u) => u.includes("window=30d")));
+            expect(seen.some((u) => u.includes("window=30d"))).toBeTruthy();
+            expect([...graphs.el.querySelectorAll(".ag-window-btn")].pop().className).toContain("ag-window-active");
+          });
+          graphs.destroy();
+          graphs.el.remove();
           window.fetch = realFetch;
         }
 

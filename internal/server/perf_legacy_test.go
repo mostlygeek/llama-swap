@@ -70,3 +70,41 @@ func TestSeriesToLegacySnapshots_GPU(t *testing.T) {
 	assert.InDelta(t, 180.5, g.PowerDrawW, 1e-9)
 	assert.Equal(t, "Test GPU", g.Name)
 }
+
+// Later readings for a GPU must not overwrite earlier ticks: gpu_stats is a
+// per-GPU-per-tick time series (the fleet sparklines and the Performance
+// page's GPU charts render it as history).
+func TestSeriesToLegacySnapshots_GPUTimeSeries(t *testing.T) {
+	gpuA := perf.Device{Kind: perf.DeviceGPU, ID: "gpu:0", Index: 0, Name: "GPU A"}
+	gpuB := perf.Device{Kind: perf.DeviceGPU, ID: "gpu:1", Index: 1, Name: "GPU B"}
+	t0 := time.Unix(3000, 0)
+	t1 := time.Unix(3015, 0)
+
+	history := []perf.Metric{
+		perf.NewMetricAt(perf.MetricGPUUtil, gpuA, 10, perf.UnitPercent, t0),
+		perf.NewMetricAt(perf.MetricGPUTemp, gpuA, 48, perf.UnitCelsius, t0),
+		perf.NewMetricAt(perf.MetricGPUUtil, gpuB, 30, perf.UnitPercent, t0),
+		perf.NewMetricAt(perf.MetricGPUTemp, gpuB, 55, perf.UnitCelsius, t0),
+		perf.NewMetricAt(perf.MetricGPUUtil, gpuA, 65, perf.UnitPercent, t1),
+		perf.NewMetricAt(perf.MetricGPUTemp, gpuA, 62, perf.UnitCelsius, t1),
+		perf.NewMetricAt(perf.MetricGPUUtil, gpuB, 45, perf.UnitPercent, t1),
+		perf.NewMetricAt(perf.MetricGPUTemp, gpuB, 70, perf.UnitCelsius, t1),
+	}
+
+	resp := seriesToLegacySnapshots(history)
+	gpuStats := resp["gpu_stats"].([]legacyGpuStat)
+	require.Len(t, gpuStats, 4, "one snapshot per GPU per tick")
+	// time order first, stable device order within a tick
+	assert.Equal(t, t0.Unix(), gpuStats[0].Timestamp.Unix())
+	assert.Equal(t, t0.Unix(), gpuStats[1].Timestamp.Unix())
+	assert.Equal(t, t1.Unix(), gpuStats[2].Timestamp.Unix())
+	assert.Equal(t, t1.Unix(), gpuStats[3].Timestamp.Unix())
+	assert.Equal(t, 0, gpuStats[0].ID)
+	assert.Equal(t, 1, gpuStats[1].ID)
+	assert.Equal(t, 10.0, gpuStats[0].GpuUtilPct)
+	assert.Equal(t, 48, gpuStats[0].TempC)
+	assert.Equal(t, 55, gpuStats[1].TempC)
+	assert.Equal(t, 65.0, gpuStats[2].GpuUtilPct)
+	assert.Equal(t, 62, gpuStats[2].TempC)
+	assert.Equal(t, 70, gpuStats[3].TempC)
+}

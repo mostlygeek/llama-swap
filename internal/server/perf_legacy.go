@@ -78,14 +78,20 @@ type legacyGpuStat struct {
 // seriesToLegacySnapshots rebuilds per-tick snapshots from one series per
 // device+metric: each timestamp in a series contributes its value to the
 // snapshot at that tick. System fields share the "system" device tick;
-// CPU cores attach by device Index; GPUs keep one snapshot per device.
+// CPU cores attach by device Index; GPUs keep one snapshot per device per
+// tick — the Performance page and fleet sparklines render gpu_stats as a
+// time series, so dropping earlier ticks would leave them a single point.
 func seriesToLegacySnapshots(history []perf.Metric) map[string]any {
 	type tickKey struct {
 		device string
 		ts     int64
 	}
+	type gpuTickKey struct {
+		deviceID string
+		ts       int64
+	}
 	sys := map[tickKey]*legacySysStat{}
-	gpus := map[string]*legacyGpuStat{}
+	gpus := map[gpuTickKey]*legacyGpuStat{}
 	sysTicks := []int64{}
 	sysSeen := map[int64]bool{}
 
@@ -160,10 +166,11 @@ func seriesToLegacySnapshots(history []perf.Metric) map[string]any {
 				io.BytesSent = uint64(v)
 			}
 		case perf.DeviceGPU:
-			g, ok := gpus[dev.ID]
+			k := gpuTickKey{dev.ID, ts}
+			g, ok := gpus[k]
 			if !ok {
-				g = &legacyGpuStat{}
-				gpus[dev.ID] = g
+				g = &legacyGpuStat{Timestamp: m.Time()}
+				gpus[k] = g
 				if dev.Index > 0 {
 					g.ID = dev.Index
 				} else if idx, err := strconv.Atoi(dev.ID[strings.LastIndexByte(dev.ID, ':')+1:]); err == nil {
@@ -171,7 +178,6 @@ func seriesToLegacySnapshots(history []perf.Metric) map[string]any {
 				}
 				g.Name = dev.Name
 			}
-			g.Timestamp = m.Time()
 			switch m.Name() {
 			case perf.MetricGPUUtil:
 				g.GpuUtilPct = v
@@ -202,14 +208,20 @@ func seriesToLegacySnapshots(history []perf.Metric) map[string]any {
 		}
 	}
 
-	ids := make([]string, 0, len(gpus))
-	for id := range gpus {
-		ids = append(ids, id)
+	gpuKeys := make([]gpuTickKey, 0, len(gpus))
+	for k := range gpus {
+		gpuKeys = append(gpuKeys, k)
 	}
-	sort.Strings(ids)
-	gpuStats := make([]legacyGpuStat, 0, len(ids))
-	for _, id := range ids {
-		gpuStats = append(gpuStats, *gpus[id])
+	// time order within a tick, then stable device order, matching sys_stats.
+	sort.Slice(gpuKeys, func(i, j int) bool {
+		if gpuKeys[i].ts != gpuKeys[j].ts {
+			return gpuKeys[i].ts < gpuKeys[j].ts
+		}
+		return gpuKeys[i].deviceID < gpuKeys[j].deviceID
+	})
+	gpuStats := make([]legacyGpuStat, 0, len(gpuKeys))
+	for _, k := range gpuKeys {
+		gpuStats = append(gpuStats, *gpus[k])
 	}
 
 	return map[string]any{
