@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Video job recovery test</title>
+  </head>
+  <body>
+    <main class="h-dvh"></main>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import VideoInterface from "../src/components/playground/VideoInterface.svelte";
+      import { playgroundModels } from "../src/stores/api";
+      import { selectedPlaygroundTab } from "../src/stores/playground";
+      import { currentRoute } from "../src/stores/route";
+
+      currentRoute.set("/playground");
+      selectedPlaygroundTab.set("videos");
+      playgroundModels.set([{
+        id: "test-video",
+        name: "",
+        description: "",
+        peerID: "",
+        state: "ready",
+        unlisted: false,
+        playgroundType: "model",
+        capabilities: { out: ["video"] },
+      }]);
+
+      mount(VideoInterface, {
+        target: document.querySelector("main"),
+      });
+    </script>
+  </body>
+</html>

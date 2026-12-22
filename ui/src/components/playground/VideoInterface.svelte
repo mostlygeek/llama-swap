@@ -33,6 +33,8 @@
   let isGenerating = $derived($busyStore);
   let job = $state<VideoJob | null>(null);
   let videoUrl = $state<string | null>(null);
+  // A job that may still be running after its status or download failed.
+  let hasUnfinishedJob = $derived(!isGenerating && !videoUrl && $jobIdStore !== null);
 
   let statusText = $derived.by(() => {
     if (!job) return $jobIdStore ? "Checking on the video..." : "Loading model...";
@@ -46,18 +48,22 @@
     videoUrl = blob && URL.createObjectURL(blob);
   }
 
+  /** Keeps the job ID when deleting fails, so that it can be tried again. */
+  async function discard(id: string) {
+    await deleteVideo(id).catch((err) => {
+      if (!(err instanceof VideoNotFoundError)) throw err;
+    });
+    $jobIdStore = null;
+  }
+
   async function follow(id: string, signal: AbortSignal) {
     try {
       await waitForVideo(id, (update) => (job = update), signal);
       setVideo(await downloadVideo(id, signal));
     } catch (err) {
       if (signal.aborted) {
-        $jobIdStore = null;
-        // Already gone is what cancelling is for.
-        await deleteVideo(id).catch((e) => {
-          if (!(e instanceof VideoNotFoundError)) throw e;
-        });
-      } else if (err instanceof VideoNotFoundError || job?.status === "failed") {
+        await discard(id);
+      } else if (err instanceof VideoNotFoundError || (job && !["queued", "in_progress", "completed"].includes(job.status))) {
         $jobIdStore = null;
       }
       throw err;
@@ -66,7 +72,7 @@
 
   async function generate() {
     const trimmedPrompt = prompt.trim();
-    if (!trimmedPrompt || !$selectedModelStore || isGenerating) return;
+    if (!trimmedPrompt || !$selectedModelStore || isGenerating || hasUnfinishedJob) return;
 
     setVideo(null);
     job = null;
@@ -101,6 +107,16 @@
   });
 
   onDestroy(() => setVideo(null));
+
+  function checkAgain() {
+    const id = $jobIdStore;
+    if (id) void iface.run((signal) => follow(id, signal));
+  }
+
+  function discardUnfinished() {
+    const id = $jobIdStore;
+    if (id) void iface.run(() => discard(id));
+  }
 
   function clear() {
     setVideo(null);
@@ -218,6 +234,9 @@
       <div class="flex flex-row md:flex-col gap-2">
         {#if isGenerating}
           <Button variant="destructive" class="flex-1 md:flex-none" onclick={iface.cancel}>Cancel</Button>
+        {:else if hasUnfinishedJob}
+          <Button class="flex-1 md:flex-none" onclick={checkAgain}>Check again</Button>
+          <Button variant="outline" class="flex-1 md:flex-none" onclick={discardUnfinished}>Discard</Button>
         {:else}
           <Button
             class="flex-1 md:flex-none"

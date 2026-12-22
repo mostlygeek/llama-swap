@@ -20,6 +20,7 @@ type Lease struct {
 	mu      sync.Mutex
 	holders int
 	process process.Process
+	late    *lateRequests
 	since   time.Time
 	end     func()
 }
@@ -37,12 +38,13 @@ func leaseFrom(ctx context.Context) *Lease {
 	return l
 }
 
-func (l *Lease) begin(p process.Process, serveDone func()) {
+func (l *Lease) begin(p process.Process, late *lateRequests, serveDone func()) {
 	releaseProcess := p.Hold()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holders = 1
 	l.process = p
+	l.late = late
 	l.since = p.Status().ReadySince
 	l.end = func() {
 		releaseProcess()
@@ -64,19 +66,37 @@ func (l *Lease) Active() bool {
 	return st.State == process.StateReady && st.ReadySince.Equal(since)
 }
 
-// ServeHTTP sends another request to the same process. It bypasses the
-// scheduler, so it never waits in the queue or starts a model.
-func (l *Lease) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// Serve sends another request to the same process, which a swap does not stop
+// until the request is done, even one made after the lease ended. It bypasses
+// the scheduler: it needs no concurrency slot, never waits and never starts a
+// model. It reports false, with nothing written to w, when the process stopped
+// or is about to be swapped out.
+func (l *Lease) Serve(w http.ResponseWriter, r *http.Request) bool {
 	l.mu.Lock()
-	p := l.process
+	p, late := l.process, l.late
 	l.mu.Unlock()
+	if p == nil {
+		return false
+	}
+	if l.retain() {
+		defer l.Release()
+	} else if late.enter() {
+		defer late.leave()
+	} else {
+		return false
+	}
+	// Checked last: from here on only an explicit unload stops the process.
+	if !l.Active() {
+		return false
+	}
 	setLocalHint(r, p)
 	p.ServeHTTP(w, r)
+	return true
 }
 
-// Retain adds a holder, which must call Release too. It reports false when the
+// retain adds a holder, which must call Release too. It reports false when the
 // lease has already ended.
-func (l *Lease) Retain() bool {
+func (l *Lease) retain() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.holders == 0 {
@@ -99,4 +119,60 @@ func (l *Lease) Release() {
 	if last {
 		l.end()
 	}
+}
+
+// lateRequests counts the requests served by one model through leases that have
+// ended. The scheduler does not know of them, so a swap that is about to stop
+// the model waits for them itself.
+type lateRequests struct {
+	mu     sync.Mutex
+	count  int
+	closed bool
+	idle   chan struct{}
+}
+
+// enter reports false while a swap is stopping the model.
+func (l *lateRequests) enter() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return false
+	}
+	l.count++
+	return true
+}
+
+func (l *lateRequests) leave() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.count--
+	if l.count == 0 && l.idle != nil {
+		close(l.idle)
+		l.idle = nil
+	}
+}
+
+// drain refuses new requests and waits for the current ones, or for ctx. Call
+// reopen once the model was stopped or the swap was cancelled.
+func (l *lateRequests) drain(ctx context.Context) {
+	l.mu.Lock()
+	l.closed = true
+	if l.count == 0 {
+		l.mu.Unlock()
+		return
+	}
+	idle := make(chan struct{})
+	l.idle = idle
+	l.mu.Unlock()
+	select {
+	case <-idle:
+	case <-ctx.Done():
+	}
+}
+
+func (l *lateRequests) reopen() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = false
+	l.idle = nil
 }

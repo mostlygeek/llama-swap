@@ -110,6 +110,13 @@ type StatusMarker interface {
 	WroteHeader() bool
 }
 
+// AbortMarker is implemented by a ResponseWriter that needs to know whether it
+// got the whole response.
+type AbortMarker interface {
+	// MarkAborted records that the upstream stopped partway through the body.
+	MarkAborted()
+}
+
 // clientCtxKey carries the connection's own context past middleware that derive
 // cancellable child contexts from it.
 type clientCtxKey struct{}

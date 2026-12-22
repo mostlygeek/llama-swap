@@ -5,9 +5,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/router"
@@ -32,6 +34,9 @@ type videoJob struct {
 	model string
 	wait  time.Duration
 	lease *router.Lease
+	// auth has the credentials the job was created with. A model server that
+	// checks them wants them for polling and cancelling too.
+	auth http.Header
 }
 
 func (j *videoJob) ID() string          { return j.id }
@@ -40,15 +45,15 @@ func (j *videoJob) Wait() time.Duration { return j.wait }
 
 // send makes a request about the job. gone means there is no job to ask about.
 func (j *videoJob) send(ctx context.Context, method string) (body []byte, gone bool, err error) {
-	if !j.lease.Active() {
-		return nil, true, nil
-	}
 	r, err := http.NewRequestWithContext(ctx, method, videosPath+"/"+url.PathEscape(j.id), nil)
 	if err != nil {
 		return nil, false, err
 	}
+	maps.Copy(r.Header, j.auth)
 	w := &pollRecorder{header: make(http.Header)}
-	j.lease.ServeHTTP(w, r)
+	if !j.lease.Serve(w, r) {
+		return nil, true, nil
+	}
 
 	switch {
 	case w.status == http.StatusNotFound || w.status == http.StatusGone:
@@ -136,12 +141,24 @@ func (s *Server) handleVideoCreate(w http.ResponseWriter, r *http.Request) {
 				model: data.ModelID,
 				wait:  time.Duration(s.cfg.Models[data.ModelID].Async.Wait) * time.Second,
 				lease: lease,
+				auth:  authHeaders(r.Header),
 			}, status, lease)
 		} else {
 			s.logs.ProxyLogs.Warnf("model %s: no job to follow in the response to %s", data.ModelID, videosPath)
 		}
 	}
 	capture.send()
+}
+
+// authHeaders copies the headers a client's credentials can be in.
+func authHeaders(h http.Header) http.Header {
+	auth := make(http.Header)
+	for _, name := range []string{"Authorization", "X-Api-Key"} {
+		if values := h.Values(name); len(values) > 0 {
+			auth[name] = slices.Clone(values)
+		}
+	}
+	return auth
 }
 
 // trackTask follows a job created by r. Until it is done it keeps the lease
@@ -176,18 +193,14 @@ func (s *Server) handleVideoJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.routeVia(w, r, job.model, func(w http.ResponseWriter, r *http.Request) {
-		if !job.lease.Active() {
-			s.tasks.Remove(id)
+		status := &statusWriter{ResponseWriter: w}
+		if !job.lease.Serve(status, r) {
+			if !job.lease.Active() {
+				s.tasks.Remove(id)
+			}
 			sendVideoNotFound(w, r, id)
 			return
 		}
-		// Finish a download that started just before async.wait ran out.
-		if job.lease.Retain() {
-			defer job.lease.Release()
-		}
-
-		status := &statusWriter{ResponseWriter: w}
-		job.lease.ServeHTTP(status, r)
 		if status.err != nil || r.Context().Err() != nil {
 			return
 		}
@@ -318,6 +331,9 @@ func (w *statusWriter) Flush() {
 		f.Flush()
 	}
 }
+
+// MarkAborted implements swaputil.AbortMarker.
+func (w *statusWriter) MarkAborted() { w.err = http.ErrAbortHandler }
 
 // MarkStatus and WroteHeader implement swaputil.StatusMarker.
 func (w *statusWriter) MarkStatus(code int) {

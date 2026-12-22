@@ -526,6 +526,9 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 			if rec := recover(); rec != nil {
 				if rec == http.ErrAbortHandler {
 					p.proxyLogger.Infof("<%s> recovered from upstream disconnection during streaming", p.id)
+					if m, ok := w.(swaputil.AbortMarker); ok {
+						m.MarkAborted()
+					}
 				} else {
 					p.proxyLogger.Warnf("<%s> recovered from panic: %v", p.id, rec)
 				}

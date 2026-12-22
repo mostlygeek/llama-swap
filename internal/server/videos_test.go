@@ -30,6 +30,8 @@ type videoUpstream struct {
 	status atomic.Pointer[string]
 
 	refuseDelete atomic.Bool
+	truncate     atomic.Bool
+	key          atomic.Pointer[string]
 	deletes      atomic.Int32
 }
 
@@ -59,7 +61,15 @@ func newVideoUpstream(t *testing.T) *videoUpstream {
 	mux.HandleFunc("/health", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("POST /v1/videos", func(w http.ResponseWriter, r *http.Request) { send(w, "create.json") })
 	mux.HandleFunc("GET /v1/videos/{id}", func(w http.ResponseWriter, r *http.Request) { send(w, *u.status.Load()+".json") })
-	mux.HandleFunc("GET /v1/videos/{id}/content", func(w http.ResponseWriter, r *http.Request) { send(w, "video.mp4") })
+	mux.HandleFunc("GET /v1/videos/{id}/content", func(w http.ResponseWriter, r *http.Request) {
+		if u.truncate.Load() {
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Write(files["video.mp4"][:100])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
+		send(w, "video.mp4")
+	})
 	mux.HandleFunc("DELETE /v1/videos/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if u.refuseDelete.Load() {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -68,7 +78,13 @@ func newVideoUpstream(t *testing.T) *videoUpstream {
 		u.deletes.Add(1)
 		send(w, "deleted.json")
 	})
-	u.Server = httptest.NewServer(mux)
+	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if key := u.key.Load(); key != nil && r.URL.Path != "/health" && r.Header.Get("Authorization")+r.Header.Get("X-Api-Key") != *key {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(u.Close)
 	return u
 }
@@ -319,4 +335,49 @@ func TestServer_VideoUsesConcurrencySlot(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, videoCall(s, "DELETE", path, "").Code)
 	require.Eventually(t, func() bool { return create() == http.StatusOK }, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestServer_VideoPollsWithClientCredentials(t *testing.T) {
+	for header, value := range map[string]string{"Authorization": "Bearer secret", "X-Api-Key": "secret"} {
+		t.Run(header, func(t *testing.T) {
+			s, upstream := newVideoServer(t, 60)
+			upstream.key.Store(&value)
+			r := httptest.NewRequest("POST", "/v1/videos", strings.NewReader(`{"model":"video","prompt":"p"}`))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set(header, value)
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+			require.Eventually(t, func() bool { return inflightVideo(s).Job.State == "running" }, 5*time.Second, 50*time.Millisecond)
+			assert.Equal(t, http.StatusOK, videoCall(s, "POST", "/api/inflight/"+inflightVideo(s).ID+"/cancel", "").Code)
+			assert.EqualValues(t, 1, upstream.deletes.Load())
+		})
+	}
+}
+
+func TestServer_VideoTruncatedDownloadKeepsModel(t *testing.T) {
+	s, upstream := newVideoServer(t, 60)
+	path := createVideo(t, s)
+	upstream.set("completed")
+	require.Eventually(t, func() bool { return inflightVideo(s).Job.State == "completed" }, 5*time.Second, 50*time.Millisecond)
+	other := requestOther(t, s)
+
+	// ReverseProxy reports a truncated body only when it runs in a real server.
+	front := httptest.NewServer(s)
+	defer front.Close()
+	download := func() []byte {
+		resp, err := http.Get(front.URL + path + "/content")
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return body
+	}
+	upstream.truncate.Store(true)
+	assert.Len(t, download(), 100)
+	assertBlocked(t, s, other)
+
+	upstream.truncate.Store(false)
+	assert.Equal(t, videoFixture(t, "video.mp4"), download())
+	assertSwapped(t, s, other)
 }
