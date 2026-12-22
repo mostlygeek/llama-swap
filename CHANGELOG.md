@@ -393,6 +393,10 @@ Long-form entries with full context live in
   serving peer ID.
 
 ### Fixed
+- **Windows CI fixed**: the auth-file concurrent-reload test retries
+  rename-over-open-file (Windows denies what POSIX allows), and the
+  Windows config test resets the derived peer-model index before
+  comparing.
 - **Flaky streamed tool-call test fixed** (Windows CI): streamed calls
   are now emitted in `CallIndex` order instead of Go map order, making
   extraction deterministic.

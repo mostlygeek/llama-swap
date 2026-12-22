@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -196,9 +198,23 @@ func writeAuthFile(t *testing.T, path, content string) {
 	t.Helper()
 	// Write then rename, as editors and ConfigMaps do, so each version is a
 	// different file even within the file system's time resolution.
+	//
+	// Windows denies renaming over a file another goroutine still holds open
+	// (the hook's reload reader), unlike POSIX. Retry briefly: the reader
+	// closes its handle quickly, so a short backoff is enough.
 	tmp := path + ".tmp"
 	require.NoError(t, os.WriteFile(tmp, []byte(content), 0o600))
-	require.NoError(t, os.Rename(tmp, path))
+	for attempt := 0; ; attempt++ {
+		err := os.Rename(tmp, path)
+		if err == nil {
+			return
+		}
+		if runtime.GOOS != "windows" || attempt >= 20 {
+			require.NoError(t, err)
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 func newTestAuthFileHook(t *testing.T, content string, log Logger) (*hookAuthFile, string) {

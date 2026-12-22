@@ -329,6 +329,21 @@ Adaptations to fork architecture:
   verification on the new concurrent code (fleet) is by inspection; the
   CI run provides it.
 
+## Hotfix addendum 3 (2026-12-22) — two genuine Windows test failures
+
+From the PR #32 Windows CI log (run 50975094547):
+1. TestAuth_AuthFileConcurrentReload — os.Rename over auth.yaml failed
+   with "Access is denied": Windows denies renaming over a file another
+   goroutine holds open (POSIX allows it). writeAuthFile now retries the
+   rename for up to 20x25ms on windows.
+2. TestConfig_LoadWindows — expected peerModels nil, actual initialized:
+   the windows twin of TestConfig_LoadPosix was missing the derived-state
+   reset (config.peerModels = nil) that the posix test has (LoadConfig
+   initializes the index since block 11).
+Both are Linux-invisible (windows-tagged files never compile here);
+GOOS=windows go vet now type-checks them and passes. Full non-short
+suite green locally after the previous flaky-test fix.
+
 ## CI addendum (2026-12-22) — UI selftests via Playwright
 
 - .github/workflows/ui-selftest.yml + scripts/ci/ui-selftest.py +

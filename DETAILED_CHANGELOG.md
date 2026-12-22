@@ -5,6 +5,16 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Hotfix 3: two Windows-only test failures (PR #32 CI)
+
+1. auth: writeAuthFile retries os.Rename on Windows ("Access is denied")
+   — Windows denies renaming over a file another goroutine holds open,
+   and the concurrent-reload test's reader does exactly that.
+2. config: TestConfig_LoadWindows now resets the derived peerModels
+   index before the whole-struct comparison, mirroring the posix twin
+   (LoadConfig initializes the index since the peer-catalogs port).
+Both are Linux-invisible; GOOS=windows go vet type-checks them.
+
 ## 2026-12-22 — Hotfix 2: flaky streamed tool-call test (Windows CI)
 
 **Symptom.** go-ci-windows failed with exit 2 on PR #32 (head 330b9bf).
