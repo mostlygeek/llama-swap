@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -134,7 +135,7 @@ type ProcessCommand struct {
 	// lastUse is the unix-nano timestamp of the most recent activity baseline.
 	// It is initialized when the process becomes Ready and updated after ServeHTTP completes.
 	lastUse  atomic.Int64
-	inflight atomic.Int64 // current in-flight ServeHTTP calls
+	inflight atomic.Int64 // current in-flight ServeHTTP calls and holds
 
 	// detected is what capcompat.Detect found when the process last became
 	// ready. Cleared at the start of each doStart; nil until detection
@@ -939,10 +940,14 @@ func (p *ProcessCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		(*fn)(w, r)
 		return
 	}
+	defer p.Hold()()
+	(*fn)(w, r)
+}
+
+func (p *ProcessCommand) Hold() func() {
 	p.inflight.Add(1)
-	defer func() {
+	return sync.OnceFunc(func() {
 		p.lastUse.Store(time.Now().UnixNano())
 		p.inflight.Add(-1)
-	}()
-	(*fn)(w, r)
+	})
 }

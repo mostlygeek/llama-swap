@@ -167,6 +167,10 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 			return Config{}, fmt.Errorf("model %s: invalid TTL value %d", modelId, modelConfig.UnloadAfter)
 		}
 
+		if modelConfig.Async.Wait < 0 {
+			return Config{}, fmt.Errorf("model %s: invalid async.wait value %d", modelId, modelConfig.Async.Wait)
+		}
+
 		// set model unloadTimeout to the global value when left at the default
 		if modelConfig.UnloadTimeout < 0 {
 			return Config{}, fmt.Errorf("model %s: invalid unloadTimeout value %d", modelId, modelConfig.UnloadTimeout)

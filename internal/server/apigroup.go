@@ -573,11 +573,19 @@ func (s *Server) handleAPIDeleteCapture(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleAPICancelInflight cancels an active model-dispatched request by its
-// inflight ID. Normal request cleanup removes the row and emits the update.
+// handleAPICancelInflight cancels an active model-dispatched request or
+// background job by its inflight ID. Normal cleanup removes the row and emits
+// the update.
 func (s *Server) handleAPICancelInflight(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "" || !s.inflight.Cancel(id) {
+	if jobID, ok := s.inflight.JobID(id); ok {
+		if task, ok := s.tasks.Lookup(jobID); ok {
+			if err := task.Cancel(r.Context()); err != nil {
+				swaputil.SendResponse(w, r, http.StatusBadGateway, fmt.Sprintf("cancelling job %s: %v", jobID, err))
+				return
+			}
+		}
+	} else if !s.inflight.Cancel(id) {
 		swaputil.SendResponse(w, r, http.StatusNotFound, "inflight request not found")
 		return
 	}

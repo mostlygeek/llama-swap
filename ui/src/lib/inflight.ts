@@ -1,3 +1,5 @@
+import type { InflightJob } from "./types";
+
 export function requestHeader(
   headers: Record<string, string> | undefined,
   name: string
@@ -39,4 +41,19 @@ export function liveElapsedMs(
   nowMs: number
 ): number {
   return serverElapsedMs + Math.max(0, nowMs - (receivedAtMs ?? nowMs));
+}
+
+export function jobStatus(job: InflightJob): string {
+  if (job.state === "completed") return "waiting for download";
+  if (job.state === "running" && job.progress !== undefined) return `running ${job.progress}%`;
+  return job.state;
+}
+
+/**
+ * Cancelling a finished job deletes nothing itself, but lets a waiting swap
+ * stop the server that still has the result.
+ */
+export function cancelLabel(job: InflightJob | undefined): string {
+  if (!job) return "Cancel request";
+  return job.state === "completed" ? "Release model (video may be lost)" : "Cancel job";
 }

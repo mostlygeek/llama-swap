@@ -2,6 +2,7 @@
   import type { Component } from "svelte";
   import ChatInterface from "../components/playground/ChatInterface.svelte";
   import ImageInterface from "../components/playground/ImageInterface.svelte";
+  import VideoInterface from "../components/playground/VideoInterface.svelte";
   import AudioInterface from "../components/playground/AudioInterface.svelte";
   import SpeechInterface from "../components/playground/SpeechInterface.svelte";
   import RealtimeInterface from "../components/playground/RealtimeInterface.svelte";
@@ -16,6 +17,7 @@
   const tabComponents: Record<PlaygroundTab, Component> = {
     chat: ChatInterface,
     images: ImageInterface,
+    videos: VideoInterface,
     speech: SpeechInterface,
     audio: AudioInterface,
     realtime: RealtimeInterface,

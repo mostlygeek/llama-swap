@@ -87,6 +87,19 @@ type InflightRequestEntry struct {
 	RespBytes   int64             `json:"resp_bytes"`
 	ElapsedMs   int64             `json:"elapsed_ms"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
+	// Job is set when the entry is a background job rather than an open
+	// request. It must not be modified once shared.
+	Job *InflightJob `json:"job,omitempty"`
+}
+
+// InflightJob describes work that continues after its request was answered.
+type InflightJob struct {
+	ID string `json:"id"`
+	// State is "queued", "running", or "completed" while the job's result
+	// waits to be downloaded.
+	State string `json:"state"`
+	// Progress is a percentage, nil when the server does not report one.
+	Progress *int `json:"progress,omitempty"`
 }
 
 type ProfileChangedEvent struct {

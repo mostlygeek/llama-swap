@@ -42,6 +42,8 @@ go build -o fake-model ./cmd/fake-model
 | `-draft-tokens` | `0` | speculative-decoding draft tokens (Drafted column; 0 omits it) |
 | `-draft-accepted` | `0` | speculative-decoding accepted draft tokens (Draft Accepted column) |
 | `-load` | `0s` | simulated load time, e.g. `2s`, `500ms`. `/health` returns 503 until it passes |
+| `-video-time` | `10s` | how long each `/v1/videos` job takes to generate |
+| `-video-fail` | `false` | make every `/v1/videos` job end as `failed` |
 
 Endpoints:
 
@@ -51,7 +53,10 @@ Endpoints:
   the usage/timings, then `data: [DONE]`), otherwise waits
   `(prompt-tokens - cache-tokens) / prefill-tps + tokens / tps` seconds and returns one JSON
   response. A request that arrives while the server is still loading waits
-  until it is ready. Every other path returns 404.
+  until it is ready.
+- `/v1/videos`: the OpenAI style video API, see below.
+
+Every other path returns 404.
 
 Every reply includes an OpenAI-style `usage` object (`prompt_tokens`,
 `completion_tokens`, `total_tokens`, and `prompt_tokens_details.cached_tokens`
@@ -65,6 +70,23 @@ are consistent with one another, as a real backend's would be.
 curl localhost:9898/v1/chat/completions \
   -d '{"model":"fake-model","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 ```
+
+## Videos
+
+`POST /v1/videos` returns a queued job right away, which makes it useful for
+testing how llama-swap treats work that continues in the background. Jobs run
+one at a time for `-video-time` each. The result is always the same tiny clip.
+
+```bash
+curl localhost:9898/v1/videos -d '{"prompt":"a red ball"}'  # note the id
+curl localhost:9898/v1/videos/<id>                          # status and progress
+curl localhost:9898/v1/videos/<id>/content -o video.mp4     # once completed
+curl -X DELETE localhost:9898/v1/videos/<id>                # cancel or delete
+```
+
+`GET /v1/videos` lists the jobs. Jobs are kept in memory, so they are lost when
+fake-model stops, as with a real server that is swapped out. The responses follow
+the captures in `testdata/videos`.
 
 ## Usage in llama-swap
 

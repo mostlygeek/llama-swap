@@ -1100,6 +1100,20 @@
                         "default": {},
                         "description": "Compatibility settings for upstream applications."
                     },
+                    "async": {
+                        "type": "object",
+                        "properties": {
+                            "wait": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "default": 60,
+                                "description": "Seconds to keep the model from being swapped out after a job completes, so its result can be downloaded. Ends early once the result is downloaded or the job is cancelled. 0 waits without a time limit."
+                            }
+                        },
+                        "additionalProperties": false,
+                        "default": {},
+                        "description": "Settings for APIs that work in the background after answering, such as /v1/videos. A running job always blocks swapping the model out."
+                    },
                     "capabilities": {
                         "type": "object",
                         "properties": {

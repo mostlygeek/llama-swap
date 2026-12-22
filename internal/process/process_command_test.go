@@ -922,3 +922,34 @@ func TestProcessCommand_ConcurrentRunStop(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessCommand_TTL_WaitsForHold(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+
+	cmd, port := simpleResponderCmd(t, "-silent")
+	p := newProcessCommand(t, config.ModelConfig{
+		Cmd:                cmd,
+		Proxy:              fmt.Sprintf("http://127.0.0.1:%d", port),
+		CheckEndpoint:      "/health",
+		HealthCheckTimeout: 10,
+		UnloadAfter:        1,
+	})
+	runErr := runAsync(t, p)
+	release := p.Hold()
+
+	time.Sleep(2500 * time.Millisecond)
+	if got := p.State(); got != StateReady {
+		t.Fatalf("state=%s while held past the TTL, want ready", got)
+	}
+
+	release()
+	release()
+	if n := p.inflight.Load(); n != 0 {
+		t.Fatalf("inflight=%d after release, want 0", n)
+	}
+	select {
+	case <-runErr:
+	case <-time.After(5 * time.Second):
+		t.Fatal("process did not stop after the hold ended")
+	}
+}

@@ -50,7 +50,7 @@
   import { buildActivityMarkdown, formatDrafted, formatPerRound } from "../lib/activityExport";
   import { elementToPngBlob } from "../lib/tableImage";
   import { formatDuration, formatSpeed, formatRelativeTime } from "../lib/format";
-  import { formatBytes, liveElapsedMs, requestHeader, sessionID } from "../lib/inflight";
+  import { cancelLabel, formatBytes, jobStatus, liveElapsedMs, requestHeader, sessionID } from "../lib/inflight";
   import { mergeColumnVisibility } from "../lib/columnPrefs";
 
   interface Props {
@@ -913,8 +913,8 @@
                       class="text-muted-foreground hover:text-destructive size-6"
                       onclick={() => cancelInflight(request.id)}
                       disabled={cancelingInflightIds.includes(request.id)}
-                      title="Cancel request"
-                      aria-label="Cancel inflight request"
+                      title={cancelLabel(request.job)}
+                      aria-label={cancelLabel(request.job)}
                     >
                       <CircleX class="size-4" />
                     </Button>
@@ -926,7 +926,17 @@
                     <MiddleEllipsis value={request.model} tailLength={10} className="max-w-[14rem]" />
                   {:else if columnId === "request"}
                     {@const requestLabel = `${request.method || "-"} ${request.req_path || "-"}`}
-                    <MiddleEllipsis value={requestLabel} tailLength={14} className="max-w-[20rem] font-mono text-xs" />
+                    <div class="flex items-center gap-2">
+                      <MiddleEllipsis value={requestLabel} tailLength={14} className="max-w-[20rem] font-mono text-xs" />
+                      {#if request.job}
+                        <span
+                          class="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-xs whitespace-nowrap tabular-nums"
+                          title="Background job {request.job.id}"
+                        >
+                          {jobStatus(request.job)}
+                        </span>
+                      {/if}
+                    </div>
                   {:else if columnId === "identity"}
                     <MiddleEllipsis value={request.remote_ip} tailLength={8} className="max-w-[12rem] font-mono text-xs" />
                   {:else if columnId === "user_agent"}

@@ -603,6 +603,17 @@ models:
       # - optional, default: false
       ignoreWebsockets: true
 
+    # async: settings for APIs that work in the background after answering
+    # - optional, default: empty
+    # - applies to /v1/videos; a running job always blocks swapping the model out
+    async:
+      # wait: seconds to keep the model after a job completes, so that the
+      # result can be downloaded before a swap discards it
+      # - optional, default: 60
+      # - ends early once the result is downloaded or the job is cancelled
+      # - a value of 0 waits without a time limit
+      wait: 60
+
     # useModelName: override the model name that is sent to upstream server
     # - optional, default: ""
     # - useful for when the upstream server expects a specific model name that

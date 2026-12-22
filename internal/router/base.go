@@ -267,15 +267,22 @@ func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
 // The select on shutdownCtx.Done() is a release valve: if the router is
 // already shutting down, nobody is reading serveDoneCh, so we drop the
 // notification rather than blocking the HTTP goroutine forever.
+//
+// A request with a Lease sends the event when its lease ends instead.
 func (b *baseRouter) trackedServe(modelID string, p process.Process) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		setLocalHint(r, p)
-		defer func() {
+		done := func() {
 			select {
 			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID}:
 			case <-b.shutdownCtx.Done():
 			}
-		}()
+		}
+		if l := leaseFrom(r.Context()); l != nil {
+			l.begin(p, done)
+		} else {
+			defer done()
+		}
 		p.ServeHTTP(w, r)
 	}
 }

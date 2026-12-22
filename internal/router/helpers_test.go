@@ -89,6 +89,7 @@ type fakeProcess struct {
 	// counter is non-zero — a direct, race-free observation of the
 	// "swap mid-request" anti-property.
 	inFlightServe       atomic.Int32
+	holds               atomic.Int32
 	stoppedWhileServing atomic.Bool
 }
 
@@ -296,6 +297,11 @@ func (f *fakeProcess) WaitReady(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func (f *fakeProcess) Hold() func() {
+	f.holds.Add(1)
+	return func() { f.holds.Add(-1) }
 }
 
 func (f *fakeProcess) Logger() *logmon.Monitor { return logmon.NewWriter(io.Discard) }

@@ -150,6 +150,15 @@ export interface LogData {
   data: string;
 }
 
+/** Work that continues after its request was answered, e.g. /v1/videos. */
+export interface InflightJob {
+  id: string;
+  /** "completed" jobs keep their model until the result is downloaded. */
+  state: "queued" | "running" | "completed" | (string & {});
+  /** Percentage, absent when the server does not report one. */
+  progress?: number;
+}
+
 export interface InflightRequestEntry {
   id: string;
   timestamp: string;
@@ -163,6 +172,8 @@ export interface InflightRequestEntry {
   elapsed_ms: number;
   client_received_at_ms?: number;
   metadata?: Record<string, string>;
+  /** Set when the entry is a background job rather than an open request. */
+  job?: InflightJob;
 }
 
 export interface InFlightStats {
@@ -523,6 +534,22 @@ export interface ImageGenerationResponse {
     url?: string;
     b64_json?: string;
   }>;
+}
+
+export interface VideoGenerationRequest {
+  model: string;
+  prompt: string;
+  size?: string;
+  /** A number of seconds, as a string. */
+  seconds?: string;
+}
+
+/** A /v1/videos job. */
+export interface VideoJob {
+  id: string;
+  status: "queued" | "in_progress" | "completed" | "failed" | (string & {});
+  progress?: number;
+  error?: { code?: string; message?: string } | null;
 }
 
 // SDAPI types (stable-diffusion.cpp)
