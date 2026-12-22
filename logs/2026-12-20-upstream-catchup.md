@@ -224,6 +224,16 @@ Adaptations to fork architecture:
   not fork divergence. L1 fixed — ledger section headers now count
   enforced #nosec markers, not grouped sites.
 
+- Fresh-eyes review #2 (ses_d649ce85effeylzNF7RN8GAqg1): H1 fixed —
+  latency chart's p95 overlay now draws a translucent ghost bar behind the
+  p50 bar (the old error-cap reuse painted every bar red and mislabeled
+  tooltips); timelineSVG gained explicit cap/ghost overlay modes. M1 fixed
+  — barRow label escaped. M2 fixed — changelog heatmap sentence corrected
+  (hourly series exists for coarser-than-hour windows only) and code
+  comment extended to cover the 12h skip. L1 fixed — loading state renders
+  immediately; no-op selected.clear() removed. L2 fixed — graph refreshes
+  skipped while the tab is hidden.
+
 ## Block 12 addendum (2026-12-21/22) — inference locking + pause/resume
 
 - internal/lock ported verbatim (#1521): persistent pause-all/per-model

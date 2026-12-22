@@ -358,6 +358,28 @@ export async function getActivityStats(model) {
   return await response.json();
 }
 
+// getActivityOverview/getActivityDiagnostics feed the Activity graphs
+// (#1435). params: { window: "1h"|"12h"|"24h"|"7d"|"30d", models: [id...] }.
+function graphQuery(params) {
+  const query = new URLSearchParams();
+  if (params.window) query.set("window", params.window);
+  for (const m of params.models ?? []) query.append("model", m);
+  const url = query.size > 0 ? `?${query}` : "";
+  return url;
+}
+
+export async function getActivityOverview(params = {}) {
+  const response = await fetch(`/api/metrics/overview${graphQuery(params)}`);
+  if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+  return await response.json();
+}
+
+export async function getActivityDiagnostics(params = {}) {
+  const response = await fetch(`/api/metrics/diagnostics${graphQuery(params)}`);
+  if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+  return await response.json();
+}
+
 // ── Ops ──────────────────────────────────────────────────────────────────────
 
 export async function unloadAllModels() {

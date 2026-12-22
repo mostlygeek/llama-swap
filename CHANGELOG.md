@@ -12,6 +12,15 @@ Long-form entries with full context live in
 
 ### Added
 
+- **Activity graphs and diagnostics** (upstream #1435): the Activity page
+  gains window-based graphs (1h/12h/24h/7d/30d) driven by two new operator
+  endpoints — `GET /api/metrics/overview` (request/token buckets, model
+  share, hourly output-token heatmap) and `GET /api/metrics/diagnostics`
+  (cache/draft/reasoning ratios, request latency, prompt-size speed
+  summaries, route/task status groups, per-model cards). Both accept
+  repeated `?model=` scoping. The fork renders them with a hand-written
+  vanilla-JS/SVG component (upstream uses Svelte); store contracts and the
+  SQLite implementations were already in place.
 - **Realtime proxying** (upstream #1299/#1310): `GET /v1/realtime` upgrades to
   a websocket and tunnels to the model's server; the connection is tapped
   (read-only) to file one activity row per session — tokens from

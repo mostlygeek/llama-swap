@@ -317,6 +317,72 @@ func parseActivityID(r *http.Request, param string) (int, error) {
 	return id, nil
 }
 
+// activityGraphWindow reads the ?window= and ?timezone= params shared by the
+// overview and diagnostics graph endpoints. The window fixes both the time
+// span and the bucket width the store groups by.
+func activityGraphWindow(r *http.Request) (store.ActivityFilter, time.Duration, error) {
+	var span, bucket time.Duration
+	switch r.URL.Query().Get("window") {
+	case "1h":
+		span, bucket = time.Hour, 5*time.Minute
+	case "12h":
+		span, bucket = 12*time.Hour, 30*time.Minute
+	case "24h":
+		span, bucket = 24*time.Hour, time.Hour
+	case "", "7d":
+		span, bucket = 7*24*time.Hour, 3*time.Hour
+	case "30d":
+		span, bucket = 30*24*time.Hour, 24*time.Hour
+	default:
+		return store.ActivityFilter{}, 0, fmt.Errorf("window must be 1h, 12h, 24h, 7d, or 30d")
+	}
+
+	zone := time.UTC
+	if name := r.URL.Query().Get("timezone"); name != "" {
+		var err error
+		zone, err = time.LoadLocation(name)
+		if err != nil || name == "Local" {
+			return store.ActivityFilter{}, 0, fmt.Errorf("invalid timezone")
+		}
+	}
+	end := time.Now().Truncate(time.Second)
+	return store.ActivityFilter{Start: end.Add(-span), End: end, BucketZone: zone, ModelScope: r.URL.Query()["model"]}, bucket, nil
+}
+
+// handleAPIActivityOverview serves the graph buckets: per-model request and
+// token totals grouped by the window's bucket width.
+func (s *Server) handleAPIActivityOverview(w http.ResponseWriter, r *http.Request) {
+	filter, bucket, err := activityGraphWindow(r)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	overview, err := s.store.Activity().Overview(r.Context(), filter, bucket)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to get activity overview")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(overview)
+}
+
+// handleAPIActivityDiagnostics serves the per-model performance and reporting
+// coverage summary for the same window.
+func (s *Server) handleAPIActivityDiagnostics(w http.ResponseWriter, r *http.Request) {
+	filter, bucket, err := activityGraphWindow(r)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	diagnostics, err := s.store.Activity().Diagnostics(r.Context(), filter, bucket)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to get activity diagnostics")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(diagnostics)
+}
+
 func parseActivityQuery(r *http.Request) (store.ActivityQuery, error) {
 	const defaultLimit = 25
 	query := store.ActivityQuery{

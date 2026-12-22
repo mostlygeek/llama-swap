@@ -5,6 +5,50 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Hard session part 7: activity graphs + diagnostics (#1435)
+
+**What.** Ported upstream #1435's server endpoints (`GET
+/api/metrics/overview`, `GET /api/metrics/diagnostics`) and a vanilla
+JS/SVG Activity-graphs UI; the store contracts and SQLite implementations
+were already landed in the store block (block 6).
+
+**Why.** Upstream's Activity page gained window graphs (requests/tokens
+timelines, model share donut, hourly token heatmap) and diagnostics (token
+ratios, latency, prompt-size speeds, route/task status groups, per-model
+cards); the fork had the data layer but neither the API nor any rendering.
+
+**How.**
+- `activityGraphWindow` parses ?window= (1h/12h/24h/7d/30d; span+bucket
+  pairs) and ?timezone=; handlers `handleAPIActivityOverview`/
+  `handleAPIActivityDiagnostics` encode the store payloads; both routes
+  registered under `grant.Operator`; repeated ?model= scopes graphs.
+- Route-table coverage test entries re-added; upstream's
+  `TestServer_ActivityGraphShortWindows` ported.
+- UI: new `ui_dist/js/components/activityGraphs.js` (vanilla port of
+  upstream's ActivityView/Graphs/TokenHeatmap/DiagnosticGraphs Svelte
+  components): window segmented control, recorded-model chips (repeated
+  ?model=), bucket timelines with error overlay, model-share donut,
+  weekday x hour output-token heatmap (local time), token-ratio bars,
+  latency p50/p95 overlay, prompt-size speed cards, route/task groups,
+  per-model diagnostic cards. `api.js` gained
+  getActivityOverview/getActivityDiagnostics; `pages/activity.js` mounts
+  the component and refreshes it on SSE revisions/reconnects. CSS block
+  appended to app.css. Dynamic strings escaped via escapeHtml (peer
+  catalog model names are remote data).
+- Heatmap renders only when an hourly series exists: the store emits
+  hourly_tokens when the window bucket is coarser than an hour (7d/30d);
+  the 24h window reuses its hourly buckets; the 1h (5-minute) and 12h
+  (30-minute) windows intentionally skip the section.
+
+**Commands.** `go build ./...`, `go test -short ./...` (32 pkgs ok),
+`GOOS=linux|darwin|windows gosec` all 0, `aidc-scan` clean, gitleaks clean.
+
+**Verification.** `TestServer_ActivityGraphShortWindows` (window math,
+both endpoints), route-table entries enforced, 611 server tests pass.
+
+**Notes.** Deliberately narrower than upstream's Svelte UI: no comparison
+view or model dots; the fork's table/stats cards stay as-is.
+
 ## 2026-12-22 — Hard session part 6: realtime proxying + grant-aware model listing
 
 **What.** Ported upstream's `/v1/realtime` websocket support (#1299/#1310)

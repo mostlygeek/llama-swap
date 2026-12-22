@@ -66,16 +66,15 @@ func TestServer_RouteAccess(t *testing.T) {
 		"GET /api/events/logs":               operator,
 		"GET /api/metrics/activity":          operator,
 		"GET /api/metrics/stats":             operator,
-		// "GET /api/metrics/overview" and "GET /api/metrics/diagnostics"
-		// arrive with the activity-graphs UI block (upstream #1435); the
-		// fork reads the same store contracts through /api/metrics/stats.
-		"GET /api/performance":           operator,
-		"GET /api/version":               operator,
-		"GET /api/hardware":              operator,
-		"GET /api/tailcat":               operator,
-		"GET /api/peers":                 operator,
-		"POST /api/peers/{peer}/refresh": operator,
-		"GET /api/captures/{id}":         operator,
+		"GET /api/metrics/overview":          operator,
+		"GET /api/metrics/diagnostics":       operator,
+		"GET /api/performance":               operator,
+		"GET /api/version":                   operator,
+		"GET /api/hardware":                  operator,
+		"GET /api/tailcat":                   operator,
+		"GET /api/peers":                     operator,
+		"POST /api/peers/{peer}/refresh":     operator,
+		"GET /api/captures/{id}":             operator,
 		// "DELETE /api/captures/{id}" (capture deletion) is upstream-only so
 		// far; the fork keeps captures immutable until that port.
 		"/api/mcp": operator,
