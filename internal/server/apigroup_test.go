@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -797,5 +798,54 @@ func TestServer_APILogEvents_InvalidStream(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400", target, w.Code)
 		}
+	}
+}
+
+func TestServer_HandleAPIDeleteCapture(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	// The handler reads the activity row from s.store and the capture from
+	// s.metrics' captures database; they must stay the same store, so the
+	// default monitor is reused with captures turned on.
+	s.metrics.enableCaptures = true
+	captureID := s.metrics.newCaptureID(testClock)
+	stored, ok := s.metrics.queueMetrics(ActivityLogEntry{
+		Timestamp: testClock,
+		Model:     "m1",
+		ReqPath:   "/v1/chat/completions",
+		CaptureID: captureID,
+	})
+	if !ok {
+		t.Fatal("queueMetrics failed")
+	}
+	if !s.metrics.addCapture(context.Background(), ReqRespCapture{ID: captureID, ReqPath: "/v1/chat/completions"}, testClock, false) {
+		t.Fatal("addCapture failed")
+	}
+	activityID := strconv.Itoa(stored.ID)
+
+	for range 2 {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/captures/"+activityID, nil))
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("status = %d, want 204", w.Code)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/captures/"+activityID, nil))
+	if w.Code != http.StatusNotFound {
+		t.Errorf("get after delete: status = %d, want 404", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/captures/abc", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("invalid id: status = %d, want 400", w.Code)
+	}
+
+	s.metrics.enableCaptures = false
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/captures/"+activityID, nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("captures disabled: status = %d, want 503", w.Code)
 	}
 }

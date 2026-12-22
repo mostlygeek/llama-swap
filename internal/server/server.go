@@ -685,6 +685,7 @@ func (s *Server) routes() {
 	rt.handleFunc("GET /api/peers", grant.Operator, s.handleAPIPeers)
 	rt.handleFunc("POST /api/peers/{peer}/refresh", grant.Operator, s.handleAPIRefreshPeer)
 	rt.handleFunc("GET /api/captures/{id}", grant.Operator, s.handleAPICapture)
+	rt.handleFunc("DELETE /api/captures/{id}", grant.Operator, s.handleAPIDeleteCapture)
 	rt.handleFunc("POST /api/captures/{id}/pin", grant.Operator, s.handleAPICapturePin)
 	rt.handleFunc("DELETE /api/captures/{id}/pin", grant.Operator, s.handleAPICaptureUnpin)
 

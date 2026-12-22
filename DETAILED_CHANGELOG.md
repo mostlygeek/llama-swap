@@ -5,6 +5,33 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Hard session part 8: capture deletion (#1431)
+
+**What.** Ported upstream #1431: DELETE /api/captures/{id} plus the
+capture-dialog Delete button and post-delete View-button hiding.
+
+**How.**
+- `deleteCaptureByID` on metricsMonitor ported verbatim (no request
+  context: the repository adjusts its in-memory size total after the
+  delete, so a hung-up client must not leave bytes counted). The store's
+  `CaptureRepository.Delete` (RETURNING-based size accounting) already
+  existed from the store block.
+- Fork adaptation: {id} is the activity row ID (resolving the row's
+  capture_id first), matching the fork's GET/pin/unpin convention and the
+  UI; upstream addresses the capture ID string directly.
+- Route registered `DELETE /api/captures/{id}` under grant.Operator;
+  route-table coverage entry added.
+- UI: `deleteCapture()` in api.js (tolerates 404 for already-pruned
+  captures); captureDialog gains a confirming Delete button wired through
+  `open(capture, {activityID, onDeleted})`; activityTable hides a deleted
+  capture's View button until the next server refresh.
+- `TestServer_HandleAPIDeleteCapture` ported, adapted: one store
+  (s.metrics must not be swapped for a monitor with its own store, or the
+  handler's activity lookup misses the row).
+
+**Commands.** Full gate suite green (32 pkgs, gosec x3 = 0, aidc-scan,
+gitleaks).
+
 ## 2026-12-22 — Hard session part 7: activity graphs + diagnostics (#1435)
 
 **What.** Ported upstream #1435's server endpoints (`GET

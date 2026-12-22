@@ -920,3 +920,41 @@ func (s *Server) localModelFromPath(w http.ResponseWriter, r *http.Request) (str
 	}
 	return realName, true
 }
+
+// handleAPIDeleteCapture deletes the capture recorded on an activity row.
+// Fork note: like GET and pin/unpin, {id} is the activity row ID, matching
+// the UI's addressing (upstream addresses the capture ID directly). It is
+// idempotent: deleting a capture that was already pruned or deleted still
+// returns 204.
+func (s *Server) handleAPIDeleteCapture(w http.ResponseWriter, r *http.Request) {
+	activityID, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusBadRequest, "invalid capture ID")
+		return
+	}
+
+	captureID, err := s.activityCaptureID(r.Context(), activityID)
+	if err != nil {
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to read activity")
+		return
+	}
+	if captureID == "" {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "capture not found")
+		return
+	}
+
+	enabled, err := s.metrics.deleteCaptureByID(captureID)
+	if err != nil {
+		s.logs.ProxyLogs.Warnf("failed to delete capture %s: %v", captureID, err)
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to delete capture")
+		return
+	}
+	if !enabled {
+		// 503, not the 404 an already-pruned capture gets: the UI treats 404
+		// as success there, and a disabled captures config must surface as a
+		// failure (fork divergence from upstream #1431, which sends 404).
+		swaputil.SendResponse(w, r, http.StatusServiceUnavailable, "captures are disabled")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

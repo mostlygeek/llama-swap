@@ -349,6 +349,16 @@ export async function getTailcatStatus() {
   return await response.json();
 }
 
+// deleteCapture removes the capture recorded on an activity row (#1431).
+// Fork note: like the other /api/captures routes, {id} is the activity row ID.
+export async function deleteCapture(id) {
+  const response = await fetch(`/api/captures/${id}`, { method: "DELETE" });
+  if (!response.ok && response.status !== 404) {
+    throw new Error(`Failed to delete capture: ${response.status}`);
+  }
+  // 404 is tolerated: the capture may have been pruned already.
+}
+
 export async function getActivityStats(model) {
   const query = new URLSearchParams();
   if (model) query.set("model", model);

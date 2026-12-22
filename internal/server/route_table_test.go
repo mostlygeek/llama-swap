@@ -75,9 +75,8 @@ func TestServer_RouteAccess(t *testing.T) {
 		"GET /api/peers":                     operator,
 		"POST /api/peers/{peer}/refresh":     operator,
 		"GET /api/captures/{id}":             operator,
-		// "DELETE /api/captures/{id}" (capture deletion) is upstream-only so
-		// far; the fork keeps captures immutable until that port.
-		"/api/mcp": operator,
+		"DELETE /api/captures/{id}":          operator,
+		"/api/mcp":                           operator,
 	}
 	for _, path := range modelPostJSONRoutes {
 		want["POST "+path] = inference

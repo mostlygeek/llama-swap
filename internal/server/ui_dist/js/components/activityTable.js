@@ -111,6 +111,7 @@ function cellHtml(m, key, loadingCaptureId, pinningId) {
     case "duration":
       return `<td class="activity-td">${formatDuration(m.duration_ms)}</td>`;
     case "capture": {
+      if (deletedCaptureIds.has(m.id)) return `<td class="activity-td muted">deleted</td>`;
       if (!m.has_capture && !m.pinned) return `<td class="activity-td muted">-</td>`;
       const viewBtn = `<button class="btn btn--sm" data-view="${m.id}" ${
         loadingCaptureId === m.id ? "disabled" : ""
@@ -203,6 +204,9 @@ export function ActivityTable(options = {}) {
   let totalPages = 0;
   let loadingCaptureId = null;
   let pinningId = null;
+  // Activity rows whose capture was deleted from the dialog stay hidden
+  // until the next refresh rebuilds the rows (#1431).
+  const deletedCaptureIds = new Set();
   let cancelingIds = [];
   let menuOpen = false;
   let raf = 0;
@@ -441,6 +445,7 @@ export function ActivityTable(options = {}) {
       const activity = await getActivity(params);
       rows = activity.data ?? [];
       total = activity.total ?? 0;
+      deletedCaptureIds.clear();
       totalPages = activity.total_pages ?? 0;
       renderBody();
       renderPagination();
@@ -506,7 +511,15 @@ export function ActivityTable(options = {}) {
     renderBody();
     try {
       const cap = await getCapture(id);
-      if (cap) captureDlg.open(cap);
+      if (cap) {
+        captureDlg.open(cap, {
+          activityID: id,
+          onDeleted: (deletedID) => {
+            deletedCaptureIds.add(deletedID);
+            renderBody();
+          },
+        });
+      }
     } finally {
       loadingCaptureId = null;
       renderBody();

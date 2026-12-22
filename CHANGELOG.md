@@ -12,6 +12,14 @@ Long-form entries with full context live in
 
 ### Added
 
+- **Capture deletion** (upstream #1431): `DELETE /api/captures/{id}` removes
+  a stored capture (204, idempotent); the Activity table's capture dialog
+  gains a Delete button and hides the View button for deleted captures
+  until the next refresh. Fork notes: {id} is the
+  activity row ID rather than upstream's capture-ID addressing (matching
+  the fork UI's convention), and a disabled captures config answers 503
+  instead of 404 so clients can tell "not deletable" from "already
+  gone".
 - **Activity graphs and diagnostics** (upstream #1435): the Activity page
   gains window-based graphs (1h/12h/24h/7d/30d) driven by two new operator
   endpoints — `GET /api/metrics/overview` (request/token buckets, model

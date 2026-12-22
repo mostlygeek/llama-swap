@@ -1,5 +1,6 @@
 // Capture dialog (request/response inspector), ported from CaptureDialog.svelte.
 import { el, escapeHtml } from "../dom.js";
+import { deleteCapture } from "../api.js";
 
 function decodeBody(body) {
   if (!body) return "";
@@ -410,6 +411,11 @@ export function CaptureDialogController() {
 
   let state = {
     capture: null,
+    // activityID, when set, enables the Delete button; the fork addresses
+    // captures by their activity row ID (#1431 fork adaptation).
+    activityID: null,
+    deleting: false,
+    onDeleted: null,
     reqBodyTab: "pretty",
     respBodyTab: "pretty",
     copiedReq: false,
@@ -557,12 +563,38 @@ export function CaptureDialogController() {
           </details>
         </div>
         <div class="capture-foot">
+          ${state.activityID !== null
+            ? `<button class="btn btn--danger" data-delete ${state.deleting ? "disabled" : ""}>${state.deleting ? "Deleting…" : "Delete"}</button>`
+            : ""}
           <button class="btn" data-close>Close</button>
         </div>
       </div>
     `;
 
     dlg.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", close));
+    const deleteBtn = dlg.querySelector("[data-delete]");
+    if (deleteBtn) {
+      deleteBtn.addEventListener("click", async () => {
+        if (state.deleting || state.activityID === null) return;
+        if (!window.confirm("Delete this capture? The activity row stays, but the request/response body cannot be recovered.")) return;
+        state.deleting = true;
+        // Snapshotted: closing the dialog mid-delete nulls the state, but the
+        // table should still learn the capture is gone.
+        const activityID = state.activityID;
+        const onDeleted = state.onDeleted;
+        render();
+        try {
+          await deleteCapture(activityID);
+          if (onDeleted) onDeleted(activityID);
+          close();
+        } catch (err) {
+          state.deleting = false;
+          console.error("Failed to delete capture:", err);
+          window.alert("Failed to delete the capture. See the console for details.");
+          render();
+        }
+      });
+    }
     // Remember manual collapse/expand across the re-renders that tab
     // switches and copy clicks trigger.
     dlg.querySelectorAll("details[data-section]").forEach((d) => {
@@ -643,8 +675,11 @@ export function CaptureDialogController() {
     return responseChatFor(decodeBody(capture.resp_body)) ? "chat" : "pretty";
   }
 
-  function open(capture) {
+  function open(capture, opts = {}) {
     state.capture = capture;
+    state.activityID = opts.activityID ?? null;
+    state.onDeleted = opts.onDeleted ?? null;
+    state.deleting = false;
     // Reset tabs based on content types
     if (capture) {
       const respCt = getContentType(capture.resp_headers);
@@ -663,6 +698,9 @@ export function CaptureDialogController() {
 
   dlg.addEventListener("close", () => {
     state.capture = null;
+    state.activityID = null;
+    state.onDeleted = null;
+    state.deleting = false;
   });
 
   // Close on Escape is automatic for <dialog>; clicking backdrop closes too:

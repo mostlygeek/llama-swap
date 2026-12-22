@@ -224,15 +224,40 @@ Adaptations to fork architecture:
   not fork divergence. L1 fixed — ledger section headers now count
   enforced #nosec markers, not grouped sites.
 
+## Block 14 addendum (2026-12-22) — activity graphs + diagnostics (#1435)
+
+- Server: activityGraphWindow (?window=/?timezone=/repeated ?model=) +
+  handleAPIActivityOverview/Diagnostics under grant.Operator; routes +
+  route-table entries + TestServer_ActivityGraphShortWindows. Store
+  contracts and sqlite implementations were already current from the
+  store block.
+- UI: ui_dist/js/components/activityGraphs.js (vanilla port of upstream's
+  Svelte graphs) + api helpers + CSS; mounted on the Activity page.
 - Fresh-eyes review #2 (ses_d649ce85effeylzNF7RN8GAqg1): H1 fixed —
-  latency chart's p95 overlay now draws a translucent ghost bar behind the
-  p50 bar (the old error-cap reuse painted every bar red and mislabeled
-  tooltips); timelineSVG gained explicit cap/ghost overlay modes. M1 fixed
-  — barRow label escaped. M2 fixed — changelog heatmap sentence corrected
-  (hourly series exists for coarser-than-hour windows only) and code
-  comment extended to cover the 12h skip. L1 fixed — loading state renders
-  immediately; no-op selected.clear() removed. L2 fixed — graph refreshes
-  skipped while the tab is hidden.
+  latency p95 overlay rewritten as a ghost bar behind p50 (timelineSVG
+  gained cap/ghost overlay modes); M1 barRow label escaped; M2 heatmap
+  docs corrected (hourly series only for coarser-than-hour buckets, 1h/
+  12h windows skip); L1 loading state immediate + no-op clear() removed;
+  L2 graph refreshes skipped while hidden.
+
+## Block 15 addendum (2026-12-22) — capture deletion (#1431)
+
+- DELETE /api/captures/{id} + dialog Delete button + View-button hiding;
+  fork convention: {id} is the activity row ID (GET/pin/unpin parity),
+  upstream addresses the capture ID string directly.
+- Fresh-eyes review #3 (ses_d64907c25ffeklUyb5g8kZJi1h): M1 fixed — the
+  captures-disabled branch answers 503 instead of 404 so the UI's
+  404-tolerant deleteCapture cannot silently no-op with captures
+  disabled (fork divergence, commented in the handler). L1 fixed — the
+  dialog snapshots activityID/onDeleted before the await so closing
+  mid-delete still hides the View button. L2 fixed — deletedCaptureIds
+  clears only after refreshed rows are applied.
+- deleteCaptureByID ported verbatim (no request context — repository size
+  accounting); CaptureRepository.Delete existed since the store block.
+- Test wiring note: the handler reads activity from s.store and the
+  capture from s.metrics' captures DB — do NOT swap s.metrics for
+  newTestMetricsMonitor (separate store); reuse the default monitor with
+  enableCaptures = true.
 
 ## Block 12 addendum (2026-12-21/22) — inference locking + pause/resume
 
