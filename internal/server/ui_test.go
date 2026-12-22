@@ -1,8 +1,11 @@
 package server
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -138,5 +141,46 @@ func TestServer_RootAssets(t *testing.T) {
 		if w.Body.Len() == 0 {
 			t.Errorf("/%s: empty body", asset)
 		}
+	}
+}
+
+// TestServer_UIModuleImportsResolve walks every ES module in the embedded UI
+// and asserts each relative import specifier names a file that exists in the
+// embed. A single bad specifier fails the whole browser module graph —
+// main.js never runs and the page renders blank (issue: /ui/uiAuth.js 404
+// from ../uiAuth.js in signinGate.js) — so this is checked in Go where CI
+// runs it, not just in the browser-only __selftest.html.
+func TestServer_UIModuleImportsResolve(t *testing.T) {
+	// import "..." / import("...") / from "..." with a relative specifier.
+	specifierRe := regexp.MustCompile(`(?:from\s+|import\s+|import\()\s*["'](\.{1,2}/[^"']+)["']`)
+
+	found := 0
+	err := fs.WalkDir(uiStaticFS, "ui_dist", func(p string, d fs.DirEntry, err error) error {
+		if d.IsDir() || !strings.HasSuffix(p, ".js") {
+			return nil
+		}
+		src, err := uiStaticFS.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		dir := path.Dir(p)
+		for _, m := range specifierRe.FindAllStringSubmatch(string(src), -1) {
+			found++
+			resolved := path.Clean(path.Join(dir, m[1]))
+			if !strings.HasPrefix(resolved, "ui_dist/") {
+				t.Errorf("%s imports %q which escapes the embedded UI (%s)", p, m[1], resolved)
+				continue
+			}
+			if _, err := fs.Stat(uiStaticFS, resolved); err != nil {
+				t.Errorf("%s imports %q -> %s does not exist in the embedded UI", p, m[1], resolved)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk embedded UI: %v", err)
+	}
+	if found < 100 {
+		t.Fatalf("only %d relative imports found; the walk is not covering the module graph", found)
 	}
 }

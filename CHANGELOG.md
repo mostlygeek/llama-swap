@@ -394,6 +394,15 @@ Long-form entries with full context live in
 
 ### Fixed
 
+- **Blank web UI fixed** (bad ES-module import): `js/signinGate.js` imported
+  `../uiAuth.js`, resolving to `/ui/uiAuth.js` (404) instead of
+  `./uiAuth.js`; one failed import unloads the whole module graph, so
+  `main.js` never ran and the page rendered empty. A new Go test
+  (`TestServer_UIModuleImportsResolve`) walks every embedded module and
+  fails CI on any relative import that does not resolve, so this class of
+  breakage cannot ship again.
+### Fixed
+
 - **swaputil rewrite fixes** (upstream #1443, #1438, #1409): multipart model
   rewrites keep the file part's original headers (a client `Content-Type`
   like `image/png` is no longer replaced with `application/octet-stream`);

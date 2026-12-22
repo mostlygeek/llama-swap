@@ -315,6 +315,17 @@ Adaptations to fork architecture:
   failure clears the stale sub-line and empty-state. L3 (cold-cache
   stampede) accepted as-is.
 
+## Hotfix addendum (2026-12-22) — blank web UI
+
+- js/signinGate.js imported ../uiAuth.js (404); fixed to ./uiAuth.js.
+- New TestServer_UIModuleImportsResolve walks the embed FS (rooted at
+  ui_dist) and fails on any unresolvable relative import; proven both
+  ways (broken import FAILs, fix PASSes).
+- Browser verification with Playwright + headless Chromium against the
+  built binary: app mounts, 10 tabs render, 175/175 __selftest.html
+  checks green, zero console errors. Container needed libatomic1 and the
+  chromium GPU/driver libs installed to run headless chromium.
+
 ## Block 12 addendum (2026-12-21/22) — inference locking + pause/resume
 
 - internal/lock ported verbatim (#1521): persistent pause-all/per-model

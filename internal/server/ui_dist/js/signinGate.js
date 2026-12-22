@@ -3,7 +3,7 @@
 // the app is replaced by a minimal API-key form; on success the page
 // reloads into the signed-in UI.
 
-import { checkSession, onLoginRequired, signIn, renewOnActivity, acceptSession } from "../uiAuth.js";
+import { checkSession, onLoginRequired, signIn, renewOnActivity, acceptSession } from "./uiAuth.js";
 
 export function initSessionGate(startApp) {
   let gateMounted = false;

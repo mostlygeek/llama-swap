@@ -5,6 +5,32 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Hotfix: blank web UI (bad import in signinGate.js)
+
+**Symptom.** The web UI rendered an empty `#app`: `/ui/uiAuth.js` 404,
+`/ui/js/uiAuth.js` 200.
+
+**Cause.** `js/signinGate.js` imported `"../uiAuth.js"` — resolving one
+directory above `js/` — instead of `"./uiAuth.js"`. ES module graphs fail
+wholesale on one unresolvable specifier, so `main.js` never executed.
+
+**Fix.** Corrected the specifier, and added
+`TestServer_UIModuleImportsResolve` in `ui_test.go`: it walks every
+`.js` file in the embedded UI (fs.WalkDir over the embed FS rooted at
+ui_dist), extracts relative import specifiers (static `from`/`import`
+and dynamic `import()`), resolves them against the module's directory,
+and fails on any that do not exist or escape `ui_dist`. The
+`found < 100` floor guards against the walk silently covering nothing.
+
+**Verification.**
+- Regression proven both ways: reintroducing `../uiAuth.js` fails the
+  test with a precise message; the fixed import passes.
+- Real-browser verification with Chromium (Playwright, headless) against
+  the built binary (`build/llama-swap` + a test config): `#app` mounts,
+  all 10 nav tabs render, zero console errors, zero 4xx subresource
+  requests, and `/ui/__selftest.html` runs **175/175 UI selftests green**
+  (including the new Tools & MCP and Fleet groups from #30/#31).
+
 ## 2026-12-22 — Hard session part 11: fleet tab (issue #31)
 
 **What.** A Fleet UI tab plus `GET /api/fleet`: server-side probing of
