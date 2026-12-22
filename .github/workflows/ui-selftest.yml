@@ -1,0 +1,95 @@
+name: UI selftests (Playwright)
+
+# Runs the browser test suite embedded in the UI
+# (internal/server/ui_dist/__selftest.html) against the real built binary,
+# plus a blank-page check: the SPA entry (main.js graph) must mount with no
+# console errors and no failed subresource requests. This is the CI guard for
+# the class of breakage where one bad relative import blanks the whole UI
+# while every Go test still passes.
+#
+# Linux only: chromium + the Go binary under test.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "internal/server/ui_dist/**"
+      - "internal/server/ui*.go"
+      - "**/*.go"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - "scripts/ci/ui-selftest.py"
+      - ".github/workflows/ui-selftest.yml"
+
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "internal/server/ui_dist/**"
+      - "internal/server/ui*.go"
+      - "**/*.go"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - "scripts/ci/ui-selftest.py"
+      - ".github/workflows/ui-selftest.yml"
+
+  workflow_dispatch:
+
+jobs:
+  ui-selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # 6.0.2
+
+      - name: Set up Go
+        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # 6.4.0
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Python
+        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # 6.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Playwright + Chromium
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Build
+        run: go build -o build/llama-swap .
+
+      - name: Start server
+        run: |
+          cat > /tmp/ui-ci-config.yaml <<'YAML'
+          healthCheckTimeout: 5
+          logLevel: info
+          models:
+            ci-model:
+              cmd: /bin/sh -c "while true; do sleep 3600; done"
+              proxy: http://127.0.0.1:5999
+              checkEndpoint: /
+          YAML
+          ./build/llama-swap --config /tmp/ui-ci-config.yaml --listen 127.0.0.1:8080 > server.log 2>&1 &
+          echo $! > server.pid
+          # wait for the listener
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/ui/ || true)
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          [ "$code" = "200" ] || { echo "server did not come up (last: $code)"; tail -50 server.log; exit 1; }
+
+      - name: Run UI selftests
+        run: python3 scripts/ci/ui-selftest.py --url http://127.0.0.1:8080 --min-tests 150
+
+      - name: Server logs (on failure)
+        if: failure()
+        run: tail -100 server.log
+
+      - name: Stop server
+        if: always()
+        run: |
+          if [ -f server.pid ]; then kill "$(cat server.pid)" 2>/dev/null || true; fi

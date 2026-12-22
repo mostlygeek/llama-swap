@@ -33,6 +33,23 @@ test:
 test-all:
 	go test -race -count=1 ./internal/...
 
+# ui-selftest: run the browser test suite (ui_dist/__selftest.html) against a
+# locally built binary. Needs python3 + playwright (`pip install playwright &&
+# playwright install chromium`). Override PORT as needed.
+ui-selftest:
+	go build -o build/llama-swap .
+	printf 'healthCheckTimeout: 5\nlogLevel: info\nmodels:\n  ci-model:\n    cmd: /bin/sh -c "while true; do sleep 3600; done"\n    proxy: http://127.0.0.1:5999\n    checkEndpoint: /\n' > /tmp/ui-selftest-config.yaml
+	(./build/llama-swap --config /tmp/ui-selftest-config.yaml --listen 127.0.0.1:8081 > build/ui-selftest-server.log 2>&1 & echo $$! > /tmp/ui-selftest.pid)
+	for i in $$(seq 1 30); do \
+		code=$$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8081/ui/ || true); \
+		[ "$$code" = "200" ] && break; \
+		sleep 1; \
+	done; \
+	python3 scripts/ci/ui-selftest.py --url http://127.0.0.1:8081; \
+	status=$$?; \
+	kill $$(cat /tmp/ui-selftest.pid) 2>/dev/null || true; \
+	exit $$status
+
 # The web UI under internal/server/ui_dist/ is hand-authored static HTML/CSS/JS,
 # committed to the repo. There is no JS build step; the Go binary embeds it via
 # //go:embed (see internal/server/ui.go), so build targets need no `ui` prereq
@@ -109,5 +126,5 @@ eval-docs-agent:
 	./evals/docs-agent/run.sh $(EVAL_ARGS)
 
 # Phony targets
-.PHONY: all clean gosec mac windows simple-responder simple-responder-windows test test-all test-dev wol-proxy eval-docs-agent
+.PHONY: all clean gosec mac windows simple-responder simple-responder-windows test test-all test-dev ui-selftest wol-proxy eval-docs-agent
 .PHONY: linux linux-arm64 linux-amd64
