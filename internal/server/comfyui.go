@@ -64,6 +64,16 @@ func (s *Server) handleComfyUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Grant first, then locks (upstream routePassthrough semantics).
+	if !canUseModel(r, config.ComfyUIModelID) {
+		swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: model not allowed: "+config.ComfyUIModelID)
+		return
+	}
+	if err := s.locks.Check(config.ComfyUIModelID); err != nil {
+		swaputil.SendError(w, r, err)
+		return
+	}
+
 	// Strip the /comfyui prefix before forwarding. URL.Path and PathValue are
 	// decoded, so retain the matching escaped suffix in RawPath exactly as the
 	// generic /upstream handler does.

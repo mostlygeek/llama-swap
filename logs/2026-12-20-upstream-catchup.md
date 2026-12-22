@@ -196,6 +196,25 @@ Adaptations to fork architecture:
   graphs UI (#1435), perf rewrite UI follow-ups (Performance page reads
   the legacy adapter contract).
 
+## Block 12 addendum (2026-12-21/22) — inference locking + pause/resume
+
+- internal/lock ported verbatim (#1521): persistent pause-all/per-model
+  locks in the store's key-value table; Locks nil-receiver safe for
+  hand-built test servers.
+- base router: SetStartGate + start-gate check before doSwap; gate refusal
+  reports SwapDone{Err} so waiters fail instead of hanging.
+- server: pause.go (handleAPIPause/Resume, lock-then-unload), routes
+  POST /api/models/pause[/model], /resume[/model], SSE pauseChanged push
+  (snapshotMu ordering like upstream), locks.Check gates local dispatch +
+  /upstream + comfyui + audiocpp passthroughs (after grant), preload and
+  restore skip locked models.
+- swaputil: ErrInferencePaused/ErrModelPaused/ErrLocksUnreadable +
+  InferencePausedEvent (0x0B).
+- Fresh-eyes fixes: locks.Check moved after grant check in dispatch
+  (upstream order: grant first); stubRouter.Unload invokes onUnload;
+  dispatch grant check for /upstream passthrough; snapshotMu declaration
+  moved above all closures; gosec ledger G104 ×17.
+
 ## Block 9 addendum (2026-12-21) — perf monitors hard session
 
 - internal/perf + perf/monitor ported verbatim from upstream #1382 (Controller

@@ -129,6 +129,11 @@ func (s *Server) restorePass(r *restorer, gen uint64) {
 			s.logs.ProxyLogs.Warnf("restore: model %s is disabled, skipping", modelID)
 			continue
 		}
+		// A locked model must not be loaded: Check refuses it like a pause.
+		if err := s.locks.Check(modelID); err != nil {
+			s.logs.ProxyLogs.Debugf("restore: model %s is locked, skipping", modelID)
+			continue
+		}
 		if _, running := s.local.RunningModels()[modelID]; running {
 			continue
 		}

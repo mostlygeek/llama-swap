@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/tidwall/gjson"
@@ -36,6 +37,7 @@ func newTranslateServer(t *testing.T, cfg config.Config, local *stubRouter) *Ser
 		inflight:    newInflightTracker(),
 		metrics:     newMetricsMonitor(logs.ProxyLogs, 0, 0, st, nil),
 		store:       st,
+		locks:       lock.New(st.KeyValue()),
 		local:       local,
 		peer:        newStubRouter(nil, ""),
 		shutdownCtx: ctx,

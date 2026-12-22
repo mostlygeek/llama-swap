@@ -28,7 +28,7 @@ To list the live markers at any time:
 grep -rn "#nosec" internal/
 ```
 
-Total: **119** suppressions across **16** rules (G104 ×16, G115 ×17, G103 ×8, G304 ×13, G204 ×9, G202 ×8, G404 ×4, G117 ×2, G118 ×2, G120 ×2, G710 ×3, G124 ×3, G407 ×1, G703 ×1, G705 ×1).
+Total: **118** suppressions across **16** rules (G104 ×17, G115 ×17, G103 ×8, G304 ×13, G204 ×9, G202 ×8, G404 ×4, G117 ×2, G118 ×2, G120 ×2, G710 ×3, G124 ×3, G407 ×1, G703 ×1, G705 ×1).
 
 ---
 
@@ -137,7 +137,7 @@ same-origin redirects with fixed `/comfyui/`, `/upstream/`, and `/audiocpp/`
 prefixes; only the query string is carried over and the host is never
 user-controlled.
 
-## G104 — errors unhandled · 16 sites · LOW
+## G104 — errors unhandled · 17 sites · LOW
 
 **Verdict: false positive.** `internal/swaputil/http.go` `extractContext`'s
 multipart cleanup defer calls `r.MultipartForm.RemoveAll()` as best-effort
@@ -145,7 +145,7 @@ temp-file removal (upstream #1409). It runs in a `defer` while returning the
 real result; a removal failure leaves an orphaned temp file but cannot affect
 the request outcome, and there is no meaningful recovery action.
 
-**Plus 12 sites in `internal/store/sqlite`** and 1 in `internal/server/legacy_pins.go` (best-effort rows.Close after scanning) (upstream's backend): `Close()`
+**Plus 12 sites in `internal/store/sqlite` + `internal/server`** and 1 in `internal/server/legacy_pins.go` (best-effort rows.Close after scanning) (upstream's backend): `Close()`
 on databases/rows in error paths and mid-loop `rows.Close()` before
 returning the real error — best-effort cleanup where the original error is
 what propagates; a Close failure there is unactionable.

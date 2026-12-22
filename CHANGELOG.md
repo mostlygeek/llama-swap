@@ -251,6 +251,13 @@ Long-form entries with full context live in
 
 ### Added
 
+- **Inference locking / pause-resume** (upstream #1521, #1273): pause all
+  inference or individual models via `POST /api/models/pause[/model]` and
+  resume via `POST /api/models/resume[/model]`; locks persist in the store's
+  key-value table across restarts and reloads. Locked models refuse
+  dispatch and upstream passthrough with 503, the start gate refuses swaps,
+  preloading and restore skip locked models, and the pause state streams to
+  the UI via a `pauseChanged` SSE event.
 - **Peer model catalogs** (upstream #1363): peers fetch their model list
   (`peers.*.catalog`: path, refresh seconds, limit, transitive toggle) so
   `add <regex>`/`remove <regex>` rules can discover models beyond literal

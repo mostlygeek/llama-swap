@@ -65,6 +65,11 @@ type LocalRouter interface {
 	// router does not handle are omitted. It never starts or stops anything.
 	// ctx bounds the wait for the router's run loop.
 	Evictions(ctx context.Context, targets ...string) (map[string]Eviction, error)
+
+	// SetStartGate installs a check that runs before the router starts any
+	// process. While it returns an error for a model that model does not start,
+	// and the requests that needed it get that error.
+	SetStartGate(gate func(modelID string) error)
 }
 
 // PeerRouter is a Router that forwards to remote peers and reports the state

@@ -35,6 +35,16 @@ func (s *Server) handleAudioCpp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Grant first, then locks (upstream routePassthrough semantics).
+	if !canUseModel(r, config.AudioCppModelID) {
+		swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: model not allowed: "+config.AudioCppModelID)
+		return
+	}
+	if err := s.locks.Check(config.AudioCppModelID); err != nil {
+		swaputil.SendError(w, r, err)
+		return
+	}
+
 	// Strip the /audiocpp prefix before forwarding. URL.Path and PathValue are
 	// decoded, so retain the matching escaped suffix in RawPath exactly as the
 	// generic /upstream handler does.

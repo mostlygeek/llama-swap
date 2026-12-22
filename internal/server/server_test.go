@@ -19,6 +19,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/docagent"
 	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/mcptools"
 	"github.com/mostlygeek/llama-swap/internal/process"
@@ -42,6 +43,7 @@ type stubRouter struct {
 	unloadModels  []string
 	unloadTimeout time.Duration
 	loggers       map[string]*logmon.Monitor
+	onUnload      func()
 }
 
 func newStubRouter(models []string, response string) *stubRouter {
@@ -75,7 +77,12 @@ func (s *stubRouter) Unload(timeout time.Duration, models ...string) {
 	s.unloadCalls.Add(1)
 	s.unloadTimeout = timeout
 	s.unloadModels = append([]string(nil), models...)
+	if s.onUnload != nil {
+		s.onUnload()
+	}
 }
+
+func (s *stubRouter) SetStartGate(gate func(modelID string) error) {}
 
 func (s *stubRouter) CatalogStatus() []router.PeerCatalogStatus { return nil }
 
@@ -126,6 +133,7 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 		inflight:    newInflightTracker(),
 		metrics:     newMetricsMonitor(proxylog, 0, 0, st, nil),
 		store:       st,
+		locks:       lock.New(st.KeyValue()),
 		capcompat:   capcompat.New(st.Cache(), proxylog),
 		local:       local,
 		peer:        peerRouter,

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/mostlygeek/llama-swap/internal/auth"
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
 )
 
@@ -99,4 +100,34 @@ func TestServer_AuthMiddleware(t *testing.T) {
 			t.Error("missing WWW-Authenticate header")
 		}
 	})
+}
+
+type stubHook struct {
+	decision auth.Decision
+	err      error
+	grants   []grant.Grant
+	calls    int
+}
+
+type stubGrantHook struct {
+	bag   *grant.Bag
+	err   error
+	calls int
+}
+
+func (h *stubHook) Name() string { return "stub" }
+
+func (h *stubHook) Auth(_ *http.Request, id *auth.Identity) (auth.Decision, error) {
+	h.calls++
+	for _, g := range h.grants {
+		id.Grants().Set(g)
+	}
+	return h.decision, h.err
+}
+
+func (h *stubGrantHook) Name() string { return "stub-grant" }
+
+func (h *stubGrantHook) Grants(_ *http.Request, _ *auth.Identity) (*grant.Bag, error) {
+	h.calls++
+	return h.bag, h.err
 }

@@ -60,6 +60,9 @@ type baseRouter struct {
 	swapDoneCh  chan scheduler.SwapDone
 	serveDoneCh chan scheduler.ServeDoneEvent
 	evictionsCh chan evictionsReq
+	// startGate, when set, is called before every swap with the target model
+	// ID: an error refuses the start and cancels the swap's waiters.
+	startGate atomic.Pointer[func(string) error]
 
 	runDone chan struct{}
 
@@ -210,9 +213,35 @@ func (b *baseRouter) ModelState(modelID string) (process.ProcessState, bool) {
 	return p.State(), true
 }
 
+// SetStartGate installs a check that runs before every swap; a nil gate
+// removes it. Swaps are the only way the router starts a process, so a model
+// the gate returns an error for stays stopped. A swap whose gate check
+// passed before the gate started refusing is cancelled by the next Unload,
+// which joins active swaps before stopping processes.
+func (b *baseRouter) SetStartGate(gate func(modelID string) error) {
+	if gate == nil {
+		b.startGate.Store(nil)
+		return
+	}
+	b.startGate.Store(&gate)
+}
+
 // StartSwap implements scheduler.Effects, launching the swap goroutine.
 func (b *baseRouter) StartSwap(modelID string, evict []string) {
-	go b.doSwap(modelID, evict)
+	go func() {
+		if gate := b.startGate.Load(); gate != nil {
+			if err := (*gate)(modelID); err != nil {
+				// Tell the scheduler the swap failed so waiters get the error
+				// instead of waiting forever for a grant that never comes.
+				select {
+				case b.swapDoneCh <- scheduler.SwapDone{ModelID: modelID, Err: err}:
+				case <-b.shutdownCtx.Done():
+				}
+				return
+			}
+		}
+		b.doSwap(modelID, evict)
+	}()
 }
 
 // GrantError implements scheduler.Effects.

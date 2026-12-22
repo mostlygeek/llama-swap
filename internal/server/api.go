@@ -475,6 +475,11 @@ func (s *Server) startPreload() {
 				s.logs.ProxyLogs.Warnf("preload: model %s is disabled, skipping", modelID)
 				continue
 			}
+			// A locked model must not be loaded (upstream #1521).
+			if err := s.locks.Check(modelID); err != nil {
+				s.logs.ProxyLogs.Warnf("preload: model %s is locked, skipping", modelID)
+				continue
+			}
 			s.logs.ProxyLogs.Infof("preloading model: %s", modelID)
 
 			status := s.warmModel(s.shutdownCtx, modelID, false)
@@ -534,6 +539,27 @@ func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		swaputil.SendResponse(w, r, http.StatusNotFound, "model not found")
 		return
+	}
+
+	// Grant first, then locks: a refused client learns nothing about pause
+	// state (upstream routeVia semantics, applied to the passthrough for
+	// upstream #1521).
+	granted := modelID
+	if !s.local.Handles(modelID) {
+		if peerID, peerModel, ok := s.cfg.ResolvePeerModel(modelID); ok {
+			granted = config.PeerModelFQN(peerID, peerModel)
+		}
+	}
+	if !canUseModel(r, granted) {
+		s.logs.ProxyLogs.Infof("forbidden: %s %s: model %s not granted", r.Method, r.URL.Path, granted)
+		swaputil.SendResponse(w, r, http.StatusForbidden, "forbidden: model not allowed: "+granted)
+		return
+	}
+	if s.local.Handles(modelID) {
+		if err := s.locks.Check(modelID); err != nil {
+			swaputil.SendError(w, r, err)
+			return
+		}
 	}
 
 	// Redirect /upstream/model to /upstream/model/ so relative URLs in upstream

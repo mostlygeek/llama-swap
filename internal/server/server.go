@@ -20,6 +20,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/hw"
+	"github.com/mostlygeek/llama-swap/internal/lock"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/mcptools"
 	"github.com/mostlygeek/llama-swap/internal/ollama"
@@ -73,6 +74,10 @@ type Server struct {
 
 	// restore reloads hooks.on_unload.restore models after other models stop.
 	// nil when the hook is not configured. See restore.go.
+	// locks gates inference: pause-all or per-model locks, persisted in the
+	// store's key-value table (upstream #1521).
+	locks *lock.Locks
+
 	restore *restorer
 	// restoreArmed makes startRestore idempotent: StartPreload may be called
 	// more than once and must not stack event subscriptions.
@@ -348,6 +353,9 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		return nil, fmt.Errorf("building grant hooks: %w", err)
 	}
 
+	s.locks = lock.New(st.KeyValue())
+	local.SetStartGate(s.locks.Check)
+
 	s.capcompat = capcompat.New(st.Cache(), logs.ProxyLogs)
 	s.capcompatCancel = event.On(s.onProcessStateChange)
 	// a nil *perf.Controller must stay a nil interface
@@ -447,6 +455,14 @@ func (s *Server) localPeerHandler(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case s.local.Handles(data.ModelID):
+		// Locks gate local inference only (upstream #1521): a paused model
+		// behaves like a stopped one; peers, comfyui and audiocpp are not
+		// gated. The lock cannot be read -> 503 so a lock is never silently
+		// ignored.
+		if err := s.locks.Check(data.ModelID); err != nil {
+			swaputil.SendError(w, r, err)
+			return
+		}
 		s.logs.ProxyLogs.Debugf("dispatch: using local process for model: %s", data.ModelID)
 		s.local.ServeHTTP(w, r)
 	case s.peer.Handles(data.ModelID):
@@ -497,17 +513,9 @@ func stripAudioAPIPrefix(r *http.Request) {
 // global CORS middleware.
 func (s *Server) routes() {
 
-	// Rebuild the hooks from the current cfg: tests re-run routes() after
-	// replacing s.cfg, and a reload builds a fresh Server anyway.
-	authHooks, err := auth.NewHooks(s.cfg.EffectiveAuth(), s.logs.ProxyLogs)
-	if err != nil {
-		s.logs.ProxyLogs.Errorf("building auth hooks: %v", err)
-	}
-	grantHooks, err2 := auth.NewGrantHooks(s.cfg.Grants)
-	if err2 != nil {
-		s.logs.ProxyLogs.Errorf("building grant hooks: %v", err2)
-	}
-	authMW := CreateAuthMiddleware(authHooks, grantHooks, s.uiSessions, s.logs.ProxyLogs)
+	// s.authHooks was built in New (fail-fast): tests that replace s.cfg set
+	// the field themselves before calling routes().
+	authMW := CreateAuthMiddleware(s.authHooks, s.grantHooks, s.uiSessions, s.logs.ProxyLogs)
 	modelMWs := []chain.Middleware{createContentTypeMiddleware()}
 	// globalConcurrencyLimit guards the top of the inference chain; a limit of
 	// 0 (the default) means no limit, so the handler is left out of the chain
@@ -560,7 +568,12 @@ func (s *Server) routes() {
 		rt.handle("POST "+path, grant.Inference, modelChain.Then(dispatch))
 	}
 	for _, path := range modelGetRoutes {
-		rt.handle("GET "+path, grant.Inference, modelChain.Then(dispatch))
+		h := modelChain.Then(dispatch)
+		if path == "/props" {
+			// autoload=false must not start the model; see props.go.
+			h = modelChain.ThenFunc(s.handleProps)
+		}
+		rt.handle("GET "+path, grant.Inference, h)
 	}
 
 	for _, path := range modelDeleteRoutes {
@@ -612,6 +625,10 @@ func (s *Server) routes() {
 	// Operations endpoints.
 	rt.handleFunc("GET /unload", grant.Operator, s.handleUnload)
 	rt.handleFunc("GET /running", grant.Operator, s.handleRunning)
+	rt.handleFunc("POST /api/models/pause", grant.Operator, s.handleAPIPause)
+	rt.handleFunc("POST /api/models/pause/{model...}", grant.Operator, s.handleAPIPause)
+	rt.handleFunc("POST /api/models/resume", grant.Operator, s.handleAPIResume)
+	rt.handleFunc("POST /api/models/resume/{model...}", grant.Operator, s.handleAPIResume)
 	// llama.cpp-compatible endpoint used by Open WebUI's unload control.
 	rt.handleFunc("POST /models/unload", grant.Operator, s.handleOpenWebUIUnload)
 
