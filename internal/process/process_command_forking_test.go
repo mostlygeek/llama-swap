@@ -108,6 +108,71 @@ func TestProcessCommand_CmdStopBackgroundChildNotAnError(t *testing.T) {
 	}
 }
 
+// TestProcessCommand_StopWaitsForCmdStop is a regression for issue #827: the
+// upstream (e.g. a `docker run` client) can exit before CmdStop (`docker stop`)
+// returns, and Stop must wait for both so a swap does not start the next model
+// while the previous one still holds its resources.
+func TestProcessCommand_StopWaitsForCmdStop(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "cmdstop.done")
+	p := newProcessCommand(t, config.ModelConfig{
+		Cmd:           "sleep 30",
+		CmdStop:       fmt.Sprintf(`sh -c 'kill -TERM ${PID}; sleep 0.5; echo done > %q'`, marker),
+		Proxy:         "http://127.0.0.1:1", // unused: health check disabled
+		CheckEndpoint: "none",
+	})
+
+	runErr := runAsync(t, p)
+	stopErr := make(chan error, 1)
+	go func() { stopErr <- p.Stop(testStopTimeout) }()
+
+	select {
+	case <-runErr:
+	case <-time.After(testStopTimeout + testReturnTimeout):
+		t.Fatal("Run did not return after Stop")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("Run returned before CmdStop finished: %v", err)
+	}
+	if err := <-stopErr; err != nil {
+		t.Errorf("Stop: %v", err)
+	}
+	if got := p.State(); got != StateStopped {
+		t.Errorf("after Stop: expected state %s, got %s", StateStopped, got)
+	}
+}
+
+// TestProcessCommand_StopLeavesSlowCmdStopRunning verifies that the wait for
+// CmdStop is bounded by the stop timeout, and that a CmdStop which outlives it
+// is left to finish rather than killed.
+func TestProcessCommand_StopLeavesSlowCmdStopRunning(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "cmdstop.done")
+	p := newProcessCommand(t, config.ModelConfig{
+		Cmd:           "sleep 30",
+		CmdStop:       fmt.Sprintf(`sh -c 'kill -TERM ${PID}; sleep 2; echo done > %q'`, marker),
+		Proxy:         "http://127.0.0.1:1", // unused: health check disabled
+		CheckEndpoint: "none",
+	})
+
+	_ = runAsync(t, p)
+	if err := p.Stop(300 * time.Millisecond); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("Stop waited for CmdStop past the stop timeout")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("CmdStop did not finish on its own after the stop timeout")
+		}
+		time.Sleep(testPollInterval)
+	}
+}
+
 // TestProcessCommand_StopForkingWrapper is a regression for the bug reported
 // against v219 where Stop would hang indefinitely when the upstream command
 // is a shell wrapper that forks the real binary (e.g. `#!/bin/bash` then

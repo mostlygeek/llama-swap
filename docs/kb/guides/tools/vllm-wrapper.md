@@ -4,7 +4,7 @@ summary: vllm-wrapper is used as cmd and cmdStop so llama-swap puts a running vL
 category: guides
 tags: [vllm-wrapper, vllm, sleep-mode, wake-up, vram, swap, tools]
 config_keys: [models.*.cmd, models.*.cmdStop, models.*.proxy, models.*.ttl]
-updated: 2026-10-23
+updated: 2026-12-22
 ---
 
 # Fast vLLM swapping with vllm-wrapper and sleep mode
@@ -81,7 +81,8 @@ port; two models sharing one would wake the same server.
 - **VRAM is not freed.** Check vLLM's own logs for the `/sleep` request and its
   result. What a sleep level frees is defined by vLLM, not by vllm-wrapper.
 - **vLLM is killed on unload and the next swap-in is a cold start.** llama-swap
-  treats the model as stopped when `serve` exits. Without `--stop-pid ${PID}` in
+  treats the model as stopped when `serve` has exited and `cmdStop` has
+  returned. Without `--stop-pid ${PID}` in
   `cmdStop`, `serve` keeps running; after `unloadTimeout` (default 10s)
   llama-swap kills the whole process group, including a vLLM started directly
   after `--`. Always pass `--stop-pid ${PID}`. Starting vLLM with `systemd-run`

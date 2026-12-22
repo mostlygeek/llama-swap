@@ -68,8 +68,10 @@ type Process interface {
 	//	shutdown -> returns an error
 	EnsureReady(ctx context.Context, timeout time.Duration) error
 
-	// Stop blocks until the process has terminated. It returns nil when
-	// the process terminated as expected (exit 0)
+	// Stop blocks until the process has terminated and its stop command, if
+	// any, has returned. The process is killed after timeout, and a stop
+	// command still running by then is no longer waited for. It returns nil
+	// when the process terminated as expected (exit 0)
 	Stop(timeout time.Duration) error
 
 	// State returns the current state of the process
