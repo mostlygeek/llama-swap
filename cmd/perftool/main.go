@@ -225,6 +225,8 @@ func formatValue(v float64, unit perf.Unit) string {
 		return fmt.Sprintf("%.1f°C", v)
 	case perf.UnitWatts:
 		return fmt.Sprintf("%.1f W", v)
+	case perf.UnitMBPerSec:
+		return fmt.Sprintf("%.1f MB/s", v)
 	default:
 		return fmt.Sprintf("%.2f", v)
 	}

@@ -21,6 +21,12 @@
     value: number;
     label?: string;
   }
+
+  /** A tick label on one y axis edge. `at` is a value in the plot's y space. */
+  export interface AxisTick {
+    at: number;
+    label: string;
+  }
 </script>
 
 <script lang="ts">
@@ -40,9 +46,25 @@
     maxGap: number;
     refs?: RefLine[];
     label?: string;
+    /** tick labels on the left y edge, e.g. percent */
+    leftTicks?: AxisTick[];
+    /** tick labels on the right y edge, e.g. raw MB/s on the same scale */
+    rightTicks?: AxisTick[];
   }
 
-  let { series, from, to, yMin = 0, yMax, height = 40, maxGap, refs = [], label = "" }: Props = $props();
+  let {
+    series,
+    from,
+    to,
+    yMin = 0,
+    yMax,
+    height = 40,
+    maxGap,
+    refs = [],
+    label = "",
+    leftTicks = [],
+    rightTicks = [],
+  }: Props = $props();
 
   let width = $state(0);
   const pad = 2; // room for the stroke at the top and bottom
@@ -121,6 +143,19 @@
       onpointerleave={() => hoverTime.set(null)}
     >
       <line x1="0" x2={width} y1={height - 0.5} y2={height - 0.5} class="stroke-[var(--perf-grid)]" />
+      {#each leftTicks as t, i (`l${i}`)}
+        <text x="2" y={Math.min(height - 1, Math.max(8, y(t.at) + 3))} class="fill-muted-foreground text-[9px]"
+          >{t.label}</text
+        >
+      {/each}
+      {#each rightTicks as t, i (`r${i}`)}
+        <text
+          x={width - 2}
+          y={Math.min(height - 1, Math.max(8, y(t.at) + 3))}
+          text-anchor="end"
+          class="fill-muted-foreground text-[9px]">{t.label}</text
+        >
+      {/each}
       {#each refs as r (r.value)}
         <line x1="0" x2={width} y1={y(r.value)} y2={y(r.value)} class="stroke-[var(--perf-ref)]" />
         {#if r.label}

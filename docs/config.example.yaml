@@ -136,7 +136,7 @@ performance:
   # monitors: the monitors to run, each with `use` and optional `settings`
   # - optional, default: [] (auto detect)
   # - auto detect runs every monitor it finds, preferred first:
-  #   linux:   sysmon, xpu-smi, sysfs, nvidia-smi, rocm-smi, lactd
+  #   linux:   sysmon, xpu-smi, sysfs, nvidia-smi, dmon, rocm-smi, lactd
   #   windows: sysmon, nvidia-smi, d3dkmt
   #   macOS:   sysmon, mactop, ioreg
   #   each metric comes from the first monitor that reports it, and after a
@@ -157,6 +157,7 @@ performance:
   #   d3dkmt:     no extra settings (Windows)
   #   sysfs:      no extra settings (Linux, reads the kernel, no tools needed)
   #   xpu-smi:    path (Intel)
+  #   dmon:       path (PCIe rx/tx per GPU; dmon is a nvidia-smi subcommand)
   #   testdata-smi: gpus, name, vramGiB, scenario, omit, backfill, seed
   #                 (simulated GPUs for testing, never auto detected)
   monitors:

@@ -15,6 +15,7 @@ on the machine it runs on or on another monitor.
 | `strix-halo-r9700` | AMD Ryzen AI Max+ 395 (Strix Halo, Radeon 8060S iGPU, 128 GB) with an AMD Radeon AI PRO R9700 in a USB4 enclosure; both GPUs idle and awake | Ubuntu, kernel 7.0.0-38-generic | 2026-11-29 |
 | `p40-3090` | Dual Intel Xeon E5-2699 v4 (44 cores, 128 GB) with two NVIDIA Tesla P40s and two GeForce RTX 3090s, driver 580.178.04; all GPUs idle | Ubuntu 24.04, kernel 6.8.0-147-generic | 2026-11-28 |
 | `m1-pro` | Apple M1 Pro (10-core CPU, 16-core GPU, 32 GB); GPU lightly loaded by the desktop | macOS 15.8.3 | 2026-11-28 |
+| `v100-32gb` | Dual NVIDIA Tesla V100-PCIE-32GB (Volta, sm_70), driver 580.196.07; GPUs idle | NixOS 26.11 (Zokor), kernel 6.18.67 | 2026-12-22 |
 | `rtx3070ti-680m` | Lenovo laptop: AMD Ryzen 7 6800H (Radeon 680M iGPU, 16 GB) with an NVIDIA GeForce RTX 3070 Ti Laptop GPU, driver 566.03 (AMD 32.0.21045.16010), and a virtual display driver (MTT); both GPUs idle | Windows 11 Home, build 26300 | 2026-11-28 |
 
 ## Monitors
@@ -25,6 +26,7 @@ on the machine it runs on or on another monitor.
 | `sysfs/strix-halo-r9700/` | `sysfs.json`: the files sysfs reads under `/sys` for each card, plus the `device` and `driver` symlinks. `amdgpu.ids` and `pci.ids`: the lines for these GPUs from libdrm 2.4.131 and hwdata 2026.02.12. |
 | `rocm-smi/strix-halo-r9700.csv` | `rocm-smi -i -P -t -f -u --showmemuse --showmeminfo vram --showproductname --showbus --csv` (ROCm SMI lib 7.8.0) |
 | `lactd/<machine>.json` | `list_devices` and `device_stats` replies from `/run/lactd.sock` (LACT 0.9.0), the `data` field only |
+| `nvidia-smi/v100-32gb/` | `dmon.txt`: `nvidia-smi dmon -s t -c 3` (NVIDIA-SMI 580.196.07). `links.csv`: `nvidia-smi --query-gpu=index,name,uuid,pci.bus_id,pcie.link.gen.current,pcie.link.width.current --format=csv,noheader,nounits`. |
 | `nvidia-smi/p40-3090/` | `bus-ids.csv`: `nvidia-smi --query-gpu=uuid,pci.bus_id --format=csv,noheader,nounits`, which the monitor runs once at start. `loop.csv`: two intervals of `nvidia-smi --query-gpu=index,name,uuid,temperature.gpu,utilization.gpu,memory.used,memory.total,fan.speed,power.draw --format=csv,noheader,nounits --loop 1`. |
 | `ioreg/m1-pro.txt` | `ioreg -r -c IOGPU -d 1 -f` |
 | `mactop/m1-pro.jsonl` | two lines of `mactop --headless --format json --interval 1000` (mactop 2.1.3) |
