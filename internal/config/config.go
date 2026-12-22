@@ -12,6 +12,7 @@ import (
 const DEFAULT_GROUP_ID = "(default)"
 const DEFAULT_UNLOAD_TIMEOUT = 10
 const DEFAULT_MAX_REQUEST_BODY_MB = 250
+const DEFAULT_TOOL_STATS_MAX_ROWS = 10000
 const (
 	LogToStdoutProxy    = "proxy"
 	LogToStdoutUpstream = "upstream"
@@ -236,6 +237,11 @@ type Config struct {
 	// model-dispatched POSTs. Larger requests get HTTP 413.
 	MaxRequestBodyMB int `yaml:"maxRequestBodyMB"`
 
+	// ToolStatsMaxRows caps how many tool call observation rows (issue #30)
+	// the store keeps. Retention is independent of metricsMaxInMemory: tool
+	// rows are pruned at insert time once the cap is reached.
+	ToolStatsMaxRows int `yaml:"toolStatsMaxRows"`
+
 	// routing is the canonical source for swap/scheduling configuration.
 	// New code must read Routing, never the backwards-compat fields below.
 	Routing RoutingConfig `yaml:"routing"`
@@ -317,6 +323,15 @@ func (c Config) MaxRequestBodyBytes() int64 {
 		mb = DEFAULT_MAX_REQUEST_BODY_MB
 	}
 	return int64(mb) << 20
+}
+
+// ToolStatsMaxRowsOrDefault returns ToolStatsMaxRows, applying the default
+// for configs not built by LoadConfigFromReader.
+func (c Config) ToolStatsMaxRowsOrDefault() int {
+	if c.ToolStatsMaxRows <= 0 {
+		return DEFAULT_TOOL_STATS_MAX_ROWS
+	}
+	return c.ToolStatsMaxRows
 }
 
 // RoutingConfig is the canonical, normalized routing/scheduling configuration.

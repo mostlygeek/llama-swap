@@ -36,6 +36,7 @@ type Store struct {
 	cache      *cacheRepository
 	keyValue   *keyValueRepository
 	captures   *captureRepository
+	toolCalls  *toolCallRepository
 }
 
 var _ store.Store = (*Store)(nil)
@@ -76,6 +77,7 @@ func New(path, capturesPath string) (*Store, error) {
 		activity:   &activityRepository{db: db.write, read: db.read},
 		cache:      &cacheRepository{db: db.write, read: db.read},
 		keyValue:   &keyValueRepository{db: db.write, read: db.read},
+		toolCalls:  &toolCallRepository{db: db.write, read: db.read},
 		captures:   captures,
 	}
 	// Drop cache rows that expired while the process was not running, so a
@@ -196,6 +198,11 @@ func (s *Store) KeyValue() store.KeyValueRepository {
 // Captures implements store.Store.
 func (s *Store) Captures() store.CaptureRepository {
 	return s.captures
+}
+
+// ToolCalls implements store.Store.
+func (s *Store) ToolCalls() store.ToolCallRepository {
+	return s.toolCalls
 }
 
 // IsInMemory implements store.Store.

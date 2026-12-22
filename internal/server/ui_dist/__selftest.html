@@ -982,6 +982,56 @@
           window.fetch = realFetch;
         }
 
+        group("stats page — tools & mcp section");
+        {
+          const realFetch = window.fetch;
+          window.fetch = function (url) {
+            if (String(url).includes("/api/metrics/tools")) {
+              return Promise.resolve(new Response(JSON.stringify({
+                total_calls: 3, total_offered: 2,
+                by_tool: [
+                  { name: "mcp__fs__read_file", source: "mcp:fs", calls: 2, offered: 1, last_ts: 1738000000 },
+                  { name: "glob", source: "local", calls: 0, offered: 1, last_ts: 0 },
+                ],
+                by_source: [
+                  { source: "mcp:fs", calls: 2, offered: 1 },
+                  { source: "local", calls: 0, offered: 1 },
+                ],
+                top_targets: [{ target: "/etc/hosts", calls: 2 }],
+              }), { status: 200 }));
+            }
+            if (String(url).includes("/api/metrics/stats")) {
+              return Promise.resolve(new Response(JSON.stringify({
+                total_requests: 0, models: [],
+              }), { status: 200 }));
+            }
+            if (String(url).includes("/v1/models")) {
+              return Promise.resolve(new Response(JSON.stringify({ data: [] }), { status: 200 }));
+            }
+            return realFetch.apply(this, arguments);
+          };
+          const page = StatsPage();
+          document.body.appendChild(page.el);
+          const settleTools = async () => {
+            for (let i = 0; i < 50 && !page.el.querySelector("[data-tools-body] .stats-td-model"); i++) {
+              await new Promise((r) => setTimeout(r, 20));
+            }
+          };
+          await settleTools();
+          await atest("tool rows, sources and targets render", () => {
+            const toolNames = [...page.el.querySelectorAll("[data-tools-body] .stats-td-model")].map((td) => td.textContent);
+            expect(toolNames).toContain("mcp__fs__read_file");
+            expect(page.el.querySelector("[data-tools-count]").textContent).toContain("3 calls");
+            const texts = page.el.querySelector("[data-tools-body]").textContent;
+            expect(texts).toContain("mcp:fs");
+            expect(texts).toContain("/etc/hosts");
+            expect(texts).toContain("2");
+          });
+          page.destroy();
+          page.el.remove();
+          window.fetch = realFetch;
+        }
+
         group("chat SSE — OpenAI chat/completions");
         await atest("basic content + reasoning + done", async () => expect(await collect("v1/chat/completions", [
           'data: {"choices":[{"delta":{"content":"Hel"}}]}\n',

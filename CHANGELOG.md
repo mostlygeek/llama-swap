@@ -12,6 +12,15 @@ Long-form entries with full context live in
 
 ### Added
 
+- **Tool & MCP call statistics** (issue #30): metered chat traffic now
+  records which tools the client offered (`tools[]`) and which tools the
+  model response called (non-streaming and streamed `tool_calls`,
+  accumulated per index). The Stats page gains a "Tools & MCP" section —
+  ranked tool calls with MCP-server/provider grouping, per-source totals
+  and most-called targets (a derived file path when the arguments carry
+  one; arguments themselves are never stored). Rows live in the store with
+  their own retention via `toolStatsMaxRows` (default 10000), independent
+  of `metricsMaxInMemory`. Served by `GET /api/metrics/tools`.
 - **Configurable request-body limit + passthrough hangup detection**
   (upstream #1249, #1424): `maxRequestBodyMB` (default 250) replaces the
   hard-coded 250 MB cap on model-dispatched POST bodies, and locally

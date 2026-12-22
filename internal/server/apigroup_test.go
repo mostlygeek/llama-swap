@@ -849,3 +849,87 @@ func TestServer_HandleAPIDeleteCapture(t *testing.T) {
 		t.Errorf("captures disabled: status = %d, want 503", w.Code)
 	}
 }
+
+func TestServer_APIToolStats(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+
+	// Seed observations across two models and one older window boundary.
+	err := s.store.ToolCalls().Insert(context.Background(), 1, time.Unix(1000, 0), "m1", []store.ToolCallRecord{
+		{ToolName: "mcp__fs__read_file", Source: "mcp:fs", Target: "/etc/hosts", Outcome: store.ToolCalled, CallIndex: 0},
+		{ToolName: "mcp__fs__read_file", Source: "mcp:fs", Target: "/etc/passwd", Outcome: store.ToolCalled, CallIndex: 1},
+		{ToolName: "glob", Source: "local", Outcome: store.ToolOffered, CallIndex: -1},
+	}, 0)
+	if err != nil {
+		t.Fatalf("insert m1: %v", err)
+	}
+	err = s.store.ToolCalls().Insert(context.Background(), 2, time.Unix(2000, 0), "m2", []store.ToolCallRecord{
+		{ToolName: "docs__search", Source: "docs", Outcome: store.ToolCalled, CallIndex: 0},
+	}, 0)
+	if err != nil {
+		t.Fatalf("insert m2: %v", err)
+	}
+
+	t.Run("totals and ranking", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/metrics/tools", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+		}
+		var got store.ToolCallStats
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.TotalCalls != 3 || got.TotalOffered != 1 {
+			t.Fatalf("totals = %d/%d, want 3/1", got.TotalCalls, got.TotalOffered)
+		}
+		if len(got.ByTool) == 0 || got.ByTool[0].Name != "mcp__fs__read_file" || got.ByTool[0].Calls != 2 {
+			t.Fatalf("by_tool[0] = %+v", got.ByTool[0])
+		}
+		if got.ByTool[0].LastTS != 1000 {
+			t.Fatalf("last_ts = %d, want 1000", got.ByTool[0].LastTS)
+		}
+		if len(got.TopTargets) != 2 || got.TopTargets[0].Target != "/etc/hosts" {
+			t.Fatalf("top_targets = %+v", got.TopTargets)
+		}
+	})
+
+	t.Run("model filter", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/metrics/tools?model=m2", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d", w.Code)
+		}
+		var got store.ToolCallStats
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.TotalCalls != 1 || len(got.ByTool) != 1 || got.ByTool[0].Name != "docs__search" {
+			t.Fatalf("filtered stats = %+v", got)
+		}
+	})
+
+	t.Run("after filter", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/metrics/tools?after="+time.Unix(1500, 0).UTC().Format(time.RFC3339), nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d", w.Code)
+		}
+		var got store.ToolCallStats
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.TotalCalls != 1 {
+			t.Fatalf("after-filter totals = %d, want 1", got.TotalCalls)
+		}
+	})
+
+	t.Run("bad params", func(t *testing.T) {
+		for _, query := range []string{"?limit=0", "?limit=101", "?after=nope"} {
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/metrics/tools"+query, nil))
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("%s: status = %d, want 400", query, w.Code)
+			}
+		}
+	})
+}

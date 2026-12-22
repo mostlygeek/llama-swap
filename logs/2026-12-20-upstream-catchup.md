@@ -279,6 +279,25 @@ Adaptations to fork architecture:
   internal/server/usage (0 diff lines vs upstream, incl. Crucible #1515).
 - .gitleaksignore: config.example.yaml fingerprint re-lined (333 -> 341).
 
+## Block 17 addendum (2026-12-22) — issue #30: tool & MCP stats
+
+- First fork-native feature after the upstream port completed (block 16).
+- User decisions: retention independent of activity (toolStatsMaxRows,
+  default 10000, pruned at insert); both called + offered; raw Anthropic
+  passthrough extraction deferred to phase 2.
+- swaputil.MemBody types restored bodies for safe re-reads; passthrough's
+  memBody aliases it.
+- Called counts come from responses only (conversation replay would
+  multiply request-side counting).
+- toolStatsMaxRows also feeds the fleet tab later (#31 follow-up).
+- Fresh-eyes review #5 (ses_d6446c325ffe3dmMMk53edRBq1): M1 fixed — offered
+  and called now carry independent per-request budgets (a >=64-tool
+  definition list no longer erases the response's call records; regression
+  test added). M2 fixed — ReadBufferedBody seeks to start before and after
+  the read (non-destructive). L1 warnf helper; L2 dead seen param dropped;
+  L3 toolSource comment softened (syntactic grouping, not registry
+  membership).
+
 ## Block 12 addendum (2026-12-21/22) — inference locking + pause/resume
 
 - internal/lock ported verbatim (#1521): persistent pause-all/per-model

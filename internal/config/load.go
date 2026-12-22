@@ -47,6 +47,7 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		GlobalTTL:          0,
 		UnloadTimeout:      DEFAULT_UNLOAD_TIMEOUT,
 		MaxRequestBodyMB:   DEFAULT_MAX_REQUEST_BODY_MB,
+		ToolStatsMaxRows:   DEFAULT_TOOL_STATS_MAX_ROWS,
 		UI: UIConfig{Activity: UIActivityConfig{SessionID: []string{
 			"X-Session-ID",
 			"X-Litellm-Session-Id",
@@ -407,6 +408,9 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 
 	if config.MaxRequestBodyMB < 1 {
 		return Config{}, fmt.Errorf("maxRequestBodyMB must be >= 1")
+	}
+	if config.ToolStatsMaxRows < 1 {
+		return Config{}, fmt.Errorf("toolStatsMaxRows must be >= 1")
 	}
 
 	if err := validateTailcatConfig(&config); err != nil {

@@ -178,6 +178,12 @@ globalConcurrencyLimit: 0
 # - raise it for large audio uploads or many base64 images in one request
 maxRequestBodyMB: 250
 
+# toolStatsMaxRows: how many tool call observation rows (Tools stats) the
+# store keeps; pruned at insert time, independent of metricsMaxInMemory
+# - optional, default: 10000
+# - must be 1 or more
+toolStatsMaxRows: 10000
+
 # macros: a dictionary of string substitutions
 # - optional, default: empty dictionary
 # - macros are reusable snippets

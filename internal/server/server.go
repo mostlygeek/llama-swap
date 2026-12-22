@@ -375,6 +375,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 	// The metrics monitor resolves each model's detected upstream at record
 	// time, after capcompat has cached it.
 	s.metrics = newMetricsMonitor(logs.ProxyLogs, cfg.MetricsMaxInMemory, cfg.CaptureBuffer, st, s.upstreamHint)
+	s.metrics.toolStatsMaxRows = s.cfg.ToolStatsMaxRowsOrDefault()
 
 	// SysProvider is constructed here because this is where perf and hardware
 	// are in scope; wiring those in later is a change to internal/mcptools.
@@ -677,6 +678,7 @@ func (s *Server) routes() {
 	rt.handleFunc("GET /api/metrics/stats", grant.Operator, s.handleAPIActivityStats)
 	rt.handleFunc("GET /api/metrics/overview", grant.Operator, s.handleAPIActivityOverview)
 	rt.handleFunc("GET /api/metrics/diagnostics", grant.Operator, s.handleAPIActivityDiagnostics)
+	rt.handleFunc("GET /api/metrics/tools", grant.Operator, s.handleAPIToolStats)
 	rt.handleFunc("GET /api/metrics/pricing", grant.Operator, s.handleAPIMetricsPricing)
 	rt.handleFunc("GET /api/performance", grant.Operator, s.handleAPIPerformance)
 	rt.handleFunc("GET /api/version", grant.Operator, s.handleAPIVersion)

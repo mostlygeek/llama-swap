@@ -860,3 +860,7 @@ table td { padding: 0.5rem; }
 .ag-model-name { display: inline-flex; align-items: center; gap: 0.4rem; font-weight: 600; margin-bottom: 0.3rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ag-model-lat { color: var(--color-txtsecondary); margin-top: 0.3rem; }
 .ag-bar-ghost { fill: var(--color-txtsecondary, #888); opacity: 0.3; }
+
+/* Tools & MCP stats (issue #30) */
+.stats-tools-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 1rem; align-items: start; }
+.stats-tools-sub { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-txtsecondary); margin: 0 0 0.35rem; }

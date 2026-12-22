@@ -927,6 +927,12 @@
             "default": 250,
             "description": "Maximum size in megabytes of a request body sent to a model endpoint (chat, completions, embeddings, audio, images, etc.). Larger requests receive an HTTP 413 Request Entity Too Large response."
         },
+        "toolStatsMaxRows": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 10000,
+            "description": "Maximum number of tool call observation rows kept for the Tools statistics (issue #30). Retention is independent of metricsMaxInMemory."
+        },
         "groups": {
             "$ref": "#/definitions/groupsConfig"
         },

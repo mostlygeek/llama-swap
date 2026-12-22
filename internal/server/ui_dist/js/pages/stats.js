@@ -80,6 +80,13 @@ export function StatsPage() {
           <tbody data-inactive-body></tbody>
         </table>
       </div>
+
+      <!-- Tool & MCP call statistics (issue #30) -->
+      <div class="card stats-table-wrap" data-tools-wrap>
+        <h3 class="stats-table-title">Tools &amp; MCP<span class="muted stats-table-count" data-tools-count></span></h3>
+        <p class="muted stats-table-hint">Tool calls counted from model responses; offered counts from the definitions clients send. Retention follows toolStatsMaxRows, independent of the activity log.</p>
+        <div data-tools-body></div>
+      </div>
     </div>
   `);
 
@@ -92,6 +99,9 @@ export function StatsPage() {
   const inactiveWrap = root.querySelector("[data-inactive-wrap]");
   const inactiveBody = root.querySelector("[data-inactive-body]");
   const inactiveCountEl = root.querySelector("[data-inactive-count]");
+  const toolsWrap = root.querySelector("[data-tools-wrap]");
+  const toolsBody = root.querySelector("[data-tools-body]");
+  const toolsCountEl = root.querySelector("[data-tools-count]");
 
   let sortKey = "requests";
   let sortOrder = "desc";
@@ -392,6 +402,88 @@ export function StatsPage() {
     renderTimespan(stats.firstTime, stats.lastTime, stats.totalRequests, stats.models.length);
     renderTable(stats);
   });
+
+  // Tool & MCP statistics (#30): fetched independently of the model stats so
+  // a failure here never blanks the page above.
+  fetch("/api/metrics/tools?limit=20")
+    .then((resp) => (resp.ok ? resp.json() : Promise.reject(new Error(`HTTP ${resp.status}`))))
+    .then(renderTools)
+    .catch((err) => {
+      console.error("Failed to load tool stats:", err);
+      toolsBody.innerHTML = `<p class="muted stats-table-hint">Tool statistics unavailable.</p>`;
+    });
+
+  // renderTools fills the Tools & MCP card. Shapes are store.ToolCallStats:
+  // total_calls/total_offered plus by_tool/by_source/top_targets ranked lists.
+  function renderTools(toolStats) {
+    const totalCalls = toolStats.total_calls || 0;
+    const totalOffered = toolStats.total_offered || 0;
+    if (totalCalls === 0 && totalOffered === 0) {
+      toolsBody.innerHTML = `<p class="muted stats-table-hint">No tool activity recorded yet. Tool calls are counted from model responses on metered chat routes.</p>`;
+      toolsCountEl.textContent = "";
+      return;
+    }
+    toolsCountEl.textContent = ` ${nf.format(totalCalls)} calls · ${nf.format(totalOffered)} offered`;
+
+    const toolRows = (toolStats.by_tool ?? [])
+      .map(
+        (u) => `
+          <tr>
+            <td class="stats-td stats-td-model" title="${escapeHtml(u.name)}">${escapeHtml(u.name)}</td>
+            <td class="stats-td">${escapeHtml(u.source)}</td>
+            <td class="stats-td stats-td-num">${nf.format(u.calls)}</td>
+            <td class="stats-td stats-td-num">${nf.format(u.offered)}</td>
+            <td class="stats-td stats-td-num">${u.last_ts ? formatRelativeTime(u.last_ts * 1000) : "—"}</td>
+          </tr>`,
+      )
+      .join("");
+
+    const sourceRows = (toolStats.by_source ?? [])
+      .map(
+        (u) => `
+          <tr>
+            <td class="stats-td">${escapeHtml(u.source)}</td>
+            <td class="stats-td stats-td-num">${nf.format(u.calls)}</td>
+            <td class="stats-td stats-td-num">${nf.format(u.offered)}</td>
+          </tr>`,
+      )
+      .join("");
+
+    const targetRows = (toolStats.top_targets ?? [])
+      .map(
+        (u) => `
+          <tr>
+            <td class="stats-td stats-td-model" title="${escapeHtml(u.target)}">${escapeHtml(u.target)}</td>
+            <td class="stats-td stats-td-num">${nf.format(u.calls)}</td>
+          </tr>`,
+      )
+      .join("");
+
+    toolsBody.innerHTML = `
+      <div class="stats-tools-grid">
+        <div>
+          <h4 class="stats-tools-sub">Tool calls</h4>
+          <table class="stats-table">
+            <thead><tr><th class="stats-th">Tool</th><th class="stats-th">Source</th><th class="stats-th stats-th-num">Calls</th><th class="stats-th stats-th-num">Offered</th><th class="stats-th stats-th-num">Last Used</th></tr></thead>
+            <tbody>${toolRows || `<tr><td class="stats-td muted" colspan="5">—</td></tr>`}</tbody>
+          </table>
+        </div>
+        <div>
+          <h4 class="stats-tools-sub">MCP servers &amp; providers</h4>
+          <table class="stats-table">
+            <thead><tr><th class="stats-th">Source</th><th class="stats-th stats-th-num">Calls</th><th class="stats-th stats-th-num">Offered</th></tr></thead>
+            <tbody>${sourceRows || `<tr><td class="stats-td muted" colspan="3">—</td></tr>`}</tbody>
+          </table>
+        </div>
+        <div>
+          <h4 class="stats-tools-sub">Most-called targets</h4>
+          <table class="stats-table">
+            <thead><tr><th class="stats-th">Target</th><th class="stats-th stats-th-num">Calls</th></tr></thead>
+            <tbody>${targetRows || `<tr><td class="stats-td muted" colspan="2">—</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>`;
+  }
 
   // Re-render live when the configured model set changes (SSE modelStatus),
   // so a model removed mid-session moves to Inactive without a reload. The

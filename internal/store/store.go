@@ -25,6 +25,9 @@ type Store interface {
 	// Captures returns the repository for request/response captures.
 	Captures() CaptureRepository
 
+	// ToolCalls returns the repository for tool call observations (#30).
+	ToolCalls() ToolCallRepository
+
 	// IsInMemory reports whether the activity database is not persisted to
 	// disk. In-memory stores are bounded by pruning rather than by disk.
 	IsInMemory() bool

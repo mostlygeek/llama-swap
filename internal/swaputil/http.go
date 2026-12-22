@@ -352,7 +352,7 @@ func ReplaceRequestModel(r *http.Request, model, replacement string) (*http.Requ
 		if err != nil {
 			return r, fmt.Errorf("could not read request body")
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.Body = NewMemBody(body)
 		body, err = sjson.SetBytes(body, "model", replacement)
 		if err != nil {
 			return r, fmt.Errorf("could not rewrite model in JSON body: %w", err)
@@ -406,7 +406,7 @@ func invalidateRequestContext(r *http.Request) *http.Request {
 }
 
 func replaceRequestBody(r *http.Request, body []byte) {
-	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.Body = NewMemBody(body)
 	r.Header.Del("Transfer-Encoding")
 	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	r.ContentLength = int64(len(body))
@@ -595,7 +595,7 @@ func extractContext(r *http.Request) (ReqContextData, error) {
 		return ReqContextData{}, fmt.Errorf("error reading request body: %w", err)
 	}
 	defer func() {
-		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		r.Body = NewMemBody(bodyBytes)
 	}()
 
 	contentType := r.Header.Get("Content-Type")
@@ -612,7 +612,7 @@ func extractContext(r *http.Request) (ReqContextData, error) {
 	// Form parsers read from r.Body, so feed them a fresh reader over the
 	// buffered bytes. The deferred restore above will reset r.Body again
 	// after parsing.
-	r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	r.Body = NewMemBody(bodyBytes)
 	if strings.Contains(contentType, "multipart/form-data") {
 		// Uploads larger than MaxMultiPartSize are spooled to temp files.
 		// ParseMultipartForm can set MultipartForm and still fail (a URL

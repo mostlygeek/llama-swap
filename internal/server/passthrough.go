@@ -9,6 +9,12 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
+// memBody aliases the shared buffered-body type so the passthrough read and
+// the metrics middleware agree on what "already read" means.
+type memBody = swaputil.MemBody
+
+func newMemBody(b []byte) memBody { return swaputil.NewMemBody(b) }
+
 // serveLocalPassthrough dispatches a passthrough request (/upstream, /comfyui,
 // /audiocpp) to the local router after reading its body.
 func (s *Server) serveLocalPassthrough(w http.ResponseWriter, r *http.Request) {
@@ -64,10 +70,3 @@ func readPassthroughBody(r *http.Request, maxBytes int64) error {
 	}{io.MultiReader(bytes.NewReader(buf), r.Body), r.Body}
 	return nil
 }
-
-// memBody is a request body that was read to EOF and is held in memory.
-type memBody struct{ *bytes.Reader }
-
-func newMemBody(b []byte) memBody { return memBody{bytes.NewReader(b)} }
-
-func (memBody) Close() error { return nil }

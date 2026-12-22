@@ -47,6 +47,9 @@ type metricsMonitor struct {
 	maxCaptureBytes int64
 	logger          *logmon.Monitor
 	enableCaptures  bool
+	// toolStatsMaxRows caps the tool_calls table (issue #30); 0 or less
+	// disables trimming. Set from config in New.
+	toolStatsMaxRows int
 	// upstreamOf resolves a model's detected upstream for usage extraction.
 	upstreamOf func(modelID string) hint.Upstream
 }
@@ -295,7 +298,36 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 	}
 	tm = stored
 	tm.HasCapture = mp.storeCapture(tm, r, recorder, cf, reqBody, reqHeaders, body)
+	mp.recordToolCalls(tm, r, reqBody, body, recorder.Header().Get("Content-Type"))
 	mp.emitMetric(tm)
+}
+
+// recordToolCalls extracts the tool definitions the request offered and the
+// tool calls the response emitted (issue #30) and stores them under the
+// activity row's ID. Statistics must never fail a request: a read or insert
+// failure is logged and otherwise dropped.
+func (mp *metricsMonitor) recordToolCalls(tm ActivityLogEntry, r *http.Request, reqBody, respBody []byte, respContentType string) {
+	// Only chat-shaped traffic carries tools; skip the parse for everything
+	// else (audio, images, embeddings are metered through the same path).
+	if respContentType != "" && !strings.Contains(respContentType, "json") &&
+		!strings.Contains(respContentType, "text/event-stream") {
+		return
+	}
+	// The middleware buffers the request body only for captures; without
+	// captures the restored body from the model lookup is still in memory
+	// and safe to re-read (bounded: tool definitions are small).
+	if len(reqBody) == 0 {
+		reqBody = swaputil.ReadBufferedBody(r, maxToolReqBodyBytes)
+	}
+	records := extractToolRecords(reqBody, respBody, respContentType)
+	if len(records) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mp.store.ToolCalls().Insert(ctx, tm.ID, tm.Timestamp, tm.Model, records, mp.toolStatsMaxRows); err != nil {
+		mp.warnf("metrics: failed to store %d tool call records: %v", len(records), err)
+	}
 }
 
 // newCaptureID returns a capture ID for an activity row recorded at t that

@@ -5,6 +5,45 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Hard session part 10: tool & MCP stats (issue #30)
+
+**What.** Inline extraction and persistence of tool call observations, a
+Tools & MCP section on the Stats page, and the `toolStatsMaxRows`
+retention knob (user decision: retention is independent of activity
+pruning; both called + offered recorded; raw Anthropic passthrough
+extraction deferred to phase 2).
+
+**How.**
+- store: `00013_create_tool_calls.sql` (activity_id, ts, model, tool_name,
+  source, target, outcome called|offered, call_index) + 3 indexes;
+  `ToolCallRepository` (Insert/Stats/Prune) with row-cap trimming at
+  insert (`DELETE id < (Nth newest id)`); wired into `store.Store`.
+- extractor `internal/server/toolstats.go`: offered from request `tools[]`
+  (deduped), called from response `choices[].message.tool_calls[]`, legacy
+  `function_call`, and streamed `delta.tool_calls` accumulated per index;
+  source grouping via `mcptools.SplitName` + the `mcp__<server>__<tool>`
+  convention; target = first of path/filePath/file_path/file/target_file/
+  filename/notebook_path/paths[0], capped at 512 B; raw arguments never
+  stored. Bounded at 64 records/request.
+- swaputil: request bodies restored after parsing are now typed
+  `MemBody` so server code can re-read an already-buffered body safely
+  (`IsMemBody`/`ReadBufferedBody`); passthrough's memBody aliases it.
+- metrics: `recordToolCalls` runs after the activity row is stored
+  (needs `stored.ID`), re-reads the buffered request body when captures
+  are disabled; failures warnf only.
+- api: `GET /api/metrics/tools` (operator; ?model/?limit/?after/?before)
+  + route-table entry + handler tests + e2e test (chat request -> store).
+- ui: stats.js Tools & MCP card (three tables), api.js getToolStats(),
+  CSS grid, __selftest.html group.
+
+**Verification.** extractor/store/handler/e2e tests; docagent golden;
+full gate suite green (32 pkgs, gosec x3 = 0, aidc-scan, gitleaks).
+
+**Notes.** Called counts come from responses only — request-side counting
+would multiply by conversation replay length. /upstream passthrough
+requests record called tools but not offered (their bodies stream;
+documented).
+
 ## 2026-12-22 — Hard session part 9: maxRequestBodyMB + passthrough hangup (#1249, #1424)
 
 **What.** Ported the configurable request-body limit (#1249) and the

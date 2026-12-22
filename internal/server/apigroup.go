@@ -921,6 +921,49 @@ func (s *Server) localModelFromPath(w http.ResponseWriter, r *http.Request) (str
 	return realName, true
 }
 
+// handleAPIToolStats serves the aggregated tool call statistics (issue #30):
+// totals plus ranked by-tool, by-source and top-target lists. Optional
+// ?model= filters on the exact model, ?limit= bounds each list (1-100,
+// default 20), ?after=/?before= bound the window (RFC3339).
+func (s *Server) handleAPIToolStats(w http.ResponseWriter, r *http.Request) {
+	query := store.ToolCallQuery{Model: strings.TrimSpace(r.URL.Query().Get("model"))}
+
+	for param, dest := range map[string]*time.Time{
+		"after":  &query.After,
+		"before": &query.Before,
+	} {
+		raw := strings.TrimSpace(r.URL.Query().Get(param))
+		if raw == "" {
+			continue
+		}
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			swaputil.SendResponse(w, r, http.StatusBadRequest, fmt.Sprintf("invalid '%s' timestamp, use RFC3339 format", param))
+			return
+		}
+		*dest = parsed
+	}
+
+	limit := 20
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 100 {
+			swaputil.SendResponse(w, r, http.StatusBadRequest, "limit must be between 1 and 100")
+			return
+		}
+		limit = parsed
+	}
+
+	stats, err := s.store.ToolCalls().Stats(r.Context(), query, limit)
+	if err != nil {
+		s.logs.ProxyLogs.Warnf("failed to aggregate tool stats: %v", err)
+		swaputil.SendResponse(w, r, http.StatusInternalServerError, "failed to get tool stats")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(stats)
+}
+
 // handleAPIDeleteCapture deletes the capture recorded on an activity row.
 // Fork note: like GET and pin/unpin, {id} is the activity row ID, matching
 // the UI's addressing (upstream addresses the capture ID directly). It is

@@ -65,7 +65,7 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 					if buffered, err := io.ReadAll(r.Body); err == nil {
 						reqBody = buffered
 						_ = r.Body.Close()
-						r.Body = newMemBody(reqBody)
+						r.Body = swaputil.NewMemBody(reqBody)
 					}
 				}
 				if cf&captureReqHeaders != 0 {

@@ -2395,3 +2395,47 @@ models:
 		})
 	}
 }
+
+func TestConfig_ToolStatsMaxRows(t *testing.T) {
+	t.Run("defaults to 10000", func(t *testing.T) {
+		content := `
+models:
+  model1:
+    cmd: server --port ${PORT}
+`
+		config, err := LoadConfigFromReader(strings.NewReader(content))
+		assert.NoError(t, err)
+		assert.Equal(t, 10000, config.ToolStatsMaxRows)
+		assert.Equal(t, 10000, config.ToolStatsMaxRowsOrDefault())
+	})
+
+	t.Run("sets the configured value", func(t *testing.T) {
+		content := `
+toolStatsMaxRows: 500
+models:
+  model1:
+    cmd: server --port ${PORT}
+`
+		config, err := LoadConfigFromReader(strings.NewReader(content))
+		assert.NoError(t, err)
+		assert.Equal(t, 500, config.ToolStatsMaxRows)
+	})
+
+	t.Run("zero-value config falls back to the default", func(t *testing.T) {
+		assert.Equal(t, 10000, Config{}.ToolStatsMaxRowsOrDefault())
+	})
+
+	for _, value := range []string{"0", "-5"} {
+		t.Run("rejects "+value, func(t *testing.T) {
+			content := `
+toolStatsMaxRows: ` + value + `
+models:
+  model1:
+    cmd: server --port ${PORT}
+`
+			_, err := LoadConfigFromReader(strings.NewReader(content))
+			assert.Error(t, err)
+			assert.Contains(t, err.Error(), "toolStatsMaxRows must be >= 1")
+		})
+	}
+}

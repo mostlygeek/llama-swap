@@ -349,6 +349,20 @@ export async function getTailcatStatus() {
   return await response.json();
 }
 
+// getToolStats fetches the aggregated tool call statistics (issue #30).
+// params: { model, limit, after, before }.
+export async function getToolStats(params = {}) {
+  const query = new URLSearchParams();
+  if (params.model) query.set("model", params.model);
+  if (params.limit) query.set("limit", String(params.limit));
+  if (params.after) query.set("after", params.after);
+  if (params.before) query.set("before", params.before);
+  const url = query.size > 0 ? `/api/metrics/tools?${query}` : "/api/metrics/tools";
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+  return await response.json();
+}
+
 // deleteCapture removes the capture recorded on an activity row (#1431).
 // Fork note: like the other /api/captures routes, {id} is the activity row ID.
 export async function deleteCapture(id) {

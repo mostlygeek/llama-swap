@@ -3,7 +3,7 @@ title: Observability, storage and Activity
 summary: Use logs, metrics, captures and the Activity view to diagnose requests and retain useful history.
 category: guides
 tags: [operations, logs, metrics, activity, captures, stdout, http]
-config_keys: [logLevel, logToStdout, metricsMaxInMemory, captureBuffer]
+config_keys: [logLevel, logToStdout, metricsMaxInMemory, captureBuffer, toolStatsMaxRows]
 updated: 2026-09-25
 ---
 
@@ -17,6 +17,14 @@ in-memory `captureBuffer` (MB of zstd-compressed data, FIFO eviction) — as a
 rule of thumb 100MB holds ~1000 recent 6K-token sequences. Captures pinned
 from the Activity page are stored in the sqlite store and survive eviction
 until explicitly deleted.
+
+The Stats page also shows **Tools & MCP** statistics: which tools model
+responses called most often, grouped by MCP server or provider, and which
+files those calls targeted. Observations are extracted from metered chat
+traffic and stored in the sqlite store with their own retention —
+`toolStatsMaxRows` (rows, pruned at insert time, default 10000) —
+independent of `metricsMaxInMemory`. Tool call *arguments* are never stored,
+only a derived target path when one is recognisable.
 
 ```yaml
 logLevel: debug
