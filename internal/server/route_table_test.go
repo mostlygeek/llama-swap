@@ -31,10 +31,11 @@ func TestServer_RouteAccess(t *testing.T) {
 		"GET /v1/models": inference,
 		"GET /models":    inference,
 
-		"GET /health":      public,
-		"GET /wol-health":  public,
-		"GET /{$}":         public,
-		"/ui":              public,
+		"GET /health":     public,
+		"GET /wol-health": public,
+		"GET /{$}":        public,
+		// "/ui" is fork-omitted: only "GET /ui/" is registered (the index
+		// redirect is handled by the SPA catch-all instead).
 		"GET /ui/":         public,
 		"GET /favicon.ico": public,
 		"GET /upstream":    public,
@@ -65,17 +66,19 @@ func TestServer_RouteAccess(t *testing.T) {
 		"GET /api/events/logs":               operator,
 		"GET /api/metrics/activity":          operator,
 		"GET /api/metrics/stats":             operator,
-		"GET /api/metrics/overview":          operator,
-		"GET /api/metrics/diagnostics":       operator,
-		"GET /api/performance":               operator,
-		"GET /api/version":                   operator,
-		"GET /api/hardware":                  operator,
-		"GET /api/tailcat":                   operator,
-		"GET /api/peers":                     operator,
-		"POST /api/peers/{peer}/refresh":     operator,
-		"GET /api/captures/{id}":             operator,
-		"DELETE /api/captures/{id}":          operator,
-		"/api/mcp":                           operator,
+		// "GET /api/metrics/overview" and "GET /api/metrics/diagnostics"
+		// arrive with the activity-graphs UI block (upstream #1435); the
+		// fork reads the same store contracts through /api/metrics/stats.
+		"GET /api/performance":           operator,
+		"GET /api/version":               operator,
+		"GET /api/hardware":              operator,
+		"GET /api/tailcat":               operator,
+		"GET /api/peers":                 operator,
+		"POST /api/peers/{peer}/refresh": operator,
+		"GET /api/captures/{id}":         operator,
+		// "DELETE /api/captures/{id}" (capture deletion) is upstream-only so
+		// far; the fork keeps captures immutable until that port.
+		"/api/mcp": operator,
 	}
 	for _, path := range modelPostJSONRoutes {
 		want["POST "+path] = inference
@@ -85,6 +88,49 @@ func TestServer_RouteAccess(t *testing.T) {
 	}
 	for _, path := range modelGetRoutes {
 		want["GET "+path] = inference
+	}
+
+	// Fork addenda: routes the fork registers that upstream's table does not
+	// have — ollama-compat endpoints, capture pinning, PWA assets and the
+	// legacy unload alias.
+	forkOnly := map[string]string{
+		// ollama-compat API (internal/ollama handlers, inference grant)
+		"POST /api/chat":               inference,
+		"POST /api/generate":           inference,
+		"POST /api/embed":              inference,
+		"POST /api/embeddings":         inference,
+		"POST /api/pull":               inference,
+		"POST /api/push":               inference,
+		"POST /api/create":             inference,
+		"POST /api/copy":               inference,
+		"POST /api/show":               inference,
+		"DELETE /api/delete":           inference,
+		"GET /api/tags":                inference,
+		"GET /api/ps":                  inference,
+		"POST /api/blobs/{digest}":     inference,
+		"HEAD /api/blobs/{digest}":     inference,
+		"DELETE /v1/videos/{video_id}": inference,
+
+		// persisted captures pinning
+		"POST /api/captures/{id}/pin":   operator,
+		"DELETE /api/captures/{id}/pin": operator,
+
+		// usage pricing table
+		"GET /api/metrics/pricing": operator,
+
+		// legacy unload alias
+		"POST /models/unload": operator,
+
+		// PWA/root assets served from the embedded UI build
+		"GET /favicon.svg":                  public,
+		"GET /favicon-96x96.png":            public,
+		"GET /apple-touch-icon.png":         public,
+		"GET /site.webmanifest":             public,
+		"GET /web-app-manifest-192x192.png": public,
+		"GET /web-app-manifest-512x512.png": public,
+	}
+	for pattern, grant := range forkOnly {
+		want[pattern] = grant
 	}
 
 	for pattern, got := range s.routeAccess {

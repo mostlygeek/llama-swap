@@ -5,6 +5,57 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Hard session part 6: realtime proxying + grant-aware model listing
+
+**What.** Ported upstream's `/v1/realtime` websocket support (#1299/#1310)
+and the grant-aware `/v1/models` listing that upstream's auth chain implies.
+
+**Why.** OpenAI Realtime API clients (speech transcription over websockets)
+could not reach models through the proxy; and after the auth port (block 8)
+the model listing still showed every model to every key, unlike upstream
+where a client's model picker matches its grants.
+
+**How.**
+- `internal/server/realtime.go` + `realtime_defer.go` ported verbatim: a
+  read-only websocket frame tap wraps the hijacked connection
+  (`realtimeConn`), a `realtimeSession` tallies tokens/session/replies/
+  audio-seconds, and one activity row is filed when the socket closes.
+  `deferRealtimeModel` holds dispatch until the first `session.update`
+  names a model.
+- `responseBodyCopier.Hijack` now records the 101 status and swaps in the
+  tap; the metrics middleware meters `GET /v1/realtime` upgrades and calls
+  `recordRealtime` (refused upgrades fall through to normal recording).
+- `/v1/models` listing: ported `modelNameGranted`/`grantedModelID` and
+  upstream's per-name checks — models, aliases (each checked on its own),
+  peer FQNs, selectors and profile pinned names all filter by grants.
+- Route-table coverage test: added the fork-only routes (ollama-compat,
+  capture pinning, PWA assets, pricing) and noted upstream-only routes the
+  fork defers (metrics overview/diagnostics with #1435, capture deletion).
+- Windows gosec debt from earlier ports cleared: `d3dkmt_windows.go` and
+  `pdh_windows.go` got per-line `#nosec` markers (Win32 syscall plumbing,
+  bounded conversions, best-effort handle releases); realtime's
+  RFC 6455-mandated SHA-1 handshake digest suppressed for gosec and
+  semgrep. Ledger re-synced (G103 x23, G104 x22, G115 x22, new G401/G505).
+- `.gitleaksignore`: fingerprints for synthetic keys in ported test
+  fixtures and upstream-history test commits; working-tree and full-history
+  gitleaks now both clean.
+
+**Commands.** `go build ./... && go vet ./... && go test -short ./...`
+(32 pkgs ok); `GOOS=linux|darwin|windows gosec ./...` all 0; `aidc-scan`
+clean (semgrep/gosec/gitleaks); `gitleaks detect --no-git` clean.
+
+**Verification.** New upstream tests pass: ws reader reassembly, oversized
+skips, session tallies, token usage, end-to-end upgrade tunnel +
+activity row (`TestServer_Realtime_*`), the deferred-model suite ported
+from upstream's `realtime_defer_test.go` (session.update naming, unknown
+model, 30s timeout, ping/close answers, disconnect cancel), and listing
+filters (`TestServer_ListModelsFilteredByGrants`, `...FollowsPins`).
+
+**Notes.** The realtime playground UI is upstream-Svelte only; the fork's
+vanilla UI gets the feature via the API/SSE surfaces alone. Fork keeps its
+legacy `/api/performance` contract; `metrics overview/diagnostics` arrive
+with the activity-graphs block (#1435).
+
 ## 2026-12-21 — Hard session part 5: peer model catalogs
 
 ### What

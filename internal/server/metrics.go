@@ -308,6 +308,17 @@ func (mp *metricsMonitor) newCaptureID(t time.Time) string {
 	return store.NewCaptureID(t)
 }
 
+// recordRealtime files one row for a finished /v1/realtime websocket.
+func (mp *metricsMonitor) recordRealtime(modelID string, task hint.Task, r *http.Request, recorder *responseBodyCopier) {
+	tm, _ := mp.newEntry(modelID, task, r, recorder)
+	recorder.realtime.fill(&tm)
+	stored, ok := mp.queueMetrics(tm)
+	if !ok {
+		return
+	}
+	mp.emitMetric(stored)
+}
+
 // storeCapture assembles a ReqRespCapture for the entry, honoring the
 // captureFields mask, and stores it in the captures database when captures
 // are enabled. body is the response body to capture (already decompressed by
@@ -464,6 +475,9 @@ type responseBodyCopier struct {
 	status      int
 	wroteHeader bool
 	start       time.Time
+	// realtime, when set, taps the connection Hijack hands out so a
+	// /v1/realtime websocket can be tallied. See realtime.go.
+	realtime *realtimeSession
 }
 
 func newBodyCopier(w http.ResponseWriter) *responseBodyCopier {
@@ -536,7 +550,19 @@ func (w *responseBodyCopier) Flush() {
 // over the connection for websocket upgrades.
 func (w *responseBodyCopier) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if hj, ok := w.ResponseWriter.(http.Hijacker); ok {
-		return hj.Hijack()
+		conn, brw, err := hj.Hijack()
+		if err != nil {
+			return conn, brw, err
+		}
+		// ReverseProxy hijacks only once the upstream has agreed to switch
+		// protocols, and writes that 101 straight to the connection rather
+		// than through WriteHeader, so note it here.
+		w.status = http.StatusSwitchingProtocols
+		w.wroteHeader = true
+		if w.realtime != nil {
+			conn = &realtimeConn{Conn: conn, session: w.realtime}
+		}
+		return conn, brw, nil
 	}
 	return nil, nil, fmt.Errorf("underlying ResponseWriter does not support hijacking")
 }

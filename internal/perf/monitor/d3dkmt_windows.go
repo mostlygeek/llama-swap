@@ -61,7 +61,7 @@ func initD3DKMT() error {
 func ntstatusCall(proc *windows.LazyProc, arg unsafe.Pointer) error {
 	ret, _, _ := proc.Call(uintptr(arg))
 	if ret != 0 {
-		return fmt.Errorf("NTSTATUS 0x%08x", uint32(ret))
+		return fmt.Errorf("NTSTATUS 0x%08x", uint32(ret)) // #nosec G115 -- NTSTATUS is a 32-bit code; truncating the syscall uintptr to uint32 is exact
 	}
 	return nil
 }
@@ -72,9 +72,9 @@ func d3dkmEnumerateAdapters() ([]d3dkmtAdapterInfo, error) {
 	var adapters [maxEnumAdapters]d3dkmtAdapterInfo
 	enum := d3dkmtEnumAdapters2{
 		numAdapters: maxEnumAdapters,
-		adapters:    uintptr(unsafe.Pointer(&adapters[0])),
+		adapters:    uintptr(unsafe.Pointer(&adapters[0])), // #nosec G103 -- fixed-layout struct marshalled across the Win32 syscall boundary, used synchronously
 	}
-	if err := ntstatusCall(procEnumAdapters2, unsafe.Pointer(&enum)); err != nil {
+	if err := ntstatusCall(procEnumAdapters2, unsafe.Pointer(&enum)); err != nil { // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
 		return nil, fmt.Errorf("EnumAdapters2: %w", err)
 	}
 	if enum.numAdapters == 0 {
@@ -90,7 +90,7 @@ func d3dkmOpenAdapter(luid kmtLUID) (uint32, error) {
 	req := d3dkmtOpenAdapterFromLUID{
 		adapterLUID: luid,
 	}
-	if err := ntstatusCall(procOpenAdapterFromLuid, unsafe.Pointer(&req)); err != nil {
+	if err := ntstatusCall(procOpenAdapterFromLuid, unsafe.Pointer(&req)); err != nil { // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
 		return 0, fmt.Errorf("OpenAdapterFromLuid: %w", err)
 	}
 	return req.handle, nil
@@ -99,7 +99,7 @@ func d3dkmOpenAdapter(luid kmtLUID) (uint32, error) {
 // d3dkmCloseAdapter closes a previously opened D3DKMT adapter handle.
 func d3dkmCloseAdapter(hAdapter uint32) error {
 	req := d3dkmtCloseAdapter{handle: hAdapter}
-	return ntstatusCall(procCloseAdapter, unsafe.Pointer(&req))
+	return ntstatusCall(procCloseAdapter, unsafe.Pointer(&req)) // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
 }
 
 // d3dkmQueryAdapterInfo fills *data with the adapter info of type typ.
@@ -107,10 +107,10 @@ func d3dkmQueryAdapterInfo[T any](hAdapter uint32, typ kmtQueryAdapterInfoType, 
 	req := d3dkmtQueryAdapterInfo{
 		handle:                hAdapter,
 		typ:                   typ,
-		privateDriverData:     uintptr(unsafe.Pointer(data)),
-		privateDriverDataSize: uint32(unsafe.Sizeof(*data)),
+		privateDriverData:     uintptr(unsafe.Pointer(data)), // #nosec G103 -- fixed-layout struct marshalled across the Win32 syscall boundary, used synchronously
+		privateDriverDataSize: uint32(unsafe.Sizeof(*data)),  // #nosec G115 -- sizeof a small fixed struct (<= 808 bytes), cannot overflow uint32
 	}
-	if err := ntstatusCall(procQueryAdapterInfo, unsafe.Pointer(&req)); err != nil {
+	if err := ntstatusCall(procQueryAdapterInfo, unsafe.Pointer(&req)); err != nil { // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
 		return fmt.Errorf("QueryAdapterInfo(%d): %w", typ, err)
 	}
 	return nil
@@ -197,8 +197,8 @@ const (
 )
 
 func d3dkmQueryStatistics(typ d3dkmtQueryStatisticsType, luid kmtLUID, id uint32) (*queryStatsBuffer, error) {
-	buf := &queryStatsBuffer{typ: int32(typ), adapterLUID: luid, queryID: int32(id)}
-	if err := ntstatusCall(procQueryStatistics, unsafe.Pointer(buf)); err != nil {
+	buf := &queryStatsBuffer{typ: int32(typ), adapterLUID: luid, queryID: int32(id)} // #nosec G115 -- D3DKMT_QUERYSTATISTICS Type and NodeId are INT32 fields in the native ABI
+	if err := ntstatusCall(procQueryStatistics, unsafe.Pointer(buf)); err != nil {   // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
 		return nil, err
 	}
 	return buf, nil
@@ -329,7 +329,7 @@ func (d *D3dkmt) Collect(ctx context.Context) ([]perf.Metric, error) {
 		}
 		opened++
 		r := a.read(hAdapter)
-		d3dkmCloseAdapter(hAdapter)
+		d3dkmCloseAdapter(hAdapter) // #nosec G104 -- best-effort adapter handle release during iteration; a failed close leaks a handle but cannot corrupt results
 		util, utilOK := pdhUtil[a.luid]
 		if !utilOK {
 			util, utilOK = a.nodeUtil(time.Now())
@@ -355,7 +355,7 @@ func (d *D3dkmt) enumerate() ([]*d3dkmtAdapter, error) {
 	for i, ai := range infos {
 		// EnumAdapters2 opens a handle for each adapter.
 		if ai.handle != 0 {
-			d3dkmCloseAdapter(ai.handle)
+			d3dkmCloseAdapter(ai.handle) // #nosec G104 -- best-effort handle release of an enumerated adapter; nothing actionable
 		}
 		a, err := newD3dkmtAdapter(ai.adapterLUID, len(adapters))
 		if err != nil {

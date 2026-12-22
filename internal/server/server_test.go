@@ -129,6 +129,7 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 	s := &Server{
 		cfg:         cfg,
 		authHooks:   hooks,
+		uiSessions:  newUISessions(cfg.UI.Session),
 		logs:        logs,
 		inflight:    newInflightTracker(),
 		metrics:     newMetricsMonitor(proxylog, 0, 0, st, nil),

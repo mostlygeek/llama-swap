@@ -50,20 +50,20 @@ type pdhGpuUtil struct {
 // Returns nil with an error if PDH or the counter is unavailable.
 func initPdhGpuUtil() (*pdhGpuUtil, error) {
 	var query uintptr
-	if ret, _, _ := procPdhOpenQuery.Call(0, 0, uintptr(unsafe.Pointer(&query))); ret != 0 {
+	if ret, _, _ := procPdhOpenQuery.Call(0, 0, uintptr(unsafe.Pointer(&query))); ret != 0 { // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
 		return nil, fmt.Errorf("PdhOpenQuery: 0x%x", ret)
 	}
 
 	path, _ := windows.UTF16PtrFromString(`\GPU Engine(*)\Utilization Percentage`)
 	var counter uintptr
 	if ret, _, _ := procPdhAddEnglishCounter.Call(
-		query, uintptr(unsafe.Pointer(path)), 0, uintptr(unsafe.Pointer(&counter)),
+		query, uintptr(unsafe.Pointer(path)), 0, uintptr(unsafe.Pointer(&counter)), // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
 	); ret != 0 {
-		procPdhCloseQuery.Call(query)
+		procPdhCloseQuery.Call(query) // #nosec G104 -- PDH reports status via its Windows return value, not Go errors; nothing actionable on cleanup
 		return nil, fmt.Errorf("PdhAddEnglishCounter(GPU Engine): 0x%x", ret)
 	}
 
-	procPdhCollectQueryData.Call(query)
+	procPdhCollectQueryData.Call(query) // #nosec G104 -- primes the PDH query; PDH_NO_DATA here is expected and handled at read time
 
 	return &pdhGpuUtil{query: query, counter: counter}, nil
 }
@@ -71,7 +71,7 @@ func initPdhGpuUtil() (*pdhGpuUtil, error) {
 // close releases the PDH query handle.
 func (p *pdhGpuUtil) close() {
 	if p.query != 0 {
-		procPdhCloseQuery.Call(p.query)
+		procPdhCloseQuery.Call(p.query) // #nosec G104 -- PDH reports status via its Windows return value, not Go errors; nothing actionable on cleanup
 		p.query = 0
 	}
 }
@@ -88,8 +88,8 @@ func (p *pdhGpuUtil) collect() []pdhSample {
 	var itemCount uint32
 	ret, _, _ = procPdhGetFormattedCounterArray.Call(
 		p.counter, pdhFmtDouble,
-		uintptr(unsafe.Pointer(&bufSize)),
-		uintptr(unsafe.Pointer(&itemCount)),
+		uintptr(unsafe.Pointer(&bufSize)),   // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
+		uintptr(unsafe.Pointer(&itemCount)), // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
 		0,
 	)
 	if ret != pdhMoreData || itemCount == 0 {
@@ -99,9 +99,9 @@ func (p *pdhGpuUtil) collect() []pdhSample {
 	buf := make([]byte, bufSize)
 	ret, _, _ = procPdhGetFormattedCounterArray.Call(
 		p.counter, pdhFmtDouble,
-		uintptr(unsafe.Pointer(&bufSize)),
-		uintptr(unsafe.Pointer(&itemCount)),
-		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&bufSize)),   // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
+		uintptr(unsafe.Pointer(&itemCount)), // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
+		uintptr(unsafe.Pointer(&buf[0])),    // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
 	)
 	if ret != 0 {
 		return nil
@@ -110,7 +110,7 @@ func (p *pdhGpuUtil) collect() []pdhSample {
 	itemSize := uint32(unsafe.Sizeof(pdhCounterValueItem{}))
 	out := make([]pdhSample, 0, itemCount)
 	for i := uint32(0); i < itemCount; i++ {
-		item := (*pdhCounterValueItem)(unsafe.Pointer(&buf[i*itemSize]))
+		item := (*pdhCounterValueItem)(unsafe.Pointer(&buf[i*itemSize])) // #nosec G103 -- Win32 LazyProc.Call takes uintptr args; the pointer is used synchronously inside the call
 		if item.FmtValue.CStatus != 0 {
 			continue
 		}

@@ -192,9 +192,37 @@ Adaptations to fork architecture:
   AES-GCM, authFile read).
 - Gates green: 31 pkgs short tests, vet, gosec ×3, semgrep clean, gitleaks
   working-tree clean.
-- Remaining: realtime (#1299/#1310) + inference locking (#1521), activity
-  graphs UI (#1435), perf rewrite UI follow-ups (Performance page reads
-  the legacy adapter contract).
+- Remaining: activity graphs UI (#1435), capture deletion port,
+  usage rebase nits, #1506 session polish, upstream perf UI follow-ups
+  (fork keeps legacy adapter contract).
+
+## Block 13 addendum (2026-12-22) — realtime + grant-aware listing
+
+- Realtime ported verbatim (realtime.go/realtime_defer.go/tests); fork
+  adaptation: responseBodyCopier.Hijack upgraded to mark 101 + swap in
+  realtimeConn (fork's older Hijack did neither — the e2e activity-row test
+  caught it).
+- /v1/models filters by grants (modelNameGranted/grantedModelID); profile
+  pin block gained the grant check upstream has.
+- route_table_test fork addenda (ollama-compat, captures pin, PWA assets,
+  pricing, legacy unload alias); upstream-only entries removed with notes
+  (metrics overview/diagnostics → #1435, capture delete deferred, "/ui"
+  not registered).
+- Hand-built test server now sets uiSessions (nil-pointer in sign-in
+  subtest); tailcat helper rebuilds authHooks like upstream.
+- Windows gosec debt fixed in d3dkmt/pdh monitors (15 per-line #nosec
+  markers, ledger G103 x23 / G104 x22 / G115 x22 + new G401/G505 sections);
+  .gitleaksignore fingerprints added for ported fixtures + upstream-history
+  commits; aidc-scan fully clean.
+- Fresh-eyes review (ses_d64aeb451ffe05mnAnoakhlmSB): M1 fixed — ported
+  upstream's realtime_defer_test.go (8 deferred-path tests: session.update
+  naming, unknown model, timeout, ping/close answers, disconnect cancel,
+  non-reader ping; all pass) plus a .gitleaksignore fingerprint for its
+  RFC 6455 sample key. M2 (MarkStatus(101) before the deferred wait)
+  and L2 (plain GET /v1/realtime unmetered) verified port-faithful against
+  upstream's realtime_defer.go/middleware — accepted upstream behavior,
+  not fork divergence. L1 fixed — ledger section headers now count
+  enforced #nosec markers, not grouped sites.
 
 ## Block 12 addendum (2026-12-21/22) — inference locking + pause/resume
 

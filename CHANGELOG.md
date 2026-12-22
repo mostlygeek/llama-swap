@@ -12,6 +12,16 @@ Long-form entries with full context live in
 
 ### Added
 
+- **Realtime proxying** (upstream #1299/#1310): `GET /v1/realtime` upgrades to
+  a websocket and tunnels to the model's server; the connection is tapped
+  (read-only) to file one activity row per session — tokens from
+  `response.done` usage, session ID, reply count and audio-seconds in
+  metadata. Clients name the model via `?model=` or the first
+  `session.update` event, with upstream's deferred-model tests ported
+  (timeout, ping/close handling, unknown-model error, disconnect cancel).
+  The grant-aware `/v1/models` listing now filters
+  models, aliases, selectors, pinned names and peer entries by the request's
+  model grants, matching upstream's auth semantics.
 - **New upstream metric support** (upstream #1369, #1288, #1377): FastFlowLM
   throughput rates (`usage.prefill_speed_tps` / `usage.decoding_speed_tps`,
   fallback), Hipfire explicit rates (`timings.prefill_tok_s` /

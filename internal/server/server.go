@@ -220,6 +220,10 @@ var modelGetRoutes = []string{
 	"/v1/videos",
 	"/v1/videos/{video_id}",
 	"/v1/videos/{video_id}/content",
+
+	// websocket upgrade, OpenAI Realtime API style (?model=..., or the
+	// model named by the first session.update event)
+	"/v1/realtime",
 }
 
 // modelDeleteRoutes are model-dispatched DELETE endpoints. Like modelGetRoutes,
@@ -269,6 +273,9 @@ var meteredRoutes = map[string]hint.Task{
 	"/v1/videos/sync":               hint.TaskVideo,
 	"/v1/videos/{video_id}":         hint.TaskVideo,
 	"/v1/videos/{video_id}/content": hint.TaskVideo,
+
+	// a websocket, recorded once per session when it closes
+	"/v1/realtime": hint.TaskRealtime,
 
 	// versionless routes, see issue #728
 	"/v/chat/completions":      hint.TaskChat,
@@ -569,7 +576,12 @@ func (s *Server) routes() {
 	}
 	for _, path := range modelGetRoutes {
 		h := modelChain.Then(dispatch)
-		if path == "/props" {
+		switch path {
+		case "/v1/realtime":
+			// Realtime transcription clients name the model in a
+			// session.update event rather than the URL; see realtime_defer.go.
+			h = deferRealtimeModel(h)
+		case "/props":
 			// autoload=false must not start the model; see props.go.
 			h = modelChain.ThenFunc(s.handleProps)
 		}

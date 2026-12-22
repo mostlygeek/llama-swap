@@ -28,11 +28,13 @@ To list the live markers at any time:
 grep -rn "#nosec" internal/
 ```
 
-Total: **118** suppressions across **16** rules (G104 ×17, G115 ×17, G103 ×8, G304 ×13, G204 ×9, G202 ×8, G404 ×4, G117 ×2, G118 ×2, G120 ×2, G710 ×3, G124 ×3, G407 ×1, G703 ×1, G705 ×1).
+Total: **118** suppressions across **18** rules (G103 ×23, G104 ×22, G115 ×22, G304 ×13, G204 ×9, G202 ×8, G404 ×4, G117 ×2, G118 ×2, G120 ×2, G710 ×3, G124 ×3, G401 ×1, G407 ×1, G505 ×1, G703 ×1, G705 ×1).
 
 ---
 
-## G115 — integer overflow in numeric conversions · 29 sites · HIGH
+Header counts are enforced `#nosec` markers (TestNosecLedgerInSync); grouped prose below may describe several sites per marker.
+
+## G115 — integer overflow in numeric conversions · 22 markers · HIGH
 
 **Verdict: false positive on the supported 64-bit build targets.**
 
@@ -48,14 +50,24 @@ is the documented Win32 `SUCCEEDED`/`FAILED` semantics, not an overflow.
 Files: `internal/perf/{monitor_unix,monitor_darwin,monitor_windows,gpu_parse,d3dkmt_windows,pdh_windows}.go`,
 `internal/hw/{detect_linux,dxgi_windows}.go`.
 
-## G103 — use of unsafe.Pointer · 27 sites · (info)
+## G103 — use of unsafe.Pointer · 23 markers · (info)
 
 **Verdict: required, by design.** All sites are in the Windows GPU/adapter
-telemetry syscall paths (`internal/perf/d3dkmt_windows.go`, `pdh_windows.go`,
+telemetry syscall paths (`internal/perf/monitor/d3dkmt_windows.go`, `pdh_windows.go`,
 `internal/hw/dxgi_windows.go`, `internal/process/treecleanup_windows.go`), where
 `unsafe.Pointer` is mandatory to marshal fixed-layout structs and COM vtable
 pointers across the `syscall`/`golang.org/x/sys/windows` boundary. There is no
 safe alternative for these OS ABIs.
+
+## G401/G505 — SHA-1 for the websocket handshake · 2 sites · MEDIUM
+
+**Verdict: false positive.** `internal/server/realtime_defer.go` computes the
+`Sec-WebSocket-Accept` response value with `sha1.Sum(key + websocketGUID)`
+(upstream #1299 realtime port). RFC 6455 §4.2.1 mandates exactly this
+SHA-1 digest for the websocket opening handshake; it is a protocol
+constant, not a cryptographic primitive choice, and its "weakness" is
+irrelevant to a value that only proves the peer understood the handshake.
+The import marker covers G505, the digest line G401.
 
 ## G204 — subprocess launched with a variable · 8 sites in `internal/` (+2 in `cmd/`) · MEDIUM
 
@@ -137,7 +149,7 @@ same-origin redirects with fixed `/comfyui/`, `/upstream/`, and `/audiocpp/`
 prefixes; only the query string is carried over and the host is never
 user-controlled.
 
-## G104 — errors unhandled · 17 sites · LOW
+## G104 — errors unhandled · 22 markers · LOW
 
 **Verdict: false positive.** `internal/swaputil/http.go` `extractContext`'s
 multipart cleanup defer calls `r.MultipartForm.RemoveAll()` as best-effort

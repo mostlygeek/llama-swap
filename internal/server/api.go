@@ -242,6 +242,20 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		if mc.Unlisted || mc.Disabled {
 			continue
 		}
+		// A profile can pin the model and each alias to a different model,
+		// so each name is checked on its own.
+		listModel := s.modelNameGranted(r, id)
+		var aliases []string
+		if s.cfg.IncludeAliasesInList {
+			for _, alias := range mc.Aliases {
+				if alias := strings.TrimSpace(alias); alias != "" && s.modelNameGranted(r, alias) {
+					aliases = append(aliases, alias)
+				}
+			}
+		}
+		if !listModel && len(aliases) == 0 {
+			continue
+		}
 		status := modelStatus(id)
 		internalMetadata := map[string]any{"type": "model"}
 		if len(mc.Aliases) > 0 {
@@ -250,22 +264,20 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		// Resolved once and reused for the aliases, which describe the same
 		// upstream and must not disagree with the model they point at.
 		caps := s.resolveCapabilities(r.Context(), id, mc)
-		data = append(data, newRecord(id, mc.Name, mc.Description, mc.Metadata, caps, status, internalMetadata))
+		if listModel {
+			data = append(data, newRecord(id, mc.Name, mc.Description, mc.Metadata, caps, status, internalMetadata))
+		}
 
-		if s.cfg.IncludeAliasesInList {
-			for _, alias := range mc.Aliases {
-				if alias := strings.TrimSpace(alias); alias != "" {
-					data = append(data, newRecord(
-						alias,
-						mc.Name,
-						mc.Description,
-						mc.Metadata,
-						caps,
-						status,
-						map[string]any{"type": "alias", "modelID": id},
-					))
-				}
-			}
+		for _, alias := range aliases {
+			data = append(data, newRecord(
+				alias,
+				mc.Name,
+				mc.Description,
+				mc.Metadata,
+				caps,
+				status,
+				map[string]any{"type": "alias", "modelID": id},
+			))
 		}
 	}
 
@@ -276,6 +288,9 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			if resolvedPeer, resolvedModel, found := s.cfg.ResolvePeerModel(modelID); found &&
 				resolvedPeer == peerID && resolvedModel == modelID {
 				modelIDs[modelID] = struct{}{}
+			}
+			if !s.modelNameGranted(r, fqn) {
+				continue
 			}
 			if record, ok := s.cfg.PeerModelRecord(peerID, modelID); ok {
 				if rec, ok := peerCatalogRecord(fqn, peerID, modelID, record, created); ok {
@@ -297,7 +312,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 
 	for selectorID, selector := range s.cfg.Selectors {
 		modelIDs[selectorID] = struct{}{}
-		if selector.Unlisted {
+		if selector.Unlisted || !s.modelNameGranted(r, selectorID) {
 			continue
 		}
 		status := "unloaded"
@@ -338,6 +353,9 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if _, shadowsModel := modelIDs[pin]; shadowsModel {
+				continue
+			}
+			if !s.modelNameGranted(r, pin) {
 				continue
 			}
 			data = append(data, newRecord(
@@ -674,4 +692,41 @@ func peerCatalogRecord(fqn, peerID, modelID string, record map[string]any, creat
 	}
 	rec.Meta["llamaswap"] = llamaSwap
 	return rec, true
+}
+
+// modelNameGranted reports whether the request may use name: the active
+// profile's pin applied, then a selector's, an alias's model, a peer model's
+// fully qualified name. A pin selector always picks its first target; any
+// other selector counts when any of its targets does.
+func (s *Server) modelNameGranted(r *http.Request, name string) bool {
+	if profile, ok := s.cfg.Profiles[s.ActiveProfile()]; ok {
+		if target := profile.Pins[name]; target != "" {
+			name = target
+		}
+	}
+	if selector, ok := s.cfg.Selectors[name]; ok {
+		targets := selector.Targets
+		if selector.Strategy == config.SelectorStrategyPin && len(targets) > 0 {
+			targets = targets[:1]
+		}
+		for _, target := range targets {
+			if canUseModel(r, s.grantedModelID(target)) {
+				return true
+			}
+		}
+		return false
+	}
+	return canUseModel(r, s.grantedModelID(name))
+}
+
+// grantedModelID maps a listing name to the ID the grant check sees: a local
+// model's real ID or a peer model's fully qualified name.
+func (s *Server) grantedModelID(name string) string {
+	if real, ok := s.cfg.RealModelName(name); ok {
+		return real
+	}
+	if peerID, peerModel, ok := s.cfg.ResolvePeerModel(name); ok {
+		return config.PeerModelFQN(peerID, peerModel)
+	}
+	return name
 }
