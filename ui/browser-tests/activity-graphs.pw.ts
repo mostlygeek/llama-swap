@@ -63,4 +63,26 @@ test("token usage legend toggles metrics on and off", async ({ page }) => {
   await expect(output).toHaveAttribute("aria-pressed", "true");
   await expect(uncached).toBeEnabled();
   await expect(throughput).toHaveAttribute("aria-valuetext", /Uncached input: 600 t\/s Output: 80 t\/s Cached input: 50 tokens/);
+
+  // Hiding the dominant line rescales the axis to the visible one.
+  await uncached.click();
+  await expect(uncached).toHaveAttribute("aria-pressed", "false");
+  await expect(chart.getByText("80 t/s", { exact: true })).toBeVisible();
+  await expect(chart.getByText("600 t/s", { exact: true })).toHaveCount(0);
+  await expect(throughput).toHaveAttribute("aria-valuetext", /Output: 80 t\/s Cached input: 50 tokens/);
+  await expect(output).toBeDisabled();
+  await uncached.click();
+
+  // Hiding both series in Totals (leaving only the cache overlay) must
+  // restore a line when switching to Tokens/sec, which has no overlay.
+  await chart.getByRole("button", { name: "Totals" }).click();
+  await cacheRate.click();
+  await uncached.click();
+  await output.click();
+  await expect(uncached).toHaveAttribute("aria-pressed", "false");
+  await expect(output).toHaveAttribute("aria-pressed", "false");
+  await chart.getByRole("button", { name: "Tokens/sec" }).click();
+  await expect(uncached).toHaveAttribute("aria-pressed", "true");
+  await expect(output).toHaveAttribute("aria-pressed", "false");
+  await expect(throughput).toHaveAttribute("aria-valuetext", /Uncached input: 600 t\/s Cached input: 50 tokens/);
 });

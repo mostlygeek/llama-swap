@@ -52,6 +52,11 @@
   const visibleSeries = $derived(toggleable ? series.filter((item) => !hidden.has(item.label)) : series);
   const showOverlay = $derived(overlay !== undefined && !hidden.has(overlay.label));
   const visibleCount = $derived(visibleSeries.length + (showOverlay ? 1 : 0));
+  $effect(() => {
+    // A mode without the overlay (e.g. Tokens/sec) can inherit hidden
+    // selections that left only the overlay visible; restore one series.
+    if (toggleable && visibleCount === 0 && series.length) hidden.delete(series[0].label);
+  });
   const peak = $derived(Math.max(...starts.map((_, i) => trend
     ? Math.max(0, ...visibleSeries.map((item) => item.values[i] ?? 0))
     : visibleSeries.reduce((sum, item) => sum + (item.values[i] ?? 0), 0))));
