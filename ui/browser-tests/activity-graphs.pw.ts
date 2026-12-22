@@ -48,7 +48,19 @@ test("token usage legend toggles metrics on and off", async ({ page }) => {
   await expect(chart.getByText("240", { exact: true })).toBeVisible();
 
   await chart.getByRole("button", { name: "Tokens/sec" }).click();
-  // Line charts keep a static legend.
-  await expect(uncached).toHaveCount(0);
-  await expect(chart.getByText("Uncached input", { exact: true })).toBeVisible();
+  const throughput = chart.getByRole("slider", { name: "Token throughput by time" });
+  await expect(uncached).toBeEnabled();
+  await expect(throughput).toHaveAttribute("aria-valuetext", /Uncached input: 600 t\/s Output: 80 t\/s Cached input: 50 tokens/);
+
+  await output.click();
+  await expect(output).toHaveAttribute("aria-pressed", "false");
+  await expect(throughput).toHaveAttribute("aria-valuetext", /Uncached input: 600 t\/s Cached input: 50 tokens/);
+  await expect(chart.getByText("600 t/s", { exact: true })).toBeVisible();
+  await expect(chart.locator("svg path[stroke-width='1.75'][style*='opacity: 1']")).toHaveCount(1);
+  await expect(uncached).toBeDisabled();
+
+  await output.click();
+  await expect(output).toHaveAttribute("aria-pressed", "true");
+  await expect(uncached).toBeEnabled();
+  await expect(throughput).toHaveAttribute("aria-valuetext", /Uncached input: 600 t\/s Output: 80 t\/s Cached input: 50 tokens/);
 });
