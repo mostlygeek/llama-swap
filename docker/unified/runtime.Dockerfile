@@ -96,7 +96,7 @@ COPY --from=cuda-stubs /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/li
 
 # ──
 
-FROM ubuntu:24.04 AS runtime-vulkan
+FROM ubuntu:26.04 AS runtime-vulkan
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PATH="/usr/local/bin:${PATH}"
@@ -108,7 +108,7 @@ RUN for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=5 update --error-on=any &
     libgomp1 libvulkan1 mesa-vulkan-drivers \
     rocm-smi \
     python3 curl ca-certificates \
-    libavcodec60 libavformat60 libavutil58 libswresample4 \
+    libavcodec62 libavformat62 libavutil60 libswresample6 \
     ffmpeg libmp3lame0 \
     && rm -rf /var/lib/apt/lists/*
 

@@ -1,7 +1,7 @@
 # Builder base for Vulkan builds. See base-cuda.Dockerfile for why the builder
 # base is a published image rather than a stage in a shared Dockerfile.
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV CCACHE_DIR=/ccache

@@ -888,6 +888,21 @@ if project_enabled ik-llama; then
 fi
 echo "All expected binaries verified: ${VERIFIED_LIST}"
 
+# Mesa comes from the distribution, so a base image change can lower it unnoticed.
+# 25.2 processes prompts 9-23% slower than 26.2 on an RX 9070 XT (issue #1538).
+# Compare inside the image: the build host may not have dpkg.
+if [[ "$BACKEND" == "vulkan" ]]; then
+    MESA_VERSION="$(docker run --rm --entrypoint dpkg-query "${RUNTIME_TAG}" \
+        -W -f='${Version}' mesa-vulkan-drivers || true)"
+    if ! docker run --rm --entrypoint dpkg "${RUNTIME_TAG}" \
+            --compare-versions "${MESA_VERSION}" ge 26; then
+        echo "ERROR: mesa-vulkan-drivers is '${MESA_VERSION}', expected 26 or newer;"
+        echo "       check the ubuntu release of runtime-vulkan in runtime.Dockerfile."
+        exit 1
+    fi
+    echo "Mesa verified: mesa-vulkan-drivers ${MESA_VERSION}"
+fi
+
 # audio.cpp must be a deployment build: the model_specs catalog is compiled into
 # the binaries, since the image ships no model_specs/ directory for the runtime
 # to discover. Without it every load of a package without an embedded spec fails
@@ -914,6 +929,19 @@ if ! docker run "${SMOKE_ARGS[@]}" --entrypoint audiocpp_server "${RUNTIME_TAG}"
     echo "       libraries are broken in the image."
     exit 1
 fi
+
+# The runtime's versioned ffmpeg packages must match the builder base. ldd exits 0
+# when a library is missing, so look at its output.
+if ! LDD_OUT="$(docker run "${SMOKE_ARGS[@]}" --entrypoint ldd "${RUNTIME_TAG}" \
+        /usr/local/bin/whisper-server /usr/local/bin/sd-server 2>&1)" \
+    || grep -qF "not found" <<<"${LDD_OUT}"; then
+    echo "ERROR: whisper-server or sd-server cannot load its shared libraries;"
+    echo "       the runtime packages do not match the builder base."
+    echo "ldd output:"
+    echo "${LDD_OUT}"
+    exit 1
+fi
+echo "Shared libraries verified: whisper-server, sd-server"
 
 # Kokoro, SanoTTS and Inflect phonemize with the eSpeak-ng linked into
 # audio.cpp. It reads its data from espeak-ng-data next to the executable; a
