@@ -45,7 +45,7 @@ func (s *Server) ServeTailcatHTTP(w http.ResponseWriter, r *http.Request) {
 	if inference && r.Method != http.MethodOptions {
 		// Normalize first so the model lookup sees the same body format the
 		// model chain will.
-		if bodyErr := prepareModelBody(w, r); bodyErr != nil {
+		if bodyErr := prepareModelBody(w, r, s.cfg.MaxRequestBodyBytes()); bodyErr != nil {
 			http.NotFound(w, r)
 			return
 		}

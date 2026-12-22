@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"io"
 	"net/http"
 	"strings"
@@ -48,6 +47,10 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 			// routes and extracts the model from the URL for /upstream routes.
 			data, err := swaputil.FetchContext(r, cfg)
 			if err != nil {
+				if bodyErr := bodyTooLargeFrom(err); bodyErr != nil {
+					swaputil.SendResponse(w, r, bodyErr.status, bodyErr.message)
+					return
+				}
 				swaputil.SendError(w, r, swaputil.ErrNoModelInContext)
 				return
 			}
@@ -62,7 +65,7 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 					if buffered, err := io.ReadAll(r.Body); err == nil {
 						reqBody = buffered
 						_ = r.Body.Close()
-						r.Body = io.NopCloser(bytes.NewReader(reqBody))
+						r.Body = newMemBody(reqBody)
 					}
 				}
 				if cf&captureReqHeaders != 0 {

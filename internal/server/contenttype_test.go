@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"github.com/mostlygeek/llama-swap/internal/config"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -108,7 +109,7 @@ func TestServer_ContentType_BodyTooLarge(t *testing.T) {
 		t.Run(contentType, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
 			req.Header.Set("Content-Type", contentType)
-			req.ContentLength = maxRequestBodySize + 1
+			req.ContentLength = config.Config{}.MaxRequestBodyBytes() + 1
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, req)
 			require.Equal(t, http.StatusRequestEntityTooLarge, w.Code, w.Body.String())
@@ -119,11 +120,11 @@ func TestServer_ContentType_BodyTooLarge(t *testing.T) {
 
 func TestServer_ContentType_StreamedBodyTooLarge(t *testing.T) {
 	// No Content-Length, so only the reader-side cap can catch it.
-	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", io.LimitReader(zeroReader{}, maxRequestBodySize+1))
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", io.LimitReader(zeroReader{}, 1<<20+1))
 	r.ContentLength = -1
 	r.Header.Set("Content-Type", "text/plain")
 
-	bodyErr := prepareModelBody(httptest.NewRecorder(), r)
+	bodyErr := prepareModelBody(httptest.NewRecorder(), r, 1<<20)
 	require.NotNil(t, bodyErr)
 	assert.Equal(t, http.StatusRequestEntityTooLarge, bodyErr.status)
 }
@@ -131,3 +132,21 @@ func TestServer_ContentType_StreamedBodyTooLarge(t *testing.T) {
 type zeroReader struct{}
 
 func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+func TestServer_ContentType_ChunkedBodyTooLargeOnModelChain(t *testing.T) {
+	// No Content-Length, so the contenttype middleware skips its check and
+	// FetchContext's model lookup is what hits the cap: the request must get
+	// 413, not the 404 a failed lookup normally answers with.
+	s := newTestServerWithConfig(config.Config{MaxRequestBodyMB: 1},
+		newStubRouter([]string{"m"}, "ok"), newStubRouter(nil, ""))
+
+	const maxBytes = 1 << 20
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		io.LimitReader(zeroReader{}, maxBytes+1))
+	req.ContentLength = -1
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	require.Equal(t, http.StatusRequestEntityTooLarge, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "request body exceeds")
+}

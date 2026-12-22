@@ -629,7 +629,7 @@ func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case s.local.Handles(modelID):
-		s.local.ServeHTTP(w, r)
+		s.serveLocalPassthrough(w, r)
 	case s.peer.Handles(modelID):
 		s.peer.ServeHTTP(w, r)
 	default:

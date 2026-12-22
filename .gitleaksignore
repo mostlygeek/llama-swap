@@ -29,7 +29,7 @@ internal/config/redact_test.go:gcp-api-key:250
 # Block 13 (realtime port + earlier ports): reviewed placeholders in test
 # fixtures and the config example — synthetic keys, never secrets.
 internal/config/ui_session_test.go:generic-api-key:27
-docs/config.example.yaml:generic-api-key:333
+docs/config.example.yaml:generic-api-key:341
 internal/server/realtime_test.go:generic-api-key:61
 internal/server/realtime_test.go:generic-api-key:256
 # Upstream-history fixtures (upstream commits the fork tracks): synthetic

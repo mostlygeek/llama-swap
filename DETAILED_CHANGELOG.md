@@ -5,6 +5,37 @@ High-level summaries live in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## 2026-12-22 — Hard session part 9: maxRequestBodyMB + passthrough hangup (#1249, #1424)
+
+**What.** Ported the configurable request-body limit (#1249) and the
+passthrough hangup detection that depends on it (#1424, fixes #1415).
+
+**How.**
+- config: `maxRequestBodyMB` (default 250, >= 1) + `MaxRequestBodyBytes()`;
+  validation rejects 0/negative; schema entry, config.example.yaml section
+  (docagent section-key list updated) and upstream's KB guide ported.
+- contenttype: cap parameterized (`bodyTooLarge(maxBytes)`,
+  `bodyTooLargeFrom` mapping `*http.MaxBytesError` to a 413); the model
+  chain, translated dispatch (fork extension) and the tailcat guard pass
+  `s.cfg.MaxRequestBodyBytes()`.
+- #1424: new passthrough.go — `serveLocalPassthrough` pre-checks the
+  global pause (fork: locks, not upstream's pause) and reads an HTTP/1.x
+  body up to the limit before dispatch; over-limit bodies stream with the
+  read part prepended; HTTP/2 and peer requests untouched; capture-read
+  bodies are marked `memBody` by the metrics middleware so they are not
+  copied twice. /upstream, /comfyui and /audiocpp dispatch through it.
+- Tests: upstream's passthrough_test.go ported (hangup over HTTP/1.1 and
+  HTTP/2, under/at/over limit, chunked, read error), config
+  limit tests; whole-config test literals gained MaxRequestBodyMB.
+- .gitleaksignore: config.example.yaml nodekey fingerprint re-lined after
+  the example grew.
+
+**Commands.** Full gate suite green (32 pkgs, gosec x3 = 0, aidc-scan,
+gitleaks working tree + history clean).
+
+**Notes.** This clears the last big upstream delta: #1506 and the usage
+package were verified already synced this session.
+
 ## 2026-12-22 — Hard session part 8: capture deletion (#1431)
 
 **What.** Ported upstream #1431: DELETE /api/captures/{id} plus the

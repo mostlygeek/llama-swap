@@ -921,6 +921,12 @@
                 }
             }
         },
+        "maxRequestBodyMB": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 250,
+            "description": "Maximum size in megabytes of a request body sent to a model endpoint (chat, completions, embeddings, audio, images, etc.). Larger requests receive an HTTP 413 Request Entity Too Large response."
+        },
         "groups": {
             "$ref": "#/definitions/groupsConfig"
         },

@@ -12,6 +12,14 @@ Long-form entries with full context live in
 
 ### Added
 
+- **Configurable request-body limit + passthrough hangup detection**
+  (upstream #1249, #1424): `maxRequestBodyMB` (default 250) replaces the
+  hard-coded 250 MB cap on model-dispatched POST bodies, and locally
+  dispatched passthrough requests (`/upstream`, `/comfyui`, `/audiocpp`)
+  read an HTTP/1.x body up to the limit before waiting on a model swap, so
+  a client that hangs up while its model loads no longer gets its request
+  forwarded anyway. Larger bodies and HTTP/2 stream as before; peers are
+  untouched.
 - **Capture deletion** (upstream #1431): `DELETE /api/captures/{id}` removes
   a stored capture (204, idempotent); the Activity table's capture dialog
   gains a Delete button and hides the View button for deleted captures

@@ -523,7 +523,7 @@ func (s *Server) routes() {
 	// s.authHooks was built in New (fail-fast): tests that replace s.cfg set
 	// the field themselves before calling routes().
 	authMW := CreateAuthMiddleware(s.authHooks, s.grantHooks, s.uiSessions, s.logs.ProxyLogs)
-	modelMWs := []chain.Middleware{createContentTypeMiddleware()}
+	modelMWs := []chain.Middleware{createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes())}
 	// globalConcurrencyLimit guards the top of the inference chain; a limit of
 	// 0 (the default) means no limit, so the handler is left out of the chain
 	// entirely rather than wrapping every request in a no-op semaphore.
@@ -553,7 +553,7 @@ func (s *Server) routes() {
 	// translation handlers see the same body format the model chain does
 	// (fork extension of upstream #1194 to the translated routes).
 	s.translatedDispatch = chain.New(
-		createContentTypeMiddleware(),
+		createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes()),
 		CreateFilterMiddleware(s.cfg),
 		CreateFormFilterMiddleware(s.cfg),
 		CreateMetricsMiddleware(s.metrics, s.cfg),

@@ -259,6 +259,26 @@ Adaptations to fork architecture:
   newTestMetricsMonitor (separate store); reuse the default monitor with
   enableCaptures = true.
 
+## Block 16 addendum (2026-12-22) — maxRequestBodyMB + passthrough hangup
+
+- #1249: config maxRequestBodyMB + MaxRequestBodyBytes; contenttype cap
+  parameterized; model chain, translated dispatch and tailcat pass it.
+- #1424: passthrough.go (serveLocalPassthrough + readPassthroughBody +
+  memBody); pause pre-check uses locks (lock.All), not upstream's pause;
+  /upstream, /comfyui, /audiocpp dispatch through it; metrics middleware
+  marks capture-read bodies memBody.
+- Fresh-eyes review #4 (ses_d647a86a2ffeEls1iqAPbvqhFs): H1 fixed —
+  FetchContext now preserves the read error under ErrNoModelInContext
+  (multi-%w) and CreateRequestContextMiddleware maps *http.MaxBytesError
+  to 413, so chunked over-limit bodies answer 413 on the model chain too
+  (previously 404); regression test added. M1 — passthrough pause
+  pre-check kept as defense-in-depth with a doc comment. L1 changelog
+  subtest count fixed; L2 test literals split per field; L3 KB guide
+  notes the capture-read interaction.
+- Verified already-synced this session: #1506 (UI sessions, block 8) and
+  internal/server/usage (0 diff lines vs upstream, incl. Crucible #1515).
+- .gitleaksignore: config.example.yaml fingerprint re-lined (333 -> 341).
+
 ## Block 12 addendum (2026-12-21/22) — inference locking + pause/resume
 
 - internal/lock ported verbatim (#1521): persistent pause-all/per-model

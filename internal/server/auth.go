@@ -135,6 +135,13 @@ func CreateRequestContextMiddleware(cfg config.Config) chain.Middleware {
 			r = markInflightStart(r)
 			data, err := swaputil.FetchContext(r, cfg)
 			if err != nil {
+				// JSON and multipart bodies without a Content-Length are read
+				// here for the model lookup, so this is where their size cap
+				// is usually hit: answer 413, not 404.
+				if bodyErr := bodyTooLargeFrom(err); bodyErr != nil {
+					swaputil.SendResponse(w, r, bodyErr.status, bodyErr.message)
+					return
+				}
 				swaputil.SendError(w, r, swaputil.ErrNoModelInContext)
 				return
 			}
