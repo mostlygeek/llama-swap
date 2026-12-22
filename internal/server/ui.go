@@ -59,6 +59,22 @@ func serveCompressedFile(fsys http.FileSystem, w http.ResponseWriter, r *http.Re
 	return nil
 }
 
+// uiContentSecurityPolicy keeps script execution to the UI's own bundle, so
+// HTML that slips into rendered model output cannot run code with the
+// operator's session. blob: in script-src is for the realtime audio worklet;
+// style-src needs 'unsafe-inline' for Svelte and KaTeX inline styles; img-src
+// allows remote images because image generation upstreams may return URLs.
+const uiContentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self' blob:; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data: blob: http: https:; " +
+	"media-src 'self' data: blob:; " +
+	"font-src 'self' data:; " +
+	"connect-src 'self'; " +
+	"object-src 'none'; " +
+	"base-uri 'self'; " +
+	"form-action 'self'"
+
 // handleUI serves the embedded SPA under /ui/.
 func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 	serveUI(uiFS, w, r)
@@ -68,6 +84,7 @@ func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 // support; unknown paths without a file extension fall back to index.html so
 // client-side routing works.
 func serveUI(fsys http.FileSystem, w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy", uiContentSecurityPolicy)
 	name := strings.TrimPrefix(r.URL.Path, "/ui/")
 	if name == "" {
 		name = "index.html"

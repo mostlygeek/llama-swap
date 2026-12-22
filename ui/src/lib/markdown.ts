@@ -137,14 +137,37 @@ export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => htmlEntities[char]);
 }
 
-// Create the unified processor
+// Model output is untrusted and the result goes through {@html}, so any URL
+// that can run script (javascript:, vbscript:, data:text/html) is removed.
+const SAFE_URL = /^(?:https?:|mailto:|#|\.{0,2}\/|[^:]*$)/i;
+const URL_PROPS = ["href", "src", "action", "formAction", "poster", "cite", "srcSet"];
+
+function rehypeSafeUrls() {
+  return (tree: Root) => {
+    visit(tree, "element", (node: Element) => {
+      for (const prop of URL_PROPS) {
+        const value = node.properties?.[prop];
+        if (typeof value === "string" && !SAFE_URL.test(value.trim())) {
+          delete node.properties[prop];
+        }
+      }
+    });
+  };
+}
+
+// Raw HTML in markdown is shown as text, never parsed. The only raw nodes in
+// the tree come from highlight.js, which escapes its input, so
+// rehype-stringify still needs allowDangerousHtml for those.
 const processor = unified()
   .use(remarkParse)
   .use(remarkGfm)
   .use(remarkMath)
-  .use(remarkRehype, { allowDangerousHtml: true })
+  .use(remarkRehype, {
+    handlers: { html: (_state, node) => ({ type: "text", value: node.value }) },
+  })
   .use(rehypeKatex)
   .use(rehypeHighlight)
+  .use(rehypeSafeUrls)
   .use(rehypeStringify, { allowDangerousHtml: true });
 
 export function splitCompleteBlocks(text: string): { complete: string; pending: string } {
