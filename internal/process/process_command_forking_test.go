@@ -51,7 +51,7 @@ func TestProcessCommand_CmdStopOutputLogged(t *testing.T) {
 
 	// printf builds the markers at runtime so they never appear verbatim in
 	// the command text, which is itself logged in some paths.
-	p, err := New(context.Background(), t.Name(), config.ModelConfig{
+	p, err := New(context.Background(), context.Background(), t.Name(), config.ModelConfig{
 		Cmd:                fmt.Sprintf("%s -port %d -silent", simpleResponderPath, port),
 		CmdStop:            `sh -c 'printf "cmdstop-%s\n" out; printf "cmdstop-%s\n" err >&2; kill -TERM ${PID}'`,
 		Proxy:              fmt.Sprintf("http://127.0.0.1:%d", port),
@@ -83,7 +83,7 @@ func TestProcessCommand_CmdStopBackgroundChildNotAnError(t *testing.T) {
 	procLogger := logmon.NewWriter(logBuf)
 	proxyLogger := logmon.NewWriter(io.Discard)
 
-	p, err := New(context.Background(), t.Name(), config.ModelConfig{
+	p, err := New(context.Background(), context.Background(), t.Name(), config.ModelConfig{
 		Cmd:                fmt.Sprintf("%s -port %d -silent", simpleResponderPath, port),
 		CmdStop:            `sh -c 'printf "cmdstop-%s\n" bg; sleep 2 & kill -TERM ${PID}'`,
 		Proxy:              fmt.Sprintf("http://127.0.0.1:%d", port),
@@ -105,6 +105,130 @@ func TestProcessCommand_CmdStopBackgroundChildNotAnError(t *testing.T) {
 	}
 	if strings.Contains(logBuf.String(), "stop command failed") {
 		t.Errorf("CmdStop that exited cleanly was logged as a failure:\n%s", logBuf.String())
+	}
+}
+
+// TestProcessCommand_StopWaitsForCmdStop verifies that Stop waits for CmdStop
+// to finish even when the upstream exits first. A CmdStop such as
+// `docker stop` can still be releasing the upstream's resources after the
+// local process is gone, so reporting it stopped early lets a swap start the
+// next model too soon.
+func TestProcessCommand_StopWaitsForCmdStop(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "cmdstop.done")
+	p := newProcessCommand(t, config.ModelConfig{
+		Cmd:           "sleep 30",
+		CmdStop:       fmt.Sprintf(`sh -c 'kill -TERM ${PID}; sleep 0.5; echo done > %q'`, marker),
+		Proxy:         "http://127.0.0.1:1", // unused: health check disabled
+		CheckEndpoint: "none",
+	})
+
+	runErr := runAsync(t, p)
+	if err := p.Stop(testStopTimeout); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("Stop returned before CmdStop finished: %v", err)
+	}
+	if got := p.State(); got != StateStopped {
+		t.Errorf("after Stop: expected state %s, got %s", StateStopped, got)
+	}
+	select {
+	case <-runErr:
+	case <-time.After(testReturnTimeout):
+		t.Errorf("Run did not return after Stop")
+	}
+}
+
+// TestProcessCommand_StopLeavesSlowCmdStopRunning verifies that Stop waits
+// for CmdStop no longer than the stop timeout and leaves a CmdStop still
+// running then to finish on its own.
+func TestProcessCommand_StopLeavesSlowCmdStopRunning(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "cmdstop.done")
+	p := newProcessCommand(t, config.ModelConfig{
+		Cmd:           "sleep 30",
+		CmdStop:       fmt.Sprintf(`sh -c 'sleep 2; echo done > %q'`, marker),
+		Proxy:         "http://127.0.0.1:1", // unused: health check disabled
+		CheckEndpoint: "none",
+	})
+
+	_ = runAsync(t, p)
+	const stopTimeout = 300 * time.Millisecond
+	stopStart := time.Now()
+	if err := p.Stop(stopTimeout); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if elapsed := time.Since(stopStart); elapsed > stopTimeout+testReturnTimeout {
+		t.Errorf("Stop took %v, expected it to be bounded by the %v stop timeout", elapsed, stopTimeout)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("Stop waited for CmdStop past the stop timeout")
+	}
+	if got := p.State(); got != StateStopped {
+		t.Errorf("after Stop: expected state %s, got %s", StateStopped, got)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("CmdStop did not finish on its own after the stop timeout")
+		}
+		time.Sleep(testPollInterval)
+	}
+}
+
+// TestProcessCommand_StopDoesNotWaitForCmdStopOutput verifies that Stop
+// returns once CmdStop has exited, even while a child it backgrounded still
+// holds its output open for longer than the stop timeout.
+func TestProcessCommand_StopDoesNotWaitForCmdStopOutput(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	t.Cleanup(func() { killChildFromPidFile(pidFile) })
+
+	p := newProcessCommand(t, config.ModelConfig{
+		Cmd:           "sleep 30",
+		CmdStop:       fmt.Sprintf(`sh -c 'kill -TERM ${PID}; sleep 3 & echo $! > %q'`, pidFile),
+		Proxy:         "http://127.0.0.1:1", // unused: health check disabled
+		CheckEndpoint: "none",
+	})
+	p.waitDelay = 2 * time.Second
+
+	_ = runAsync(t, p)
+	const stopTimeout = time.Second
+	stopStart := time.Now()
+	if err := p.Stop(stopTimeout); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if elapsed := time.Since(stopStart); elapsed >= stopTimeout/2 {
+		t.Errorf("Stop took %v, expected it to return once CmdStop exited", elapsed)
+	}
+}
+
+// TestProcessCommand_StopCmdStopWaitEndsOnShutdown verifies that cancelling
+// cmdStopCtx ends the wait for CmdStop once the upstream has exited, so
+// router shutdown is not held up by a slow CmdStop.
+func TestProcessCommand_StopCmdStopWaitEndsOnShutdown(t *testing.T) {
+	cmdStopCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	logger := logmon.NewWriter(io.Discard)
+	p, err := New(context.Background(), cmdStopCtx, t.Name(), config.ModelConfig{
+		Cmd:           "sleep 30",
+		CmdStop:       `sh -c 'kill -TERM ${PID}; sleep 2'`,
+		Proxy:         "http://127.0.0.1:1", // unused: health check disabled
+		CheckEndpoint: "none",
+	}, logger, logger)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	_ = runAsync(t, p)
+	stopStart := time.Now()
+	if err := p.Stop(testStopTimeout); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if elapsed := time.Since(stopStart); elapsed >= time.Second {
+		t.Errorf("Stop took %v, expected it not to wait for CmdStop after shutdown", elapsed)
 	}
 }
 

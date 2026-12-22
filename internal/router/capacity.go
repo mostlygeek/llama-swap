@@ -27,7 +27,7 @@ func NewCapacity(conf config.Config, logs *logmon.Group) (*Capacity, error) {
 		return nil, fmt.Errorf("creating base router: %w", err)
 	}
 	for id, model := range conf.Models {
-		p, err := process.New(base.procCtx, id, model, logmon.NewWriter(logs.UpstreamLogs), logs.ProxyLogs)
+		p, err := process.New(base.procCtx, base.shutdownStartCtx, id, model, logmon.NewWriter(logs.UpstreamLogs), logs.ProxyLogs)
 		if err != nil {
 			base.shutdownFn()
 			base.procCancel()

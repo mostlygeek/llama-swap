@@ -46,6 +46,13 @@ type baseRouter struct {
 	shutdownFn   context.CancelFunc
 	shuttingDown atomic.Bool
 
+	// shutdownStartCtx is cancelled as soon as Shutdown is called, before
+	// the run loop picks the request up. It cancels swaps and ends stops'
+	// waits for cmdStop once the upstream has exited, so shutdown does not
+	// queue behind a slow cmdStop. It is a child of shutdownCtx.
+	shutdownStartCtx context.Context
+	shutdownStartFn  context.CancelFunc
+
 	// procCtx is the parent context for every managed process and governs
 	// process lifetime only. handleShutdown stops processes gracefully via
 	// Stop() and cancels procCtx afterwards, so teardown is never a context
@@ -104,6 +111,7 @@ func newBaseRouter(
 		serveDoneCh: make(chan scheduler.ServeDoneEvent),
 		runDone:     make(chan struct{}),
 	}
+	b.shutdownStartCtx, b.shutdownStartFn = context.WithCancel(shutdownCtx)
 	sched, err := scheduler.New(conf, name, logger, planner, b)
 	if err != nil {
 		return nil, err
@@ -202,7 +210,7 @@ func (b *baseRouter) SetStartGate(gate func(modelID string) error) {
 
 // StartSwap implements scheduler.Effects, launching the swap goroutine.
 func (b *baseRouter) StartSwap(modelID string, generation uint64, evict []string) func() {
-	ctx, cancel := context.WithCancel(b.shutdownCtx)
+	ctx, cancel := context.WithCancel(b.shutdownStartCtx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -542,6 +550,7 @@ func (b *baseRouter) Shutdown(timeout time.Duration) error {
 	if !b.shuttingDown.CompareAndSwap(false, true) {
 		return fmt.Errorf("%s shutdown already in progress", b.name)
 	}
+	b.shutdownStartFn()
 	req := shutdownReq{timeout: timeout, respond: make(chan error, 1)}
 	select {
 	case b.shutdownCh <- req:
