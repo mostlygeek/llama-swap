@@ -30,6 +30,7 @@ Built in Go for performance and simplicity, llama-swap has zero dependencies and
   - `v1/realtime` - websocket, model from the `?model={model_id}` query parameter or the first `session.update` event
   - `v1/images/generations`
   - `v1/images/edits`
+  - `v1/videos` - a model is not swapped out while it has a video job ([#1523](https://github.com/mostlygeek/llama-swap/issues/1523))
 - ✅ Anthropic API supported endpoints:
   - `v1/messages`
   - `v1/messages/count_tokens`

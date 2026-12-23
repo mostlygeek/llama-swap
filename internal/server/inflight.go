@@ -83,6 +83,38 @@ func newInflightTrackerWithPublisher(size int, publish func(swaputil.InFlightReq
 }
 
 func (t *inflightTracker) Add(r *http.Request, cancel context.CancelFunc) string {
+	return t.add(r, cancel, nil)
+}
+
+// AddJob lists a background job that r created. Cancel does not apply to it;
+// its caller must Remove it when the job ends.
+func (t *inflightTracker) AddJob(r *http.Request, job swaputil.InflightJob) string {
+	return t.add(r, nil, &job)
+}
+
+// SetJob replaces what an entry added by AddJob says about its job.
+func (t *inflightTracker) SetJob(id string, job swaputil.InflightJob) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if req, ok := t.requests[id]; ok {
+		req.entry.Job = &job
+		req.lastEmitted = time.Now()
+		t.enqueueLocked(upsertInflightEvent(req.entry))
+	}
+}
+
+// JobID returns the job an entry stands for, if it was added by AddJob.
+func (t *inflightTracker) JobID(id string) (string, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	req, ok := t.requests[id]
+	if !ok || req.entry.Job == nil {
+		return "", false
+	}
+	return req.entry.Job.ID, true
+}
+
+func (t *inflightTracker) add(r *http.Request, cancel context.CancelFunc, job *swaputil.InflightJob) string {
 	id := strconv.FormatUint(t.nextID.Add(1), 10)
 	entry := swaputil.InflightRequestEntry{
 		ID:          id,
@@ -92,6 +124,7 @@ func (t *inflightTracker) Add(r *http.Request, cancel context.CancelFunc) string
 		ReqHeaders:  headerMap(r.Header),
 		RemoteIP:    clientIP(r),
 		RespHeaders: map[string]string{},
+		Job:         job,
 	}
 	redactHeaders(entry.ReqHeaders)
 	if data, ok := swaputil.ReadContext(r.Context()); ok {
@@ -234,7 +267,7 @@ func (t *inflightTracker) Cancel(id string) bool {
 	t.mu.RLock()
 	req, ok := t.requests[id]
 	t.mu.RUnlock()
-	if !ok {
+	if !ok || req.cancel == nil {
 		return false
 	}
 	req.cancel()

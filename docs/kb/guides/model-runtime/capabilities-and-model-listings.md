@@ -306,6 +306,7 @@ first, under "Matching Capabilities":
 | --- | --- |
 | Chat | `in` has `text` or `image`, `out` has `text` |
 | Images | `out` has `image` |
+| Videos | `out` has `video` |
 | Speech | `in` has `text`, `out` has `audio` |
 | Transcription | `in` has `audio`, `out` has `text` |
 | Rerank | `reranker: true` |
@@ -315,7 +316,7 @@ first, under "Matching Capabilities":
 Discovery fills most of this in on its own once a model has been loaded, so a
 llama-server model usually sorts itself. Models that report nothing are still
 listed, further down under "Local", so nothing disappears from the selector for
-want of configuration. Image, speech and transcription servers are the ones
+want of configuration. Image, video, speech and transcription servers are the ones
 worth setting by hand: nothing is read from them, so without an `in`/`out` block
 they never sort to the top of their own tab.
 

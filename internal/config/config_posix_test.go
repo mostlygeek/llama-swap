@@ -224,6 +224,7 @@ groups:
 				SendLoadingState:   &modelLoadingState,
 				Timeouts:           defaultTimeout,
 				HealthCheckTimeout: 15,
+				Async:              AsyncConfig{Wait: 60},
 				UnloadTimeout:      DEFAULT_UNLOAD_TIMEOUT,
 			},
 			"model2": {
@@ -235,6 +236,7 @@ groups:
 				SendLoadingState:   &modelLoadingState,
 				Timeouts:           defaultTimeout,
 				HealthCheckTimeout: 15,
+				Async:              AsyncConfig{Wait: 60},
 				UnloadTimeout:      DEFAULT_UNLOAD_TIMEOUT,
 			},
 			"model3": {
@@ -246,6 +248,7 @@ groups:
 				SendLoadingState:   &modelLoadingState,
 				Timeouts:           defaultTimeout,
 				HealthCheckTimeout: 15,
+				Async:              AsyncConfig{Wait: 60},
 				UnloadTimeout:      DEFAULT_UNLOAD_TIMEOUT,
 			},
 			"model4": {
@@ -257,6 +260,7 @@ groups:
 				SendLoadingState:   &modelLoadingState,
 				Timeouts:           defaultTimeout,
 				HealthCheckTimeout: 15,
+				Async:              AsyncConfig{Wait: 60},
 				UnloadTimeout:      DEFAULT_UNLOAD_TIMEOUT,
 			},
 		},

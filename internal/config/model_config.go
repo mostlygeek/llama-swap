@@ -10,9 +10,12 @@ import (
 )
 
 const (
-	MODEL_CONFIG_DEFAULT_TTL   = -1
-	MODEL_CONFIG_DEFAULT_PROXY = "http://localhost:${PORT}"
-	comfyUIConcurrencyLimit    = 999
+	MODEL_CONFIG_DEFAULT_TTL = -1
+
+	// MODEL_CONFIG_DEFAULT_ASYNC_WAIT is in seconds.
+	MODEL_CONFIG_DEFAULT_ASYNC_WAIT = 60
+	MODEL_CONFIG_DEFAULT_PROXY      = "http://localhost:${PORT}"
+	comfyUIConcurrencyLimit         = 999
 
 	// ComfyUIModelID identifies the model used by the /comfyui endpoint.
 	ComfyUIModelID = "comfyui_auto"
@@ -266,6 +269,14 @@ type CompatConfig struct {
 	IgnoreWebsockets bool `yaml:"ignoreWebsockets"`
 }
 
+// AsyncConfig configures APIs that work in the background after answering,
+// such as /v1/videos.
+type AsyncConfig struct {
+	// Wait is how many seconds a finished job keeps its model from being
+	// swapped out when its result has not been downloaded. 0 has no limit.
+	Wait int `yaml:"wait"`
+}
+
 type ModelConfig struct {
 	Cmd           string   `yaml:"cmd"`
 	CmdStop       string   `yaml:"cmdStop"`
@@ -319,6 +330,9 @@ type ModelConfig struct {
 	// Compatibility settings for upstream applications.
 	Compat CompatConfig `yaml:"compat"`
 
+	// Async configures background jobs.
+	Async AsyncConfig `yaml:"async"`
+
 	// Capabilities defines what modalities and features the model supports.
 	Capabilities ModelCapConfig `yaml:"capabilities"`
 
@@ -354,6 +368,8 @@ func (m *ModelConfig) UnmarshalYAML(node *yaml.Node) error {
 			ExpectContinue: 1,
 			IdleConn:       90,
 		},
+
+		Async: AsyncConfig{Wait: MODEL_CONFIG_DEFAULT_ASYNC_WAIT},
 	}
 
 	// the default cmdStop to taskkill /f /t /pid ${PID}

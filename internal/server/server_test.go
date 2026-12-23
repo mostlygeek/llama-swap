@@ -23,6 +23,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/mcptools"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
+	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -144,6 +145,7 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter, peer r
 		capcompat:   capcompat.New(st.Cache(), proxylog),
 		local:       local,
 		peer:        peer,
+		tasks:       async.NewTracker(proxylog),
 		shutdownCtx: ctx,
 		shutdownFn:  cancel,
 		locks:       lock.New(st.KeyValue()),

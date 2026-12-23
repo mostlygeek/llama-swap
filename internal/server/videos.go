@@ -1,0 +1,375 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"mime"
+	"net/http"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/mostlygeek/llama-swap/internal/router"
+	"github.com/mostlygeek/llama-swap/internal/server/async"
+	"github.com/mostlygeek/llama-swap/internal/swaputil"
+	"github.com/tidwall/gjson"
+)
+
+// OpenAI style video generation. POST /v1/videos answers with a job right
+// away and the video is made in the background. Only the create request names
+// a model, so the job is tracked both to keep the model from being swapped out
+// and to route the requests that follow by job ID.
+
+const videosPath = "/v1/videos"
+
+// maxVideoStatusBytes bounds a polled status, which is small JSON.
+const maxVideoStatusBytes = 1 << 20
+
+// videoJob is the async.Backend for /v1/videos.
+type videoJob struct {
+	id    string
+	model string
+	wait  time.Duration
+	lease *router.Lease
+	// auth has the credentials the job was created with. A model server that
+	// checks them wants them for polling and cancelling too.
+	auth http.Header
+}
+
+func (j *videoJob) ID() string          { return j.id }
+func (j *videoJob) Model() string       { return j.model }
+func (j *videoJob) Wait() time.Duration { return j.wait }
+
+// send makes a request about the job. gone means there is no job to ask about.
+func (j *videoJob) send(ctx context.Context, method string) (body []byte, gone bool, err error) {
+	r, err := http.NewRequestWithContext(ctx, method, videosPath+"/"+url.PathEscape(j.id), nil)
+	if err != nil {
+		return nil, false, err
+	}
+	maps.Copy(r.Header, j.auth)
+	w := &pollRecorder{header: make(http.Header)}
+	if !j.lease.Serve(w, r) {
+		return nil, true, nil
+	}
+
+	switch {
+	case w.status == http.StatusNotFound || w.status == http.StatusGone:
+		return nil, true, nil
+	case w.status < 200 || w.status > 299:
+		return nil, false, fmt.Errorf("%s answered %d", method, w.status)
+	}
+	return w.body.Bytes(), false, nil
+}
+
+func (j *videoJob) Poll(ctx context.Context) (async.Status, error) {
+	body, gone, err := j.send(ctx, http.MethodGet)
+	if gone || err != nil {
+		return async.Status{State: async.Gone}, err
+	}
+	return videoStatus(body)
+}
+
+func (j *videoJob) Cancel(ctx context.Context) error {
+	_, _, err := j.send(ctx, http.MethodDelete)
+	return err
+}
+
+func videoStatus(body []byte) (async.Status, error) {
+	status := async.Status{Progress: -1}
+	if p := gjson.GetBytes(body, "progress"); p.Type == gjson.Number {
+		status.Progress = min(max(int(p.Int()), 0), 100)
+	}
+	switch name := gjson.GetBytes(body, "status").String(); name {
+	case "queued":
+		status.State = async.Queued
+	case "in_progress":
+		status.State = async.Running
+	case "completed":
+		status.State = async.Completed
+	case "failed", "cancelled", "canceled", "expired":
+		status.State = async.Failed
+	default:
+		return status, fmt.Errorf("unknown video status %q", name)
+	}
+	return status, nil
+}
+
+// handleVideoCreate forwards POST /v1/videos and tracks the job it returns.
+func (s *Server) handleVideoCreate(w http.ResponseWriter, r *http.Request) {
+	data, err := swaputil.FetchContext(r, s.cfg)
+	if err != nil {
+		swaputil.SendError(w, r, swaputil.ErrNoModelInContext)
+		return
+	}
+	// The same answer for a peer's model and an unknown one, so it tells a
+	// client nothing about models it was not granted.
+	if !s.local.Handles(data.ModelID) {
+		swaputil.SendResponse(w, r, http.StatusNotFound,
+			fmt.Sprintf("no local model %s: %s does not support peer models", data.ModelID, videosPath))
+		return
+	}
+
+	// The job ID is read from the response. Without this header the proxy's
+	// transport negotiates compression itself and hands over plain JSON.
+	r.Header.Del("Accept-Encoding")
+
+	// The lease keeps the model from being swapped out between this request
+	// ending and its job being tracked, and then until the job is done.
+	r, lease := router.WithLease(r)
+	tracked := false
+	defer func() {
+		if !tracked {
+			lease.Release()
+		}
+	}()
+
+	capture := &jobCapture{ResponseWriter: w}
+	s.route(capture, r, data.ModelID)
+
+	// Track before answering, so the client's first status request finds it.
+	if capture.capturing {
+		id := gjson.GetBytes(capture.body.Bytes(), "id").String()
+		if id != "" && lease.Active() {
+			tracked = true
+			// Polling reports a status that cannot be read here.
+			status, _ := videoStatus(capture.body.Bytes())
+			s.trackTask(r, &videoJob{
+				id:    id,
+				model: data.ModelID,
+				wait:  time.Duration(s.cfg.Models[data.ModelID].Async.Wait) * time.Second,
+				lease: lease,
+				auth:  authHeaders(r.Header),
+			}, status, lease)
+		} else {
+			s.logs.ProxyLogs.Warnf("model %s: no job to follow in the response to %s", data.ModelID, videosPath)
+		}
+	}
+	capture.send()
+}
+
+// authHeaders copies the headers a client's credentials can be in.
+func authHeaders(h http.Header) http.Header {
+	auth := make(http.Header)
+	for _, name := range []string{"Authorization", "X-Api-Key"} {
+		if values := h.Values(name); len(values) > 0 {
+			auth[name] = slices.Clone(values)
+		}
+	}
+	return auth
+}
+
+// trackTask follows a job created by r. Until it is done it keeps the lease
+// and is listed with the in-flight requests.
+func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.Status, lease *router.Lease) {
+	// Cancelling the row looks up the task, so the task must be there first.
+	var row string
+	listed := make(chan struct{})
+	task := s.tasks.Track(backend, status, func(status async.Status) {
+		<-listed
+		s.inflight.SetJob(row, inflightJob(backend.ID(), status))
+	})
+	row = s.inflight.AddJob(r, inflightJob(backend.ID(), status))
+	close(listed)
+	go func() {
+		<-task.Done()
+		s.inflight.Remove(row)
+		lease.Release()
+	}()
+}
+
+func inflightJob(id string, status async.Status) swaputil.InflightJob {
+	job := swaputil.InflightJob{ID: id, State: status.State.String()}
+	if status.Progress >= 0 {
+		job.Progress = &status.Progress
+	}
+	return job
+}
+
+// handleVideoJob forwards a request about one job to the model running it. It
+// never starts a model: the job was lost when its model stopped.
+func (s *Server) handleVideoJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	job, ok := s.lookupVideo(id)
+	if !ok {
+		sendVideoNotFound(w, r, id)
+		return
+	}
+	s.routeVia(w, r, job.model, func(w http.ResponseWriter, r *http.Request) {
+		status := &statusWriter{ResponseWriter: w}
+		if !job.lease.Serve(status, r) {
+			if !job.lease.Active() {
+				s.tasks.Remove(id)
+			}
+			sendVideoNotFound(w, r, id)
+			return
+		}
+		if status.err != nil || r.Context().Err() != nil {
+			return
+		}
+		switch {
+		case r.Method == http.MethodDelete && status.code >= 200 && status.code <= 299:
+			s.tasks.Remove(id)
+		case isVideoDownload(r) && status.code == http.StatusOK:
+			s.tasks.Collected(id)
+		}
+	})
+}
+
+func (s *Server) lookupVideo(id string) (*videoJob, bool) {
+	task, ok := s.tasks.Lookup(id)
+	if !ok {
+		return nil, false
+	}
+	job, ok := task.Backend().(*videoJob)
+	return job, ok
+}
+
+// isVideoDownload reports whether r fetches the video itself. OpenAI serves
+// thumbnails and spritesheets from the same path, and a client may read those
+// before the video.
+func isVideoDownload(r *http.Request) bool {
+	if r.Method != http.MethodGet || r.Pattern != "GET "+videosPath+"/{id}/content" {
+		return false
+	}
+	variant := r.URL.Query().Get("variant")
+	return variant == "" || variant == "video"
+}
+
+func sendVideoNotFound(w http.ResponseWriter, r *http.Request, id string) {
+	swaputil.SendResponse(w, r, http.StatusNotFound, fmt.Sprintf("video %s not found", id))
+}
+
+// jobCapture holds back a successful JSON response so the job in it can be
+// tracked before the client sees it. Everything else passes through.
+type jobCapture struct {
+	http.ResponseWriter
+	wroteHeader bool
+	capturing   bool
+	status      int
+	body        bytes.Buffer
+}
+
+func (c *jobCapture) WriteHeader(status int) {
+	if swaputil.IsInformationalStatus(status) {
+		c.ResponseWriter.WriteHeader(status)
+		return
+	}
+	if c.wroteHeader {
+		return
+	}
+	c.wroteHeader = true
+	mediaType, _, _ := mime.ParseMediaType(c.Header().Get("Content-Type"))
+	if status >= 200 && status <= 299 && mediaType == "application/json" {
+		c.capturing = true
+		c.status = status
+		return
+	}
+	c.ResponseWriter.WriteHeader(status)
+}
+
+func (c *jobCapture) Write(b []byte) (int, error) {
+	if !c.wroteHeader {
+		c.WriteHeader(http.StatusOK)
+	}
+	if c.capturing {
+		return c.body.Write(b)
+	}
+	return c.ResponseWriter.Write(b)
+}
+
+func (c *jobCapture) Flush() {
+	if c.capturing {
+		return
+	}
+	if f, ok := c.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// MarkStatus and WroteHeader implement swaputil.StatusMarker.
+func (c *jobCapture) MarkStatus(code int) {
+	if m, ok := c.ResponseWriter.(swaputil.StatusMarker); ok {
+		m.MarkStatus(code)
+	}
+}
+
+func (c *jobCapture) WroteHeader() bool { return c.wroteHeader }
+
+// send delivers a captured response to the client.
+func (c *jobCapture) send() {
+	if c.capturing {
+		c.ResponseWriter.WriteHeader(c.status)
+		_, _ = c.ResponseWriter.Write(c.body.Bytes())
+	}
+}
+
+// statusWriter notes how a response went while passing it through.
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+	err  error
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.code == 0 && !swaputil.IsInformationalStatus(code) {
+		w.code = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.code == 0 {
+		w.code = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(b)
+	if err != nil {
+		w.err = err
+	}
+	return n, err
+}
+
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// MarkAborted implements swaputil.AbortMarker.
+func (w *statusWriter) MarkAborted() { w.err = http.ErrAbortHandler }
+
+// MarkStatus and WroteHeader implement swaputil.StatusMarker.
+func (w *statusWriter) MarkStatus(code int) {
+	if m, ok := w.ResponseWriter.(swaputil.StatusMarker); ok {
+		m.MarkStatus(code)
+	}
+}
+
+func (w *statusWriter) WroteHeader() bool { return w.code != 0 }
+
+// pollRecorder keeps the response to a request llama-swap makes itself.
+type pollRecorder struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (r *pollRecorder) Header() http.Header { return r.header }
+
+func (r *pollRecorder) WriteHeader(status int) {
+	if r.status == 0 && !swaputil.IsInformationalStatus(status) {
+		r.status = status
+	}
+}
+
+func (r *pollRecorder) Write(b []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	if r.body.Len()+len(b) > maxVideoStatusBytes {
+		return 0, io.ErrShortBuffer
+	}
+	return r.body.Write(b)
+}

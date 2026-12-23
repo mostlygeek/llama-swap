@@ -64,6 +64,9 @@ type baseRouter struct {
 
 	runDone chan struct{}
 
+	// late has the *lateRequests of each model, see lateRequests.
+	late sync.Map
+
 	// startGate, when set, is called before every swap with the target model
 	// ID. A non-nil error refuses the swap: nothing is stopped or started and
 	// the swap's waiters get the error. See SetStartGate.
@@ -267,15 +270,22 @@ func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
 // The select on shutdownCtx.Done() is a release valve: if the router is
 // already shutting down, nobody is reading serveDoneCh, so we drop the
 // notification rather than blocking the HTTP goroutine forever.
+//
+// A request with a Lease sends the event when its lease ends instead.
 func (b *baseRouter) trackedServe(modelID string, p process.Process) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		setLocalHint(r, p)
-		defer func() {
+		done := func() {
 			select {
 			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID}:
 			case <-b.shutdownCtx.Done():
 			}
-		}()
+		}
+		if l := leaseFrom(r.Context()); l != nil {
+			l.begin(p, b.lateRequests(modelID), done)
+		} else {
+			defer done()
+		}
 		p.ServeHTTP(w, r)
 	}
 }
@@ -290,6 +300,11 @@ func setLocalHint(r *http.Request, p process.Process) {
 	}
 }
 
+func (b *baseRouter) lateRequests(modelID string) *lateRequests {
+	late, _ := b.late.LoadOrStore(modelID, &lateRequests{})
+	return late.(*lateRequests)
+}
+
 func (b *baseRouter) doSwap(ctx context.Context, modelID string, generation uint64, toStop []string) {
 	timeout := b.healthCheckTimeout()
 
@@ -298,6 +313,12 @@ func (b *baseRouter) doSwap(ctx context.Context, modelID string, generation uint
 		wg.Add(1)
 		go func(p process.Process, id string) {
 			defer wg.Done()
+			late := b.lateRequests(id)
+			defer late.reopen()
+			late.drain(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 			if err := p.Stop(timeout); err != nil {
 				b.logger.Warnf("%s: stopping %s failed: %v", b.name, id, err)
 			}

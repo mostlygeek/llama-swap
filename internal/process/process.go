@@ -88,6 +88,10 @@ type Process interface {
 	// 503 response with an error body identifying llama-swap as the source
 	ServeHTTP(http.ResponseWriter, *http.Request)
 
+	// Hold counts as a request in flight until the returned function is
+	// called, so an idle TTL does not stop a process doing background work.
+	Hold() (release func())
+
 	// Logger returns the monitor that captures this process's stdout/stderr.
 	Logger() *logmon.Monitor
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, liveElapsedMs, requestHeader, sessionID } from "./inflight";
+import { cancelLabel, formatBytes, jobStatus, liveElapsedMs, requestHeader, sessionID } from "./inflight";
 
 describe("inflight helpers", () => {
   it("looks up headers case-insensitively", () => {
@@ -14,6 +14,19 @@ describe("inflight helpers", () => {
   it("formats byte counts", () => {
     expect(formatBytes(42)).toBe("42 B");
     expect(formatBytes(2048)).toBe("2.00 KB");
+  });
+
+  it("describes background jobs", () => {
+    expect(jobStatus({ id: "a", state: "queued", progress: 0 })).toBe("queued");
+    expect(jobStatus({ id: "a", state: "running", progress: 45 })).toBe("running 45%");
+    expect(jobStatus({ id: "a", state: "running" })).toBe("running");
+    expect(jobStatus({ id: "a", state: "completed", progress: 100 })).toBe("waiting for download");
+  });
+
+  it("labels cancelling by what it does", () => {
+    expect(cancelLabel(undefined)).toBe("Cancel request");
+    expect(cancelLabel({ id: "a", state: "running" })).toBe("Cancel job");
+    expect(cancelLabel({ id: "a", state: "completed" })).toBe("Release model (video may be lost)");
   });
 
   it("advances server elapsed time from a client-local receipt time", () => {

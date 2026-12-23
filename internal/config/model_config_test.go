@@ -775,3 +775,28 @@ models:
 	assert.True(t, caps.Empty(), "voices are not advertised in /v1/models")
 	assert.Equal(t, caps.Voices, caps.Merge(ModelCapConfig{Tools: true}).Voices)
 }
+
+func TestConfig_ModelAsyncWait(t *testing.T) {
+	load := func(model string) (int, error) {
+		cfg, err := LoadConfigFromReader(strings.NewReader("models:\n  m:\n    cmd: serve --port ${PORT}\n" + model))
+		return cfg.Models["m"].Async.Wait, err
+	}
+	for name, tc := range map[string]struct {
+		yaml string
+		want int
+	}{
+		"default":       {"", 60},
+		"empty section": {"    async: {}\n", 60},
+		"set":           {"    async:\n      wait: 300\n", 300},
+		"zero":          {"    async:\n      wait: 0\n", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := load(tc.yaml)
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	_, err := load("    async:\n      wait: -1\n")
+	assert.ErrorContains(t, err, "invalid async.wait value -1")
+}
