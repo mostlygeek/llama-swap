@@ -74,9 +74,15 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 			}
 
 			// Restrict Accept-Encoding to encodings we can decompress so the
-			// buffered response body stays parseable.
+			// buffered response body stays parseable. Delete the header when
+			// nothing survives filtering: an empty value would be forwarded
+			// alongside the transport's own gzip. See #1546.
 			if ae := r.Header.Get("Accept-Encoding"); ae != "" {
-				r.Header.Set("Accept-Encoding", filterAcceptEncoding(ae))
+				if filtered := filterAcceptEncoding(ae); filtered != "" {
+					r.Header.Set("Accept-Encoding", filtered)
+				} else {
+					r.Header.Del("Accept-Encoding")
+				}
 			}
 
 			// The router or peer proxy fills the hint in while dispatching:
