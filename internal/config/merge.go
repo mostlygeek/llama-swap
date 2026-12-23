@@ -156,7 +156,34 @@ func parseSource(path string) (*yaml.Node, error) {
 	if root.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("config %s: top-level YAML must be a mapping", path)
 	}
-	return root, nil
+
+	// Decoding rejects anchors that contain themselves and excessive
+	// aliasing, so expandAliases always ends.
+	var decoded any
+	if err := root.Decode(&decoded); err != nil {
+		return nil, fmt.Errorf("failed to parse config %s: %w", path, err)
+	}
+	return expandAliases(root), nil
+}
+
+// expandAliases returns a deep copy of n with every alias replaced by the
+// value it points to. Anchor names are only unique within one file, and
+// merging can move an alias ahead of its anchor, so aliases have to be
+// resolved before sources are merged into one document.
+func expandAliases(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.AliasNode {
+		return expandAliases(n.Alias)
+	}
+	expanded := *n
+	expanded.Anchor = ""
+	// yaml.v3 can write a comment inside a flow list or map in a way that
+	// no longer parses. The merged document doesn't need them.
+	expanded.HeadComment, expanded.LineComment, expanded.FootComment = "", "", ""
+	expanded.Content = make([]*yaml.Node, len(n.Content))
+	for i, child := range n.Content {
+		expanded.Content[i] = expandAliases(child)
+	}
+	return &expanded
 }
 
 // mergeNodes merges src into dst (both MappingNodes) in place. Keys present in
