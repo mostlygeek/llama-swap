@@ -119,8 +119,9 @@ type task struct {
 
 	done      chan struct{}
 	closeDone func()
-	// collected is closed when the result was delivered.
-	collected      chan struct{}
+	// collected is done when the result was delivered or the task is no longer
+	// followed. Polls use it, so that a slow one does not hold the model.
+	collected      context.Context
 	closeCollected func()
 
 	mu     sync.Mutex
@@ -183,16 +184,15 @@ func NewTracker(logger Logger) *Tracker {
 func (t *Tracker) Track(backend Backend, status Status, changed func(Status)) Task {
 	ctx, stop := context.WithCancel(t.ctx)
 	tk := &task{
-		backend:   backend,
-		tracker:   t,
-		changed:   changed,
-		stop:      stop,
-		done:      make(chan struct{}),
-		collected: make(chan struct{}),
-		status:    status,
+		backend: backend,
+		tracker: t,
+		changed: changed,
+		stop:    stop,
+		done:    make(chan struct{}),
+		status:  status,
 	}
 	tk.closeDone = sync.OnceFunc(func() { close(tk.done) })
-	tk.closeCollected = sync.OnceFunc(func() { close(tk.collected) })
+	tk.collected, tk.closeCollected = context.WithCancel(ctx)
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -256,7 +256,7 @@ func (t *Tracker) follow(ctx context.Context, tk *task) {
 
 	state := t.pollUntilEnded(ctx, tk)
 	if state == Completed {
-		state = t.waitForCollection(ctx, tk)
+		state = t.waitForCollection(tk)
 	}
 	if ctx.Err() != nil || state == Gone {
 		t.logger.Infof("async task %s: removed, done with model %s", tk.ID(), tk.Model())
@@ -275,20 +275,18 @@ func (t *Tracker) follow(ctx context.Context, tk *task) {
 // is up, or Gone when there is nothing left to collect. It keeps polling to
 // notice that: the wait may have no limit, and the server can stop or discard
 // the result in the meantime.
-func (t *Tracker) waitForCollection(ctx context.Context, tk *task) State {
-	var expired <-chan time.Time
+func (t *Tracker) waitForCollection(tk *task) State {
+	ctx := tk.collected
 	if wait := tk.backend.Wait(); wait > 0 {
-		expired = time.After(wait)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
 	}
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return Gone
-		case <-tk.collected:
-			return Completed
-		case <-expired:
 			return Completed
 		case <-ticker.C:
 		}
@@ -313,14 +311,12 @@ func (t *Tracker) pollUntilEnded(ctx context.Context, tk *task) State {
 	lastAnswer := time.Now()
 	for {
 		select {
-		case <-ctx.Done():
-			return Gone
-		case <-tk.collected:
+		case <-tk.collected.Done():
 			return Completed
 		case <-ticker.C:
 		}
 
-		pollCtx, cancel := context.WithTimeout(ctx, pollTimeout)
+		pollCtx, cancel := context.WithTimeout(tk.collected, pollTimeout)
 		status, err := tk.backend.Poll(pollCtx)
 		cancel()
 		if ctx.Err() != nil {

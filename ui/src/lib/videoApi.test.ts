@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiFetch } from "./uiAuth";
-import { createVideo, deleteVideo, downloadVideo, VideoNotFoundError, VIDEO_POLL_MS, waitForVideo } from "./videoApi";
+import { createVideo, deleteVideo, downloadVideo, VideoNotFoundError, VIDEO_DELETE_TIMEOUT_MS, VIDEO_POLL_MS, waitForVideo } from "./videoApi";
 
 vi.mock("./uiAuth", () => ({ apiFetch: vi.fn() }));
 const fetchMock = vi.mocked(apiFetch);
@@ -75,6 +75,15 @@ describe("videoApi", () => {
     await done;
     await vi.advanceTimersByTimeAsync(VIDEO_POLL_MS * 3);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up on a delete that is never answered", async () => {
+    fetchMock.mockImplementation((_path, init) => new Promise((_resolve, reject) => {
+      init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason));
+    }));
+    const done = expect(deleteVideo("video_1")).rejects.toThrow("did not confirm");
+    await vi.advanceTimersByTimeAsync(VIDEO_DELETE_TIMEOUT_MS);
+    await done;
   });
 
   it("downloads and deletes by id", async () => {

@@ -164,10 +164,15 @@ func authHeaders(h http.Header) http.Header {
 // trackTask follows a job created by r. Until it is done it keeps the lease
 // and is listed with the in-flight requests.
 func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.Status, lease *router.Lease) {
-	row := s.inflight.AddJob(r, inflightJob(backend.ID(), status))
+	// Cancelling the row looks up the task, so the task must be there first.
+	var row string
+	listed := make(chan struct{})
 	task := s.tasks.Track(backend, status, func(status async.Status) {
+		<-listed
 		s.inflight.SetJob(row, inflightJob(backend.ID(), status))
 	})
+	row = s.inflight.AddJob(r, inflightJob(backend.ID(), status))
+	close(listed)
 	go func() {
 		<-task.Done()
 		s.inflight.Remove(row)

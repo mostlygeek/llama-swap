@@ -24,6 +24,8 @@ type fakeBackend struct {
 	state atomic.Int32
 	err   atomic.Pointer[error]
 	polls atomic.Int32
+	// hang makes polls wait for their context.
+	hang atomic.Bool
 
 	cancels   atomic.Int32
 	cancelErr error
@@ -32,8 +34,12 @@ type fakeBackend struct {
 func (j *fakeBackend) ID() string          { return j.id }
 func (j *fakeBackend) Model() string       { return "m" }
 func (j *fakeBackend) Wait() time.Duration { return j.wait }
-func (j *fakeBackend) Poll(context.Context) (Status, error) {
+func (j *fakeBackend) Poll(ctx context.Context) (Status, error) {
 	j.polls.Add(1)
+	if j.hang.Load() {
+		<-ctx.Done()
+		return Status{}, ctx.Err()
+	}
 	if err := j.err.Load(); err != nil {
 		return Status{}, *err
 	}
@@ -153,6 +159,34 @@ func TestAsync_CollectedBeforePollSeesIt(t *testing.T) {
 		tr.Collected("a")
 		synctest.Wait()
 		assert.True(t, isDone(j))
+	})
+}
+
+func TestAsync_SlowPollDoesNotDelayDone(t *testing.T) {
+	for _, completed := range []bool{false, true} {
+		backend := &fakeBackend{id: "a", wait: time.Minute}
+		testTracker(t, backend, func(tr *Tracker, j Task) {
+			if completed {
+				backend.set(Completed)
+				pass(pollInterval)
+			}
+			backend.hang.Store(true)
+			pass(pollInterval + time.Second)
+			assert.False(t, isDone(j))
+			tr.Collected("a")
+			synctest.Wait()
+			assert.True(t, isDone(j), "collected during a poll, completed=%v", completed)
+			_, ok := tr.Lookup("a")
+			assert.True(t, ok)
+		})
+	}
+	backend := &fakeBackend{id: "a", wait: 3 * time.Second}
+	testTracker(t, backend, func(tr *Tracker, j Task) {
+		backend.set(Completed)
+		pass(pollInterval)
+		backend.hang.Store(true)
+		pass(3*time.Second + time.Millisecond)
+		assert.True(t, isDone(j), "expired during a poll")
 	})
 }
 

@@ -5,6 +5,7 @@ import { apiFetch } from "./uiAuth";
 export const VIDEO_POLL_MS = 2_000;
 /** Failed status requests in a row before giving up on a job. */
 const MAX_POLL_FAILURES = 5;
+export const VIDEO_DELETE_TIMEOUT_MS = 30_000;
 
 /** The job no longer exists, usually because its model was stopped. */
 export class VideoNotFoundError extends Error {
@@ -37,7 +38,16 @@ export async function createVideo(body: VideoGenerationRequest, signal?: AbortSi
 
 /** Cancels a running job, or deletes a finished one. */
 export async function deleteVideo(id: string): Promise<void> {
-  await request(`/${encodeURIComponent(id)}`, { method: "DELETE" });
+  const deadline = new AbortController();
+  const timer = setTimeout(
+    () => deadline.abort(new Error("The server did not confirm that the video was deleted.")),
+    VIDEO_DELETE_TIMEOUT_MS
+  );
+  try {
+    await request(`/${encodeURIComponent(id)}`, { method: "DELETE", signal: deadline.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Downloading also tells llama-swap that it may swap the model out. */

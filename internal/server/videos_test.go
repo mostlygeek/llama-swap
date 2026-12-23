@@ -17,6 +17,8 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
+	"github.com/mostlygeek/llama-swap/internal/router"
+	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/assert"
@@ -380,4 +382,27 @@ func TestServer_VideoTruncatedDownloadKeepsModel(t *testing.T) {
 	upstream.truncate.Store(false)
 	assert.Equal(t, videoFixture(t, "video.mp4"), download())
 	assertSwapped(t, s, other)
+}
+
+func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
+	s := newTestServer(newStubRouter([]string{"m"}, "ok"), newStubRouter(nil, ""))
+	t.Cleanup(func() { s.tasks.Close(); s.store.Close() })
+	for i := range 200 {
+		id := fmt.Sprintf("video_%d", i)
+		tracked := make(chan bool)
+		go func() {
+			for {
+				if row := inflightVideo(s); row != nil && row.Job.ID == id {
+					_, ok := s.tasks.Lookup(id)
+					tracked <- ok
+					return
+				}
+			}
+		}()
+		r, lease := router.WithLease(httptest.NewRequest("POST", "/v1/videos", nil))
+		s.trackTask(r, &videoJob{id: id, model: "m", lease: lease}, async.Status{}, lease)
+		require.True(t, <-tracked, "listed before it was tracked")
+		s.tasks.Remove(id)
+		require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, time.Millisecond)
+	}
 }
