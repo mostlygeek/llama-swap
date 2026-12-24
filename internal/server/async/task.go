@@ -167,16 +167,21 @@ func (tk *task) Cancel(ctx context.Context) error {
 	}
 	if stopped {
 		tk.tracker.forget(tk)
-		return nil
+	} else {
+		tk.setCancelled()
 	}
-	// The work can complete before it gets to stop. Nobody is going to collect
-	// that result. Check the status after setting cancelled, as follow does it
-	// the other way around.
+	return nil
+}
+
+// setCancelled keeps the task from waiting for its result to be collected: the
+// work can complete before it gets to stop, and nobody wants that result.
+func (tk *task) setCancelled() {
+	// Check the status after setting cancelled, as follow does it the other
+	// way around.
 	tk.cancelled.Store(true)
 	if tk.Status().State.Ended() {
 		tk.closeCollected()
 	}
-	return nil
 }
 
 // Tracker follows tasks from creation until they are forgotten.
@@ -246,6 +251,17 @@ func (t *Tracker) Collected(id string) {
 	t.mu.Unlock()
 	if ok {
 		tk.closeCollected()
+	}
+}
+
+// Cancelled reports that the server was asked to stop a task by other means
+// than Task.Cancel. The task is followed until it did.
+func (t *Tracker) Cancelled(id string) {
+	t.mu.Lock()
+	tk, ok := t.tasks[id]
+	t.mu.Unlock()
+	if ok {
+		tk.setCancelled()
 	}
 }
 

@@ -147,6 +147,16 @@ func TestServer_SdcppClientCancel(t *testing.T) {
 	assertSwapped(t, s, other)
 }
 
+func TestServer_SdcppClientCancelThatCompletes(t *testing.T) {
+	s, u := newSdcppServer(t, 0)
+	u.status.Store("generating")
+	other := requestOther(t, s)
+	assert.Equal(t, http.StatusOK, videoCall(s, "POST", sdcppJobPath+"/cancel", "").Code)
+	assertBlocked(t, s, other)
+	u.status.Store("completed")
+	assertSwapped(t, s, other)
+}
+
 func TestServer_SdcppInflightCancel(t *testing.T) {
 	s, u := newSdcppServer(t, 60)
 	other := requestOther(t, s)

@@ -304,6 +304,11 @@ func (s *Server) handleVideoJob(api *videoAPI, w http.ResponseWriter, r *http.Re
 			sendVideoNotFound(w, r, id)
 			return
 		}
+		if api.slowCancel && r.Method == api.cancelMethod && status.code == http.StatusOK {
+			// Even if the client did not stay for the answer.
+			s.tasks.Cancelled(id)
+			return
+		}
 		if status.err != nil || r.Context().Err() != nil {
 			return
 		}
