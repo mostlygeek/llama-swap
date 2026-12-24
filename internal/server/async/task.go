@@ -12,6 +12,7 @@ package async
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -127,6 +128,9 @@ type task struct {
 	collected      context.Context
 	closeCollected func()
 
+	// cancelled is set when the work was asked to stop but goes on for a while.
+	cancelled atomic.Bool
+
 	mu     sync.Mutex
 	status Status
 }
@@ -163,6 +167,14 @@ func (tk *task) Cancel(ctx context.Context) error {
 	}
 	if stopped {
 		tk.tracker.forget(tk)
+		return nil
+	}
+	// The work can complete before it gets to stop. Nobody is going to collect
+	// that result. Check the status after setting cancelled, as follow does it
+	// the other way around.
+	tk.cancelled.Store(true)
+	if tk.Status().State.Ended() {
+		tk.closeCollected()
 	}
 	return nil
 }
@@ -261,7 +273,7 @@ func (t *Tracker) follow(ctx context.Context, tk *task) {
 	defer tk.closeDone()
 
 	state := t.pollUntilEnded(ctx, tk)
-	if state == Completed {
+	if state == Completed && !tk.cancelled.Load() {
 		state = t.waitForCollection(tk)
 	}
 	if ctx.Err() != nil || state == Gone {

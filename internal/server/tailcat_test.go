@@ -10,6 +10,8 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/router"
+	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/tailcat"
 )
 
@@ -197,6 +199,54 @@ func TestServer_TailcatAdminUnlocksNormalSurface(t *testing.T) {
 	s.ServeTailcatHTTP(w, tailcatRequest(http.MethodGet, "/api/version", ""))
 	if w.Code != http.StatusOK {
 		t.Fatalf("admin API status = %d body=%q", w.Code, w.Body.String())
+	}
+}
+
+func TestServer_TailcatVideosFollowModelAllowlist(t *testing.T) {
+	for _, api := range videoAPIs {
+		t.Run(api.createPath, func(t *testing.T) {
+			s := newTailcatPolicyServer(t, "")
+			t.Cleanup(s.tasks.Close)
+			call := func(method, path, body string) int {
+				w := httptest.NewRecorder()
+				s.ServeTailcatHTTP(w, tailcatRequest(method, path, body))
+				return w.Code
+			}
+			if got := call("POST", api.createPath, `{"model":"public"}`); got != http.StatusNotFound {
+				t.Fatalf("create without admin = %d, want 404", got)
+			}
+
+			s.cfg.Tailcat.Admin = true
+			if got := call("POST", api.createPath, `{"model":"public"}`); got != http.StatusOK {
+				t.Fatalf("create with an exposed model = %d, want 200", got)
+			}
+			if got := call("POST", api.createPath, `{"model":"hidden"}`); got != http.StatusNotFound {
+				t.Fatalf("create with a hidden model = %d, want 404", got)
+			}
+
+			// A job that is reached gets removed, as its lease never began.
+			for _, tt := range []struct {
+				name    string
+				job     *videoJob
+				reached bool
+			}{
+				{"hidden model", &videoJob{model: "hidden"}, false},
+				{"created through an exposed alias", &videoJob{model: "real", tailcat: true}, true},
+				{"exposed model", &videoJob{model: "real"}, true},
+			} {
+				if tt.name == "exposed model" {
+					s.cfg.Tailcat.Models = []string{"real"}
+				}
+				_, lease := router.WithLease(tailcatRequest("POST", api.createPath, ""))
+				tt.job.api, tt.job.id, tt.job.lease = api, "job", lease
+				s.tasks.Track(tt.job, async.Status{}, nil)
+				call("GET", api.jobsPath+"/job", "")
+				if _, tracked := s.tasks.Lookup("job"); tracked == tt.reached {
+					t.Errorf("%s: reached = %v, want %v", tt.name, !tracked, tt.reached)
+				}
+				s.tasks.Remove("job")
+			}
+		})
 	}
 }
 

@@ -292,20 +292,21 @@
       <Button variant="outline" class="h-9" onclick={() => (showSettings = true)} disabled={!$selectedModelStore}>
         Settings{sdcppChanges > 0 ? ` (${sdcppChanges})` : ""}
       </Button>
-      <SdcppVideoSettings
-        bind:open={showSettings}
-        model={$selectedModelStore}
-        bind:settings={() => sdcppSettings, setSdcppSettings}
-        bind:files={sdcppFiles}
-        bind:loras={sdcppLoras}
-        bind:reading={sdcppReading}
-      />
     {:else}
       <label class="flex items-center gap-2 text-sm text-muted-foreground">
         <Input type="number" class="h-8 w-20" bind:value={$secondsStore} min="1" step="1" />
         seconds
       </label>
     {/if}
+    <!-- Stays when the API changes, because it may still be reading files. -->
+    <SdcppVideoSettings
+      bind:open={showSettings}
+      model={$selectedModelStore}
+      bind:settings={() => sdcppSettings, setSdcppSettings}
+      bind:files={sdcppFiles}
+      bind:loras={sdcppLoras}
+      bind:reading={sdcppReading}
+    />
   </div>
 
   {#if !$hasListedModels}

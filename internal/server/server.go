@@ -535,7 +535,7 @@ func (s *Server) routes() {
 		}
 		rt.handle("GET "+path, grant.Inference, h)
 	}
-	for _, api := range []*videoAPI{openAIVideos, sdcppVideos} {
+	for _, api := range videoAPIs {
 		job := func(w http.ResponseWriter, r *http.Request) { s.handleVideoJob(api, w, r) }
 		rt.handle("POST "+api.createPath, grant.Inference, modelChain.ThenFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.handleVideoCreate(api, w, r)
@@ -666,7 +666,8 @@ func (s *Server) ServeTailcatHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if inference && r.Method != http.MethodOptions {
+	// Requests about a video job do not name a model; see handleVideoJob.
+	if (inference || isVideoCreate(r)) && r.Method != http.MethodOptions {
 		// Normalize first so the model lookup sees the same body format the
 		// model chain will. A body over the size cap gets a 413 so the client
 		// knows to send less; other body errors look like an unknown model.

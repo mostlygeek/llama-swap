@@ -56,6 +56,14 @@ var openAIVideos = &videoAPI{
 	status:       videoStatus,
 }
 
+var videoAPIs = []*videoAPI{openAIVideos, sdcppVideos}
+
+func isVideoCreate(r *http.Request) bool {
+	return r.Method == http.MethodPost && slices.ContainsFunc(videoAPIs, func(api *videoAPI) bool {
+		return r.URL.Path == api.createPath
+	})
+}
+
 // maxVideoStatusBytes bounds a status, which is small JSON once the contents
 // of long strings are left out.
 const maxVideoStatusBytes = 1 << 20
@@ -73,6 +81,9 @@ type videoJob struct {
 	// host is the Host the job was created with, which the model server is
 	// known to accept.
 	host string
+	// tailcat is set when a Tailcat client created the job, for which the model
+	// had to be one that Tailcat exposes.
+	tailcat bool
 	// completed is only used by Poll, which is never called concurrently.
 	completed bool
 }
@@ -202,6 +213,8 @@ func (s *Server) handleVideoCreate(api *videoAPI, w http.ResponseWriter, r *http
 				lease: lease,
 				auth:  authHeaders(r.Header),
 				host:  r.Host,
+
+				tailcat: isTailcatRequest(r.Context()),
 			}, status, lease)
 		} else {
 			s.logs.ProxyLogs.Warnf("model %s: no job to follow in the response to %s", data.ModelID, api.createPath)
@@ -270,6 +283,9 @@ func inflightJob(id string, status async.Status) swaputil.InflightJob {
 func (s *Server) handleVideoJob(api *videoAPI, w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	job, ok := s.lookupVideo(api, id)
+	if ok && isTailcatRequest(r.Context()) && !job.tailcat && !tailcatModelAllowed(s.cfg.Tailcat.Models, job.model) {
+		ok = false
+	}
 	if !ok {
 		sendVideoNotFound(w, r, id)
 		return

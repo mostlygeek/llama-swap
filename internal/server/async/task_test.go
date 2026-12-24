@@ -294,6 +294,18 @@ func TestAsync_CancelFollowsUntilStopped(t *testing.T) {
 	})
 }
 
+func TestAsync_CancelledTaskThatCompletes(t *testing.T) {
+	b := &fakeBackend{id: "a", slowCancel: true}
+	b.set(Running)
+	testTracker(t, b, func(tr *Tracker, j Task) {
+		pass(pollInterval)
+		b.set(Completed) // before the tracker noticed
+		assert.NoError(t, j.Cancel(t.Context()))
+		pass(pollInterval)
+		assert.True(t, isDone(j), "nobody waits for the result of a cancelled task")
+	})
+}
+
 func TestAsync_CancelCompletedKeepsResult(t *testing.T) {
 	backend := &fakeBackend{id: "a", wait: time.Hour}
 	testTracker(t, backend, func(tr *Tracker, j Task) {

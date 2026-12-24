@@ -155,6 +155,15 @@ test("TestVideoSdcpp_GenerateWaitsForSelectedFiles", async ({ page }) => {
   await expect(generateButton).toBeDisabled();
   await page.getByPlaceholder("Describe the video").press("Enter");
 
+  const chooseApi = async (name: string) => {
+    await page.getByLabel("Video API").click();
+    await page.getByRole("option", { name }).click();
+  };
+  await chooseApi("OpenAI");
+  await expect(generateButton).toBeEnabled();
+  await chooseApi("SD.cpp");
+  await expect(generateButton).toBeDisabled();
+
   await finishReads();
   await expect(generateButton).toBeEnabled();
   await page.getByRole("button", { name: "Settings (1)" }).click();
