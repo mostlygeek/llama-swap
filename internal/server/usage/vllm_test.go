@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"math"
 	"testing"
 
 	"github.com/mostlygeek/llama-swap/internal/hint"
@@ -99,4 +100,50 @@ func TestUsage_VLLM_IgnoresTimings(t *testing.T) {
 	assert.Equal(t, 28, u.Tokens.InputTokens, "usage block is still read")
 	assert.Equal(t, -1, u.Tokens.CachedTokens, "cache_n is llama-server's")
 	assert.Equal(t, -1.0, u.Tokens.TokensPerSecond)
+}
+
+func TestUsage_VLLM_SpeculativeMeanLengths(t *testing.T) {
+	// 1CatRT reports the means directly; they must be taken as-is.
+	u := parseUsageJSON(t, hint.VLLM, "/v1/chat/completions",
+		`{"usage":{"prompt_tokens":42,"completion_tokens":128},"metrics":{"speculative_decoding":{"num_draft_tokens":12,"num_accepted_draft_tokens":7,"mean_draft_length":2.5,"mean_accept_length":1.5}}}`)
+	assert.Equal(t, 2.5, u.Tokens.DraftMeanLength)
+	assert.Equal(t, 1.5, u.Tokens.DraftAccMeanLength)
+}
+
+func TestUsage_VLLM_SpeculativeMeanLengthsReportedZero(t *testing.T) {
+	// An explicitly reported 0 mean (nothing accepted) is a measured
+	// value, not the unknown sentinel.
+	u := parseUsageJSON(t, hint.VLLM, "/v1/chat/completions",
+		`{"usage":{"prompt_tokens":42,"completion_tokens":128},"metrics":{"speculative_decoding":{"num_draft_tokens":12,"num_accepted_draft_tokens":0,"mean_draft_length":3.0,"mean_accept_length":0}}}`)
+	assert.Equal(t, 12, u.Tokens.DraftTokens)
+	assert.Equal(t, 0, u.Tokens.DraftAccTokens)
+	assert.Equal(t, 3.0, u.Tokens.DraftMeanLength)
+	assert.Equal(t, 0.0, u.Tokens.DraftAccMeanLength, "reported zero mean stays 0, not -1")
+}
+
+func TestUsage_VLLM_SpeculativeMeanLengthsNotDerived(t *testing.T) {
+	// Means are only stored when the upstream reports them; a step count
+	// is never used to derive them. Counters without reported means stay
+	// unknown (-1) even when num_spec_steps is present.
+	u := parseUsageJSON(t, hint.VLLM, "/v1/chat/completions",
+		`{"usage":{"prompt_tokens":42,"completion_tokens":128},"metrics":{"speculative_decoding":{"num_spec_steps":3,"num_draft_tokens":10,"num_accepted_draft_tokens":4}}}`)
+	assert.Equal(t, 10, u.Tokens.DraftTokens)
+	assert.Equal(t, 4, u.Tokens.DraftAccTokens)
+	assert.Equal(t, -1.0, u.Tokens.DraftMeanLength)
+	assert.Equal(t, -1.0, u.Tokens.DraftAccMeanLength)
+}
+
+func TestUsage_VLLM_SpeculativeMeanLengthsNonFinite(t *testing.T) {
+	// JSON cannot spell NaN, but an overflowing exponent parses as +Inf.
+	// Non-finite means must not reach the SQLite column: they become the
+	// unknown sentinel.
+	assert.Equal(t, -1.0, measuredMean(math.NaN()))
+	assert.Equal(t, -1.0, measuredMean(math.Inf(1)))
+	assert.Equal(t, -1.0, measuredMean(math.Inf(-1)))
+	assert.Equal(t, 2.5, measuredMean(2.5))
+
+	u := parseUsageJSON(t, hint.VLLM, "/v1/chat/completions",
+		`{"usage":{"prompt_tokens":42,"completion_tokens":128},"metrics":{"speculative_decoding":{"num_draft_tokens":10,"num_accepted_draft_tokens":4,"mean_draft_length":1e400,"mean_accept_length":1e400}}}`)
+	assert.Equal(t, -1.0, u.Tokens.DraftMeanLength)
+	assert.Equal(t, -1.0, u.Tokens.DraftAccMeanLength)
 }

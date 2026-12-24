@@ -135,6 +135,7 @@
       { id: "cache_restore_ms", label: "KV restore", defaultVisible: false },
       { id: "prompt_ms", label: "Prefill time", defaultVisible: false },
       { id: "decode_ms", label: "Decode time", defaultVisible: false },
+      { id: "mean_len", label: "Mean len", defaultVisible: false },
       { id: "prompt_speed", label: "Prefill", defaultVisible: true },
       { id: "gen_speed", label: "Decode", defaultVisible: true },
       { id: "duration", label: "Duration", defaultVisible: true },
@@ -572,6 +573,16 @@
           row.original.tokens.decode_ms < 0
             ? "-"
             : formatDuration(row.original.tokens.decode_ms),
+      },
+      {
+        id: "mean_len",
+        accessorFn: (row) => row.tokens.draft_acc_mean_length,
+        header: () => renderComponent(HeaderLabel, { label: "Mean len", tooltip: "mean accepted tokens per speculative step" }),
+        cell: ({ row }) =>
+          Number.isFinite(row.original.tokens.draft_acc_mean_length) &&
+          row.original.tokens.draft_acc_mean_length >= 0
+            ? row.original.tokens.draft_acc_mean_length.toFixed(2)
+            : "-",
       },
       {
         id: "prompt_speed",

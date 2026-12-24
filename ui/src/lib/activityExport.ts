@@ -188,6 +188,11 @@ export function activityCellText(row: ActivityLogEntry, columnId: string): strin
       return row.tokens.prompt_ms < 0 ? "-" : formatDuration(row.tokens.prompt_ms);
     case "decode_ms":
       return row.tokens.decode_ms < 0 ? "-" : formatDuration(row.tokens.decode_ms);
+    case "mean_len":
+      return Number.isFinite(row.tokens.draft_acc_mean_length) &&
+        row.tokens.draft_acc_mean_length >= 0
+        ? row.tokens.draft_acc_mean_length.toFixed(2)
+        : "-";
     case "queue_ms":
       return row.tokens.queue_ms < 0 ? "-" : formatDuration(row.tokens.queue_ms, { subSecondMs: true });
     case "cache_restore_ms":

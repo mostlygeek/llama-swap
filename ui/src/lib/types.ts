@@ -71,6 +71,8 @@ export interface TokenMetrics {
   draft_acc_tokens: number;
   /** Speculative decoding rounds; only some servers report it (-1 unknown). */
   draft_rounds: number;
+  draft_mean_length: number;
+  draft_acc_mean_length: number;
   input_tokens: number;
   output_tokens: number;
   /** Server-reported phase durations in ms (-1 unknown). */
