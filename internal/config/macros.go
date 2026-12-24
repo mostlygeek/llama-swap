@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -250,6 +251,21 @@ func mergeModelMacros(modelID string, global, model MacroList) MacroList {
 		if !found {
 			merged = append(merged, entry)
 		}
+	}
+
+	// An override takes the global's place in the list, so the macros after
+	// that place have had their turn before its value appears. Expand the ones
+	// it may use now: the model macros defined before it, then the globals
+	// after its place.
+	for i := len(global); i > 0; i-- {
+		n := slices.IndexFunc(model, func(entry MacroEntry) bool {
+			return entry.Name == merged[i].Name
+		})
+		if n < 0 {
+			continue
+		}
+		value := substituteMacroList(merged[i].Value, model[:n])
+		merged[i].Value = substituteMacroList(value, merged[i+1:len(global)+1])
 	}
 	return merged
 }
