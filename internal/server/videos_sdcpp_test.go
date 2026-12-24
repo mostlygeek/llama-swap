@@ -152,8 +152,12 @@ func TestServer_SdcppInflightCancel(t *testing.T) {
 	other := requestOther(t, s)
 	assertBlocked(t, s, other)
 	assert.Equal(t, http.StatusOK, videoCall(s, "POST", "/api/inflight/"+inflightVideo(s).ID+"/cancel", "").Code)
-	assertSwapped(t, s, other)
 	assert.EqualValues(t, 1, u.cancels.Load())
+	assertBlocked(t, s, other)
+	assert.NotNil(t, inflightVideo(s), "listed until sd-server stopped the job")
+	u.status.Store("cancelled")
+	assertSwapped(t, s, other)
+	assert.Nil(t, inflightVideo(s))
 }
 
 func TestServer_SdcppExpiredResultEndsWait(t *testing.T) {
@@ -189,7 +193,20 @@ func TestServer_SdcppStatus(t *testing.T) {
 }
 
 func TestServer_JSONOutline(t *testing.T) {
-	long := strings.Repeat(`\"\\x`, 1000)
+	for _, long := range []string{
+		strings.Repeat(`\"\\x`, 1000),
+		strings.Repeat("x", maxOutlineString-1) + `\u0041\u0022tail`,
+		strings.Repeat("x", maxOutlineString) + `\u0041tail`,
+	} {
+		testJSONOutline(t, long)
+	}
+
+	_, err := (&jsonOutline{}).Write(make([]byte, maxVideoStatusBytes+1))
+	assert.ErrorIs(t, err, io.ErrShortBuffer)
+}
+
+func testJSONOutline(t *testing.T, long string) {
+	t.Helper()
 	in := `{"a":"` + long + `","b":{"c":"\\"},"status":"completed"}`
 	var o jsonOutline
 	for _, c := range []byte(in) { // escapes split over writes
@@ -200,7 +217,4 @@ func TestServer_JSONOutline(t *testing.T) {
 	assert.Less(t, o.buf.Len(), 1000)
 	assert.Equal(t, `\`, gjson.GetBytes(o.buf.Bytes(), "b.c").String())
 	assert.Equal(t, "completed", gjson.GetBytes(o.buf.Bytes(), "status").String())
-
-	_, err := (&jsonOutline{}).Write(make([]byte, maxVideoStatusBytes+1))
-	assert.ErrorIs(t, err, io.ErrShortBuffer)
 }

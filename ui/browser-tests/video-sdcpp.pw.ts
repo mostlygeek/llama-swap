@@ -129,3 +129,44 @@ test("TestVideoSdcpp_AviIsOfferedForDownload", async ({ page }) => {
   await expect(page.getByText("Browsers cannot play AVI")).toBeVisible();
   await expect(page.getByLabel("Download video")).toHaveAttribute("download", "job_1.avi");
 });
+
+test("TestVideoSdcpp_GenerateWaitsForSelectedFiles", async ({ page }) => {
+  // Reads finish only when the test says so.
+  await page.addInitScript(() => {
+    const read = FileReader.prototype.readAsDataURL;
+    const held: (() => void)[] = [];
+    FileReader.prototype.readAsDataURL = function (file) { held.push(() => read.call(this, file)); };
+    Object.assign(window, { finishReads: () => held.splice(0).forEach((start) => start()) });
+  });
+  const finishReads = () => page.evaluate(() => (window as unknown as { finishReads(): void }).finishReads());
+  const { server, pixel } = await open(page);
+  server.status = "completed";
+  const select = (name: string) =>
+    page.getByRole("dialog").getByLabel("First frame").setInputFiles({ name, mimeType: "image/png", buffer: pixel });
+  const generateButton = page.getByRole("button", { name: "Generate", exact: true });
+
+  await page.getByPlaceholder("Describe the video").fill("a red ball");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByText("Images, video and audio").click();
+  await select("dropped.png");
+  await page.getByRole("button", { name: "Reset" }).click();
+  await select("kept.png");
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(generateButton).toBeDisabled();
+  await page.getByPlaceholder("Describe the video").press("Enter");
+
+  await finishReads();
+  await expect(generateButton).toBeEnabled();
+  await page.getByRole("button", { name: "Settings (1)" }).click();
+  await page.getByText("Images, video and audio").click();
+  await expect(page.getByText("kept.png")).toBeVisible();
+  await page.getByRole("button", { name: "Reset" }).click();
+
+  await select("late.png");
+  await page.getByRole("button", { name: "Reset" }).click();
+  await finishReads();
+  await page.getByRole("button", { name: "Done" }).click();
+  await generateButton.click();
+  await expect(page.locator("video")).toBeVisible();
+  expect(server.requests).toEqual([{ model: "test-video", prompt: "a red ball", preview: "proj" }]);
+});

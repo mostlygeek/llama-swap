@@ -26,6 +26,8 @@
     settings: SdcppSettings;
     files: Record<string, SdcppFile[]>;
     loras: SdcppLora[];
+    /** How many selections are still being read, and not in files yet. */
+    reading: number;
   }
 
   let {
@@ -34,12 +36,15 @@
     settings = $bindable(),
     files = $bindable(),
     loras = $bindable(),
+    reading = $bindable(),
   }: Props = $props();
 
   let loaded = $state<{ model: string; capabilities: SdcppCapabilities } | null>(null);
   let failed = $state<{ model: string; message: string } | null>(null);
   let loadingModel = $state<string | null>(null);
   let fileError = $state<string | null>(null);
+  /** Changes on reset, to ignore the files selected before it. */
+  let revision = 0;
 
   let capabilities = $derived(loaded?.model === model ? loaded.capabilities : null);
   let loadError = $derived(failed?.model === model ? failed.message : null);
@@ -92,12 +97,17 @@
     const picked = Array.from(input.files ?? []);
     input.value = "";
     fileError = null;
+    if (picked.length === 0) return;
+    const started = revision;
+    reading++;
     try {
       const added = await Promise.all(picked.map(async (file) => ({ name: file.name, data: await fileToDataUrl(file) })));
-      if (added.length === 0) return;
+      if (started !== revision) return;
       files = { ...files, [media.key]: media.multiple ? [...(files[media.key] ?? []), ...added] : added };
     } catch (err) {
-      fileError = err instanceof Error ? err.message : "Failed to read file";
+      if (started === revision) fileError = err instanceof Error ? err.message : "Failed to read file";
+    } finally {
+      if (started === revision) reading--;
     }
   }
 
@@ -110,6 +120,8 @@
   }
 
   function reset() {
+    revision++;
+    reading = 0;
     settings = {};
     files = {};
     loras = [];

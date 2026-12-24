@@ -70,7 +70,8 @@ type Task interface {
 	// its result was collected or given up on, or it was cancelled. Status
 	// can say Completed well before that.
 	Done() <-chan struct{}
-	// Cancel stops the task and forgets it. A task that has already ended
+	// Cancel stops the task and forgets it. When the backend needs time to
+	// stop, the task is followed until it did. A task that has already ended
 	// only stops needing its model; the backend is not asked to delete its
 	// result.
 	Cancel(ctx context.Context) error
@@ -87,7 +88,9 @@ type Backend interface {
 	// the task is assumed to be running until errors persist.
 	Poll(ctx context.Context) (Status, error)
 	// Cancel stops the work. It is only called for a task that has not ended.
-	Cancel(ctx context.Context) error
+	// It returns false when the work goes on for a while, in which case Poll
+	// must report the end of it.
+	Cancel(ctx context.Context) (stopped bool, err error)
 }
 
 // Logger is the part of a logger the Tracker writes to.
@@ -154,10 +157,13 @@ func (tk *task) Cancel(ctx context.Context) error {
 		tk.closeCollected()
 		return nil
 	}
-	if err := tk.backend.Cancel(ctx); err != nil {
+	stopped, err := tk.backend.Cancel(ctx)
+	if err != nil {
 		return err
 	}
-	tk.tracker.forget(tk)
+	if stopped {
+		tk.tracker.forget(tk)
+	}
 	return nil
 }
 

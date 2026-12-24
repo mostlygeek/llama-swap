@@ -34,7 +34,10 @@ type videoAPI struct {
 	// the path of its status.
 	cancelMethod string
 	cancelSuffix string
-	status       func(body []byte) (async.Status, error)
+	// slowCancel is set when a cancelled job is only asked to stop. Its status
+	// tells when it did.
+	slowCancel bool
+	status     func(body []byte) (async.Status, error)
 	// inlineResult is set when the status of a completed job contains the
 	// video, so that reading the status is also the download.
 	inlineResult bool
@@ -120,9 +123,9 @@ func (j *videoJob) Poll(ctx context.Context) (async.Status, error) {
 	return status, err
 }
 
-func (j *videoJob) Cancel(ctx context.Context) error {
-	_, _, err := j.send(ctx, j.api.cancelMethod, j.api.cancelSuffix)
-	return err
+func (j *videoJob) Cancel(ctx context.Context) (stopped bool, err error) {
+	_, gone, err := j.send(ctx, j.api.cancelMethod, j.api.cancelSuffix)
+	return gone || !j.api.slowCancel, err
 }
 
 func videoStatus(body []byte) (async.Status, error) {
@@ -471,8 +474,30 @@ const maxOutlineString = 256
 type jsonOutline struct {
 	buf      bytes.Buffer
 	inString bool
-	escaped  bool
 	length   int
+	escape   escapeState
+}
+
+// escapeState is where in an escape sequence a string is. A value from 1 to 4
+// is the number of digits of a \u escape still to come.
+type escapeState int
+
+const (
+	noEscape     escapeState = 0
+	unicodeStart escapeState = 4
+	afterSlash   escapeState = 5
+)
+
+func (s escapeState) next(c byte) escapeState {
+	switch {
+	case s == noEscape && c == '\\':
+		return afterSlash
+	case s == afterSlash && c == 'u':
+		return unicodeStart
+	case s == noEscape || s == afterSlash:
+		return noEscape
+	}
+	return s - 1
 }
 
 func (o *jsonOutline) Write(p []byte) (int, error) {
@@ -482,15 +507,15 @@ func (o *jsonOutline) Write(p []byte) (int, error) {
 		case !o.inString:
 			o.inString = c == '"'
 			o.length = 0
-		case c == '"' && !o.escaped:
+		case c == '"' && o.escape == noEscape:
 			o.inString = false
 		default:
 			// An escape is kept or dropped as a whole.
-			if !o.escaped {
+			if o.escape == noEscape {
 				o.length++
 			}
 			keep = o.length <= maxOutlineString
-			o.escaped = c == '\\' && !o.escaped
+			o.escape = o.escape.next(c)
 		}
 		if !keep {
 			continue

@@ -53,7 +53,11 @@ job and routes the others by ID.
 models:
   minimax-h3:
     cmd: |
-      sd-server --listen-port ${PORT} --diffusion-model /models/minimax-h3.gguf
+      sd-server --listen-port ${PORT}
+      --diffusion-model /models/minimax_h3_fl2va-Q4_K_M.gguf
+      --llm /models/qwen3vl_32b_minimax_h3-Q4_K_M.gguf
+      --vae /models/minimax_h3_video_vae_fp16.safetensors
+      --audio-vae /models/minimax_h3_audio_vae_fp32.safetensors
       --cors-origins https://llama-swap.example.com
     checkEndpoint: /sdcpp/v1/capabilities
 ```
@@ -104,7 +108,8 @@ with all slots taken answers 429. Requests about existing jobs need no slot.
 ## On the Activity page
 
 A job is listed under In-flight Requests, with its progress, for as long as it
-holds the model. The cancel button deletes a running job on the server. For a
+holds the model. The cancel button deletes a running job on the server, or with
+`sd-server` asks it to stop, which can take until its current step is done. For a
 finished job that is waiting to be downloaded it releases the model instead: if
 another model is waiting, the swap starts at once and the video may be lost.
 

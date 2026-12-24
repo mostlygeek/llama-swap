@@ -37,6 +37,11 @@
     { label: "Portrait", values: ["320x480", "480x832", "720x1280"] },
   ];
 
+  interface SavedJob {
+    api: VideoApiMode;
+    id: string;
+  }
+
   const apiNames: Record<VideoApiMode, string> = { openai: "OpenAI", sdcpp: "SD.cpp" };
   const extensions: Record<string, string> = {
     "video/mp4": "mp4",
@@ -52,9 +57,12 @@
   const sizeStore = persistentStore<string>("playground-video-size", "832x480");
   const secondsStore = persistentStore<number>("playground-video-seconds", 4);
   // Kept so that a page reload picks up the job, which can take many minutes.
-  const jobIdStore = persistentStore<string | null>("playground-video-job", null);
-  /** The API the job was created with, whatever is selected now. */
-  const jobApiStore = persistentStore<VideoApiMode>("playground-video-job-api", "openai");
+  // The API is the one it was created with, whatever is selected now.
+  const savedJobStore = persistentStore<SavedJob | string | null>("playground-video-job", null);
+  // Before there was a second API only the ID was saved.
+  let savedJob = $derived(
+    typeof $savedJobStore === "string" ? { api: "openai" as const, id: $savedJobStore } : $savedJobStore
+  );
   const apiModeStore = persistentStore<VideoApiMode>("playground-video-api-mode", "openai");
   /** Settings by model, because useful values differ a lot between models. */
   const sdcppSettingsStore = persistentStore<Record<string, SdcppSettings>>("playground-video-sdcpp", {});
@@ -67,10 +75,12 @@
   let showSettings = $state(false);
   let sdcppFiles = $state.raw<Record<string, SdcppFile[]>>({});
   let sdcppLoras = $state.raw<SdcppLora[]>([]);
+  let sdcppReading = $state(0);
   // A job that may still be running after its status or download failed.
-  let hasUnfinishedJob = $derived(!isGenerating && !videoUrl && $jobIdStore !== null);
+  let hasUnfinishedJob = $derived(!isGenerating && !videoUrl && savedJob !== null);
 
   let isSdcpp = $derived($apiModeStore === "sdcpp");
+  let isReadingFiles = $derived(isSdcpp && sdcppReading > 0);
   let sdcppSettings = $derived($sdcppSettingsStore[$selectedModelStore] ?? {});
   let sdcppSize = $derived(
     sdcppSettings.width || sdcppSettings.height
@@ -107,7 +117,7 @@
   }
 
   let statusText = $derived.by(() => {
-    if (!job) return $jobIdStore ? "Checking on the video..." : "Loading model...";
+    if (!job) return savedJob ? "Checking on the video..." : "Loading model...";
     if (job.status === "queued") return "Waiting for the server to start...";
     if (job.status === "completed") return "Downloading video...";
     if (!job.stage) return `Generating video... ${job.progress ?? 0}%`;
@@ -121,19 +131,20 @@
   }
 
   /** Keeps the job ID when deleting fails, so that it can be tried again. */
-  async function discard(id: string) {
-    const remove = $jobApiStore === "sdcpp"
+  async function discard({ api, id }: SavedJob) {
+    const remove = api === "sdcpp"
       ? withDeleteTimeout((signal) => cancelSdcppVideo(id, signal))
       : deleteVideo(id);
     await remove.catch((err) => {
       if (!(err instanceof VideoNotFoundError)) throw err;
     });
-    $jobIdStore = null;
+    $savedJobStore = null;
   }
 
-  async function follow(id: string, signal: AbortSignal) {
+  async function follow(saved: SavedJob, signal: AbortSignal) {
+    const { api, id } = saved;
     try {
-      if ($jobApiStore === "sdcpp") {
+      if (api === "sdcpp") {
         setVideo(await waitForSdcppVideo(id, (update) => (job = update), signal));
       } else {
         await waitForVideo(id, (update) => (job = update), signal);
@@ -141,9 +152,9 @@
       }
     } catch (err) {
       if (signal.aborted) {
-        await discard(id);
+        await discard(saved);
       } else if (err instanceof VideoNotFoundError || (job && !["queued", "in_progress", "completed"].includes(job.status))) {
-        $jobIdStore = null;
+        $savedJobStore = null;
       }
       throw err;
     }
@@ -151,11 +162,11 @@
 
   async function generate() {
     const trimmedPrompt = prompt.trim();
-    if (!trimmedPrompt || !$selectedModelStore || isGenerating || hasUnfinishedJob) return;
+    if (!trimmedPrompt || !$selectedModelStore || isGenerating || hasUnfinishedJob || isReadingFiles) return;
 
     setVideo(null);
     job = null;
-    $jobIdStore = null;
+    $savedJobStore = null;
     await iface.run(async (signal) => {
       const api = $apiModeStore;
       const created = api === "sdcpp"
@@ -173,18 +184,18 @@
             signal
           );
       job = created;
-      $jobApiStore = api;
-      $jobIdStore = created.id;
-      await follow(created.id, signal);
+      const saved = { api, id: created.id };
+      $savedJobStore = saved;
+      await follow(saved, signal);
     });
   }
 
   onMount(() => {
-    const id = $jobIdStore;
-    if (!id) return;
+    const saved = savedJob;
+    if (!saved) return;
     void iface.run(async (signal) => {
       try {
-        await follow(id, signal);
+        await follow(saved, signal);
       } catch (err) {
         // A video from an earlier visit that is gone is not worth an error.
         if (!(err instanceof VideoNotFoundError)) throw err;
@@ -195,19 +206,19 @@
   onDestroy(() => setVideo(null));
 
   function checkAgain() {
-    const id = $jobIdStore;
-    if (id) void iface.run((signal) => follow(id, signal));
+    const saved = savedJob;
+    if (saved) void iface.run((signal) => follow(saved, signal));
   }
 
   function discardUnfinished() {
-    const id = $jobIdStore;
-    if (id) void iface.run(() => discard(id));
+    const saved = savedJob;
+    if (saved) void iface.run(() => discard(saved));
   }
 
   function clear() {
     setVideo(null);
     job = null;
-    $jobIdStore = null;
+    $savedJobStore = null;
     $error = null;
     prompt = "";
   }
@@ -287,6 +298,7 @@
         bind:settings={() => sdcppSettings, setSdcppSettings}
         bind:files={sdcppFiles}
         bind:loras={sdcppLoras}
+        bind:reading={sdcppReading}
       />
     {:else}
       <label class="flex items-center gap-2 text-sm text-muted-foreground">
@@ -383,7 +395,7 @@
           <Button
             class="flex-1 md:flex-none"
             onclick={generate}
-            disabled={!prompt.trim() || !$selectedModelStore}
+            disabled={!prompt.trim() || !$selectedModelStore || isReadingFiles}
           >
             Generate
           </Button>

@@ -33,7 +33,7 @@ async function loseContact(page: Page) {
     await page.clock.runFor(2_000);
     await expect(checkAgain).toBeVisible({ timeout: 50 });
   }).toPass();
-  expect(await savedJob(page)).toBe("video_1");
+  expect(await savedJob(page)).toEqual({ api: "openai", id: "video_1" });
   return checkAgain;
 }
 
@@ -62,7 +62,7 @@ test("TestVideo_DiscardDeletesTheJob", async ({ page }) => {
   await discard.click();
   await expect.poll(() => server.deletes).toBe(1);
   await expect(discard).toBeVisible();
-  expect(await savedJob(page)).toBe("video_1");
+  expect(await savedJob(page)).toEqual({ api: "openai", id: "video_1" });
 
   server.deleteStatus = 200;
   await discard.click();
@@ -80,4 +80,13 @@ test("TestVideo_EndedJobDoesNotBlockGenerate", async ({ page }) => {
   await expect(page.getByText("Video generation ended as expired")).toBeVisible();
   await expect(page.getByRole("button", { name: "Generate", exact: true })).toBeVisible();
   expect(await savedJob(page)).toBeNull();
+});
+
+test("TestVideo_FollowsAJobSavedAsAnIdOnly", async ({ page }) => {
+  const server = await mockVideos(page);
+  server.status = 200;
+  await page.addInitScript(() => localStorage.setItem("playground-video-job", '"video_1"'));
+  await page.goto("/browser-tests/video.html");
+  await expect(page.locator("video")).toBeVisible();
+  expect(server.creates).toBe(0);
 });

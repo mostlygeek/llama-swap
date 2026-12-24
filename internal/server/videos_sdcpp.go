@@ -15,6 +15,7 @@ var sdcppVideos = &videoAPI{
 	jobsPath:      "/sdcpp/v1/jobs",
 	cancelMethod:  http.MethodPost,
 	cancelSuffix:  "/cancel",
+	slowCancel:    true,
 	status:        sdcppStatus,
 	inlineResult:  true,
 	ownModelParam: true, // an object that selects one of sd-server's recipes
