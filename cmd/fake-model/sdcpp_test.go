@@ -91,3 +91,23 @@ func TestFakeModel_ShortenJSON(t *testing.T) {
 	got := shortenJSON([]byte(`{"prompt":"p","ref_images":["` + long + `"]}`))
 	assert.Equal(t, `{"prompt":"p","ref_images":["`+long[:40]+`... (400 bytes)"]}`, got)
 }
+
+func TestFakeModel_SdcppImage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mux := newSdcppMux(time.Second, false)
+		w := call(mux, "POST", "/sdcpp/v1/img_gen", `{"prompt":"a cat","batch_count":2,"output_format":"png"}`)
+		require.Equal(t, http.StatusAccepted, w.Code)
+		path := gjson.Get(w.Body.String(), "poll_url").String()
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		body := call(mux, "GET", path, "").Body.String()
+		require.Equal(t, "img_gen", gjson.Get(body, "kind").String())
+		require.Equal(t, "completed", gjson.Get(body, "status").String())
+		require.Equal(t, int64(2), gjson.Get(body, "result.images.#").Int())
+		require.Equal(t, int64(1), gjson.Get(body, "result.images.1.index").Int())
+		b, err := base64.StdEncoding.DecodeString(gjson.Get(body, "result.images.1.b64_json").String())
+		require.NoError(t, err)
+		require.Equal(t, "image/png", http.DetectContentType(b))
+	})
+}

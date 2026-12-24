@@ -74,3 +74,5 @@ the model as loading for that long. Choose `-load` larger than
   `fake-model`, whatever the request says.
 - `-listen` must match the model's `proxy`. Using `${PORT}` in `cmd` keeps them
   the same (see `guides/model-runtime/writing-cmd`).
+
+`/sdcpp/v1/img_gen` simulates an image job with progress and returns `batch_count` synthetic PNGs (1–8, default 1).

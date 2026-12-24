@@ -10,7 +10,7 @@ export const VIDEO_DELETE_TIMEOUT_MS = 30_000;
 /** The job no longer exists, usually because its model was stopped. */
 export class VideoNotFoundError extends Error {
   constructor() {
-    super("The video no longer exists. Its model was probably stopped before it was downloaded.");
+    super("The generation job no longer exists. Its model may have stopped.");
     this.name = "VideoNotFoundError";
   }
 }
@@ -23,7 +23,7 @@ export async function videoRequest(path: string, init: RequestInit, aboutJob = f
   });
   if (response.ok) return response;
   if (aboutJob && (response.status === 404 || response.status === 410)) throw new VideoNotFoundError();
-  throw new Error(`Video API error: ${response.status} - ${await response.text()}`);
+  throw new Error(`Generation API error: ${response.status} - ${await response.text()}`);
 }
 
 const jobPath = (id: string) => `/v1/videos/${encodeURIComponent(id)}`;
@@ -49,11 +49,14 @@ export function deleteVideo(id: string): Promise<void> {
 export async function withDeleteTimeout(remove: (signal: AbortSignal) => Promise<void>): Promise<void> {
   const deadline = new AbortController();
   const timer = setTimeout(
-    () => deadline.abort(new Error("The server did not confirm that the video was deleted.")),
+    () => deadline.abort(new Error("The server did not confirm that the job was discarded.")),
     VIDEO_DELETE_TIMEOUT_MS
   );
   try {
     await remove(deadline.signal);
+  } catch (err) {
+    // An expired job is already gone. Keep other failures visible for retry.
+    if (!(err instanceof VideoNotFoundError)) throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -97,7 +100,7 @@ export async function pollVideo<T extends VideoJob>(
       onUpdate(job);
       if (job.status === "completed") return job;
       if (job.status !== "queued" && job.status !== "in_progress") {
-        throw new Error(job.error?.message || `Video generation ended as ${job.status}`);
+        throw new Error(job.error?.message || `Generation ended as ${job.status}`);
       }
     }
     await sleep(VIDEO_POLL_MS, signal);

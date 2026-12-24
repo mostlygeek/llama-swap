@@ -1,4 +1,9 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { VideoNotFoundError } from "../../lib/videoApi";
+  import NativeSettings from "./SdcppVideoSettings.svelte";
+  import { buildSdcppRequest, createSdcppImage, waitForSdcppImages, cancelSdcppJob, type SdcppSettings, type SdcppFile, type SdcppLora } from "../../lib/sdcppVideo";
+  import type { VideoJob } from "../../lib/types";
   import { hasListedModels } from "../../stores/api";
   import { persistentStore } from "../../stores/persistent";
   import { createPlaygroundInterface } from "../../lib/playgroundInterface";
@@ -24,6 +29,40 @@
   const selectedSizeStore = persistentStore<string>("playground-image-size", "1024x1024");
   const apiModeStore = persistentStore<ImageApiMode>("playground-image-api-mode", "openai");
 
+  const nativeStore = persistentStore<Record<string, SdcppSettings>>("playground-image-sdcpp", {});
+  let settings = $derived($nativeStore[$selectedModelStore] ?? {});
+  let files = $state.raw<Record<string, SdcppFile[]>>({});
+  let loras = $state.raw<SdcppLora[]>([]);
+  let reading = $state(0);
+  let job = $state<VideoJob>();
+  const savedJobStore = persistentStore<string | null>("playground-image-job", null);
+  let savedJob = $derived(typeof $savedJobStore === "string" ? $savedJobStore : null);
+  let isSdcpp = $derived($apiModeStore === "sdcpp");
+  let size = $derived(settings.width || settings.height
+    ? `${settings.width ?? "auto"}x${settings.height ?? "auto"}`
+    : "Default size");
+  let changes = $derived(Object.keys(settings).length + Object.values(files).flat().length + loras.length);
+
+  function setSize(value: string) {
+    if (!isSdcpp) {
+      $selectedSizeStore = value;
+      return;
+    }
+    const { width: _width, height: _height, ...rest } = settings;
+    const [width, height] = value.split("x").map(Number);
+    saveSettings(value === "default" ? rest : { ...rest, width, height });
+  }
+
+  $effect(() => {
+    void $selectedModelStore;
+    loras = [];
+    files = {};
+  });
+
+  function saveSettings(value: SdcppSettings) {
+    $nativeStore = { ...$nativeStore, [$selectedModelStore]: value };
+  }
+
   // SDAPI persistent settings
   const sdNegativePromptStore = persistentStore<string>("playground-sdapi-negative-prompt", "");
   const sdStepsStore = persistentStore<number>("playground-sdapi-steps", 20);
@@ -39,6 +78,7 @@
   let showFullscreen = $state(false);
   let fullscreenIndex = $state(0);
   let showSettings = $state(false);
+  let showNativeSettings = $state(false);
 
   // SDAPI lora state
   let availableLoras = $state<SdApiLora[]>([]);
@@ -82,10 +122,16 @@
 
   async function generate() {
     const trimmedPrompt = prompt.trim();
-    if (!trimmedPrompt || !$selectedModelStore || isGenerating) return;
+    if (!trimmedPrompt || !$selectedModelStore || isGenerating || savedJob) return;
 
     await iface.run(async (signal) => {
-      if (isSdapi) {
+      if ($apiModeStore === "sdcpp") {
+        if (reading) throw new Error("Wait for image uploads to finish.");
+        const request = buildSdcppRequest($selectedModelStore, trimmedPrompt, settings, files, loras);
+        const id = await createSdcppImage(request);
+        $savedJobStore = id;
+        await followImage(id, signal);
+      } else if (isSdapi) {
         const [w, h] = $selectedSizeStore.split("x").map(Number);
         const request = {
           model: $selectedModelStore,
@@ -128,8 +174,56 @@
     });
   }
 
-  function cancelGeneration() {
-    iface.cancel();
+  let statusText = $derived.by(() => {
+    if (!isSdcpp && !savedJob) return "Generating image...";
+    if (!job) return savedJob ? "Checking on the image..." : "Loading model...";
+    if (job.status === "queued") return "Waiting for the server to start...";
+    if (job.status === "completed") return "Downloading image...";
+    if (!job.stage) return `Generating image... ${job.progress ?? 0}%`;
+    return `Generating image, ${job.stage}...${job.progress === undefined ? "" : ` ${job.progress}%`}`;
+  });
+
+  async function discardImage(id: string) {
+    await cancelSdcppJob(id);
+    $savedJobStore = null;
+  }
+
+  async function followImage(id: string, signal: AbortSignal) {
+    try {
+      generatedImages = await waitForSdcppImages(id, (update) => job = update, signal);
+      $savedJobStore = null;
+    } catch (err) {
+      if (signal.aborted) {
+        await discardImage(id);
+      } else if (err instanceof VideoNotFoundError || (job && !["queued", "in_progress", "completed"].includes(job.status))) {
+        $savedJobStore = null;
+      }
+      throw err;
+    } finally {
+      job = undefined;
+    }
+  }
+
+  onMount(() => {
+    const id = savedJob;
+    if (!id) return;
+    void iface.run(async (signal) => {
+      try {
+        await followImage(id, signal);
+      } catch (err) {
+        if (!(err instanceof VideoNotFoundError)) throw err;
+      }
+    });
+  });
+
+  function checkAgain() {
+    const id = savedJob;
+    if (id) void iface.run((signal) => followImage(id, signal));
+  }
+
+  function discardUnfinished() {
+    const id = savedJob;
+    if (id) void iface.run(() => discardImage(id));
   }
 
   function clearImage() {
@@ -144,7 +238,7 @@
 
     const link = document.createElement("a");
     link.href = img;
-    link.download = `generated-image-${Date.now()}-${index}.png`;
+    link.download = `generated-image-${Date.now()}-${index}.${generatedImages[index].match(/^data:image\/(png|jpeg|webp)/)?.[1] ?? "png"}`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -182,23 +276,29 @@
 
     <Select.Root
       type="single"
+      disabled={isGenerating}
       value={$apiModeStore}
       onValueChange={(v) => v && apiModeStore.set(v as ImageApiMode)}
     >
-      <Select.Trigger class="h-9 w-32">{$apiModeStore}</Select.Trigger>
+      <Select.Trigger class="h-9 w-32" aria-label="Image API">{$apiModeStore === "sdcpp" ? "SD.cpp" : isSdapi ? "SDAPI" : "OpenAI"}</Select.Trigger>
       <Select.Content>
         <Select.Item value="openai">OpenAI</Select.Item>
+        <Select.Item value="sdcpp">SD.cpp</Select.Item>
         <Select.Item value="sdapi">SDAPI</Select.Item>
       </Select.Content>
     </Select.Root>
 
     <Select.Root
       type="single"
-      value={$selectedSizeStore}
-      onValueChange={(v) => v && selectedSizeStore.set(v)}
+      value={!isSdcpp ? $selectedSizeStore : size === "Default size" ? "default" : size}
+      onValueChange={(v) => v && setSize(v)}
     >
-      <Select.Trigger class="h-9 w-40">{$selectedSizeStore}</Select.Trigger>
+      <Select.Trigger class="h-9 w-40" aria-label="Image size">{isSdcpp ? size : $selectedSizeStore}</Select.Trigger>
       <Select.Content>
+        {#if isSdcpp}
+          <Select.Item value="default">Default size</Select.Item>
+          <Select.Separator />
+        {/if}
         <Select.Group>
           <Select.Label>Square</Select.Label>
           <Select.Item value="512x512">512x512</Select.Item>
@@ -221,12 +321,19 @@
       </Select.Content>
     </Select.Root>
 
-    {#if isSdapi}
+    {#if isSdcpp}
+      <Button variant="outline" class="h-9" onclick={() => showNativeSettings = true} disabled={!$selectedModelStore}>
+        Settings{changes > 0 ? ` (${changes})` : ""}
+      </Button>
+    {:else if isSdapi}
       <Button variant="outline" onclick={() => showSettings = true}>
         Settings
       </Button>
     {/if}
   </div>
+
+  <NativeSettings image model={$selectedModelStore} bind:open={showNativeSettings}
+    bind:settings={() => settings, saveSettings} bind:files bind:loras bind:reading />
 
   <!-- Keep settings from consuming the image preview's height. -->
   {#if isSdapi}
@@ -414,9 +521,25 @@
     <!-- Image display area -->
     <div class="min-h-48 min-w-0 flex-1 overflow-hidden mb-4 flex items-center justify-center bg-background border border-border rounded-md" role="region" aria-label="Generated images">
       {#if isGenerating}
-        <div class="text-center text-muted-foreground">
-          <div class="inline-block w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin mb-2"></div>
-          <p>Generating image...</p>
+        <div class="flex max-h-full w-full max-w-xs flex-col items-center px-4 text-center text-muted-foreground">
+          {#if job?.preview}
+            <img src={job.preview} alt="Generation preview" class="mb-2 min-h-0 w-full object-contain" />
+          {:else}
+            <div class="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin mb-2"></div>
+          {/if}
+          <p role="status">{statusText}</p>
+          {#if job?.status === "in_progress" && !(job.stage && job.progress === undefined)}
+            <div
+              class="bg-muted mt-3 h-1.5 w-full shrink-0 overflow-hidden rounded-full"
+              role="progressbar"
+              aria-label="Image progress"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow={job.progress ?? 0}
+            >
+              <div class="bg-primary h-full transition-[width] duration-500" style:width="{job.progress ?? 0}%"></div>
+            </div>
+          {/if}
         </div>
       {:else if $error}
         <!-- Keyboard users need to focus this region to scroll long API errors. -->
@@ -499,14 +622,15 @@
       />
       <div class="flex flex-row md:flex-col gap-2">
         {#if isGenerating}
-          <Button variant="destructive" class="flex-1 md:flex-none" onclick={cancelGeneration}>
-            Cancel
-          </Button>
+          <Button variant="destructive" class="flex-1 md:flex-none" onclick={iface.cancel}>Cancel</Button>
+        {:else if savedJob}
+          <Button class="flex-1 md:flex-none" onclick={checkAgain}>Check again</Button>
+          <Button variant="outline" class="flex-1 md:flex-none" onclick={discardUnfinished}>Discard</Button>
         {:else}
           <Button
             class="flex-1 md:flex-none"
             onclick={generate}
-            disabled={!prompt.trim() || !$selectedModelStore}
+            disabled={!prompt.trim() || !$selectedModelStore || ($apiModeStore === "sdcpp" && reading > 0)}
           >
             Generate
           </Button>

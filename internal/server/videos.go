@@ -59,9 +59,9 @@ var openAIVideos = &videoAPI{
 var videoAPIs = []*videoAPI{openAIVideos, sdcppVideos}
 
 func isVideoCreate(r *http.Request) bool {
-	return r.Method == http.MethodPost && slices.ContainsFunc(videoAPIs, func(api *videoAPI) bool {
+	return r.Method == http.MethodPost && (r.URL.Path == sdcppImagesPath || slices.ContainsFunc(videoAPIs, func(api *videoAPI) bool {
 		return r.URL.Path == api.createPath
-	})
+	}))
 }
 
 // maxVideoStatusBytes bounds a status, which is small JSON once the contents
@@ -170,7 +170,7 @@ func (s *Server) handleVideoCreate(api *videoAPI, w http.ResponseWriter, r *http
 	// client nothing about models it was not granted.
 	if !s.local.Handles(data.ModelID) {
 		swaputil.SendResponse(w, r, http.StatusNotFound,
-			fmt.Sprintf("no local model %s: %s does not support peer models", data.ModelID, api.createPath))
+			fmt.Sprintf("no local model %s: %s does not support peer models", data.ModelID, r.URL.Path))
 		return
 	}
 
@@ -217,7 +217,7 @@ func (s *Server) handleVideoCreate(api *videoAPI, w http.ResponseWriter, r *http
 				tailcat: isTailcatRequest(r.Context()),
 			}, status, lease)
 		} else {
-			s.logs.ProxyLogs.Warnf("model %s: no job to follow in the response to %s", data.ModelID, api.createPath)
+			s.logs.ProxyLogs.Warnf("model %s: no job to follow in the response to %s", data.ModelID, r.URL.Path)
 		}
 	}
 	capture.send()
@@ -287,7 +287,7 @@ func (s *Server) handleVideoJob(api *videoAPI, w http.ResponseWriter, r *http.Re
 		ok = false
 	}
 	if !ok {
-		sendVideoNotFound(w, r, id)
+		api.sendNotFound(w, r, id)
 		return
 	}
 	s.routeVia(w, r, job.model, func(w http.ResponseWriter, r *http.Request) {
@@ -301,7 +301,7 @@ func (s *Server) handleVideoJob(api *videoAPI, w http.ResponseWriter, r *http.Re
 			if !job.lease.Active() {
 				s.tasks.Remove(id)
 			}
-			sendVideoNotFound(w, r, id)
+			api.sendNotFound(w, r, id)
 			return
 		}
 		if api.slowCancel && r.Method == api.cancelMethod && status.code == http.StatusOK {
@@ -348,8 +348,12 @@ func isVideoDownload(r *http.Request) bool {
 	return variant == "" || variant == "video"
 }
 
-func sendVideoNotFound(w http.ResponseWriter, r *http.Request, id string) {
-	swaputil.SendResponse(w, r, http.StatusNotFound, fmt.Sprintf("video %s not found", id))
+func (api *videoAPI) sendNotFound(w http.ResponseWriter, r *http.Request, id string) {
+	kind := "video"
+	if api == sdcppVideos {
+		kind = "job"
+	}
+	swaputil.SendResponse(w, r, http.StatusNotFound, fmt.Sprintf("%s %s not found", kind, id))
 }
 
 // jobCapture holds back a successful JSON response so the job in it can be

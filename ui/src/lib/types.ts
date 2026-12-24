@@ -559,7 +559,7 @@ export interface VideoJob {
 }
 
 // SDAPI types (stable-diffusion.cpp)
-export type ImageApiMode = "openai" | "sdapi";
+export type ImageApiMode = "openai" | "sdapi" | "sdcpp";
 
 export interface SdApiLora {
   name: string;

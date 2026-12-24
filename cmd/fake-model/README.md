@@ -105,8 +105,12 @@ curl localhost:9898/sdcpp/v1/capabilities
 Each request is logged, with long strings such as images cut short, to check
 which settings a client sent. Only the steps, frames, fps and `preview` have an
 effect. As with `sd-server`, a request with a model name in `model` is refused.
-Unlike `sd-server`, requests from any host name are accepted and `mp4` is the only
-output format.
+Unlike `sd-server`, requests from any host name are accepted. Video jobs only
+support MP4 output.
+
+`POST /sdcpp/v1/img_gen` simulates image generation with progress and returns
+one synthetic PNG per batch item in `result.images`. Set `batch_count` to 1–8
+(default 1). PNG is the only image output format.
 
 ## Usage in llama-swap
 

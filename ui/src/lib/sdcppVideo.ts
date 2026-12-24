@@ -1,5 +1,5 @@
 import type { VideoJob } from "./types";
-import { pollVideo, videoRequest } from "./videoApi";
+import { pollVideo, videoRequest, withDeleteTimeout } from "./videoApi";
 
 // The video API of stable-diffusion.cpp's sd-server.
 // https://github.com/leejet/stable-diffusion.cpp/blob/master/examples/server/api.md
@@ -12,9 +12,9 @@ export interface SdcppCapabilities {
   schedulers?: string[];
   preview_modes?: string[];
   loras?: { name: string; path: string }[];
-  output_formats_by_mode?: { vid_gen?: string[] };
-  defaults_by_mode?: { vid_gen?: Record<string, unknown> };
-  features_by_mode?: { vid_gen?: Record<string, boolean> };
+  output_formats_by_mode?: { vid_gen?: string[]; img_gen?: string[] };
+  defaults_by_mode?: { vid_gen?: Record<string, unknown>; img_gen?: Record<string, unknown> };
+  features_by_mode?: { vid_gen?: Record<string, boolean>; img_gen?: Record<string, boolean> };
 }
 
 export interface SdcppLora {
@@ -137,6 +137,23 @@ export const sdcppMedia: SdcppMedia[] = [
   { key: "control_video", label: "Control video", accept: "video/*,image/webp", multiple: false },
 ];
 
+const maskInput: SdcppMedia = { key: "mask_image", label: "Mask", accept: "image/*", multiple: false };
+export const imageMedia: SdcppMedia[] = [
+  { key: "init_image", label: "Initial image", accept: "image/*", multiple: false },
+  maskInput,
+  { key: "ref_images", label: "Reference images", accept: "image/*", multiple: true },
+];
+
+export const imageSections: SdcppSection[] = sdcppSections
+  .filter((s) => s.feature !== "high_noise_sample_params")
+  .map(section => ({
+    ...section,
+    title: section.title === "Video" ? "Image" : section.title,
+    fields: section.fields.filter(f => !["video_frames", "fps", "vae_tiling_params.temporal_tiling"].includes(f.path))
+      .map(f => f.path === "output_format" ? {...f, choices: (c: SdcppCapabilities | null) => c?.output_formats_by_mode?.img_gen} : f),
+  }));
+imageSections[0].fields.push({ path: "batch_count", label: "Images", kind: "number", min: 1 });
+
 const listPaths = new Set(sdcppSections.flatMap((s) => s.fields.filter((f) => f.kind === "list").map((f) => f.path)));
 
 /**
@@ -145,7 +162,7 @@ const listPaths = new Set(sdcppSections.flatMap((s) => s.fields.filter((f) => f.
  */
 const defaultPreview = "proj";
 
-/** Builds a vid_gen request that only has what was set, and a preview. */
+/** Builds a native image or video request that only has what was set, and a preview. */
 export function buildSdcppRequest(
   model: string,
   prompt: string,
@@ -162,7 +179,7 @@ export function buildSdcppRequest(
     for (const key of keys) target = (target[key] ??= {}) as Record<string, unknown>;
     target[last] = listPaths.has(path) ? parseNumbers(String(value), path) : value;
   }
-  for (const { key, multiple } of sdcppMedia) {
+  for (const { key, multiple } of [...sdcppMedia, maskInput]) {
     const data = files[key]?.map((file) => file.data) ?? [];
     if (data.length > 0) request[key] = multiple ? data : data[0];
   }
@@ -179,9 +196,9 @@ function parseNumbers(text: string, path: string): number[] {
 }
 
 /** The value used for a setting that is left empty, or undefined when it has none. */
-export function sdcppDefault(capabilities: SdcppCapabilities | null, path: string): string | undefined {
+export function sdcppDefault(capabilities: SdcppCapabilities | null, path: string, mode: "img_gen" | "vid_gen" = "vid_gen"): string | undefined {
   if (path === "preview") return defaultPreview;
-  let value: unknown = capabilities?.defaults_by_mode?.vid_gen;
+  let value: unknown = capabilities?.defaults_by_mode?.[mode];
   for (const key of path.split(".")) value = (value as Record<string, unknown> | null | undefined)?.[key];
   if (typeof value === "boolean") return value ? "on" : "off";
   if (typeof value === "number") return String(Number(value.toFixed(4)));
@@ -199,7 +216,7 @@ interface SdcppJob {
   status: string;
   progress?: { stage?: string; completed?: number | null; total?: number | null };
   preview?: { b64_json?: string } | null;
-  result?: { b64_json?: string; mime_type?: string } | null;
+  result?: { b64_json?: string; mime_type?: string; output_format?: string; images?: { b64_json: string }[] } | null;
   error?: { code?: string; message?: string } | null;
 }
 
@@ -218,8 +235,12 @@ function toVideoJob(job: SdcppJob): VideoJob {
 
 const jobPath = (id: string) => `/sdcpp/v1/jobs/${encodeURIComponent(id)}`;
 
-export async function createSdcppVideo(request: Record<string, unknown>, signal?: AbortSignal): Promise<VideoJob> {
-  const response = await videoRequest("/sdcpp/v1/vid_gen", {
+export function createSdcppVideo(request: Record<string, unknown>, signal?: AbortSignal) {
+  return createSdcppJob("vid_gen", request, signal);
+}
+
+async function createSdcppJob(kind: "vid_gen" | "img_gen", request: Record<string, unknown>, signal?: AbortSignal): Promise<VideoJob> {
+  const response = await videoRequest("/sdcpp/v1/" + kind, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
@@ -234,20 +255,44 @@ export async function waitForSdcppVideo(
   onUpdate: (job: VideoJob) => void,
   signal: AbortSignal,
 ): Promise<Blob> {
-  const job = await pollVideo(async () => {
-    const response = await videoRequest(jobPath(id), { signal, cache: "no-store" }, true);
-    const raw = await response.json() as SdcppJob;
-    return { ...toVideoJob(raw), result: raw.result };
-  }, onUpdate, signal);
+  const job = await pollSdcpp(id, onUpdate, signal);
   if (!job.result?.b64_json) throw new Error("The server completed the job without a video.");
   const bytes = Uint8Array.from(atob(job.result.b64_json), (c) => c.charCodeAt(0));
   return new Blob([bytes], { type: job.result.mime_type });
 }
 
-export async function cancelSdcppVideo(id: string, signal: AbortSignal): Promise<void> {
-  const response = await videoRequest(`${jobPath(id)}/cancel`, { method: "POST", signal }, true);
-  // A finished job answers with its video. llama-swap keeps the model for the
-  // download until all of it was read.
-  await response.arrayBuffer();
+function pollSdcpp(id: string, onUpdate: (job: VideoJob) => void, signal: AbortSignal) {
+  return pollVideo(async () => {
+    const response = await videoRequest(jobPath(id), { signal, cache: "no-store" }, true);
+    const raw = await response.json() as SdcppJob;
+    return { ...toVideoJob(raw), result: raw.result };
+  }, onUpdate, signal);
 }
 
+export function cancelSdcppJob(id: string): Promise<void> {
+  return withDeleteTimeout(async (signal) => {
+    const response = await videoRequest(`${jobPath(id)}/cancel`, { method: "POST", signal }, true);
+    // A finished job answers with its media. llama-swap holds the model
+    // until the entire response has been read.
+    await response.arrayBuffer();
+  });
+}
+
+// Keep the POST alive until we have the ID needed to cancel an accepted job.
+export async function createSdcppImage(request: Record<string, unknown>): Promise<string> {
+  const { id } = await createSdcppJob("img_gen", request);
+  if (!id) throw new Error("The server did not return an image job ID.");
+  return id;
+}
+
+export async function waitForSdcppImages(
+  id: string,
+  update: (job: VideoJob) => void,
+  signal: AbortSignal,
+): Promise<string[]> {
+  signal.throwIfAborted();
+  const { result } = await pollSdcpp(id, update, signal);
+  if (!result?.images?.length) throw new Error("The server completed the job without images.");
+  const format = result.output_format ?? "png";
+  return result.images.map(img => "data:image/" + format + ";base64," + img.b64_json);
+}

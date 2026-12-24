@@ -3,7 +3,7 @@
   import { fileToDataUrl } from "../../lib/chatImages";
   import {
     fetchSdcppCapabilities,
-    sdcppDefault,
+    imageMedia, imageSections, sdcppDefault,
     sdcppMedia,
     sdcppSections,
     type SdcppCapabilities,
@@ -21,6 +21,7 @@
   import { ChevronRight, X } from "@lucide/svelte";
 
   interface Props {
+    image?: boolean;
     open: boolean;
     model: string;
     settings: SdcppSettings;
@@ -31,6 +32,7 @@
   }
 
   let {
+    image = false,
     open = $bindable(),
     model,
     settings = $bindable(),
@@ -45,12 +47,19 @@
   let fileError = $state<string | null>(null);
   /** Changes on reset, to ignore the files selected before it. */
   let revision = 0;
+  // A switch back to the same model starts a new upload session.
+  let modelSession = 0;
+  $effect(() => {
+    void model;
+    modelSession++;
+    fileError = null;
+  });
 
   let capabilities = $derived(loaded?.model === model ? loaded.capabilities : null);
   let loadError = $derived(failed?.model === model ? failed.message : null);
   let isLoading = $derived(loadingModel === model);
   let isReady = $derived($models.some((m) => (m.id === model || m.aliases?.includes(model)) && m.state === "ready"));
-  let features = $derived(capabilities?.features_by_mode?.vid_gen ?? {});
+  let features = $derived(capabilities?.features_by_mode?.[image ? "img_gen" : "vid_gen"] ?? {});
 
   // Asking a model that is not running would start it, so that is left to the button.
   $effect(() => {
@@ -76,7 +85,7 @@
   }
 
   const defaultLabel = (path: string) => {
-    const value = sdcppDefault(capabilities, path);
+    const value = sdcppDefault(capabilities, path, image ? "img_gen" : "vid_gen");
     return value === undefined ? "Default" : `Default (${value})`;
   };
 
@@ -99,13 +108,14 @@
     fileError = null;
     if (picked.length === 0) return;
     const started = revision;
+    const session = modelSession;
     reading++;
     try {
       const added = await Promise.all(picked.map(async (file) => ({ name: file.name, data: await fileToDataUrl(file) })));
-      if (started !== revision) return;
+      if (started !== revision || session !== modelSession) return;
       files = { ...files, [media.key]: media.multiple ? [...(files[media.key] ?? []), ...added] : added };
     } catch (err) {
-      if (started === revision) fileError = err instanceof Error ? err.message : "Failed to read file";
+      if (started === revision && session === modelSession) fileError = err instanceof Error ? err.message : "Failed to read file";
     } finally {
       if (started === revision) reading--;
     }
@@ -166,14 +176,14 @@
         min={field.min}
         max={field.max}
         step={field.step ?? 1}
-        placeholder={sdcppDefault(capabilities, field.path) ?? "Default"}
+        placeholder={sdcppDefault(capabilities, field.path, image ? "img_gen" : "vid_gen") ?? "Default"}
         bind:value={() => settings[field.path] ?? null, (v) => set(field.path, v)}
       />
     {:else}
       <Input
         type="text"
         class="h-8"
-        placeholder={field.kind === "list" ? "1.0, 0.5, 0" : (sdcppDefault(capabilities, field.path) ?? "Default")}
+        placeholder={field.kind === "list" ? "1.0, 0.5, 0" : (sdcppDefault(capabilities, field.path, image ? "img_gen" : "vid_gen") ?? "Default")}
         bind:value={() => settings[field.path] ?? "", (v) => set(field.path, v)}
       />
     {/if}
@@ -183,7 +193,7 @@
 <Dialog.Root bind:open>
   <Dialog.Content class="max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-2xl">
     <Dialog.Header>
-      <Dialog.Title>Video Settings</Dialog.Title>
+      <Dialog.Title>{image ? "Image" : "Video"} Settings</Dialog.Title>
       <Dialog.Description>Empty fields use the defaults of the server.</Dialog.Description>
     </Dialog.Header>
 
@@ -213,7 +223,7 @@
       </label>
 
       <div class="divide-y divide-border">
-        {#each sdcppSections as section, i (section.title)}
+        {#each (image ? imageSections : sdcppSections) as section, i (section.title)}
           {@const count = section.fields.filter((f) => settings[f.path] !== undefined).length}
           <details class="group" open={i < 2}>
             {@render heading(section.title, count, !!section.feature && features[section.feature] === false)}
@@ -226,9 +236,9 @@
 
           {#if i === 1}
             <details class="group">
-              {@render heading("Images, video and audio", Object.values(files).flat().length, false)}
+              {@render heading(image ? "Image inputs" : "Images, video and audio", Object.values(files).flat().length, false)}
               <div class="grid gap-3 pb-3 md:grid-cols-2">
-                {#each sdcppMedia as media (media.key)}
+                {#each (image ? imageMedia : sdcppMedia) as media (media.key)}
                   {@const added = files[media.key] ?? []}
                   <div class="flex min-w-0 flex-col gap-1">
                     <span class="text-xs text-muted-foreground">
@@ -263,7 +273,9 @@
                     {/if}
                   </div>
                 {/each}
-                {@render control({ path: "vace_strength", label: "VACE strength", kind: "number", min: 0, step: 0.1 })}
+                {#if !image}
+                  {@render control({ path: "vace_strength", label: "VACE strength", kind: "number", min: 0, step: 0.1 })}
+                {/if}
               </div>
               {#if fileError}<p class="pb-3 text-xs text-red-500" role="alert">{fileError}</p>{/if}
             </details>
@@ -303,14 +315,14 @@
                       aria-label="LoRA strength"
                       bind:value={() => lora.multiplier, (v) => updateLora(index, { multiplier: v ?? 0 })}
                     />
-                    <label class="flex items-center gap-1 text-xs text-muted-foreground">
+                    {#if !image}<label class="flex items-center gap-1 text-xs text-muted-foreground">
                       <input
                         type="checkbox"
                         checked={lora.is_high_noise}
                         onchange={(e) => updateLora(index, { is_high_noise: e.currentTarget.checked })}
                       />
                       high-noise
-                    </label>
+                    </label>{/if}
                     <Button
                       variant="ghost"
                       size="icon-sm"

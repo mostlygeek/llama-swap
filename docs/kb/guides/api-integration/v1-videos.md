@@ -80,6 +80,18 @@ the live preview: it is `proj`, a small and blurry image that costs next to noth
 Choose `none` to turn it off, or `tae` or `vae` for a sharper and slower one.
 Choose `webm` or `mp4` as the format to watch the video in the browser.
 
+## Native images with sd-server
+
+Choose SD.cpp in the Images tab and select an image model. Open Settings and
+choose Load options to start the model and see its defaults, samplers, formats
+and LoRAs. You can also provide an initial image, a mask and reference images.
+
+Send `POST /sdcpp/v1/img_gen` with a JSON body such as
+`{"model":"sd","prompt":"A lighthouse","preview":"proj"}`. Replace `sd` with
+the configured model ID. The same status and cancel routes apply as for video.
+A completed job returns the batch in `result.images[].b64_json`. Reading the
+result releases the model.
+
 ## How long the model is held
 
 llama-swap asks the server for the job's status every 2 seconds, so the client
@@ -121,11 +133,11 @@ another model is waiting, the swap starts at once and the video may be lost.
   downloaded holds it, also past its `ttl`. Release it on the Activity page.
 - **429 when creating a job.** Too many unfinished or undownloaded jobs, see
   above. Raise `concurrencyLimit`, or set a shorter `async.wait`.
-- **`video ... not found`.** The model was stopped after the job was created, so
+- **`video ... not found` or `job ... not found`.** The model was stopped after the job was created, so
   the job is lost. Unloading by hand, pausing the model and reloading the config
   do not wait for jobs. Asking about a lost job does not load the model again.
-- **A swap interrupts a job.** Only jobs created through `/v1/videos` and
-  `/sdcpp/v1/vid_gen` are followed. Jobs created through `/upstream/<model>/...`
+- **A swap interrupts a job.** Only jobs created through `/v1/videos`,
+  `/sdcpp/v1/vid_gen` and `/sdcpp/v1/img_gen` are followed. Jobs created through `/upstream/<model>/...`
   are not.
 - **`does not support peer models`.** The model must run on this llama-swap.
 - **404 for `GET /v1/videos`.** Listing jobs is not supported. Tailcat clients

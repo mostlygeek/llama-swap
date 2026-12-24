@@ -9,11 +9,10 @@
     downloadVideo,
     VideoNotFoundError,
     waitForVideo,
-    withDeleteTimeout,
   } from "../../lib/videoApi";
   import {
     buildSdcppRequest,
-    cancelSdcppVideo,
+    cancelSdcppJob,
     createSdcppVideo,
     waitForSdcppVideo,
     type SdcppFile,
@@ -132,12 +131,8 @@
 
   /** Keeps the job ID when deleting fails, so that it can be tried again. */
   async function discard({ api, id }: SavedJob) {
-    const remove = api === "sdcpp"
-      ? withDeleteTimeout((signal) => cancelSdcppVideo(id, signal))
-      : deleteVideo(id);
-    await remove.catch((err) => {
-      if (!(err instanceof VideoNotFoundError)) throw err;
-    });
+    if (api === "sdcpp") await cancelSdcppJob(id);
+    else await deleteVideo(id);
     $savedJobStore = null;
   }
 

@@ -77,7 +77,7 @@ test("TestVideo_EndedJobDoesNotBlockGenerate", async ({ page }) => {
   server.status = 200;
   server.job = "expired";
   await checkAgain.click();
-  await expect(page.getByText("Video generation ended as expired")).toBeVisible();
+  await expect(page.getByText("Generation ended as expired")).toBeVisible();
   await expect(page.getByRole("button", { name: "Generate", exact: true })).toBeVisible();
   expect(await savedJob(page)).toBeNull();
 });

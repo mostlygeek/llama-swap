@@ -535,6 +535,9 @@ func (s *Server) routes() {
 		}
 		rt.handle("GET "+path, grant.Inference, h)
 	}
+	rt.handle("POST "+sdcppImagesPath, grant.Inference, modelChain.ThenFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.handleVideoCreate(sdcppVideos, w, r)
+	}))
 	for _, api := range videoAPIs {
 		job := func(w http.ResponseWriter, r *http.Request) { s.handleVideoJob(api, w, r) }
 		rt.handle("POST "+api.createPath, grant.Inference, modelChain.ThenFunc(func(w http.ResponseWriter, r *http.Request) {
