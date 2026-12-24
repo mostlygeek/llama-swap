@@ -45,7 +45,7 @@
     "highlight.js": "^11.11.1",
     "html-to-image": "^1.11.13",
     "idb": "^8.0.4",
-    "katex": "^0.16.28",
+    "katex": "^0.19.1",
     "rehype-katex": "^7.0.1",
     "rehype-stringify": "^10.0.1",
     "remark-gfm": "^4.0.1",
@@ -56,5 +56,8 @@
     "three": "^0.187.0",
     "unified": "^11.0.5",
     "unist-util-visit": "^5.1.0"
+  },
+  "overrides": {
+    "katex": "^0.19.1"
   }
 }
