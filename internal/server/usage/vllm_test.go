@@ -82,6 +82,41 @@ func TestUsage_VLLM_OneCatTimingsNonStream(t *testing.T) {
 	assert.InDelta(t, 16/0.036, u.Tokens.TokensPerSecond, 1e-9)
 }
 
+func TestUsage_VLLM_OneCatTimingsWithoutPromptCount(t *testing.T) {
+	// No prompt_tokens: the prompt rate stays unknown rather than becoming
+	// a real 0 (or negative) from the prefill duration. Presence is tracked
+	// separately from the value, so normalization must not turn a missing
+	// count into a reported one.
+	u := parseUsageJSON(t, hint.VLLM, "/v1/chat/completions",
+		`{"usage":{"completion_tokens":16,`+
+			`"timings":{"prefill_s":0.193,"decode_s":8.79}}}`)
+	assert.Equal(t, -1.0, u.Tokens.PromptPerSecond, "prompt count not reported")
+	assert.InDelta(t, 16/8.79, u.Tokens.TokensPerSecond, 1e-9, "decode_s is still applied")
+}
+
+func TestUsage_VLLM_OneCatTimingsZeroPromptCount(t *testing.T) {
+	// An explicitly reported zero prompt count is a real answer, so the
+	// fallback fills a real 0 rate rather than leaving it unknown.
+	u := parseUsageJSON(t, hint.VLLM, "/v1/chat/completions",
+		`{"usage":{"prompt_tokens":0,"completion_tokens":16,`+
+			`"timings":{"prefill_s":0.193,"decode_s":8.79}}}`)
+	assert.Equal(t, 0.0, u.Tokens.PromptPerSecond, "reported zero count is a real 0 rate")
+	assert.InDelta(t, 16/8.79, u.Tokens.TokensPerSecond, 1e-9)
+}
+
+func TestUsage_VLLM_OneCatTimingsMessagesCacheOnlyCount(t *testing.T) {
+	// /v1/messages shape: cache_read_input_tokens is present but
+	// input_tokens is not. Normalization fills InputTokens from the cache
+	// count; the prompt rate must stay unknown because the input count was
+	// never reported.
+	u := parseUsageJSON(t, hint.VLLM, "/v1/messages",
+		`{"usage":{"cache_read_input_tokens":10,"output_tokens":5,`+
+			`"timings":{"prefill_s":1.0,"decode_s":2.0}}}`)
+	assert.Equal(t, 10, u.Tokens.InputTokens, "input filled from cache counts")
+	assert.Equal(t, -1.0, u.Tokens.PromptPerSecond, "input count not reported")
+	assert.InDelta(t, 5/2.0, u.Tokens.TokensPerSecond, 1e-9, "decode_s is still applied")
+}
+
 func TestUsage_VLLM_MetricsBeatOneCatTimings(t *testing.T) {
 	// A vLLM top-level metrics object is more precise and keeps precedence
 	// over the 1Cat-vLLM usage.timings fallback.
