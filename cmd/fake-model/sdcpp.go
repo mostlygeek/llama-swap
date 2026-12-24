@@ -40,8 +40,10 @@ var (
 	sdcppPreviews = []string{"none", "proj", "tae", "vae"}
 )
 
-// sdcppRequest is the part of a vid_gen request that has an effect here.
+// sdcppRequest is the part of a generation request that has an effect here.
 type sdcppRequest struct {
+	kind               string
+	batchCount         int
 	steps, frames, fps int
 	preview            bool
 }
@@ -62,13 +64,15 @@ func (s *sdcppStore) register(mux *http.ServeMux, ready <-chan struct{}) {
 	mux.HandleFunc("GET /sdcpp/v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, sdcppCapabilities())
 	})
-	mux.HandleFunc("POST /sdcpp/v1/vid_gen", func(w http.ResponseWriter, r *http.Request) {
+	create := func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil || !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 			return
 		}
-		req, code, err := parseSdcppRequest(body)
+		kind := strings.TrimPrefix(r.URL.Path, "/sdcpp/v1/")
+		req, code, err := parseSdcppRequest(body, kind)
+		req.kind = kind
 		if err != nil {
 			resp := map[string]any{"error": err.Error()}
 			if code != "" {
@@ -77,7 +81,7 @@ func (s *sdcppStore) register(mux *http.ServeMux, ready <-chan struct{}) {
 			writeJSON(w, http.StatusBadRequest, resp)
 			return
 		}
-		log.Printf("vid_gen: %s", shortenJSON(body))
+		log.Printf("%s: %s", kind, shortenJSON(body))
 		select {
 		case <-ready:
 		case <-r.Context().Done():
@@ -88,10 +92,13 @@ func (s *sdcppStore) register(mux *http.ServeMux, ready <-chan struct{}) {
 		s.requests[v.ID] = req
 		s.mu.Unlock()
 		writeJSON(w, http.StatusAccepted, map[string]any{
-			"id": v.ID, "kind": "vid_gen", "status": v.Status,
+			"id": v.ID, "kind": kind, "status": v.Status,
 			"created": v.CreatedAt * 1000, "poll_url": "/sdcpp/v1/jobs/" + v.ID,
 		})
-	})
+	}
+	for _, path := range []string{"vid_gen", "img_gen"} {
+		mux.HandleFunc("POST /sdcpp/v1/"+path, create)
+	}
 	mux.HandleFunc("GET /sdcpp/v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s.writeJob(w, r.PathValue("id"))
 	})
@@ -101,18 +108,28 @@ func (s *sdcppStore) register(mux *http.ServeMux, ready <-chan struct{}) {
 	})
 }
 
-func parseSdcppRequest(body []byte) (req sdcppRequest, code string, err error) {
+func parseSdcppRequest(body []byte, kind string) (req sdcppRequest, code string, err error) {
 	// sd-server's "model" is an object that selects a recipe, so the name of a
 	// model is an error.
 	if gjson.GetBytes(body, "model").Exists() {
 		return req, "invalid_model_config", fmt.Errorf("model selection must be an object with a recipe")
 	}
-	for path, valid := range map[string][]string{"output_format": sdcppFormats, "preview": sdcppPreviews} {
+	formats := sdcppFormats
+	if kind == "img_gen" {
+		formats = []string{"png"}
+	}
+	for path, valid := range map[string][]string{"output_format": formats, "preview": sdcppPreviews} {
 		if v := gjson.GetBytes(body, path); v.Exists() && !slices.Contains(valid, v.String()) {
 			return req, "", fmt.Errorf("invalid %s, must be one of [%s]", path, strings.Join(valid, ", "))
 		}
 	}
-	req = sdcppRequest{steps: sdcppSteps, frames: sdcppFrames, fps: sdcppFPS}
+	req = sdcppRequest{steps: sdcppSteps, frames: sdcppFrames, fps: sdcppFPS, batchCount: 1}
+	if count := gjson.GetBytes(body, "batch_count"); kind == "img_gen" && count.Exists() {
+		if count.Type != gjson.Number || count.Float() != float64(count.Int()) || count.Int() < 1 || count.Int() > 8 {
+			return req, "", fmt.Errorf("batch_count must be an integer from 1 to 8")
+		}
+		req.batchCount = int(count.Int())
+	}
 	for path, field := range map[string]*int{
 		"sample_params.sample_steps": &req.steps, "video_frames": &req.frames, "fps": &req.fps,
 	} {
@@ -144,7 +161,7 @@ func (s *sdcppStore) writeJob(w http.ResponseWriter, id string) {
 
 func sdcppJob(v video, req sdcppRequest, duration time.Duration) map[string]any {
 	job := map[string]any{
-		"id": v.ID, "kind": "vid_gen", "status": v.Status, "cancel_requested": v.ctx.Err() != nil,
+		"id": v.ID, "kind": req.kind, "status": v.Status, "cancel_requested": v.ctx.Err() != nil,
 		"created": v.CreatedAt * 1000, "started": nil, "completed": nil, "queue_position": 0,
 		"result": nil, "error": nil,
 		"progress": map[string]any{"stage": "queued", "detail": "", "pass": 0, "completed": nil, "total": nil, "unit": nil},
@@ -169,6 +186,15 @@ func sdcppJob(v video, req sdcppRequest, duration time.Duration) map[string]any 
 		}
 	case videoCompleted:
 		job["completed"] = *v.CompletedAt * 1000
+		if req.kind == "img_gen" {
+			images := make([]map[string]any, req.batchCount)
+			data := sdcppPreview(1)
+			for i := range images {
+				images[i] = map[string]any{"index": i, "b64_json": data}
+			}
+			job["result"] = map[string]any{"output_format": "png", "images": images}
+			break
+		}
 		job["result"] = map[string]any{
 			"output_format": sdcppFormats[0], "mime_type": "video/mp4", "fps": req.fps, "frame_count": req.frames,
 			"b64_json": base64.StdEncoding.EncodeToString(videoContent),
@@ -203,7 +229,7 @@ func sdcppCapabilities() map[string]any {
 	return map[string]any{
 		"model":           map[string]any{"name": "fake-model.gguf", "stem": "fake-model", "path": "fake-model.gguf"},
 		"current_mode":    "vid_gen",
-		"supported_modes": []string{"vid_gen"},
+		"supported_modes": []string{"vid_gen", "img_gen"},
 		"samplers":        []string{"euler", "euler_a", "heun", "dpm++2m", "lcm"},
 		"schedulers":      []string{"discrete", "karras", "simple"},
 		"preview_modes":   sdcppPreviews,
@@ -211,8 +237,8 @@ func sdcppCapabilities() map[string]any {
 			{"name": "fake-turbo", "path": "fake-turbo.safetensors"},
 			{"name": "fake-style", "path": "styles/fake-style.safetensors"},
 		},
-		"output_formats_by_mode": map[string]any{"vid_gen": sdcppFormats},
-		"defaults_by_mode": map[string]any{"vid_gen": map[string]any{
+		"output_formats_by_mode": map[string]any{"vid_gen": sdcppFormats, "img_gen": []string{"png"}},
+		"defaults_by_mode": map[string]any{"img_gen": map[string]any{"width": 512, "height": 512, "batch_count": 1, "output_format": "png"}, "vid_gen": map[string]any{
 			"width": 864, "height": 480, "video_frames": sdcppFrames, "fps": sdcppFPS, "seed": -1,
 			"strength": 0.75, "clip_skip": -1, "vace_strength": 1.0, "output_format": sdcppFormats[0], "output_compression": 100,
 			"cache_mode": "disabled", "scm_policy_dynamic": true,

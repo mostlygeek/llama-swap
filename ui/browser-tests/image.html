@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Image generation test</title>
+  </head>
+  <body>
+    <main class="h-dvh"></main>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import ImageInterface from "../src/components/playground/ImageInterface.svelte";
+      import { models, playgroundModels } from "../src/stores/api";
+      import { selectedPlaygroundTab } from "../src/stores/playground";
+      import { currentRoute } from "../src/stores/route";
+
+      currentRoute.set("/playground");
+      selectedPlaygroundTab.set("images");
+      const model = {
+        id: "test-image",
+        name: "",
+        description: "",
+        peerID: "",
+        state: "ready",
+        unlisted: false,
+        playgroundType: "model",
+        capabilities: { out: ["image"] },
+      };
+      const available = [model, { ...model, id: "second-image" }];
+      models.set(available);
+      // The listing behind the Playground does not know the state of a model.
+      playgroundModels.set(available.map(m => ({ ...m, state: "unknown" })));
+
+      mount(ImageInterface, {
+        target: document.querySelector("main"),
+      });
+    </script>
+  </body>
+</html>

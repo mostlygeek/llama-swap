@@ -3,7 +3,9 @@ import type { VideoJob } from "./types";
 import { apiFetch } from "./uiAuth";
 import {
   buildSdcppRequest,
-  cancelSdcppVideo,
+  createSdcppImage,
+  waitForSdcppImages,
+  cancelSdcppJob,
   createSdcppVideo,
   fetchSdcppCapabilities,
   sdcppDefault,
@@ -104,11 +106,63 @@ describe("sd-server video API", () => {
     await expect(waitForSdcppVideo("j", () => {}, signal)).rejects.toBeInstanceOf(VideoNotFoundError);
   });
 
+  it("allows 30 seconds to discard an SD.cpp job", async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementationOnce((_path, init) => new Promise((_resolve, reject) => {
+        const signal = init!.signal!;
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }));
+      const done = expect(cancelSdcppJob("j")).rejects.toThrow("did not confirm");
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reads the whole answer to a cancel", async () => {
     const response = json({ id: "j", status: "completed", result: { b64_json: "AA==" } });
     fetchMock.mockResolvedValueOnce(response);
-    await cancelSdcppVideo("j", signal);
+    await cancelSdcppJob("j");
     expect(fetchMock.mock.calls[0]).toMatchObject(["/sdcpp/v1/jobs/j/cancel", { method: "POST" }]);
     expect(response.bodyUsed).toBe(true);
+  });
+});
+
+describe("SD.cpp image jobs", () => {
+  beforeEach(() => fetchMock.mockReset());
+
+  it("uses image defaults and submits image inputs, then returns the whole batch", async () => {
+    const caps = { defaults_by_mode: { img_gen: { width: 512 }, vid_gen: { width: 832 } } };
+    expect(sdcppDefault(caps, "width", "img_gen")).toBe("512");
+    const request = buildSdcppRequest("sd", "cat", { batch_count: 2 }, {
+      mask_image: [{ name: "mask.png", data: "mask" }],
+      init_image: [{ name: "input.png", data: "input" }],
+    });
+    fetchMock.mockResolvedValueOnce(json({ id: "a", status: "queued" }, 202))
+      .mockResolvedValueOnce(json({ id: "a", status: "completed", result: {
+        output_format: "webp", images: [{ b64_json: "one" }, { b64_json: "two" }],
+      }}));
+    await expect(waitForSdcppImages(await createSdcppImage(request), vi.fn(), signal)).resolves.toEqual([
+      "data:image/webp;base64,one", "data:image/webp;base64,two",
+    ]);
+    expect(fetchMock.mock.calls[0][0]).toBe("/sdcpp/v1/img_gen");
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      model: "sd", batch_count: 2, mask_image: "mask", init_image: "input", preview: "proj",
+    });
+    expect(fetchMock.mock.calls[1][0]).toBe("/sdcpp/v1/jobs/a");
+  });
+
+  it("stops polling when aborted after showing an image preview", async () => {
+    const controller = new AbortController();
+    fetchMock.mockResolvedValueOnce(json({ id: "a", status: "queued" }, 202))
+      .mockResolvedValueOnce(json({ id: "a", status: "generating", preview: { b64_json: "abc" } }));
+    const update = vi.fn(() => controller.abort());
+    await expect(waitForSdcppImages(await createSdcppImage({}), update, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ preview: "data:image/png;base64,abc" }));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

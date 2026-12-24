@@ -40,12 +40,17 @@ Built in Go for performance and simplicity, llama-swap has zero dependencies and
   - `/completion` - for completion endpoint
   - `/models` - list available models. same behavior as `v1/models`
   - `/props` - requires `?model={model_id}` query parameter to be provided. The autoload parameter is not supported and will be ignored.
-- ✅ SDAPI via [stable-diffusion.cpp's server](https://github.com/leejet/stable-diffusion.cpp/tree/master/examples/server)
+- ✅ Stable Diffusion WebUI API (SDAPI)
   - `/sdapi/v1/txt2img`
   - `/sdapi/v1/img2img`
-  - `/sdapi/v1/loras` - requires `model` in request body to fetch the correct loras
-  - `/sdcpp/v1/vid_gen` - a model is not swapped out while it has a video job ([#1551](https://github.com/mostlygeek/llama-swap/issues/1551))
-  - `/sdcpp/v1/capabilities` - requires `?model={model_id}` query parameter to be provided
+  - `/sdapi/v1/loras?model={model_id}` - list LoRAs for the selected model
+- ✅ Native [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/tree/master/examples/server) API (SD.cpp)
+  - `POST /sdcpp/v1/img_gen` - create an image job
+  - `POST /sdcpp/v1/vid_gen` - create a video job ([#1551](https://github.com/mostlygeek/llama-swap/issues/1551))
+  - `GET /sdcpp/v1/jobs/{id}` - get progress, previews and the completed result
+  - `POST /sdcpp/v1/jobs/{id}/cancel` - request cancellation
+  - `GET /sdcpp/v1/capabilities?model={model_id}` - get supported options and defaults
+  - Set `model` in the JSON body when creating a job. llama-swap keeps the model loaded while the job runs. In the Playground, select **SD.cpp** in Images or Videos for [settings and live previews](docs/kb/guides/api-integration/v1-videos.md).
 - ✅ [audio.cpp](https://github.com/0xShug0/audio.cpp) supported [extra endpoints](https://github.com/0xShug0/audio.cpp/blob/main/app/server/README.md#post-v1tasksrun)
   - `/audioapi/v1/tasks/run`
 - ✅ `/audiocpp/` - audio.cpp UI endpoint, served by the `audiocpp_auto` model ([#1221](https://github.com/mostlygeek/llama-swap/issues/1221))

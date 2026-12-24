@@ -27,6 +27,7 @@ type sdcppUpstream struct {
 	*httptest.Server
 	status  atomic.Value
 	created atomic.Value
+	kind    atomic.Value
 	// sent counts the times the video was sent, heads the HEAD requests.
 	sent, heads, cancels atomic.Int32
 }
@@ -35,6 +36,7 @@ func newSdcppUpstream(t *testing.T) *sdcppUpstream {
 	t.Helper()
 	u := &sdcppUpstream{}
 	u.status.Store("queued")
+	u.kind.Store("vid_gen")
 	send := func(w http.ResponseWriter, r *http.Request, code int, v map[string]any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
@@ -46,13 +48,17 @@ func newSdcppUpstream(t *testing.T) *sdcppUpstream {
 			send(w, r, http.StatusGone, map[string]any{"error": "job expired"})
 			return
 		}
-		v := map[string]any{"id": "job_19b4_00000001", "kind": "vid_gen", "status": status, "result": nil}
+		v := map[string]any{"id": "job_19b4_00000001", "kind": u.kind.Load(), "status": status, "result": nil}
 		switch status {
 		case "generating":
 			v["progress"] = map[string]any{"stage": "sampling", "completed": 7, "total": 28, "unit": "steps"}
 			v["preview"] = map[string]any{"b64_json": sdcppVideo}
 		case "completed":
-			v["result"] = map[string]any{"b64_json": sdcppVideo, "mime_type": "video/webm"}
+			if u.kind.Load() == "img_gen" {
+				v["result"] = map[string]any{"output_format": "png", "images": []any{map[string]any{"index": 0, "b64_json": "aW1hZ2U="}}}
+			} else {
+				v["result"] = map[string]any{"b64_json": sdcppVideo, "mime_type": "video/webm"}
+			}
 			if r.Method == http.MethodHead {
 				u.heads.Add(1)
 			} else {
@@ -62,17 +68,20 @@ func newSdcppUpstream(t *testing.T) *sdcppUpstream {
 		send(w, r, http.StatusOK, v)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /sdcpp/v1/vid_gen", func(w http.ResponseWriter, r *http.Request) {
+	create := func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		u.created.Store(string(body))
+		u.kind.Store(strings.TrimPrefix(r.URL.Path, "/sdcpp/v1/"))
 		if gjson.GetBytes(body, "model").Exists() {
 			send(w, r, http.StatusBadRequest, map[string]any{"code": "invalid_model_config"})
 			return
 		}
 		send(w, r, http.StatusAccepted, map[string]any{
-			"id": "job_19b4_00000001", "kind": "vid_gen", "status": "queued", "poll_url": sdcppJobPath,
+			"id": "job_19b4_00000001", "kind": u.kind.Load(), "status": "queued", "poll_url": sdcppJobPath,
 		})
-	})
+	}
+	mux.HandleFunc("POST /sdcpp/v1/img_gen", create)
+	mux.HandleFunc("POST /sdcpp/v1/vid_gen", create)
 	mux.HandleFunc("GET /sdcpp/v1/jobs/{id}", job)
 	mux.HandleFunc("POST /sdcpp/v1/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		u.cancels.Add(1)
@@ -180,8 +189,15 @@ func TestServer_SdcppExpiredResultEndsWait(t *testing.T) {
 
 func TestServer_SdcppJobsAreSeparateFromVideos(t *testing.T) {
 	s, _ := newSdcppServer(t, 60)
-	assert.Equal(t, http.StatusNotFound, videoCall(s, "GET", "/v1/videos/job_19b4_00000001", "").Code)
-	assert.Equal(t, http.StatusNotFound, videoCall(s, "GET", "/sdcpp/v1/jobs/nope", "").Code)
+	w := videoCall(s, "GET", "/v1/videos/job_19b4_00000001", "")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.Contains(t, w.Body.String(), "video job_19b4_00000001 not found")
+	w = videoCall(s, "GET", "/sdcpp/v1/jobs/nope", "")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.Contains(t, w.Body.String(), "job nope not found")
+	w = videoCall(s, "POST", "/sdcpp/v1/jobs/nope/cancel", "")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.Contains(t, w.Body.String(), "job nope not found")
 }
 
 func TestServer_SdcppStatus(t *testing.T) {
@@ -227,4 +243,32 @@ func testJSONOutline(t *testing.T, long string) {
 	assert.Less(t, o.buf.Len(), 1000)
 	assert.Equal(t, `\`, gjson.GetBytes(o.buf.Bytes(), "b.c").String())
 	assert.Equal(t, "completed", gjson.GetBytes(o.buf.Bytes(), "status").String())
+}
+
+func TestServer_SdcppImageJob(t *testing.T) {
+	u := newSdcppUpstream(t)
+	s := newVideoServerFor(t, 60, u.URL)
+	w := videoCall(s, "POST", sdcppImagesPath, `{"model":"video-alias","prompt":"cat","batch_count":2}`)
+	require.Equal(t, http.StatusAccepted, w.Code)
+	require.JSONEq(t, `{"prompt":"cat","batch_count":2}`, u.created.Load().(string))
+	require.Equal(t, http.StatusOK, videoCall(s, "GET", sdcppJobPath, "").Code)
+	require.Equal(t, http.StatusOK, videoCall(s, "POST", sdcppJobPath+"/cancel", "").Code)
+	require.EqualValues(t, 1, u.cancels.Load())
+}
+
+func TestServer_SdcppImageBlocksSwapUntilResultIsRead(t *testing.T) {
+	u := newSdcppUpstream(t)
+	s := newVideoServerFor(t, 60, u.URL)
+	w := videoCall(s, "POST", sdcppImagesPath, `{"model":"video-alias","prompt":"cat"}`)
+	require.Equal(t, http.StatusAccepted, w.Code)
+	require.Equal(t, "img_gen", gjson.Get(w.Body.String(), "kind").String())
+	other := requestOther(t, s)
+	assertBlocked(t, s, other)
+	u.status.Store("completed")
+	waitForJobState(t, s, "completed")
+	assertBlocked(t, s, other)
+	w = videoCall(s, "GET", sdcppJobPath, "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "aW1hZ2U=", gjson.Get(w.Body.String(), "result.images.0.b64_json").String())
+	assertSwapped(t, s, other)
 }

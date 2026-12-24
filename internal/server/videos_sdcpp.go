@@ -8,6 +8,9 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// Image and video jobs share one status and cancellation API.
+const sdcppImagesPath = "/sdcpp/v1/img_gen"
+
 // sdcppVideos is the native API of stable-diffusion.cpp's sd-server.
 // https://github.com/leejet/stable-diffusion.cpp/blob/master/examples/server/api.md
 var sdcppVideos = &videoAPI{
