@@ -10,26 +10,56 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
-// OpenAI style video generation. POST /v1/videos answers with a job right
-// away and the video is made in the background. Only the create request names
-// a model, so the job is tracked both to keep the model from being swapped out
-// and to route the requests that follow by job ID.
+// Video generation. The create request answers with a job right away and the
+// video is made in the background. Only that request names a model, so the job
+// is tracked both to keep the model from being swapped out and to route the
+// requests that follow by job ID.
+
+// videoAPI is what differs between the video APIs of model servers.
+type videoAPI struct {
+	// createPath makes a job. jobsPath + "/" + ID reads its status.
+	createPath string
+	jobsPath   string
+	// cancelMethod and cancelSuffix cancel a job, the suffix being added to
+	// the path of its status.
+	cancelMethod string
+	cancelSuffix string
+	status       func(body []byte) (async.Status, error)
+	// inlineResult is set when the status of a completed job contains the
+	// video, so that reading the status is also the download.
+	inlineResult bool
+	// ownModelParam is set when the server has its own meaning for "model" in
+	// the body, so the name that picked the model here must not reach it.
+	ownModelParam bool
+}
 
 const videosPath = "/v1/videos"
 
-// maxVideoStatusBytes bounds a polled status, which is small JSON.
+// openAIVideos is the OpenAI style API.
+var openAIVideos = &videoAPI{
+	createPath:   videosPath,
+	jobsPath:     videosPath,
+	cancelMethod: http.MethodDelete,
+	status:       videoStatus,
+}
+
+// maxVideoStatusBytes bounds a status, which is small JSON once the contents
+// of long strings are left out.
 const maxVideoStatusBytes = 1 << 20
 
-// videoJob is the async.Backend for /v1/videos.
+// videoJob is the async.Backend for a videoAPI.
 type videoJob struct {
+	api   *videoAPI
 	id    string
 	model string
 	wait  time.Duration
@@ -37,6 +67,11 @@ type videoJob struct {
 	// auth has the credentials the job was created with. A model server that
 	// checks them wants them for polling and cancelling too.
 	auth http.Header
+	// host is the Host the job was created with, which the model server is
+	// known to accept.
+	host string
+	// completed is only used by Poll, which is never called concurrently.
+	completed bool
 }
 
 func (j *videoJob) ID() string          { return j.id }
@@ -44,11 +79,12 @@ func (j *videoJob) Model() string       { return j.model }
 func (j *videoJob) Wait() time.Duration { return j.wait }
 
 // send makes a request about the job. gone means there is no job to ask about.
-func (j *videoJob) send(ctx context.Context, method string) (body []byte, gone bool, err error) {
-	r, err := http.NewRequestWithContext(ctx, method, videosPath+"/"+url.PathEscape(j.id), nil)
+func (j *videoJob) send(ctx context.Context, method, suffix string) (body []byte, gone bool, err error) {
+	r, err := http.NewRequestWithContext(ctx, method, j.api.jobsPath+"/"+url.PathEscape(j.id)+suffix, nil)
 	if err != nil {
 		return nil, false, err
 	}
+	r.Host = j.host
 	maps.Copy(r.Header, j.auth)
 	w := &pollRecorder{header: make(http.Header)}
 	if !j.lease.Serve(w, r) {
@@ -61,19 +97,31 @@ func (j *videoJob) send(ctx context.Context, method string) (body []byte, gone b
 	case w.status < 200 || w.status > 299:
 		return nil, false, fmt.Errorf("%s answered %d", method, w.status)
 	}
-	return w.body.Bytes(), false, nil
+	return w.body.buf.Bytes(), false, nil
 }
 
 func (j *videoJob) Poll(ctx context.Context) (async.Status, error) {
-	body, gone, err := j.send(ctx, http.MethodGet)
+	// Once completed, all there is to learn is whether the server still has the
+	// job. HEAD does that without sending the whole video with every poll.
+	if j.completed && j.api.inlineResult {
+		_, gone, err := j.send(ctx, http.MethodHead, "")
+		if gone || err != nil {
+			return async.Status{State: async.Gone}, err
+		}
+		return async.Status{State: async.Completed, Progress: -1}, nil
+	}
+
+	body, gone, err := j.send(ctx, http.MethodGet, "")
 	if gone || err != nil {
 		return async.Status{State: async.Gone}, err
 	}
-	return videoStatus(body)
+	status, err := j.api.status(body)
+	j.completed = err == nil && status.State == async.Completed
+	return status, err
 }
 
 func (j *videoJob) Cancel(ctx context.Context) error {
-	_, _, err := j.send(ctx, http.MethodDelete)
+	_, _, err := j.send(ctx, j.api.cancelMethod, j.api.cancelSuffix)
 	return err
 }
 
@@ -97,8 +145,8 @@ func videoStatus(body []byte) (async.Status, error) {
 	return status, nil
 }
 
-// handleVideoCreate forwards POST /v1/videos and tracks the job it returns.
-func (s *Server) handleVideoCreate(w http.ResponseWriter, r *http.Request) {
+// handleVideoCreate forwards a request that creates a job and tracks the job.
+func (s *Server) handleVideoCreate(api *videoAPI, w http.ResponseWriter, r *http.Request) {
 	data, err := swaputil.FetchContext(r, s.cfg)
 	if err != nil {
 		swaputil.SendError(w, r, swaputil.ErrNoModelInContext)
@@ -108,8 +156,15 @@ func (s *Server) handleVideoCreate(w http.ResponseWriter, r *http.Request) {
 	// client nothing about models it was not granted.
 	if !s.local.Handles(data.ModelID) {
 		swaputil.SendResponse(w, r, http.StatusNotFound,
-			fmt.Sprintf("no local model %s: %s does not support peer models", data.ModelID, videosPath))
+			fmt.Sprintf("no local model %s: %s does not support peer models", data.ModelID, api.createPath))
 		return
+	}
+
+	if api.ownModelParam {
+		if err := dropModelParam(r); err != nil {
+			swaputil.SendResponse(w, r, http.StatusBadRequest, "could not read request body")
+			return
+		}
 	}
 
 	// The job ID is read from the response. Without this header the proxy's
@@ -135,19 +190,38 @@ func (s *Server) handleVideoCreate(w http.ResponseWriter, r *http.Request) {
 		if id != "" && lease.Active() {
 			tracked = true
 			// Polling reports a status that cannot be read here.
-			status, _ := videoStatus(capture.body.Bytes())
+			status, _ := api.status(capture.body.Bytes())
 			s.trackTask(r, &videoJob{
+				api:   api,
 				id:    id,
 				model: data.ModelID,
 				wait:  time.Duration(s.cfg.Models[data.ModelID].Async.Wait) * time.Second,
 				lease: lease,
 				auth:  authHeaders(r.Header),
+				host:  r.Host,
 			}, status, lease)
 		} else {
-			s.logs.ProxyLogs.Warnf("model %s: no job to follow in the response to %s", data.ModelID, videosPath)
+			s.logs.ProxyLogs.Warnf("model %s: no job to follow in the response to %s", data.ModelID, api.createPath)
 		}
 	}
 	capture.send()
+}
+
+// dropModelParam removes "model" from a JSON body.
+func dropModelParam(r *http.Request) error {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	body, err = sjson.DeleteBytes(body, "model")
+	if err != nil {
+		return err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.Header.Del("Transfer-Encoding")
+	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	r.ContentLength = int64(len(body))
+	return nil
 }
 
 // authHeaders copies the headers a client's credentials can be in.
@@ -190,15 +264,20 @@ func inflightJob(id string, status async.Status) swaputil.InflightJob {
 
 // handleVideoJob forwards a request about one job to the model running it. It
 // never starts a model: the job was lost when its model stopped.
-func (s *Server) handleVideoJob(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleVideoJob(api *videoAPI, w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	job, ok := s.lookupVideo(id)
+	job, ok := s.lookupVideo(api, id)
 	if !ok {
 		sendVideoNotFound(w, r, id)
 		return
 	}
 	s.routeVia(w, r, job.model, func(w http.ResponseWriter, r *http.Request) {
 		status := &statusWriter{ResponseWriter: w}
+		if api.inlineResult {
+			status.outline = &jsonOutline{}
+			// As in handleVideoCreate, to be able to read the response.
+			r.Header.Del("Accept-Encoding")
+		}
 		if !job.lease.Serve(status, r) {
 			if !job.lease.Active() {
 				s.tasks.Remove(id)
@@ -210,6 +289,13 @@ func (s *Server) handleVideoJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch {
+		case api.inlineResult:
+			if status.code != http.StatusOK {
+				return
+			}
+			if st, err := api.status(status.outline.buf.Bytes()); err == nil && st.State == async.Completed {
+				s.tasks.Collected(id)
+			}
 		case r.Method == http.MethodDelete && status.code >= 200 && status.code <= 299:
 			s.tasks.Remove(id)
 		case isVideoDownload(r) && status.code == http.StatusOK:
@@ -218,13 +304,13 @@ func (s *Server) handleVideoJob(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) lookupVideo(id string) (*videoJob, bool) {
+func (s *Server) lookupVideo(api *videoAPI, id string) (*videoJob, bool) {
 	task, ok := s.tasks.Lookup(id)
 	if !ok {
 		return nil, false
 	}
 	job, ok := task.Backend().(*videoJob)
-	return job, ok
+	return job, ok && job.api == api
 }
 
 // isVideoDownload reports whether r fetches the video itself. OpenAI serves
@@ -311,6 +397,8 @@ type statusWriter struct {
 	http.ResponseWriter
 	code int
 	err  error
+	// outline, if set, gets a copy of the body.
+	outline *jsonOutline
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -327,6 +415,9 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(b)
 	if err != nil {
 		w.err = err
+	}
+	if w.outline != nil {
+		_, _ = w.outline.Write(b)
 	}
 	return n, err
 }
@@ -353,7 +444,7 @@ func (w *statusWriter) WroteHeader() bool { return w.code != 0 }
 type pollRecorder struct {
 	header http.Header
 	status int
-	body   bytes.Buffer
+	body   jsonOutline
 }
 
 func (r *pollRecorder) Header() http.Header { return r.header }
@@ -368,8 +459,46 @@ func (r *pollRecorder) Write(b []byte) (int, error) {
 	if r.status == 0 {
 		r.status = http.StatusOK
 	}
-	if r.body.Len()+len(b) > maxVideoStatusBytes {
-		return 0, io.ErrShortBuffer
-	}
 	return r.body.Write(b)
+}
+
+// maxOutlineString is how much of each string a jsonOutline keeps.
+const maxOutlineString = 256
+
+// jsonOutline keeps the JSON written to it with long strings cut short, so that
+// a status can be read from a response that also has a video or a preview image
+// in it. The rest is limited to maxVideoStatusBytes.
+type jsonOutline struct {
+	buf      bytes.Buffer
+	inString bool
+	escaped  bool
+	length   int
+}
+
+func (o *jsonOutline) Write(p []byte) (int, error) {
+	for i, c := range p {
+		keep := true
+		switch {
+		case !o.inString:
+			o.inString = c == '"'
+			o.length = 0
+		case c == '"' && !o.escaped:
+			o.inString = false
+		default:
+			// An escape is kept or dropped as a whole.
+			if !o.escaped {
+				o.length++
+			}
+			keep = o.length <= maxOutlineString
+			o.escaped = c == '\\' && !o.escaped
+		}
+		if !keep {
+			continue
+		}
+		if o.buf.Len() >= maxVideoStatusBytes {
+			return i, io.ErrShortBuffer
+		}
+		o.buf.WriteByte(c)
+	}
+	return len(p), nil
 }

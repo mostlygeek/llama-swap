@@ -39,8 +39,8 @@ var (
 	flagDraft        = flag.Int("draft-tokens", 0, "speculative decoding: draft tokens (0 omits the Drafted columns)")
 	flagDraftAcc     = flag.Int("draft-accepted", 0, "speculative decoding: accepted draft tokens")
 	flagLoad         = flag.String("load", "0s", "simulated load duration (e.g. 2s, 500ms)")
-	flagVideoTime    = flag.Duration("video-time", 10*time.Second, "how long /v1/videos takes to generate each video")
-	flagVideoFail    = flag.Bool("video-fail", false, "make every /v1/videos job end as failed")
+	flagVideoTime    = flag.Duration("video-time", 10*time.Second, "how long each /v1/videos and /sdcpp/v1/vid_gen job takes")
+	flagVideoFail    = flag.Bool("video-fail", false, "make every video job end as failed")
 )
 
 type chunkDelta struct {
@@ -394,6 +394,7 @@ func main() {
 	mux.HandleFunc("/health", healthHandler(ready))
 	mux.HandleFunc("/v1/chat/completions", chatHandler(ready, prof))
 	newVideoStore(*flagVideoTime, *flagVideoFail).register(mux, ready)
+	newSdcppStore(*flagVideoTime, *flagVideoFail).register(mux, ready)
 
 	srv := &http.Server{
 		Addr:    *flagListen,

@@ -3,12 +3,29 @@
   import { hasListedModels } from "../../stores/api";
   import { persistentStore } from "../../stores/persistent";
   import { createPlaygroundInterface } from "../../lib/playgroundInterface";
-  import { createVideo, deleteVideo, downloadVideo, VideoNotFoundError, waitForVideo } from "../../lib/videoApi";
+  import {
+    createVideo,
+    deleteVideo,
+    downloadVideo,
+    VideoNotFoundError,
+    waitForVideo,
+    withDeleteTimeout,
+  } from "../../lib/videoApi";
+  import {
+    buildSdcppRequest,
+    cancelSdcppVideo,
+    createSdcppVideo,
+    waitForSdcppVideo,
+    type SdcppFile,
+    type SdcppLora,
+    type SdcppSettings,
+  } from "../../lib/sdcppVideo";
   import { playgroundStores } from "../../stores/playgroundActivity";
   import { isSubmitEnter } from "../../lib/ime";
-  import type { VideoJob } from "../../lib/types";
+  import type { VideoApiMode, VideoJob } from "../../lib/types";
   import ModelSelector from "./ModelSelector.svelte";
   import ExpandableTextarea from "./ExpandableTextarea.svelte";
+  import SdcppVideoSettings from "./SdcppVideoSettings.svelte";
   import EmptyState from "../EmptyState.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
@@ -20,6 +37,14 @@
     { label: "Portrait", values: ["320x480", "480x832", "720x1280"] },
   ];
 
+  const apiNames: Record<VideoApiMode, string> = { openai: "OpenAI", sdcpp: "SD.cpp" };
+  const extensions: Record<string, string> = {
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "video/x-msvideo": "avi",
+    "image/webp": "webp",
+  };
+
   const iface = createPlaygroundInterface("playground-video-model", playgroundStores.videoGenerating);
   const selectedModelStore = iface.selectedModel;
   const busyStore = iface.busy;
@@ -28,29 +53,79 @@
   const secondsStore = persistentStore<number>("playground-video-seconds", 4);
   // Kept so that a page reload picks up the job, which can take many minutes.
   const jobIdStore = persistentStore<string | null>("playground-video-job", null);
+  /** The API the job was created with, whatever is selected now. */
+  const jobApiStore = persistentStore<VideoApiMode>("playground-video-job-api", "openai");
+  const apiModeStore = persistentStore<VideoApiMode>("playground-video-api-mode", "openai");
+  /** Settings by model, because useful values differ a lot between models. */
+  const sdcppSettingsStore = persistentStore<Record<string, SdcppSettings>>("playground-video-sdcpp", {});
 
   let prompt = $state("");
   let isGenerating = $derived($busyStore);
   let job = $state<VideoJob | null>(null);
   let videoUrl = $state<string | null>(null);
+  let videoType = $state("");
+  let showSettings = $state(false);
+  let sdcppFiles = $state.raw<Record<string, SdcppFile[]>>({});
+  let sdcppLoras = $state.raw<SdcppLora[]>([]);
   // A job that may still be running after its status or download failed.
   let hasUnfinishedJob = $derived(!isGenerating && !videoUrl && $jobIdStore !== null);
+
+  let isSdcpp = $derived($apiModeStore === "sdcpp");
+  let sdcppSettings = $derived($sdcppSettingsStore[$selectedModelStore] ?? {});
+  let sdcppSize = $derived(
+    sdcppSettings.width || sdcppSettings.height
+      ? `${sdcppSettings.width ?? "auto"}x${sdcppSettings.height ?? "auto"}`
+      : "Default size"
+  );
+  let sdcppChanges = $derived(
+    Object.keys(sdcppSettings).length + Object.values(sdcppFiles).flat().length + sdcppLoras.length
+  );
+
+  // A LoRA is a path on the server of one model.
+  $effect(() => {
+    void $selectedModelStore;
+    sdcppLoras = [];
+  });
+
+  function setSdcppSettings(settings: SdcppSettings) {
+    $sdcppSettingsStore = { ...$sdcppSettingsStore, [$selectedModelStore]: settings };
+  }
+
+  function setSize(size: string) {
+    if (!isSdcpp) {
+      $sizeStore = size;
+      return;
+    }
+    const { width: _width, height: _height, ...rest } = sdcppSettings;
+    const [width, height] = size.split("x").map(Number);
+    setSdcppSettings(size === "default" ? rest : { ...rest, width, height });
+  }
+
+  function setFrames(frames: number | null | undefined) {
+    const { video_frames: _, ...rest } = sdcppSettings;
+    setSdcppSettings(frames ? { ...rest, video_frames: frames } : rest);
+  }
 
   let statusText = $derived.by(() => {
     if (!job) return $jobIdStore ? "Checking on the video..." : "Loading model...";
     if (job.status === "queued") return "Waiting for the server to start...";
     if (job.status === "completed") return "Downloading video...";
-    return `Generating video... ${job.progress ?? 0}%`;
+    if (!job.stage) return `Generating video... ${job.progress ?? 0}%`;
+    return `Generating video, ${job.stage}...${job.progress === undefined ? "" : ` ${job.progress}%`}`;
   });
 
   function setVideo(blob: Blob | null) {
     if (videoUrl) URL.revokeObjectURL(videoUrl);
     videoUrl = blob && URL.createObjectURL(blob);
+    videoType = blob?.type ?? "";
   }
 
   /** Keeps the job ID when deleting fails, so that it can be tried again. */
   async function discard(id: string) {
-    await deleteVideo(id).catch((err) => {
+    const remove = $jobApiStore === "sdcpp"
+      ? withDeleteTimeout((signal) => cancelSdcppVideo(id, signal))
+      : deleteVideo(id);
+    await remove.catch((err) => {
       if (!(err instanceof VideoNotFoundError)) throw err;
     });
     $jobIdStore = null;
@@ -58,8 +133,12 @@
 
   async function follow(id: string, signal: AbortSignal) {
     try {
-      await waitForVideo(id, (update) => (job = update), signal);
-      setVideo(await downloadVideo(id, signal));
+      if ($jobApiStore === "sdcpp") {
+        setVideo(await waitForSdcppVideo(id, (update) => (job = update), signal));
+      } else {
+        await waitForVideo(id, (update) => (job = update), signal);
+        setVideo(await downloadVideo(id, signal));
+      }
     } catch (err) {
       if (signal.aborted) {
         await discard(id);
@@ -78,16 +157,23 @@
     job = null;
     $jobIdStore = null;
     await iface.run(async (signal) => {
-      const created = await createVideo(
-        {
-          model: $selectedModelStore,
-          prompt: trimmedPrompt,
-          size: $sizeStore,
-          seconds: $secondsStore > 0 ? String($secondsStore) : undefined,
-        },
-        signal
-      );
+      const api = $apiModeStore;
+      const created = api === "sdcpp"
+        ? await createSdcppVideo(
+            buildSdcppRequest($selectedModelStore, trimmedPrompt, sdcppSettings, sdcppFiles, sdcppLoras),
+            signal
+          )
+        : await createVideo(
+            {
+              model: $selectedModelStore,
+              prompt: trimmedPrompt,
+              size: $sizeStore,
+              seconds: $secondsStore > 0 ? String($secondsStore) : undefined,
+            },
+            signal
+          );
       job = created;
+      $jobApiStore = api;
       $jobIdStore = created.id;
       await follow(created.id, signal);
     });
@@ -143,9 +229,31 @@
       match={{ outputModalities: ["video"] }}
     />
 
-    <Select.Root type="single" value={$sizeStore} onValueChange={(v) => v && sizeStore.set(v)}>
-      <Select.Trigger class="h-9 w-32" aria-label="Video size">{$sizeStore}</Select.Trigger>
+    <Select.Root
+      type="single"
+      value={$apiModeStore}
+      onValueChange={(v) => v && apiModeStore.set(v as VideoApiMode)}
+      disabled={isGenerating}
+    >
+      <Select.Trigger class="h-9 w-28" aria-label="Video API">{apiNames[$apiModeStore]}</Select.Trigger>
       <Select.Content>
+        {#each Object.entries(apiNames) as [value, name] (value)}
+          <Select.Item {value}>{name}</Select.Item>
+        {/each}
+      </Select.Content>
+    </Select.Root>
+
+    <Select.Root
+      type="single"
+      value={!isSdcpp ? $sizeStore : sdcppSize === "Default size" ? "default" : sdcppSize}
+      onValueChange={(v) => v && setSize(v)}
+    >
+      <Select.Trigger class="h-9 w-32" aria-label="Video size">{isSdcpp ? sdcppSize : $sizeStore}</Select.Trigger>
+      <Select.Content>
+        {#if isSdcpp}
+          <Select.Item value="default">Default size</Select.Item>
+          <Select.Separator />
+        {/if}
         {#each sizes as group, i (group.label)}
           {#if i > 0}<Select.Separator />{/if}
           <Select.Group>
@@ -158,10 +266,34 @@
       </Select.Content>
     </Select.Root>
 
-    <label class="flex items-center gap-2 text-sm text-muted-foreground">
-      <Input type="number" class="h-8 w-20" bind:value={$secondsStore} min="1" step="1" />
-      seconds
-    </label>
+    {#if isSdcpp}
+      <label class="flex items-center gap-2 text-sm text-muted-foreground">
+        <Input
+          type="number"
+          class="h-8 w-24"
+          min="1"
+          step="1"
+          placeholder="Default"
+          bind:value={() => sdcppSettings.video_frames ?? null, (v) => setFrames(v as number | null)}
+        />
+        frames
+      </label>
+      <Button variant="outline" class="h-9" onclick={() => (showSettings = true)} disabled={!$selectedModelStore}>
+        Settings{sdcppChanges > 0 ? ` (${sdcppChanges})` : ""}
+      </Button>
+      <SdcppVideoSettings
+        bind:open={showSettings}
+        model={$selectedModelStore}
+        bind:settings={() => sdcppSettings, setSdcppSettings}
+        bind:files={sdcppFiles}
+        bind:loras={sdcppLoras}
+      />
+    {:else}
+      <label class="flex items-center gap-2 text-sm text-muted-foreground">
+        <Input type="number" class="h-8 w-20" bind:value={$secondsStore} min="1" step="1" />
+        seconds
+      </label>
+    {/if}
   </div>
 
   {#if !$hasListedModels}
@@ -173,12 +305,16 @@
       aria-label="Generated video"
     >
       {#if isGenerating}
-        <div class="w-full max-w-xs px-4 text-center text-muted-foreground">
-          <div class="inline-block w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin mb-2"></div>
+        <div class="flex max-h-full w-full max-w-xs flex-col items-center px-4 text-center text-muted-foreground">
+          {#if job?.preview}
+            <img src={job.preview} alt="Preview of the unfinished video" class="mb-2 min-h-0 w-full object-contain" />
+          {:else}
+            <div class="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin mb-2"></div>
+          {/if}
           <p role="status">{statusText}</p>
-          {#if job?.status === "in_progress"}
+          {#if job?.status === "in_progress" && !(job.stage && job.progress === undefined)}
             <div
-              class="bg-muted mt-3 h-1.5 overflow-hidden rounded-full"
+              class="bg-muted mt-3 h-1.5 w-full shrink-0 overflow-hidden rounded-full"
               role="progressbar"
               aria-label="Video progress"
               aria-valuemin="0"
@@ -203,15 +339,21 @@
         </div>
       {:else if videoUrl}
         <div class="relative h-full w-full min-h-0 min-w-0 flex items-center justify-center p-2">
-          <!-- Generated clips have no captions to offer. -->
-          <!-- svelte-ignore a11y_media_has_caption -->
-          <video src={videoUrl} class="h-full w-full object-contain" controls loop playsinline></video>
+          {#if videoType.startsWith("image/")}
+            <img src={videoUrl} alt="Generated clip" class="h-full w-full object-contain" />
+          {:else if videoType === "video/x-msvideo"}
+            <p class="text-muted-foreground">The video is ready. Browsers cannot play AVI, so download it to watch it.</p>
+          {:else}
+            <!-- Generated clips have no captions to offer. -->
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <video src={videoUrl} class="h-full w-full object-contain" controls loop playsinline></video>
+          {/if}
           <Button
             variant="secondary"
             size="icon"
             class="absolute top-2 right-2 bg-black/60 hover:bg-black/80 text-white"
             href={videoUrl}
-            download="{job?.id ?? 'generated-video'}.mp4"
+            download="{job?.id ?? 'generated-video'}.{extensions[videoType] ?? 'mp4'}"
             aria-label="Download video"
           >
             <Download class="size-5" />

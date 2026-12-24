@@ -605,7 +605,7 @@ models:
 
     # async: settings for APIs that work in the background after answering
     # - optional, default: empty
-    # - applies to /v1/videos; a running job always blocks swapping the model out
+    # - applies to /v1/videos and /sdcpp/v1/vid_gen; a running job always blocks swapping the model out
     async:
       # wait: seconds to keep the model after a job completes, so that the
       # result can be downloaded before a swap discards it

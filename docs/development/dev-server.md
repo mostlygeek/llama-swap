@@ -12,8 +12,8 @@ Two services, both on all interfaces:
 | llama-swap | `0.0.0.0:54321`   | the real server, `go run` against your working tree |
 | vite dev   | `0.0.0.0:5173`    | the UI with hot reload, proxying API calls to llama-swap |
 
-The vite dev server proxies `/api`, `/logs`, `/upstream`, `/unload`, `/v1`
-and `/sdapi` (websocket upgrades included) to `LLAMA_SWAP_URL`, which
+The vite dev server proxies `/api`, `/logs`, `/upstream`, `/unload`, `/v1`,
+`/sdapi` and `/sdcpp` (websocket upgrades included) to `LLAMA_SWAP_URL`, which
 defaults to `http://localhost:8080` (see `ui/vite.config.ts`). Pointing it
 at 54321 is what keeps a test server from colliding with a real one.
 

@@ -42,8 +42,8 @@ go build -o fake-model ./cmd/fake-model
 | `-draft-tokens` | `0` | speculative-decoding draft tokens (Drafted column; 0 omits it) |
 | `-draft-accepted` | `0` | speculative-decoding accepted draft tokens (Draft Accepted column) |
 | `-load` | `0s` | simulated load time, e.g. `2s`, `500ms`. `/health` returns 503 until it passes |
-| `-video-time` | `10s` | how long each `/v1/videos` job takes to generate |
-| `-video-fail` | `false` | make every `/v1/videos` job end as `failed` |
+| `-video-time` | `10s` | how long each video job takes to generate |
+| `-video-fail` | `false` | make every video job end as `failed` |
 
 Endpoints:
 
@@ -55,6 +55,7 @@ Endpoints:
   response. A request that arrives while the server is still loading waits
   until it is ready.
 - `/v1/videos`: the OpenAI style video API, see below.
+- `/sdcpp/v1/`: the video API of stable-diffusion.cpp's `sd-server`, see below.
 
 Every other path returns 404.
 
@@ -87,6 +88,25 @@ curl -X DELETE localhost:9898/v1/videos/<id>                # cancel or delete
 `GET /v1/videos` lists the jobs. Jobs are kept in memory, so they are lost when
 fake-model stops, as with a real server that is swapped out. The responses follow
 the captures in `testdata/videos`.
+
+### sd-server
+
+`POST /sdcpp/v1/vid_gen` creates a job as `sd-server` does. Its progress has
+sampling steps and then a decoding stage, and setting `preview` adds a preview
+image. The completed job has the video in `result.b64_json`.
+
+```bash
+curl localhost:9898/sdcpp/v1/vid_gen -d '{"prompt":"a red ball","preview":"proj"}'
+curl localhost:9898/sdcpp/v1/jobs/<id>
+curl -X POST localhost:9898/sdcpp/v1/jobs/<id>/cancel
+curl localhost:9898/sdcpp/v1/capabilities
+```
+
+Each request is logged, with long strings such as images cut short, to check
+which settings a client sent. Only the steps, frames, fps and `preview` have an
+effect. As with `sd-server`, a request with a model name in `model` is refused.
+Unlike `sd-server`, requests from any host name are accepted and `mp4` is the only
+output format.
 
 ## Usage in llama-swap
 

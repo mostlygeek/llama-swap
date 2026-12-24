@@ -98,12 +98,14 @@ describe("incognito", () => {
     await apiFetch("/sdapi/v1/txt2img", { method: "POST" });
     await apiFetch("/upstream/m/completion", { method: "POST" });
     await apiFetch("/api/metrics/activity");
+    await apiFetch("/sdcpp/v1/vid_gen", { method: "POST" });
 
     expect(sent(0)).toBeNull();
     expect(sent(1)).toBe("true");
     expect(sent(2)).toBe("true");
     expect(sent(3)).toBe("true");
     expect(sent(4)).toBeNull();
+    expect(sent(5)).toBe("true");
   });
 });
 

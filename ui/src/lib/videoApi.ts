@@ -15,19 +15,22 @@ export class VideoNotFoundError extends Error {
   }
 }
 
-async function request(path: string, init: RequestInit): Promise<Response> {
-  const response = await apiFetch(`/v1/videos${path}`, {
+/** Set aboutJob for a path with a job ID in it, which may no longer exist. */
+export async function videoRequest(path: string, init: RequestInit, aboutJob = false): Promise<Response> {
+  const response = await apiFetch(path, {
     ...init,
     headers: { ...init.headers, ...playgroundSessionHeaders },
   });
   if (response.ok) return response;
-  if (path && response.status === 404) throw new VideoNotFoundError();
+  if (aboutJob && (response.status === 404 || response.status === 410)) throw new VideoNotFoundError();
   throw new Error(`Video API error: ${response.status} - ${await response.text()}`);
 }
 
+const jobPath = (id: string) => `/v1/videos/${encodeURIComponent(id)}`;
+
 /** Resolves once the model is loaded and has accepted the job. */
 export async function createVideo(body: VideoGenerationRequest, signal?: AbortSignal): Promise<VideoJob> {
-  const response = await request("", {
+  const response = await videoRequest("/v1/videos", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -37,14 +40,20 @@ export async function createVideo(body: VideoGenerationRequest, signal?: AbortSi
 }
 
 /** Cancels a running job, or deletes a finished one. */
-export async function deleteVideo(id: string): Promise<void> {
+export function deleteVideo(id: string): Promise<void> {
+  return withDeleteTimeout(async (signal) => {
+    await videoRequest(jobPath(id), { method: "DELETE", signal }, true);
+  });
+}
+
+export async function withDeleteTimeout(remove: (signal: AbortSignal) => Promise<void>): Promise<void> {
   const deadline = new AbortController();
   const timer = setTimeout(
     () => deadline.abort(new Error("The server did not confirm that the video was deleted.")),
     VIDEO_DELETE_TIMEOUT_MS
   );
   try {
-    await request(`/${encodeURIComponent(id)}`, { method: "DELETE", signal: deadline.signal });
+    await remove(deadline.signal);
   } finally {
     clearTimeout(timer);
   }
@@ -52,7 +61,7 @@ export async function deleteVideo(id: string): Promise<void> {
 
 /** Downloading also tells llama-swap that it may swap the model out. */
 export async function downloadVideo(id: string, signal?: AbortSignal): Promise<Blob> {
-  const response = await request(`/${encodeURIComponent(id)}/content`, { signal });
+  const response = await videoRequest(`${jobPath(id)}/content`, { signal }, true);
   return response.blob();
 }
 
@@ -62,12 +71,23 @@ export async function waitForVideo(
   onUpdate: (job: VideoJob) => void,
   signal: AbortSignal
 ): Promise<void> {
+  await pollVideo(async () => {
+    const response = await videoRequest(jobPath(id), { signal, cache: "no-store" }, true);
+    return await response.json() as VideoJob;
+  }, onUpdate, signal);
+}
+
+/** Calls read until it returns a completed job, and returns that. */
+export async function pollVideo<T extends VideoJob>(
+  read: () => Promise<T>,
+  onUpdate: (job: VideoJob) => void,
+  signal: AbortSignal
+): Promise<T> {
   let failures = 0;
   while (true) {
-    let job: VideoJob | undefined;
+    let job: T | undefined;
     try {
-      const response = await request(`/${encodeURIComponent(id)}`, { signal, cache: "no-store" });
-      job = await response.json() as VideoJob;
+      job = await read();
       failures = 0;
     } catch (error) {
       signal.throwIfAborted();
@@ -75,7 +95,7 @@ export async function waitForVideo(
     }
     if (job) {
       onUpdate(job);
-      if (job.status === "completed") return;
+      if (job.status === "completed") return job;
       if (job.status !== "queued" && job.status !== "in_progress") {
         throw new Error(job.error?.message || `Video generation ended as ${job.status}`);
       }

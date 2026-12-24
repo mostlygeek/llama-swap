@@ -106,6 +106,7 @@ func (s *videoStore) run(v *video) {
 	case s.turn <- struct{}{}:
 		defer func() { <-s.turn }()
 	case <-v.ctx.Done():
+		s.setCancelled(v)
 		return
 	}
 
@@ -115,6 +116,7 @@ func (s *videoStore) run(v *video) {
 	s.mu.Unlock()
 
 	if !sleepFor(v.ctx, s.duration) {
+		s.setCancelled(v)
 		return
 	}
 
@@ -131,6 +133,24 @@ func (s *videoStore) run(v *video) {
 	v.Status = videoCompleted
 	v.CompletedAt, v.ExpiresAt = &completed, &expires
 	v.Progress = 100
+}
+
+func (s *videoStore) setCancelled(v *video) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v.Status = sdcppCancelled
+}
+
+// stop cancels a job but keeps it, unlike delete. Its status changes some time
+// after stop returned.
+func (s *videoStore) stop(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, v := range s.videos {
+		if v.ID == id && (v.Status == videoQueued || v.Status == videoInProgress) {
+			v.cancel()
+		}
+	}
 }
 
 // updateProgress must be called with mu held.

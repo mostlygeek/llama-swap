@@ -1,13 +1,13 @@
 ---
-title: Video generation with /v1/videos
-summary: Proxy the OpenAI style video API; a model is not swapped out while it has a video job, and async.wait leaves time to download the result.
+title: Video generation with /v1/videos and sd-server
+summary: Proxy the OpenAI style video API and the vid_gen API of stable-diffusion.cpp; a model is not swapped out while it has a video job, and async.wait leaves time to download the result.
 category: guides
-tags: [video, async, background, job, swapping, ttl, download, playground]
+tags: [video, async, background, job, swapping, ttl, download, playground, stable-diffusion.cpp, sd-server, sdcpp, vid_gen]
 config_keys: [models.*.async, models.*.async.wait, models.*.ttl, models.*.concurrencyLimit, models.*.capabilities]
-updated: 2026-12-22
+updated: 2026-12-24
 ---
 
-# Video generation with /v1/videos
+# Video generation with /v1/videos and sd-server
 
 `POST /v1/videos` answers immediately with a job and the server makes the video
 in the background. llama-swap follows each job and does not swap the model out,
@@ -37,6 +37,44 @@ tab, which creates a video, shows its progress and downloads it when done.
 
 Only the first request names a model. llama-swap remembers which model owns each
 job and routes the others by ID.
+
+## stable-diffusion.cpp
+
+`sd-server` makes videos with its own API, which is followed in the same way:
+
+| request | does |
+| --- | --- |
+| `POST /sdcpp/v1/vid_gen` | creates a job; `model` in the JSON body picks the model |
+| `GET /sdcpp/v1/jobs/{id}` | status, and the video once completed |
+| `POST /sdcpp/v1/jobs/{id}/cancel` | cancels the job |
+| `GET /sdcpp/v1/capabilities?model=...` | samplers, formats, LoRAs and defaults; starts the model |
+
+```yaml
+models:
+  minimax-h3:
+    cmd: |
+      sd-server --listen-port ${PORT} --diffusion-model /models/minimax-h3.gguf
+      --cors-origins https://llama-swap.example.com
+    checkEndpoint: /sdcpp/v1/capabilities
+```
+
+- `sd-server` answers `403 Request origin is not allowed` when it is reached by a
+  host name it does not know. List the address clients use for llama-swap in
+  `--cors-origins`. Clients that use an IP address or `localhost` do not need it.
+- The video is in the status of the completed job, as `result.b64_json`. The first
+  request to read that status counts as the download and releases the model.
+- `model` is removed before the request is forwarded, because `sd-server` uses it
+  to select a recipe. Selecting one through llama-swap is not possible.
+- `sd-server` discards a video 10 minutes after it was made, also with a longer
+  `async.wait`.
+
+In the Playground's Videos tab, choose `SD.cpp` next to the model. **Settings**
+has the other options of the API, such as sampling, first and last frame, LoRAs
+and a live preview. They are saved in the browser for each model, except for files
+and LoRAs. Anything left empty uses the default from the `sd-server` command line, except for
+the live preview: it is `proj`, a small and blurry image that costs next to nothing.
+Choose `none` to turn it off, or `tae` or `vae` for a sharper and slower one.
+Choose `webm` or `mp4` as the format to watch the video in the browser.
 
 ## How long the model is held
 
@@ -81,8 +119,9 @@ another model is waiting, the swap starts at once and the video may be lost.
 - **`video ... not found`.** The model was stopped after the job was created, so
   the job is lost. Unloading by hand, pausing the model and reloading the config
   do not wait for jobs. Asking about a lost job does not load the model again.
-- **A swap interrupts a job.** Only jobs created through `/v1/videos` are
-  followed. Jobs created through `/upstream/<model>/v1/videos` are not.
+- **A swap interrupts a job.** Only jobs created through `/v1/videos` and
+  `/sdcpp/v1/vid_gen` are followed. Jobs created through `/upstream/<model>/...`
+  are not.
 - **`does not support peer models`.** The model must run on this llama-swap.
 - **404 for `GET /v1/videos`.** Listing jobs is not supported. Tailcat clients
   without `admin` cannot use the video API at all.

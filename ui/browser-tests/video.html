@@ -11,13 +11,13 @@
       import { mount } from "svelte";
       import "../src/index.css";
       import VideoInterface from "../src/components/playground/VideoInterface.svelte";
-      import { playgroundModels } from "../src/stores/api";
+      import { models, playgroundModels } from "../src/stores/api";
       import { selectedPlaygroundTab } from "../src/stores/playground";
       import { currentRoute } from "../src/stores/route";
 
       currentRoute.set("/playground");
       selectedPlaygroundTab.set("videos");
-      playgroundModels.set([{
+      const model = {
         id: "test-video",
         name: "",
         description: "",
@@ -26,7 +26,10 @@
         unlisted: false,
         playgroundType: "model",
         capabilities: { out: ["video"] },
-      }]);
+      };
+      models.set([model]);
+      // The listing behind the Playground does not know the state of a model.
+      playgroundModels.set([{ ...model, state: "unknown" }]);
 
       mount(VideoInterface, {
         target: document.querySelector("main"),
