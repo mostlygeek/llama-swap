@@ -313,7 +313,8 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		config.Routing.Scheduler.Settings.Fifo.Priority = byID
 	}
 
-	// Clean up hooks preload
+	// Clean up hooks preload; an unknown model is an error, since it would
+	// otherwise be skipped without a log line
 	if len(config.Hooks.OnStartup.Preload) > 0 {
 		var toPreload []string
 		for _, modelID := range config.Hooks.OnStartup.Preload {
@@ -321,9 +322,11 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 			if modelID == "" {
 				continue
 			}
-			if real, found := config.RealModelName(modelID); found {
-				toPreload = append(toPreload, real)
+			real, found := config.RealModelName(modelID)
+			if !found {
+				return Config{}, fmt.Errorf("hooks.on_startup.preload references unknown model %q", modelID)
 			}
+			toPreload = append(toPreload, real)
 		}
 		config.Hooks.OnStartup.Preload = toPreload
 	}

@@ -771,11 +771,12 @@ hooks:
 
     # preload: a list of model ids to load on startup
     # - optional, default: empty list
-    # - model names must match keys in the models sections
+    # - model names must match keys or aliases in the models sections,
+    #   or the configuration fails to load
     # - when preloading multiple models at once, define a group
     #   otherwise models will be loaded and swapped out
     preload:
-      - "llama"
+      - "docker-llama"
 
 # routing:
 # Controls how llama-swap decides which models can run at the same time and
