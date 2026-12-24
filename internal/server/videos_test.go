@@ -97,6 +97,12 @@ func (u *videoUpstream) set(status string) { u.status.Store(&status) }
 // the video API and room for one job, and "other".
 func newVideoServer(t *testing.T, wait int) (*Server, *videoUpstream) {
 	t.Helper()
+	upstream := newVideoUpstream(t)
+	return newVideoServerFor(t, wait, upstream.URL), upstream
+}
+
+func newVideoServerFor(t *testing.T, wait int, upstreamURL string) *Server {
+	t.Helper()
 	name := fmt.Sprintf("simple-responder_%s_%s", runtime.GOOS, runtime.GOARCH)
 	if runtime.GOOS == "windows" {
 		name = "simple-responder.exe"
@@ -113,7 +119,6 @@ models:
   other: {cmd: "x --port ${PORT}"}
 `, wait)))
 	require.NoError(t, err)
-	upstream := newVideoUpstream(t)
 	for id, model := range cfg.Models {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
@@ -122,7 +127,7 @@ models:
 		model.Cmd = fmt.Sprintf("%q -port %d -silent", filepath.ToSlash(binary), port)
 		model.Proxy = fmt.Sprintf("http://127.0.0.1:%d", port)
 		if id == "video" {
-			model.Proxy = upstream.URL
+			model.Proxy = upstreamURL
 		}
 		cfg.Models[id] = model
 	}
@@ -135,7 +140,7 @@ models:
 		assert.NoError(t, s.Shutdown(3*time.Second))
 		st.Close()
 	})
-	return s, upstream
+	return s
 }
 
 func videoCall(s *Server, method, path, body string) *httptest.ResponseRecorder {
@@ -400,7 +405,7 @@ func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
 			}
 		}()
 		r, lease := router.WithLease(httptest.NewRequest("POST", "/v1/videos", nil))
-		s.trackTask(r, &videoJob{id: id, model: "m", lease: lease}, async.Status{}, lease)
+		s.trackTask(r, &videoJob{api: openAIVideos, id: id, model: "m", lease: lease}, async.Status{}, lease)
 		require.True(t, <-tracked, "listed before it was tracked")
 		s.tasks.Remove(id)
 		require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, time.Millisecond)

@@ -29,6 +29,8 @@ type fakeBackend struct {
 
 	cancels   atomic.Int32
 	cancelErr error
+	// slowCancel makes the work go on after a cancel.
+	slowCancel bool
 }
 
 func (j *fakeBackend) ID() string          { return j.id }
@@ -45,9 +47,9 @@ func (j *fakeBackend) Poll(ctx context.Context) (Status, error) {
 	}
 	return Status{State: State(j.state.Load())}, nil
 }
-func (j *fakeBackend) Cancel(context.Context) error {
+func (j *fakeBackend) Cancel(context.Context) (bool, error) {
 	j.cancels.Add(1)
-	return j.cancelErr
+	return !j.slowCancel, j.cancelErr
 }
 func (j *fakeBackend) set(s State) { j.state.Store(int32(s)) }
 
@@ -274,6 +276,33 @@ func TestAsync_Cancel(t *testing.T) {
 		assert.True(t, isDone(j))
 		_, ok := tr.Lookup("a")
 		assert.False(t, ok)
+	})
+}
+
+func TestAsync_CancelFollowsUntilStopped(t *testing.T) {
+	b := &fakeBackend{id: "a", slowCancel: true}
+	b.set(Running)
+	testTracker(t, b, func(tr *Tracker, j Task) {
+		assert.NoError(t, j.Cancel(t.Context()))
+		pass(10 * time.Second)
+		assert.False(t, isDone(j), "the model is busy until the work stopped")
+		b.set(Failed)
+		pass(pollInterval)
+		assert.True(t, isDone(j))
+		_, ok := tr.Lookup("a")
+		assert.True(t, ok, "clients can still read that it was cancelled")
+	})
+}
+
+func TestAsync_CancelledTaskThatCompletes(t *testing.T) {
+	b := &fakeBackend{id: "a", slowCancel: true}
+	b.set(Running)
+	testTracker(t, b, func(tr *Tracker, j Task) {
+		pass(pollInterval)
+		b.set(Completed) // before the tracker noticed
+		assert.NoError(t, j.Cancel(t.Context()))
+		pass(pollInterval)
+		assert.True(t, isDone(j), "nobody waits for the result of a cancelled task")
 	})
 }
 

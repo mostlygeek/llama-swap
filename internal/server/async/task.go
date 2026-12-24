@@ -12,6 +12,7 @@ package async
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -70,7 +71,8 @@ type Task interface {
 	// its result was collected or given up on, or it was cancelled. Status
 	// can say Completed well before that.
 	Done() <-chan struct{}
-	// Cancel stops the task and forgets it. A task that has already ended
+	// Cancel stops the task and forgets it. When the backend needs time to
+	// stop, the task is followed until it did. A task that has already ended
 	// only stops needing its model; the backend is not asked to delete its
 	// result.
 	Cancel(ctx context.Context) error
@@ -87,7 +89,9 @@ type Backend interface {
 	// the task is assumed to be running until errors persist.
 	Poll(ctx context.Context) (Status, error)
 	// Cancel stops the work. It is only called for a task that has not ended.
-	Cancel(ctx context.Context) error
+	// It returns false when the work goes on for a while, in which case Poll
+	// must report the end of it.
+	Cancel(ctx context.Context) (stopped bool, err error)
 }
 
 // Logger is the part of a logger the Tracker writes to.
@@ -124,6 +128,9 @@ type task struct {
 	collected      context.Context
 	closeCollected func()
 
+	// cancelled is set when the work was asked to stop but goes on for a while.
+	cancelled atomic.Bool
+
 	mu     sync.Mutex
 	status Status
 }
@@ -154,11 +161,27 @@ func (tk *task) Cancel(ctx context.Context) error {
 		tk.closeCollected()
 		return nil
 	}
-	if err := tk.backend.Cancel(ctx); err != nil {
+	stopped, err := tk.backend.Cancel(ctx)
+	if err != nil {
 		return err
 	}
-	tk.tracker.forget(tk)
+	if stopped {
+		tk.tracker.forget(tk)
+	} else {
+		tk.setCancelled()
+	}
 	return nil
+}
+
+// setCancelled keeps the task from waiting for its result to be collected: the
+// work can complete before it gets to stop, and nobody wants that result.
+func (tk *task) setCancelled() {
+	// Check the status after setting cancelled, as follow does it the other
+	// way around.
+	tk.cancelled.Store(true)
+	if tk.Status().State.Ended() {
+		tk.closeCollected()
+	}
 }
 
 // Tracker follows tasks from creation until they are forgotten.
@@ -231,6 +254,17 @@ func (t *Tracker) Collected(id string) {
 	}
 }
 
+// Cancelled reports that the server was asked to stop a task by other means
+// than Task.Cancel. The task is followed until it did.
+func (t *Tracker) Cancelled(id string) {
+	t.mu.Lock()
+	tk, ok := t.tasks[id]
+	t.mu.Unlock()
+	if ok {
+		tk.setCancelled()
+	}
+}
+
 // Remove forgets a task, for example because it was deleted.
 func (t *Tracker) Remove(id string) {
 	t.mu.Lock()
@@ -255,7 +289,7 @@ func (t *Tracker) follow(ctx context.Context, tk *task) {
 	defer tk.closeDone()
 
 	state := t.pollUntilEnded(ctx, tk)
-	if state == Completed {
+	if state == Completed && !tk.cancelled.Load() {
 		state = t.waitForCollection(tk)
 	}
 	if ctx.Err() != nil || state == Gone {

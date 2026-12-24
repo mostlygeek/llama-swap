@@ -201,6 +201,7 @@ var modelPostFormRoutes = []string{
 var modelGetRoutes = []string{
 	"/v1/audio/voices",
 	"/sdapi/v1/loras",
+	"/sdcpp/v1/capabilities",
 	"/props",
 
 	// websocket upgrade, OpenAI Realtime API style (?model=..., or the
@@ -211,7 +212,8 @@ var modelGetRoutes = []string{
 // meteredRoutes maps every endpoint the metrics middleware records to the
 // kind of inference it performs. A path is metered if and only if it is
 // listed here, so the table is both the gate and the task label. Listing-only
-// endpoints such as /v1/audio/voices, /props and /sdapi/v1/loras are left out.
+// endpoints such as /v1/audio/voices, /props, /sdapi/v1/loras and
+// /sdcpp/v1/capabilities are left out.
 var meteredRoutes = map[string]hint.Task{
 	"/v1/chat/completions": hint.TaskChat,
 	"/v1/responses":        hint.TaskChat,
@@ -533,10 +535,17 @@ func (s *Server) routes() {
 		}
 		rt.handle("GET "+path, grant.Inference, h)
 	}
-	rt.handle("POST "+videosPath, grant.Inference, modelChain.ThenFunc(s.handleVideoCreate))
-	rt.handleFunc("GET "+videosPath+"/{id}", grant.Inference, s.handleVideoJob)
-	rt.handleFunc("GET "+videosPath+"/{id}/content", grant.Inference, s.handleVideoJob)
-	rt.handleFunc("DELETE "+videosPath+"/{id}", grant.Inference, s.handleVideoJob)
+	for _, api := range videoAPIs {
+		job := func(w http.ResponseWriter, r *http.Request) { s.handleVideoJob(api, w, r) }
+		rt.handle("POST "+api.createPath, grant.Inference, modelChain.ThenFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.handleVideoCreate(api, w, r)
+		}))
+		rt.handleFunc("GET "+api.jobsPath+"/{id}", grant.Inference, job)
+		rt.handleFunc(api.cancelMethod+" "+api.jobsPath+"/{id}"+api.cancelSuffix, grant.Inference, job)
+		if !api.inlineResult {
+			rt.handleFunc("GET "+api.jobsPath+"/{id}/content", grant.Inference, job)
+		}
+	}
 
 	rt.handleFunc("GET /v1/models", grant.Inference, s.handleListModels)
 	rt.handleFunc("GET /models", grant.Inference, s.handleListModels)
@@ -657,7 +666,8 @@ func (s *Server) ServeTailcatHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if inference && r.Method != http.MethodOptions {
+	// Requests about a video job do not name a model; see handleVideoJob.
+	if (inference || isVideoCreate(r)) && r.Method != http.MethodOptions {
 		// Normalize first so the model lookup sees the same body format the
 		// model chain will. A body over the size cap gets a 413 so the client
 		// knows to send less; other body errors look like an unknown model.

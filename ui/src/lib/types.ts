@@ -544,11 +544,17 @@ export interface VideoGenerationRequest {
   seconds?: string;
 }
 
-/** A /v1/videos job. */
+export type VideoApiMode = "openai" | "sdcpp";
+
+/** A /v1/videos job, or an sd-server one in its terms. */
 export interface VideoJob {
   id: string;
   status: "queued" | "in_progress" | "completed" | "failed" | (string & {});
   progress?: number;
+  /** What the server is doing, when it says so. */
+  stage?: string;
+  /** The URL of an image of the unfinished video. */
+  preview?: string;
   error?: { code?: string; message?: string } | null;
 }
 

@@ -31,7 +31,7 @@ export function isAuthRejection(response: Response): boolean {
 }
 
 /** Paths that reach a model, where a request may be captured. */
-const inferencePrefixes = ["/v1/", "/sdapi/", "/upstream/"];
+const inferencePrefixes = ["/v1/", "/sdapi/", "/sdcpp/", "/upstream/"];
 
 function fetchUI(path: string, init?: RequestInit): Promise<Response> {
   if (typeof window === "undefined") return fetch(apiUrl(path), init);

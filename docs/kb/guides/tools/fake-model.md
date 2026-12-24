@@ -4,14 +4,14 @@ summary: fake-model is a tiny OpenAI-compatible server with a configurable load 
 category: guides
 tags: [fake-model, testing, mock, load-test, streaming, health-check, video, tools]
 config_keys: [models.*.cmd, models.*.checkEndpoint, models.*.ttl]
-updated: 2026-12-22
+updated: 2026-12-24
 ---
 
 # Test llama-swap without a GPU using fake-model
 
 `fake-model` is a small server in the llama-swap repository that answers
-`/v1/chat/completions` with lorem ipsum at a fixed speed, and `/v1/videos` with
-a canned clip. It loads no model, so
+`/v1/chat/completions` with lorem ipsum at a fixed speed, and `/v1/videos` and
+the `/sdcpp/v1/vid_gen` API of stable-diffusion.cpp with a canned clip. It loads no model, so
 use it to try out swapping, TTL, groups, client streaming and loading feedback
 without spending VRAM or waiting on a real backend. It ignores the prompt.
 
@@ -34,8 +34,8 @@ go build -o fake-model ./cmd/fake-model
 | `-draft-tokens` | `0` | speculative-decoding draft tokens (Drafted; 0 omits it) |
 | `-draft-accepted` | `0` | speculative-decoding accepted draft tokens (Draft Accepted) |
 | `-load` | `0s` | simulated load time (`2s`, `500ms`) |
-| `-video-time` | `10s` | how long each `/v1/videos` job takes to generate |
-| `-video-fail` | `false` | make every `/v1/videos` job end as `failed` |
+| `-video-time` | `10s` | how long each video job takes to generate |
+| `-video-fail` | `false` | make every video job end as `failed` |
 
 It reports a full usage and timings block on every reply, so the activity
 columns (Prompt, Generated, Cached, Prefill, Decode, Duration, Drafted) are all
@@ -63,10 +63,12 @@ the model as loading for that long. Choose `-load` larger than
   `(prompt-tokens - cache-tokens) / prefill-tps + tokens / tps` seconds and returns a single JSON
   response.
 - A request that arrives during loading waits until the load finishes.
-- `/v1/videos` returns a job that finishes in the background after
+- `/v1/videos` and `/sdcpp/v1/vid_gen` return a job that finishes in the background after
   `-video-time`, for testing `guides/api-integration/v1-videos`. Jobs run one at
   a time and are lost when fake-model stops.
-- Only `/health`, `/v1/chat/completions` and `/v1/videos` exist. Anything else returns 404, so
+- Settings sent to `/sdcpp/v1/vid_gen` are written to the log, to check what a
+  client such as the Playground sent.
+- Only `/health`, `/v1/chat/completions`, `/v1/videos` and `/sdcpp/v1/` exist. Anything else returns 404, so
   embeddings, `/v1/models` and similar requests through it fail.
 - The reply is always the same text and the `model` field is always
   `fake-model`, whatever the request says.

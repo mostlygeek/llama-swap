@@ -73,7 +73,7 @@ export default defineConfig({
         ? { cert: fs.readFileSync(process.env.UI_DEV_TLS_CERT), key: fs.readFileSync(process.env.UI_DEV_TLS_KEY) }
         : undefined,
     proxy: Object.fromEntries(
-      ["/api", "/logs", "/upstream", "/unload", "/v1", "/sdapi"].map((path) => [
+      ["/api", "/logs", "/upstream", "/unload", "/v1", "/sdapi", "/sdcpp"].map((path) => [
         path,
         // ws: forwards websocket upgrades too, for /v1/realtime
         { target: process.env.LLAMA_SWAP_URL ?? "http://localhost:8080", ws: true },

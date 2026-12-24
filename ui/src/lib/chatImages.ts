@@ -16,7 +16,7 @@ export function pasteImageFiles(event: ImagePasteEvent, attach: (files: File[]) 
   attach(files);
 }
 
-function fileToDataUrl(file: File): Promise<string> {
+export function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as string);

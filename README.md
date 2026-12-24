@@ -44,6 +44,8 @@ Built in Go for performance and simplicity, llama-swap has zero dependencies and
   - `/sdapi/v1/txt2img`
   - `/sdapi/v1/img2img`
   - `/sdapi/v1/loras` - requires `model` in request body to fetch the correct loras
+  - `/sdcpp/v1/vid_gen` - a model is not swapped out while it has a video job ([#1551](https://github.com/mostlygeek/llama-swap/issues/1551))
+  - `/sdcpp/v1/capabilities` - requires `?model={model_id}` query parameter to be provided
 - ✅ [audio.cpp](https://github.com/0xShug0/audio.cpp) supported [extra endpoints](https://github.com/0xShug0/audio.cpp/blob/main/app/server/README.md#post-v1tasksrun)
   - `/audioapi/v1/tasks/run`
 - ✅ `/audiocpp/` - audio.cpp UI endpoint, served by the `audiocpp_auto` model ([#1221](https://github.com/mostlygeek/llama-swap/issues/1221))
