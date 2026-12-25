@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { VideoNotFoundError } from "../../lib/videoApi";
-  import NativeSettings from "./SdcppVideoSettings.svelte";
-  import { buildSdcppRequest, createSdcppImage, waitForSdcppImages, cancelSdcppJob, type SdcppSettings, type SdcppFile, type SdcppLora } from "../../lib/sdcppVideo";
-  import type { VideoJob } from "../../lib/types";
+  import { GenerationJobNotFoundError } from "../../lib/videoApi";
+  import NativeSettings from "./SdcppSettings.svelte";
+  import { buildSdcppRequest, createSdcppImage, waitForSdcppImages, cancelSdcppJob, type SdcppSettings, type SdcppFile, type SdcppLora } from "../../lib/sdcpp";
+  import type { GenerationJob } from "../../lib/types";
   import { hasListedModels } from "../../stores/api";
   import { persistentStore } from "../../stores/persistent";
   import { createPlaygroundInterface } from "../../lib/playgroundInterface";
@@ -34,7 +34,7 @@
   let files = $state.raw<Record<string, SdcppFile[]>>({});
   let loras = $state.raw<SdcppLora[]>([]);
   let reading = $state(0);
-  let job = $state<VideoJob>();
+  let job = $state<GenerationJob>();
   const savedJobStore = persistentStore<string | null>("playground-image-job", null);
   let savedJob = $derived(typeof $savedJobStore === "string" ? $savedJobStore : null);
   let isSdcpp = $derived($apiModeStore === "sdcpp");
@@ -195,7 +195,7 @@
     } catch (err) {
       if (signal.aborted) {
         await discardImage(id);
-      } else if (err instanceof VideoNotFoundError || (job && !["queued", "in_progress", "completed"].includes(job.status))) {
+      } else if (err instanceof GenerationJobNotFoundError || (job && !["queued", "in_progress", "completed"].includes(job.status))) {
         $savedJobStore = null;
       }
       throw err;
@@ -211,7 +211,7 @@
       try {
         await followImage(id, signal);
       } catch (err) {
-        if (!(err instanceof VideoNotFoundError)) throw err;
+        if (!(err instanceof GenerationJobNotFoundError)) throw err;
       }
     });
   });

@@ -7,7 +7,7 @@
     createVideo,
     deleteVideo,
     downloadVideo,
-    VideoNotFoundError,
+    GenerationJobNotFoundError,
     waitForVideo,
   } from "../../lib/videoApi";
   import {
@@ -18,13 +18,13 @@
     type SdcppFile,
     type SdcppLora,
     type SdcppSettings,
-  } from "../../lib/sdcppVideo";
+  } from "../../lib/sdcpp";
   import { playgroundStores } from "../../stores/playgroundActivity";
   import { isSubmitEnter } from "../../lib/ime";
-  import type { VideoApiMode, VideoJob } from "../../lib/types";
+  import type { VideoApiMode, GenerationJob } from "../../lib/types";
   import ModelSelector from "./ModelSelector.svelte";
   import ExpandableTextarea from "./ExpandableTextarea.svelte";
-  import SdcppVideoSettings from "./SdcppVideoSettings.svelte";
+  import NativeSettings from "./SdcppSettings.svelte";
   import EmptyState from "../EmptyState.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
@@ -68,7 +68,7 @@
 
   let prompt = $state("");
   let isGenerating = $derived($busyStore);
-  let job = $state<VideoJob | null>(null);
+  let job = $state<GenerationJob | null>(null);
   let videoUrl = $state<string | null>(null);
   let videoType = $state("");
   let showSettings = $state(false);
@@ -148,7 +148,7 @@
     } catch (err) {
       if (signal.aborted) {
         await discard(saved);
-      } else if (err instanceof VideoNotFoundError || (job && !["queued", "in_progress", "completed"].includes(job.status))) {
+      } else if (err instanceof GenerationJobNotFoundError || (job && !["queued", "in_progress", "completed"].includes(job.status))) {
         $savedJobStore = null;
       }
       throw err;
@@ -193,7 +193,7 @@
         await follow(saved, signal);
       } catch (err) {
         // A video from an earlier visit that is gone is not worth an error.
-        if (!(err instanceof VideoNotFoundError)) throw err;
+        if (!(err instanceof GenerationJobNotFoundError)) throw err;
       }
     });
   });
@@ -294,7 +294,7 @@
       </label>
     {/if}
     <!-- Stays when the API changes, because it may still be reading files. -->
-    <SdcppVideoSettings
+    <NativeSettings
       bind:open={showSettings}
       model={$selectedModelStore}
       bind:settings={() => sdcppSettings, setSdcppSettings}

@@ -203,7 +203,7 @@ func TestServer_TailcatAdminUnlocksNormalSurface(t *testing.T) {
 }
 
 func TestServer_TailcatVideosFollowModelAllowlist(t *testing.T) {
-	for _, api := range videoAPIs {
+	for _, api := range generationAPIs {
 		t.Run(api.createPath, func(t *testing.T) {
 			s := newTailcatPolicyServer(t, "")
 			t.Cleanup(s.tasks.Close)
@@ -227,12 +227,12 @@ func TestServer_TailcatVideosFollowModelAllowlist(t *testing.T) {
 			// A job that is reached gets removed, as its lease never began.
 			for _, tt := range []struct {
 				name    string
-				job     *videoJob
+				job     *generationJob
 				reached bool
 			}{
-				{"hidden model", &videoJob{model: "hidden"}, false},
-				{"created through an exposed alias", &videoJob{model: "real", tailcat: true}, true},
-				{"exposed model", &videoJob{model: "real"}, true},
+				{"hidden model", &generationJob{model: "hidden"}, false},
+				{"created through an exposed alias", &generationJob{model: "real", tailcat: true}, true},
+				{"exposed model", &generationJob{model: "real"}, true},
 			} {
 				if tt.name == "exposed model" {
 					s.cfg.Tailcat.Models = []string{"real"}
