@@ -520,10 +520,10 @@
                   {@const hoverCeiling = ceilingAt(r, $hoverTime)}
                   {@const hasLimit = hoverCeiling !== undefined}
                   {@const ceiling = hoverCeiling ?? pcieMax}
-                  // The plot scale is kept separate from the hovered ceiling:
-                  // it covers the latest real ceiling and the visible traffic,
-                  // so moving the pointer does not rescale the chart and older
-                  // peaks do not flatten when the link re-trained lower.
+                  <!-- The plot scale is kept separate from the hovered ceiling:
+                  it covers the latest real ceiling and the visible traffic,
+                  so moving the pointer does not rescale the chart and older
+                  peaks do not flatten when the link re-trained lower. -->
                   {@const liveCeiling = latest(r.pcieLimit)}
                   {@const scaleCeiling = liveCeiling ?? pcieMax}
                   {@const scale = niceMax(Math.max(scaleCeiling, maxOf(r.pcieRx) ?? 0, maxOf(r.pcieTx) ?? 0))}
