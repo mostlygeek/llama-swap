@@ -621,6 +621,45 @@ func TestBaseRouter_IgnoreWebsocketsRejectsModelUnlessReady(t *testing.T) {
 	}
 }
 
+// TestBaseRouter_NoStartRefusesModelUnlessReady covers a request that was
+// checked while its model was ready but reaches dispatch after the model
+// stopped, such as an /upstream request for an ignored path whose body
+// arrives slowly. It must not start the model.
+func TestBaseRouter_NoStartRefusesModelUnlessReady(t *testing.T) {
+	for _, tt := range []struct {
+		state      process.ProcessState
+		wantStatus int
+		wantServe  int32
+	}{
+		{process.StateStopped, http.StatusConflict, 0},
+		{process.StateReady, http.StatusOK, 1},
+	} {
+		t.Run(string(tt.state), func(t *testing.T) {
+			a := newFakeProcess("a")
+			a.autoReady = true // so a wrongful start finishes and is counted
+			a.setState(tt.state)
+			conf := config.Config{HealthCheckTimeout: 5, Models: map[string]config.ModelConfig{"a": {}}}
+			b := newTestBaseWithConfig(t, conf, map[string]process.Process{"a": a}, &stubPlanner{})
+
+			ctx := swaputil.SetContext(context.Background(), swaputil.ReqContextData{
+				Model: "a", ModelID: "a", NoStart: true, Metadata: make(map[string]string),
+			})
+			w := httptest.NewRecorder()
+			b.ServeHTTP(w, newRequestCtx(ctx, "a"))
+
+			if w.Code != tt.wantStatus {
+				t.Fatalf("status=%d want %d body=%q", w.Code, tt.wantStatus, w.Body.String())
+			}
+			if got := a.runCalls.Load(); got != 0 {
+				t.Errorf("runCalls=%d want 0", got)
+			}
+			if got := a.serveCalls.Load(); got != tt.wantServe {
+				t.Errorf("serveCalls=%d want %d", got, tt.wantServe)
+			}
+		})
+	}
+}
+
 func TestBaseRouter_WebsocketStartsModelWhenCompatDisabled(t *testing.T) {
 	a := newFakeProcess("a")
 	a.autoReady = true

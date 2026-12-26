@@ -448,6 +448,31 @@ func TestServer_HandleUpstream_IgnorePaths(t *testing.T) {
 			t.Fatalf("status=%d body=%q, want 200 'peer-body'", w.Code, w.Body.String())
 		}
 	})
+
+	// The model can stop while a matched request's body is still arriving,
+	// so the router must also refuse to start it at dispatch.
+	t.Run("matched path is dispatched as no-start", func(t *testing.T) {
+		for path, want := range map[string]bool{"/foo.js": true, "/v1/chat/completions": false} {
+			local := newStubRouter([]string{"m1"}, "")
+			local.running = map[string]process.ProcessState{"m1": process.StateReady}
+			var noStart, dispatched bool
+			local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+				data, _ := swaputil.ReadContext(r.Context())
+				noStart, dispatched = data.NoStart, true
+			}
+			s := newTestServer(local, newStubRouter(nil, ""))
+			t.Cleanup(func() { s.store.Close() })
+			s.cfg = config.Config{
+				Models:   map[string]config.ModelConfig{"m1": {}},
+				Upstream: config.UpstreamConfig{IgnorePaths: []*regexp.Regexp{pattern}},
+			}
+
+			s.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/upstream/m1"+path, strings.NewReader(`{}`)))
+			if !dispatched || noStart != want {
+				t.Errorf("%s: dispatched=%v NoStart=%v, want NoStart=%v", path, dispatched, noStart, want)
+			}
+		}
+	})
 }
 
 func TestServer_HandleUpstream_MetricsRecordsSupportedPath(t *testing.T) {

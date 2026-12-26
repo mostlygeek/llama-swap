@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -373,6 +374,116 @@ func TestServer_GlobalConcurrencyLimit(t *testing.T) {
 		close(release)
 		<-done
 	})
+}
+
+func TestServer_GlobalConcurrencyLimitUpstream(t *testing.T) {
+	chat := func() *http.Request { return chatRequest("local-model") }
+	upstream := func(method, path string) func() *http.Request {
+		return func() *http.Request {
+			return httptest.NewRequest(method, "/upstream/local-model"+path, strings.NewReader(`{}`))
+		}
+	}
+	upgrade := func(method, path string, handshake bool) func() *http.Request {
+		return func() *http.Request {
+			r := httptest.NewRequest(method, "/upstream/local-model"+path, nil)
+			r.Header.Set("Connection", "Upgrade")
+			r.Header.Set("Upgrade", "websocket")
+			if handshake {
+				r.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+				r.Header.Set("Sec-WebSocket-Version", "13")
+			}
+			return r
+		}
+	}
+	ignoreWS := config.CompatConfig{IgnoreWebsockets: true}
+	assetsOnly := []*regexp.Regexp{regexp.MustCompile(`^/assets/`)}
+
+	for _, tt := range []struct {
+		name         string
+		compat       config.CompatConfig
+		ignorePaths  []*regexp.Regexp
+		holder, next func() *http.Request
+		wantNext     int
+	}{
+		{"upstream request holds a slot", config.CompatConfig{}, nil, upstream(http.MethodPost, "/v1/video"), chat, http.StatusTooManyRequests},
+		{"upstream request is rejected when full", config.CompatConfig{}, nil, chat, upstream(http.MethodPost, "/v1/video"), http.StatusTooManyRequests},
+		{"upstream GET of a custom endpoint is rejected when full", config.CompatConfig{}, nil, chat, upstream(http.MethodGet, "/v1/video"), http.StatusTooManyRequests},
+		{"upstream websocket holds a slot while open", config.CompatConfig{}, nil, upgrade(http.MethodGet, "/ws", true), upstream(http.MethodPost, "/v1/video"), http.StatusTooManyRequests},
+		{"ignored upstream websocket holds no slot", ignoreWS, nil, upgrade(http.MethodGet, "/ws", true), upstream(http.MethodPost, "/v1/video"), http.StatusOK},
+		{"POST with upgrade headers is not an ignored websocket", ignoreWS, nil, chat, upgrade(http.MethodPost, "/ws", true), http.StatusTooManyRequests},
+		{"GET with an incomplete upgrade is not an ignored websocket", ignoreWS, nil, chat, upgrade(http.MethodGet, "/v1/video", false), http.StatusTooManyRequests},
+		{"parallel static assets hold no slot", config.CompatConfig{}, nil, upstream(http.MethodGet, "/app.js"), upstream(http.MethodGet, "/style.css"), http.StatusOK},
+		{"static asset loads while inference holds the slot", config.CompatConfig{}, nil, chat, upstream(http.MethodHead, "/app.js"), http.StatusOK},
+		{"custom ignorePaths decide which paths hold no slot", config.CompatConfig{}, assetsOnly, chat, upstream(http.MethodGet, "/assets/app"), http.StatusOK},
+		{"a path outside custom ignorePaths is rejected when full", config.CompatConfig{}, assetsOnly, chat, upstream(http.MethodGet, "/data.json"), http.StatusTooManyRequests},
+		{"POST to an ignored path is rejected when full", config.CompatConfig{}, nil, chat, upstream(http.MethodPost, "/app.js"), http.StatusTooManyRequests},
+		{"upgrade to an ignored path is rejected when full", config.CompatConfig{}, nil, chat, func() *http.Request {
+			r := upstream(http.MethodGet, "/app.js")()
+			r.Header.Set("Connection", "Upgrade")
+			r.Header.Set("Upgrade", "h2c")
+			return r
+		}, http.StatusTooManyRequests},
+		{"bare model path is still redirected when full", config.CompatConfig{}, nil, chat, upstream(http.MethodGet, ""), http.StatusMovedPermanently},
+		{"unknown model is still 404 when full", config.CompatConfig{}, nil, chat, func() *http.Request { return httptest.NewRequest(http.MethodGet, "/upstream/nope/v1", nil) }, http.StatusNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			release := make(chan struct{})
+			started := make(chan struct{})
+			var calls atomic.Int32
+			local := newStubRouter([]string{"local-model"}, "")
+			local.running = map[string]process.ProcessState{"local-model": process.StateReady}
+			local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				w.WriteHeader(http.StatusOK)
+			}
+			ignorePaths := tt.ignorePaths
+			if ignorePaths == nil {
+				ignorePaths = config.DefaultUpstreamIgnorePaths()
+			}
+			s := newTestServerWithConfig(
+				config.Config{
+					GlobalConcurrencyLimit: 1,
+					Models:                 map[string]config.ModelConfig{"local-model": {Compat: tt.compat}},
+					Upstream:               config.UpstreamConfig{IgnorePaths: ignorePaths},
+				},
+				local,
+				newStubRouter(nil, ""),
+			)
+			t.Cleanup(func() { s.store.Close() })
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				s.ServeHTTP(httptest.NewRecorder(), tt.holder())
+			}()
+			select {
+			case <-started:
+			case <-done:
+				t.Fatal("holder request finished before reaching the router")
+			}
+
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, tt.next())
+			close(release)
+			<-done
+
+			if w.Code != tt.wantNext {
+				t.Fatalf("status=%d body=%q want %d", w.Code, w.Body.String(), tt.wantNext)
+			}
+			// Only an admitted request may reach the router; a rejected one
+			// would start or swap its model there.
+			wantCalls := int32(1)
+			if tt.wantNext == http.StatusOK {
+				wantCalls = 2
+			}
+			if got := calls.Load(); got != wantCalls {
+				t.Errorf("router calls = %d, want %d", got, wantCalls)
+			}
+		})
+	}
 }
 
 func TestServer_UnknownModelReturns404(t *testing.T) {

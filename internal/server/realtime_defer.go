@@ -82,9 +82,15 @@ func realtimeEventModel(msg []byte) (model string, isUpdate bool) {
 	return "", true
 }
 
+// isWebsocketHandshake reports whether r carries the RFC 6455 handshake
+// fields that a websocket upgrade needs to succeed.
+func isWebsocketHandshake(r *http.Request) bool {
+	return r.Header.Get("Sec-WebSocket-Key") != "" && r.Header.Get("Sec-WebSocket-Version") == "13"
+}
+
 func serveRealtimeDeferred(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	key := r.Header.Get("Sec-WebSocket-Key")
-	if key == "" || r.Header.Get("Sec-WebSocket-Version") != "13" {
+	if !isWebsocketHandshake(r) {
 		swaputil.SendResponse(w, r, http.StatusBadRequest, "invalid websocket handshake")
 		return
 	}
