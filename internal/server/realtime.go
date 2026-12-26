@@ -293,6 +293,8 @@ func (s *realtimeSession) fill(tm *ActivityLogEntry) {
 	tm.Tokens.ReasoningTokens = s.reasoningTokens
 	tm.Tokens.DraftTokens = -1
 	tm.Tokens.DraftAccTokens = -1
+	tm.Tokens.DraftMeanLength = -1
+	tm.Tokens.DraftAccMeanLength = -1
 	tm.Tokens.DraftRounds = -1
 	tm.Tokens.PromptMs = -1
 	tm.Tokens.DecodeMs = -1

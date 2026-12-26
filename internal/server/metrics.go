@@ -251,7 +251,11 @@ func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Reque
 		RespContentType: recorder.Header().Get("Content-Type"),
 		RespStatusCode:  recorder.Status(),
 		DurationMs:      int(time.Since(recorder.StartTime()).Milliseconds()),
-		Tokens:          TokenMetrics{ReasoningTokens: -1, PromptMs: -1, DecodeMs: -1, QueueMs: -1, CacheRestoreMs: -1},
+		// Mean draft lengths start unknown (-1) so entries that never ran an
+		// extractor (failed, aborted, empty response) do not persist a fake
+		// measured zero. An extractor that reports or derives a mean overwrites
+		// it, including a real 0.
+		Tokens: TokenMetrics{ReasoningTokens: -1, PromptMs: -1, DecodeMs: -1, QueueMs: -1, CacheRestoreMs: -1, DraftMeanLength: -1, DraftAccMeanLength: -1},
 	}
 	tm.Src = activitySource(r)
 

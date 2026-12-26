@@ -68,13 +68,43 @@ func applySecondsTimings(u *Usage, timings gjson.Result) {
 	}
 }
 
+// reportedMean returns the mean an upstream reports when the field is
+// present and numeric, plus whether it is usable at all: non-finite values
+// normalize to the unknown sentinel via measuredMean, and negative means
+// are treated as not reported. A reported 0 is a valid, measured mean and
+// must not be confused with a missing field.
+func reportedMean(r gjson.Result) (float64, bool) {
+	if !r.Exists() || r.Type != gjson.Number {
+		return 0, false
+	}
+	if m := measuredMean(r.Float()); m >= 0 {
+		return m, true
+	}
+	return 0, false
+}
+
+// measuredMean normalizes a mean draft/accept length before it is stored:
+// non-finite values (NaN/Inf) would poison the SQLite column (NaN fails the
+// NOT NULL constraint and drops the row; Inf makes it unreadable), so they
+// become the unknown sentinel instead.
+func measuredMean(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return -1
+	}
+	return v
+}
+
 // applyVLLMMetrics applies a vLLM response metrics block. The prompt rate
 // is the uncached prompt tokens over time_to_first_token_ms, which vLLM
 // measures from when the request was scheduled and excludes queue time; the
 // generation rate is 1000 / mean_itl_ms, and speculative_decoding carries
 // draft counts when vLLM runs with --per-request-spec-decode-metrics (#1032).
 // Both draft counters are required so the acceptance rate is never derived
-// from a half-filled object.
+// from a half-filled object. Mean draft/accept lengths come from the upstream
+// when it reports them (1CatRT mean_draft_length / mean_accept_length);
+// otherwise they are derived from num_spec_steps when present. Reported
+// means are read independently of the step count; only derivation needs
+// steps.
 func applyVLLMMetrics(u *Usage, metrics gjson.Result) {
 	if !metrics.Exists() {
 		return
@@ -85,6 +115,21 @@ func applyVLLMMetrics(u *Usage, metrics gjson.Result) {
 		if drafted.Exists() && accepted.Exists() {
 			u.Tokens.DraftTokens = int(drafted.Int())
 			u.Tokens.DraftAccTokens = int(accepted.Int())
+			steps := spec.Get("num_spec_steps").Float()
+			meanDraft := -1.0
+			if m, ok := reportedMean(spec.Get("mean_draft_length")); ok {
+				meanDraft = m
+			} else if steps > 0 {
+				meanDraft = measuredMean(drafted.Float() / steps)
+			}
+			meanAcc := -1.0
+			if m, ok := reportedMean(spec.Get("mean_accept_length")); ok {
+				meanAcc = m
+			} else if steps > 0 {
+				meanAcc = measuredMean(accepted.Float() / steps)
+			}
+			u.Tokens.DraftMeanLength = meanDraft
+			u.Tokens.DraftAccMeanLength = meanAcc
 		}
 	}
 	if ttft := metrics.Get("time_to_first_token_ms").Float(); ttft > 0 {

@@ -273,6 +273,11 @@ func TestMetricsMonitor_RecordClientClosed(t *testing.T) {
 	if entry.ErrorMsg != "client disconnected before response" {
 		t.Errorf("error_msg = %q, want client-cancelled message", entry.ErrorMsg)
 	}
+	// No extractor ran, so the mean draft lengths must stay the unknown
+	// sentinel (-1), not a fake measured zero.
+	if entry.Tokens.DraftMeanLength != -1 || entry.Tokens.DraftAccMeanLength != -1 {
+		t.Errorf("mean lengths = %v/%v, want -1/-1", entry.Tokens.DraftMeanLength, entry.Tokens.DraftAccMeanLength)
+	}
 	if entry.HasCapture {
 		t.Error("a cancelled request has no response to capture")
 	}
