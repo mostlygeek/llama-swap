@@ -66,6 +66,8 @@ func newMonitor(cfg config.MonitorConfig, logger *logmon.Monitor) (perf.Monitor,
 		return NewSysfs(), nil
 	case *config.XpuSmiSettings:
 		return NewXpuSmi(*s), nil
+	case *config.DmonSettings:
+		return NewDmon(*s), nil
 	case *config.TestdataSmiSettings:
 		return NewTestdataSmi(*s)
 	default:

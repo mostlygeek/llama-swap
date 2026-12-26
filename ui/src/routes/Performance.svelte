@@ -26,7 +26,7 @@
     niceMax,
     shortGpuName,
   } from "../lib/perfData";
-  import TimeChart, { type ChartSeries } from "../components/perf/TimeChart.svelte";
+  import TimeChart, { type AxisTick, type ChartSeries } from "../components/perf/TimeChart.svelte";
   import CpuHeatmap from "../components/perf/CpuHeatmap.svelte";
   import { hoverTime } from "../components/perf/hover";
   import SegmentedControl from "../components/SegmentedControl.svelte";
@@ -148,8 +148,16 @@
   // its last readings go stale; hovering still shows history. GPUs read by
   // monitors that keep running are not affected.
   const waiting = $derived(new Set(waitingForModel));
-  const gpuLatest = (r: GpuRow, p: Points) => (r.off ? undefined : latest(p));
-  const gpuReadout = (r: GpuRow, p: Points) => ($hoverTime === null && r.off ? undefined : readout(p));
+  // A reading is hidden only when the monitor that produces it waits for a
+  // model. Different metrics of the same GPU come from different monitors
+  // (e.g. gpu.util from nvidia-smi, gpu.pcie.rx from dmon), so a paused
+  // dmon must not hide the live nvidia-smi readings and vice versa.
+  const waitsOn = (id: string, metric: string) =>
+    waiting.has(store.series.get(seriesKey(id, metric))?.source ?? "");
+  const gpuLive = (r: GpuRow, metric: string, p: Points) =>
+    waitsOn(r.dev.id, metric) ? undefined : latest(p);
+  const gpuReadout = (r: GpuRow, p: Points, metric: string) =>
+    $hoverTime === null && waitsOn(r.dev.id, metric) ? undefined : readout(p);
 
   const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   function ago(t: number): string {
@@ -171,11 +179,19 @@
     temp: Points;
     memTemp: Points;
     fan: Points;
+    pcieRx: Points;
+    pcieTx: Points;
+    /** negotiated PCIe link line rate in MB/s, or undefined */
+    pcieLimit: Points;
+    /** negotiated PCIe link generation, e.g. 3, or undefined */
+    pcieGen: number | undefined;
+    /** negotiated PCIe link lane count, e.g. 8, or undefined */
+    pcieWidth: number | undefined;
     /** its monitor is stopped until a model loads */
     off: boolean;
   }
 
-  const GPU_METRICS = ["gpu.util", "gpu.mem.used", "gpu.power", "gpu.temp", "gpu.mem.temp", "gpu.fan"];
+  const GPU_METRICS = ["gpu.util", "gpu.mem.used", "gpu.power", "gpu.temp", "gpu.mem.temp", "gpu.fan", "gpu.pcie.rx"];
   const gpuWaits = (id: string) =>
     GPU_METRICS.some((m) => waiting.has(store.series.get(seriesKey(id, m))?.source ?? ""));
 
@@ -190,6 +206,11 @@
       temp: pts(dev.id, "gpu.temp"),
       memTemp: pts(dev.id, "gpu.mem.temp"),
       fan: pts(dev.id, "gpu.fan"),
+      pcieRx: pts(dev.id, "gpu.pcie.rx"),
+      pcieTx: pts(dev.id, "gpu.pcie.tx"),
+      pcieLimit: pts(dev.id, "gpu.pcie.limit"),
+      pcieGen: latest(pts(dev.id, "gpu.pcie.gen")),
+      pcieWidth: latest(pts(dev.id, "gpu.pcie.width")),
       off: gpuWaits(dev.id),
     })),
   );
@@ -208,6 +229,7 @@
     temp: has((r) => r.temp) || has((r) => r.memTemp),
     memTemp: has((r) => r.memTemp),
     fan: has((r) => r.fan),
+    pcie: has((r) => r.pcieRx) || has((r) => r.pcieTx),
   });
   const colCount = $derived(Object.entries(cols).filter(([k, v]) => v && k !== "memTemp").length);
 
@@ -222,9 +244,13 @@
     let power = 0;
     let havePower = false;
     for (const r of gpuRows) {
-      used += gpuLatest(r, r.memUsed) ?? 0;
-      total += r.memTotal ?? 0;
-      const p = gpuLatest(r, r.power);
+      // each reading counts only while the monitor that produces it runs,
+      // so a paused dmon does not drop live nvidia-smi memory and power
+      if (!waitsOn(r.dev.id, "gpu.mem.used")) {
+        used += latest(r.memUsed) ?? 0;
+        total += r.memTotal ?? 0;
+      }
+      const p = gpuLive(r, "gpu.power", r.power);
       if (p !== undefined) {
         power += p;
         havePower = true;
@@ -233,7 +259,7 @@
     const names = new Set(gpuRows.map((r) => shortGpuName(r.dev.name)));
     return {
       label: names.size === 1 ? `${gpuRows.length} × ${[...names][0]}` : `${gpuRows.length} GPUs`,
-      mem: total > 0 && !gpuRows.some((r) => r.off) ? formatUsedTotal(used, total) : null,
+      mem: total > 0 ? formatUsedTotal(used, total) : null,
       power: havePower ? `${power.toFixed(0)} W` : null,
     };
   });
@@ -288,6 +314,29 @@
   const C2 = "var(--perf-2)";
   const C3 = "var(--perf-3)";
   const one = (points: Points, fill = true): ChartSeries[] => [{ points, color: C1, fill }];
+
+  // PCIe cell: rx and tx are the same throughput data on two aligned axes —
+  // percent of the negotiated link line rate on the left, raw MB/s on the
+  // right, so 100% sits exactly at the ceiling. Both axes use the same
+  // fractions, so the tick rows line up.
+  // With a measured ceiling the left axis shows percent of the link; without
+  // one (pcieMax is observed traffic, not a limit) the percent axis is left
+  // out so an unknown capacity never looks measured. Fallback ceilings below
+  // 10 MB/s get one decimal so adjacent ticks stay distinguishable.
+  const pcieTicks = (ceiling: number, hasLimit: boolean): { left: AxisTick[]; right: AxisTick[] } => ({
+    left: hasLimit ? [0, 0.5, 1].map((f) => ({ at: f * ceiling, label: `${Math.round(f * 100)}%` })) : [],
+    right: [0, 0.5, 1].map((f) => ({ at: f * ceiling, label: fmtNum(f * ceiling, ceiling < 10 ? 1 : 0) })),
+  });
+  const limitLatest = (r: GpuRow) => latest(r.pcieLimit);
+  const pcieMax = $derived(niceMax(Math.max(1, ...gpuRows.map((r) => limitLatest(r) ?? Math.max(maxOf(r.pcieRx) ?? 0, maxOf(r.pcieTx) ?? 0)))));
+  const pciePct = (v: number | undefined, ceiling: number) => (v === undefined ? undefined : (v / ceiling) * 100);
+  // The ceiling is a time series: match it to the sample being read so a
+  // link that re-trained does not retroactively change past percentages.
+  const ceilingAt = (r: GpuRow, t: number | null): number | undefined => {
+    const v = t === null ? latest(r.pcieLimit) : valueAt(r.pcieLimit, t, gapOf(r.pcieLimit, maxGap));
+    return v ?? (t === null ? undefined : valueAt(r.pcieLimit, t, maxGap));
+  };
+
 </script>
 
 <div class="perf-root space-y-4 pb-8">
@@ -362,6 +411,13 @@
                 </div>
               {/if}
               {#if cols.fan}<div>Fan <span class="unit">%</span></div>{/if}
+              {#if cols.pcie}
+                <div class="flex items-center gap-2">
+                  PCIe
+                  <span class="legend"><i class="swatch" style:background={C1}></i>rx</span>
+                  <span class="legend"><i class="swatch" style:background={C2}></i>tx</span>
+                </div>
+              {/if}
             </div>
 
             {#each gpuRows as r (r.dev.id)}
@@ -375,7 +431,9 @@
                     >
                   </div>
                   <div class="truncate font-mono text-[10px] text-muted-foreground/70" title={r.dev.id}>
-                    {r.dev.id}
+                    {r.dev.id}{#if r.pcieGen && r.pcieWidth}<span class="ml-1.5 whitespace-nowrap"
+                      >· PCIe Gen{r.pcieGen} x{r.pcieWidth}</span
+                    >{/if}
                   </div>
                 </div>
 
@@ -383,13 +441,13 @@
                   <div class="cell">
                     <div class="readout">
                       <span class="cell-label">Utilization</span>
-                      <span class="value">{fmtPct(gpuReadout(r, r.util))}<span class="unit">%</span></span>
+                      <span class="value">{fmtPct(gpuReadout(r, r.util, "gpu.util"))}<span class="unit">%</span></span>
                     </div>
                     <TimeChart series={one(r.util)} {from} {to} yMax={100} {maxGap} label="GPU utilization" />
                   </div>
                 {/if}
                 {#if cols.mem}
-                  {@const used = gpuReadout(r, r.memUsed)}
+                  {@const used = gpuReadout(r, r.memUsed, "gpu.mem.used")}
                   <div class="cell">
                     <div class="readout">
                       <span class="cell-label">Memory</span>
@@ -412,8 +470,8 @@
                   </div>
                 {/if}
                 {#if cols.power}
-                  {@const power = gpuReadout(r, r.power)}
-                  {@const limit = gpuReadout(r, r.powerLimit)}
+                  {@const power = gpuReadout(r, r.power, "gpu.power")}
+                  {@const limit = gpuReadout(r, r.powerLimit, "gpu.power.limit")}
                   <div class="cell">
                     <div class="readout">
                       <span class="cell-label">Power</span>
@@ -431,8 +489,8 @@
                     <div class="readout">
                       <span class="cell-label">Temp</span>
                       <span class="value"
-                        >{fmtNum(gpuReadout(r, r.temp))}{#if cols.memTemp}<span class="value-2"
-                            >/{fmtNum(gpuReadout(r, r.memTemp))}</span
+                        >{fmtNum(gpuReadout(r, r.temp, "gpu.temp"))}{#if cols.memTemp}<span class="value-2"
+                            >/{fmtNum(gpuReadout(r, r.memTemp, "gpu.mem.temp"))}</span
                           >{/if}<span class="unit">°C</span></span
                       >
                     </div>
@@ -451,9 +509,55 @@
                   <div class="cell">
                     <div class="readout">
                       <span class="cell-label">Fan</span>
-                      <span class="value">{fmtPct(gpuReadout(r, r.fan))}<span class="unit">%</span></span>
+                      <span class="value">{fmtPct(gpuReadout(r, r.fan, "gpu.fan"))}<span class="unit">%</span></span>
                     </div>
                     <TimeChart series={one(r.fan, false)} {from} {to} yMax={100} {maxGap} label="GPU fan speed" />
+                  </div>
+                {/if}
+                {#if cols.pcie}
+                  {@const rx = gpuReadout(r, r.pcieRx, "gpu.pcie.rx")}
+                  {@const tx = gpuReadout(r, r.pcieTx, "gpu.pcie.tx")}
+                  {@const hoverCeiling = ceilingAt(r, $hoverTime)}
+                  {@const hasLimit = hoverCeiling !== undefined}
+                  {@const ceiling = hoverCeiling ?? pcieMax}
+                  <!-- The plot scale is kept separate from the hovered ceiling:
+                  it covers the latest real ceiling and the visible traffic,
+                  so moving the pointer does not rescale the chart and older
+                  peaks do not flatten when the link re-trained lower. -->
+                  {@const liveCeiling = latest(r.pcieLimit)}
+                  {@const scaleCeiling = liveCeiling ?? pcieMax}
+                  {@const scale = niceMax(Math.max(scaleCeiling, maxOf(r.pcieRx) ?? 0, maxOf(r.pcieTx) ?? 0))}
+                  {@const ticks = pcieTicks(scaleCeiling, liveCeiling !== undefined)}
+                  <div class="cell">
+                    <div class="readout">
+                      <span class="cell-label">PCIe</span>
+                      {#if hasLimit}
+                        <span class="value"
+                          ><span class="pcie-dir" style:color={C1}>rx</span> {fmtPct(pciePct(rx, ceiling))}<span
+                            class="unit">%</span
+                          >{#if tx !== undefined}<span class="pcie-dir pcie-dir-2" style:color={C2}>tx</span>
+                          {fmtPct(pciePct(tx, ceiling))}<span class="unit">%</span>{/if}</span
+                        >
+                      {/if}
+                      <span class="value value-raw"
+                        >{fmtNum(rx)}{#if tx !== undefined}<span class="value-2"> / {fmtNum(tx)}</span>{/if}<span
+                          class="unit">MB/s</span
+                        ></span
+                      >
+                    </div>
+                    <TimeChart
+                      series={[
+                        { points: r.pcieRx, color: C1, fill: true },
+                        { points: r.pcieTx, color: C2, thin: true },
+                      ]}
+                      {from}
+                      {to}
+                      yMax={scale}
+                      {maxGap}
+                      label="GPU PCIe throughput, percent of link line rate and MB/s"
+                      leftTicks={ticks.left}
+                      rightTicks={ticks.right}
+                    />
                   </div>
                 {/if}
               </div>
@@ -718,6 +822,9 @@
     align-items: baseline;
     justify-content: space-between;
     gap: 0.5rem;
+    /* the PCIe readout carries two nowrap spans; let the raw-rate span wrap
+       to a second line instead of overflowing the last grid column */
+    flex-wrap: wrap;
   }
   .cell-label {
     font-size: 0.75rem;
@@ -730,6 +837,18 @@
     white-space: nowrap;
   }
   .value-2 {
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  .pcie-dir {
+    font-size: 0.65rem;
+    font-weight: 700;
+  }
+  .pcie-dir-2 {
+    margin-left: 0.5rem;
+  }
+  .value-raw {
+    font-size: 0.75rem;
     font-weight: 400;
     color: var(--muted-foreground);
   }

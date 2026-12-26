@@ -176,6 +176,33 @@ models: {}
 	assert.ErrorContains(t, err, "path")
 }
 
+func TestPerformanceConfig_DmonMonitor(t *testing.T) {
+	content := `
+performance:
+  monitors:
+    - use: dmon
+      settings:
+        path: /opt/nvidia/bin/nvidia-smi
+        every: 10s
+        disableIdlePause: true
+models: {}
+`
+	config, err := LoadConfigFromReader(strings.NewReader(content))
+	require.NoError(t, err)
+
+	m := config.Performance.Monitors
+	require.Len(t, m, 1)
+	ds := m[0].Settings.(*DmonSettings)
+	assert.Equal(t, "/opt/nvidia/bin/nvidia-smi", ds.Path)
+	assert.Equal(t, 10*time.Second, ds.Every)
+	require.NotNil(t, ds.DisableIdlePause)
+	assert.True(t, *ds.DisableIdlePause)
+
+	// dmon does not accept sysfs-only settings
+	_, err = LoadConfigFromReader(strings.NewReader("performance:\n  monitors:\n    - use: dmon\n      settings:\n        root: /sys\nmodels: {}\n"))
+	assert.ErrorContains(t, err, "root")
+}
+
 func TestPerformanceConfig_MonitorErrors(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -25,6 +25,7 @@ const (
 	MonitorD3dkmt    = "d3dkmt"
 	MonitorSysfs     = "sysfs"
 	MonitorXpuSmi    = "xpu-smi"
+	MonitorDmon      = "dmon"
 
 	// MonitorTestdataSmi simulates GPUs, for testing without hardware.
 	MonitorTestdataSmi = "testdata-smi"
@@ -43,6 +44,7 @@ var monitorSettings = map[string]func() MonitorSettings{
 	MonitorD3dkmt:    func() MonitorSettings { return &D3dkmtSettings{} },
 	MonitorSysfs:     func() MonitorSettings { return &SysfsSettings{} },
 	MonitorXpuSmi:    func() MonitorSettings { return &XpuSmiSettings{} },
+	MonitorDmon:      func() MonitorSettings { return &DmonSettings{} },
 
 	MonitorTestdataSmi: func() MonitorSettings { return &TestdataSmiSettings{} },
 }
@@ -168,6 +170,15 @@ type XpuSmiSettings struct {
 	MonitorCommon `yaml:",inline"`
 
 	// Path to the xpu-smi binary. Empty looks it up in PATH.
+	Path string `yaml:"path"`
+}
+
+// DmonSettings configures the dmon monitor, which reads per-GPU PCIe rx/tx
+// throughput and the negotiated PCIe link ceiling from `nvidia-smi dmon -s t`.
+type DmonSettings struct {
+	MonitorCommon `yaml:",inline"`
+
+	// Path to the nvidia-smi binary. Empty looks it up in PATH.
 	Path string `yaml:"path"`
 }
 
