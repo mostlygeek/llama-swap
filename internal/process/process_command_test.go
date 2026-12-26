@@ -487,6 +487,53 @@ func TestProcessCommand_StripsUpstreamCORSHeaders(t *testing.T) {
 	}
 }
 
+func TestProcessCommand_StripsBrowserRequestHeaders(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+
+	browserHeaders := map[string]string{
+		"Origin":                                 "http://example.com",
+		"Referer":                                "http://example.com/ui/",
+		"Sec-Fetch-Mode":                         "cors",
+		"Sec-Fetch-Site":                         "same-origin",
+		"Access-Control-Request-Method":          "POST",
+		"Access-Control-Request-Headers":         "content-type",
+		"Access-Control-Request-Private-Network": "true",
+	}
+	mux := http.NewServeMux()
+	upstream := httptest.NewServer(mux)
+	t.Cleanup(upstream.Close)
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		for name := range browserHeaders {
+			if v := r.Header.Values(name); len(v) != 0 {
+				t.Errorf("%s=%q reached the upstream", name, v)
+			}
+		}
+		if want := upstream.Listener.Addr().String(); r.Host != want {
+			t.Errorf("Host=%q, want %q", r.Host, want)
+		}
+		if got := r.Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("Content-Type=%q, want application/json", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	cmd, _ := simpleResponderCmd(t, "-silent")
+	p := newProcessCommand(t, config.ModelConfig{Cmd: cmd, Proxy: upstream.URL, CheckEndpoint: "none"})
+	t.Cleanup(func() { p.Stop(testStopTimeout) })
+	runAsync(t, p)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
+	for name, value := range browserHeaders {
+		req.Header.Set(name, value)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status=%d, want 204", w.Code)
+	}
+}
+
 func TestProcessCommand_DisablePassthroughAuth(t *testing.T) {
 	skipIfNoSimpleResponder(t)
 
