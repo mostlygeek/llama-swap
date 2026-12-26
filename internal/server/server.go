@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -475,6 +476,33 @@ func (s *Server) serveConfiguredVoices(w http.ResponseWriter, r *http.Request, m
 	return true
 }
 
+// rewriteQueryModel applies useModelName to the "model" query parameter before
+// the request is forwarded upstream (#1490). The model comes from the request
+// context so aliases, profiles and selectors resolve as they do for routing.
+func rewriteQueryModel(cfg config.Config, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if data, err := swaputil.FetchContext(r, cfg); err == nil {
+			if name := cfg.Models[data.ModelID].UseModelName; name != "" {
+				r.URL.RawQuery = replaceQueryValue(r.URL.RawQuery, "model", name)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// replaceQueryValue sets every key pair in a raw query to value, leaving the
+// other pairs byte-for-byte unchanged.
+func replaceQueryValue(rawQuery, key, value string) string {
+	pairs := strings.Split(rawQuery, "&")
+	for i, pair := range pairs {
+		k, _, _ := strings.Cut(pair, "=")
+		if uk, err := url.QueryUnescape(k); err == nil && uk == key {
+			pairs[i] = k + "=" + url.QueryEscape(value)
+		}
+	}
+	return strings.Join(pairs, "&")
+}
+
 // stripVersionPrefix rewrites versionless /v/... requests to their /... form
 // before forwarding upstream (issue #728).
 func stripVersionPrefix(r *http.Request) {
@@ -529,6 +557,8 @@ func (s *Server) routes() {
 			// Realtime transcription clients name the model in a
 			// session.update event rather than the URL; see realtime_defer.go.
 			h = deferRealtimeModel(h)
+		case "/v1/audio/voices":
+			h = modelChain.Then(rewriteQueryModel(s.cfg, dispatch))
 		case "/props":
 			// autoload=false must not start the model; see props.go.
 			h = modelChain.ThenFunc(s.handleProps)

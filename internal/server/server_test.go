@@ -28,6 +28,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // stubRouter is a minimal router.LocalRouter for Server dispatch tests.
@@ -679,6 +680,25 @@ func TestProxy_ConfiguredVoicesOverrideUpstream(t *testing.T) {
 	})
 }
 
+func TestProxy_VoicesQueryUsesModelName(t *testing.T) {
+	cfg := config.Config{Models: map[string]config.ModelConfig{
+		"tts": {UseModelName: "upstream-tts"},
+	}}
+	local := newStubRouter([]string{"tts"}, "")
+	var gotModel string
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		gotModel = r.URL.Query().Get("model")
+	}
+	s := newTestServerWithConfig(cfg, local, newStubRouter(nil, ""))
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/audio/voices?model=tts", nil))
+
+	if gotModel != "upstream-tts" {
+		t.Errorf("upstream got model=%q, want upstream-tts", gotModel)
+	}
+}
+
 func TestServer_MeteredTask(t *testing.T) {
 	tests := []struct {
 		path    string
@@ -709,5 +729,44 @@ func TestServer_MeteredTask(t *testing.T) {
 		task, metered := meteredTask(tt.path)
 		assert.Equal(t, tt.metered, metered, "metered %s", tt.path)
 		assert.Equal(t, tt.want, task, "task %s", tt.path)
+	}
+}
+
+func TestProxy_VoicesQueryModelRewrite(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+models:
+  tts:
+    cmd: echo ${PORT}
+    aliases: [speaker]
+    useModelName: upstream-tts
+  plain:
+    cmd: echo ${PORT}
+selectors:
+  voice:
+    strategy: pin
+    targets: [tts]
+`))
+	require.NoError(t, err)
+
+	tests := []struct {
+		name, query, want string
+	}{
+		{"id", "model=tts", "model=upstream-tts"},
+		{"alias", "model=speaker", "model=upstream-tts"},
+		{"selector", "model=voice", "model=upstream-tts"},
+		{"no useModelName", "model=plain", "model=plain"},
+		{"other params untouched", "z=1&model=tts&a=%20b&z=2", "z=1&model=upstream-tts&a=%20b&z=2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			local := newStubRouter([]string{"tts", "plain"}, "")
+			var got string
+			local.serveHTTP = func(w http.ResponseWriter, r *http.Request) { got = r.URL.RawQuery }
+			s := newTestServerWithConfig(cfg, local, newStubRouter(nil, ""))
+			s.routes()
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/audio/voices?"+tt.query, nil))
+			assert.Equal(t, tt.want, got)
+		})
 	}
 }
