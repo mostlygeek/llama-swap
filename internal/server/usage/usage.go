@@ -23,6 +23,12 @@ type Usage struct {
 	Found      bool
 	Tokens     store.TokenMetrics
 	DurationMs int
+
+	// inputReported records whether the raw input/prompt count was
+	// present in the usage block, before normalization. InputTokens
+	// alone cannot answer this: Anthropic fills a missing input count
+	// from cache counts, and a reported zero count is a real 0, not -1.
+	inputReported bool
 }
 
 // usageExtractor knows how one kind of upstream reports usage. Each
@@ -154,6 +160,10 @@ type apiUsage struct {
 	input, output     int
 	cached, reasoning int // -1 when not reported
 	found             bool
+	// inputReported is set by the readers when an input/prompt count was
+	// present in the usage block, zero included; it flows into Usage so
+	// rate fallbacks can tell a reported zero from a missing count.
+	inputReported bool
 	// inputExcludesCache is set by formats (Anthropic) whose input count
 	// leaves out cache reads and writes; cacheWrite is the cache write
 	// count. toUsage adds both back so input is always the whole prompt.
@@ -202,7 +212,8 @@ func (a apiUsage) toUsage(start time.Time) Usage {
 			QueueMs:         -1,
 			CacheRestoreMs:  -1,
 		},
-		DurationMs: int(time.Since(start).Milliseconds()),
+		DurationMs:    int(time.Since(start).Milliseconds()),
+		inputReported: a.inputReported,
 	}
 }
 
