@@ -89,7 +89,7 @@ func newSdcppUpstream(t *testing.T) *sdcppUpstream {
 	})
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// sd-server refuses a Host it does not know.
-		if r.URL.Path != "/health" && r.Host != "example.com" {
+		if r.URL.Path != "/health" && r.Host != u.Listener.Addr().String() {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
