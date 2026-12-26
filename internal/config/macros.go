@@ -21,9 +21,22 @@ type modelMacroConfig struct {
 	Macros MacroList `yaml:"macros"`
 }
 
+// Keep the source positions of set definitions, not their unexpanded DSL.
+type matrixDeclarations struct {
+	Sets map[string]yaml.Node `yaml:"sets"`
+}
+
 type configMacroConfig struct {
-	Macros MacroList                   `yaml:"macros"`
-	Models map[string]modelMacroConfig `yaml:"models"`
+	Macros  MacroList                   `yaml:"macros"`
+	Models  map[string]modelMacroConfig `yaml:"models"`
+	Matrix  matrixDeclarations          `yaml:"matrix"`
+	Routing struct {
+		Router struct {
+			Settings struct {
+				Matrix matrixDeclarations `yaml:"matrix"`
+			} `yaml:"settings"`
+		} `yaml:"router"`
+	} `yaml:"routing"`
 }
 
 // validateMacro validates macro name and value constraints

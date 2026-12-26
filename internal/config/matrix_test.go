@@ -351,3 +351,40 @@ matrix:
 	// Groups should be empty when matrix is used
 	assert.Empty(t, cfg.Groups)
 }
+
+func TestValidateMatrix_LoadPreservesSetOrderOnEqualCost(t *testing.T) {
+	const models = `
+models:
+  chat: {cmd: "serve chat --port ${PORT}"}
+  embed: {cmd: "serve embed --port ${PORT}"}
+  rerank: {cmd: "serve rerank --port ${PORT}"}
+macros:
+  PREFERRED: "chat & embed"
+`
+	for name, routing := range map[string]string{
+		"routing": `
+routing:
+  router:
+    use: matrix
+    settings:
+      matrix:
+        sets:
+          residents: "embed & rerank"
+          z-preferred: "${PREFERRED}"
+          a-fallback: "chat & rerank"
+`,
+		"legacy inline": `
+matrix:
+  sets: {residents: "embed & rerank", z-preferred: "${PREFERRED}", a-fallback: "chat & rerank"}
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := LoadConfigFromReader(strings.NewReader(models + routing))
+			require.NoError(t, err)
+			m := cfg.Routing.Router.Settings.Matrix
+			result := m.Program().Solve("chat", []string{"embed", "rerank"}, m.ResolvedEvictCosts(), nil)
+			assert.Equal(t, "z-preferred", result.SetName)
+			assert.Equal(t, []string{"rerank"}, result.Evict)
+		})
+	}
+}
