@@ -1,8 +1,10 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
+	"slices"
 
 	matrixdsl "github.com/mostlygeek/llama-swap/internal/matrix"
 	"gopkg.in/yaml.v3"
@@ -53,6 +55,15 @@ func (os *OrderedSets) UnmarshalYAML(value *yaml.Node) error {
 
 	*os = entries
 	return nil
+}
+
+// Macro expansion passes through a map, which yaml.Node.Encode sorts by
+// key. Restore the YAML tie-break order while keeping the expanded values.
+func (sets OrderedSets) restoreOrder(declarations matrixDeclarations) {
+	slices.SortStableFunc(sets, func(a, b SetEntry) int {
+		x, y := declarations.Sets[a.Name], declarations.Sets[b.Name]
+		return cmp.Or(cmp.Compare(x.Line, y.Line), cmp.Compare(x.Column, y.Column))
+	})
 }
 
 // ValidateMatrix validates and compiles a matrix configuration.
