@@ -4,7 +4,7 @@ summary: Work through the usual causes when a model fails to start, times out, o
 category: guides
 tags: [troubleshooting, debugging, health-check, check-endpoint, logs, port]
 config_keys: [healthCheckTimeout, models.*.checkEndpoint, models.*.proxy, models.*.cmd, logLevel]
-updated: 2026-08-25
+updated: 2026-12-18
 ---
 
 # Troubleshooting: a model won't load
@@ -96,7 +96,15 @@ use `cmdStop: docker stop ${MODEL_ID}` for Docker-managed models.
 $ llama-swap --config config.yaml -validate
 ```
 
-This checks the config and exits. Add the schema modeline at the top of your
+This checks the config and exits. If it loads but the model still won't
+start, print the command llama-swap will actually run, with macros and
+`${PORT}` expanded:
+
+```console
+$ llama-swap --config config.yaml -print-config models.<id>
+```
+
+Add the schema modeline at the top of your
 file for editor validation as you type:
 
 ```yaml
@@ -113,6 +121,7 @@ file for editor validation as you type:
 | Works once, fails after a swap | previous process not stopped — check `cmdStop` and `unloadTimeout` |
 | Port already in use | stale process or container |
 | Config won't load at all | unset `${env.VAR}`, or YAML syntax — run with `-validate` |
+| `cmd` runs with the wrong flags | a macro expands differently than expected — check with `-print-config models.<id>` |
 
 ## Related
 

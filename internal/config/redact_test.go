@@ -176,6 +176,216 @@ func TestConfig_RedactedYAML_PathSelectsSubtree(t *testing.T) {
 	}
 }
 
+// TestConfig_RedactedYAML_PathKeepsRedaction pins that selecting a path
+// inside a credential-bearing field still redacts it. The secrets here match
+// no known token format, so only the key-name rules can catch them.
+func TestConfig_RedactedYAML_PathKeepsRedaction(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(`
+apiKeys:
+  - "plain-front-door-key"
+models:
+  m1:
+    cmd: server --port ${PORT} --api-key plain-cmd-key
+    env:
+      - "HF_TOKEN=plain-env-token"
+peers:
+  p1:
+    proxy: "http://10.0.0.5:8080"
+    apiKey: "plain-peer-key"
+    models: ["remote-model"]
+`))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+
+	for path, secret := range map[string]string{
+		"apiKeys":         "plain-front-door-key",
+		"models.m1.cmd":   "plain-cmd-key",
+		"models.m1.env":   "plain-env-token",
+		"peers.p1":        "plain-peer-key",
+		"peers.p1.apiKey": "plain-peer-key",
+	} {
+		t.Run(path, func(t *testing.T) {
+			out, found, err := cfg.RedactedYAML(path)
+			if err != nil || !found {
+				t.Fatalf("RedactedYAML(%q): found=%v err=%v", path, found, err)
+			}
+			if strings.Contains(out, secret) {
+				t.Errorf("RedactedYAML(%q) leaked %q:\n%s", path, secret, out)
+			}
+		})
+	}
+}
+
+func TestConfig_RedactedYAML_PathWithDottedKey(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  qwen2.5:
+    cmd: qwen25-server --port ${PORT}
+  qwen2:
+    cmd: qwen2-server --port ${PORT}
+`))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+
+	for _, path := range []string{"models.qwen2.5", "models.qwen2.5.cmd"} {
+		t.Run(path, func(t *testing.T) {
+			out, found, err := cfg.RedactedYAML(path)
+			if err != nil || !found {
+				t.Fatalf("RedactedYAML(%q): found=%v err=%v", path, found, err)
+			}
+			if !strings.Contains(out, "qwen25-server") || strings.Contains(out, "qwen2-server") {
+				t.Errorf("RedactedYAML(%q) selected the wrong model:\n%s", path, out)
+			}
+		})
+	}
+
+	out, found, err := cfg.RedactedYAML("models.qwen2")
+	if err != nil || !found || !strings.Contains(out, "qwen2-server") {
+		t.Errorf("RedactedYAML(models.qwen2): found=%v err=%v\n%s", found, err, out)
+	}
+}
+
+// TestConfig_RedactedYAML_ModelIDIsNotASecretKey pins that a model whose ID
+// contains a secret hint ("token") keeps its fields readable, while its real
+// credentials stay hidden.
+func TestConfig_RedactedYAML_ModelIDIsNotASecretKey(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  tokenizer:
+    cmd: tokenizer-server --port ${PORT} --api-key plain-cmd-key
+    env:
+      - "HF_TOKEN=plain-env-token"
+`))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+
+	for _, path := range []string{"", "models.tokenizer", "models.tokenizer.cmd"} {
+		t.Run("path="+path, func(t *testing.T) {
+			out, found, err := cfg.RedactedYAML(path)
+			if err != nil || !found {
+				t.Fatalf("RedactedYAML(%q): found=%v err=%v", path, found, err)
+			}
+			if !strings.Contains(out, "tokenizer-server --port") {
+				t.Errorf("RedactedYAML(%q) hid the model's cmd:\n%s", path, out)
+			}
+			for _, secret := range []string{"plain-cmd-key", "plain-env-token"} {
+				if strings.Contains(out, secret) {
+					t.Errorf("RedactedYAML(%q) leaked %q:\n%s", path, secret, out)
+				}
+			}
+		})
+	}
+}
+
+// TestConfig_RedactedYAML_RedactsCmdCredentials pins how cmd and cmdStop are
+// redacted: bare and prefixed credential flags, quoted values (escaped quotes
+// included), a credential flag followed by another flag, and credential-named
+// NAME=value words. Harmless arguments that merely contain a hint word, like
+// --tokenizer-path, stay readable.
+func TestConfig_RedactedYAML_RedactsCmdCredentials(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  m1:
+    cmd: |
+      env HF_TOKEN="ninth tenth" CUDA_VISIBLE_DEVICES=0 server --port ${PORT} --token plain-bare --admin-password "first\" second" --password='third fourth' --auth --api-key plain-after-auth --tokenizer-path /m/tokenizer.json -ngl 99
+    cmdStop: |
+      stopper --secret "fifth sixth" --auth --api-key plain-stop-key ${PID}
+`))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+
+	cmdSecrets := []string{"ninth", "tenth", "plain-bare", "first", "second", "third", "fourth", "plain-after-auth"}
+	cmdKept := []string{
+		"CUDA_VISIBLE_DEVICES=0", "--port", "--token", "--admin-password",
+		"--auth --api-key", "--tokenizer-path /m/tokenizer.json", "-ngl 99",
+	}
+	stopSecrets := []string{"fifth", "sixth", "plain-stop-key"}
+
+	for _, path := range []string{"", "models.m1", "models.m1.cmd", "models.m1.cmdStop"} {
+		t.Run("path="+path, func(t *testing.T) {
+			out, found, err := cfg.RedactedYAML(path)
+			if err != nil || !found {
+				t.Fatalf("RedactedYAML(%q): found=%v err=%v", path, found, err)
+			}
+			secrets, kept := append(cmdSecrets, stopSecrets...), cmdKept
+			switch path {
+			case "models.m1.cmd":
+				secrets = cmdSecrets
+			case "models.m1.cmdStop":
+				secrets, kept = stopSecrets, []string{"stopper --secret", "--auth --api-key", "${PID}"}
+			}
+			for _, secret := range secrets {
+				if strings.Contains(out, secret) {
+					t.Errorf("leaked %q:\n%s", secret, out)
+				}
+			}
+			for _, k := range kept {
+				if !strings.Contains(out, k) {
+					t.Errorf("dropped %q, which is not a secret:\n%s", k, out)
+				}
+			}
+		})
+	}
+}
+
+// TestConfig_RedactedYAML_NestedIDNamedMapIsData pins that only the real ID
+// maps are exempt from the secret hints: a "models" map inside metadata is
+// ordinary data, so a password field in it is still hidden.
+func TestConfig_RedactedYAML_NestedIDNamedMapIsData(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  m1:
+    cmd: server --port ${PORT}
+    metadata:
+      models:
+        password: plain-metadata-secret
+`))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+
+	for _, path := range []string{"", "models.m1", "models.m1.metadata.models"} {
+		out, found, err := cfg.RedactedYAML(path)
+		if err != nil || !found {
+			t.Fatalf("RedactedYAML(%q): found=%v err=%v", path, found, err)
+		}
+		if strings.Contains(out, "plain-metadata-secret") {
+			t.Errorf("RedactedYAML(%q) leaked the metadata password:\n%s", path, out)
+		}
+	}
+}
+
+func TestConfig_RedactedYAML_RedactsAuthorizationEnv(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  m1:
+    cmd: server --port ${PORT}
+    env:
+      - "AUTHORIZATION=Bearer plain-bearer-value"
+      - "CUDA_VISIBLE_DEVICES=1"
+`))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+
+	for _, path := range []string{"", "models.m1.env"} {
+		out, _, err := cfg.RedactedYAML(path)
+		if err != nil {
+			t.Fatalf("RedactedYAML(%q): %v", path, err)
+		}
+		if strings.Contains(out, "plain-bearer-value") {
+			t.Errorf("RedactedYAML(%q) leaked the bearer value:\n%s", path, out)
+		}
+		if !strings.Contains(out, "CUDA_VISIBLE_DEVICES=1") {
+			t.Errorf("RedactedYAML(%q) hid a harmless env entry:\n%s", path, out)
+		}
+	}
+}
+
 func TestConfig_RedactedYAML_UnknownPath(t *testing.T) {
 	out, found, err := loadRedactFixture(t).RedactedYAML("models.does-not-exist")
 	if err != nil {
