@@ -302,3 +302,99 @@ func TestLoadConfigSources_NullYieldsToValue(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, cfg.Routing.Router.Settings.Groups, "g1")
 }
+
+// TestLoadConfigSources_AnchorsAreScopedToTheirFile verifies that a YAML alias
+// resolves to the anchor in its own file, whatever the other sources define.
+func TestLoadConfigSources_AnchorsAreScopedToTheirFile(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b string
+	}{
+		{
+			// The merged document lists a's models key before b's defs key.
+			name: "anchor defined under a key only the second file has",
+			a: `models:
+  m1:
+    ttl: 100
+    cmd: echo m1 ${PORT}
+`,
+			b: `defs:
+  common: &common
+    ttl: 300
+models:
+  m2:
+    <<: *common
+    cmd: echo m2 ${PORT}
+`,
+		},
+		{
+			name: "same anchor name in both files",
+			a: `defs:
+  a: &common
+    ttl: 100
+models:
+  m1:
+    <<: *common
+    cmd: echo m1 ${PORT}
+`,
+			b: `defs:
+  b: &common
+    ttl: 300
+models:
+  m2:
+    <<: [*common]
+    cmd: echo m2 ${PORT}
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeYAML(t, dir, "a.yaml", tt.a)
+			writeYAML(t, dir, "b.yaml", tt.b)
+
+			cfg, err := LoadConfigSources("", dir)
+			require.NoError(t, err)
+			assert.Equal(t, 100, cfg.Models["m1"].UnloadAfter)
+			assert.Equal(t, 300, cfg.Models["m2"].UnloadAfter)
+		})
+	}
+}
+
+// TestLoadConfigSources_CommentInAnchoredBlock verifies that a comment in an
+// anchored block doesn't break the document when the alias is in a flow list.
+func TestLoadConfigSources_CommentInAnchoredBlock(t *testing.T) {
+	dir := t.TempDir()
+	path := writeYAML(t, dir, "a.yaml", `defs:
+  common: &common
+    ttl: 100
+    filters: # drop client sampling
+      stripParams: temperature
+models:
+  m1:
+    <<: [*common]
+    cmd: echo m1 ${PORT}
+`)
+
+	for name, load := range map[string]func() (Config, error){
+		"config":     func() (Config, error) { return LoadConfigSources(path, "") },
+		"config-dir": func() (Config, error) { return LoadConfigSources("", dir) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load()
+			require.NoError(t, err)
+			assert.Equal(t, 100, cfg.Models["m1"].UnloadAfter)
+			assert.Equal(t, "temperature", cfg.Models["m1"].Filters.StripParams)
+		})
+	}
+}
+
+func TestLoadConfigSources_SelfReferencingAnchorErrors(t *testing.T) {
+	dir := t.TempDir()
+	writeYAML(t, dir, "a.yaml", "defs: &loop\n  again: *loop\n")
+
+	_, err := LoadConfigSources("", dir)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "a.yaml")
+	assert.Contains(t, err.Error(), "contains itself")
+}
