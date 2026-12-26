@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiFetch } from "./uiAuth";
-import { createVideo, deleteVideo, downloadVideo, VideoNotFoundError, VIDEO_DELETE_TIMEOUT_MS, VIDEO_POLL_MS, waitForVideo } from "./videoApi";
+import { createVideo, deleteVideo, downloadVideo, GenerationJobNotFoundError, GENERATION_DELETE_TIMEOUT_MS, GENERATION_POLL_MS, waitForVideo } from "./videoApi";
 
 vi.mock("./uiAuth", () => ({ apiFetch: vi.fn() }));
 const fetchMock = vi.mocked(apiFetch);
@@ -37,7 +37,7 @@ describe("videoApi", () => {
       .mockResolvedValueOnce(job("completed", { progress: 100 }));
     const seen: string[] = [];
     const done = waitForVideo("video_1", (j) => seen.push(`${j.status} ${j.progress}`), new AbortController().signal);
-    await vi.advanceTimersByTimeAsync(VIDEO_POLL_MS * 2);
+    await vi.advanceTimersByTimeAsync(GENERATION_POLL_MS * 2);
     await done;
     expect(seen).toEqual(["queued 0", "in_progress 40", "completed 100"]);
   });
@@ -52,8 +52,8 @@ describe("videoApi", () => {
       .mockRejectedValueOnce(new TypeError("network"))
       .mockResolvedValueOnce(json({}, 502))
       .mockResolvedValueOnce(json({}, 404));
-    const done = expect(waitForVideo("video_1", () => {}, new AbortController().signal)).rejects.toBeInstanceOf(VideoNotFoundError);
-    await vi.advanceTimersByTimeAsync(VIDEO_POLL_MS * 2);
+    const done = expect(waitForVideo("video_1", () => {}, new AbortController().signal)).rejects.toBeInstanceOf(GenerationJobNotFoundError);
+    await vi.advanceTimersByTimeAsync(GENERATION_POLL_MS * 2);
     await done;
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
@@ -61,7 +61,7 @@ describe("videoApi", () => {
   it("gives up when polls keep failing", async () => {
     fetchMock.mockImplementation(async () => json({}, 502));
     const done = expect(waitForVideo("video_1", () => {}, new AbortController().signal)).rejects.toThrow("502");
-    await vi.advanceTimersByTimeAsync(VIDEO_POLL_MS * 10);
+    await vi.advanceTimersByTimeAsync(GENERATION_POLL_MS * 10);
     await done;
     expect(fetchMock).toHaveBeenCalledTimes(5);
   });
@@ -73,7 +73,7 @@ describe("videoApi", () => {
     await vi.advanceTimersByTimeAsync(10);
     controller.abort();
     await done;
-    await vi.advanceTimersByTimeAsync(VIDEO_POLL_MS * 3);
+    await vi.advanceTimersByTimeAsync(GENERATION_POLL_MS * 3);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -82,7 +82,7 @@ describe("videoApi", () => {
       init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason));
     }));
     const done = expect(deleteVideo("video_1")).rejects.toThrow("did not confirm");
-    await vi.advanceTimersByTimeAsync(VIDEO_DELETE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(GENERATION_DELETE_TIMEOUT_MS);
     await done;
   });
 
