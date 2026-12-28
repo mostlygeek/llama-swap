@@ -4,7 +4,7 @@ summary: Use stripParams, setParams and setParamsByID while preserving the prote
 category: guides
 tags: [filters, strip-params, set-params, set-if-undefined, aliases, sampling]
 config_keys: [models.*.filters, models.*.filters.stripParams, models.*.filters.setParams, models.*.filters.setParamsByID, peers.*.filters]
-updated: 2026-09-01
+updated: 2026-12-28
 ---
 
 # Rewriting requests with filters
@@ -98,6 +98,14 @@ Clients can now request `gpt-oss-120b`, `gpt-oss-120b:high` or
 reload — with different parameters applied.
 
 `setParamsByID` runs **after** `setParams`, so it wins on any key they share.
+
+For local-model filters, keys are trimmed before use: surrounding spaces are
+ignored, so a key written as `" ${MODEL_ID}:high "` becomes
+`gpt-oss-120b:high`. An empty key, or two keys that collide after trimming
+(such as `" public "` next to `"public"`), fails to load. A request for a local
+model ID with surrounding spaces still finds its trimmed `setParamsByID`
+entry. Peer filters are not normalized: use the exact key, and collisions that
+would appear after trimming are not rejected.
 
 ## Order of operations
 

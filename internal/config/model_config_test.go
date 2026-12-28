@@ -195,6 +195,64 @@ models:
 	assert.ErrorContains(t, err, "duplicate alias")
 }
 
+func TestConfig_SetParamsByIDKeyIsTrimmed(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  model1:
+    cmd: echo ${PORT}
+    filters:
+      setParamsByID:
+        " model1:high ":
+          reasoning_effort: high
+`))
+	assert.NoError(t, err)
+	model := cfg.Models["model1"]
+	assert.Contains(t, model.Filters.SetParamsByID, "model1:high")
+	assert.NotContains(t, model.Filters.SetParamsByID, " model1:high ")
+	assert.Contains(t, model.Aliases, "model1:high")
+	realName, found := cfg.RealModelName("model1:high")
+	assert.True(t, found)
+	assert.Equal(t, "model1", realName)
+	params, _, _ := model.Filters.SanitizedSetParamsByID("model1:high")
+	assert.Equal(t, map[string]any{"reasoning_effort": "high"}, params)
+}
+
+func TestConfig_SetParamsByIDKeyCollisionAfterTrim(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries string
+		wantErr string
+	}{
+		{
+			name: "duplicate after trim",
+			entries: `        " public ":
+          temperature: 0.1
+        "public":
+          temperature: 0.2`,
+			wantErr: "key 'public' is repeated after trimming",
+		},
+		{
+			name: "empty after trim",
+			entries: `        "   ":
+          temperature: 0.1`,
+			wantErr: `key "   " is empty`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  model1:
+    cmd: echo ${PORT}
+    filters:
+      setParamsByID:
+` + tc.entries + `
+`))
+			assert.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
 func TestConfig_ModelFiltersWithSetParams(t *testing.T) {
 	content := `
 models:

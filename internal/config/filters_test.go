@@ -208,6 +208,15 @@ func TestFilters_SanitizedSetParams(t *testing.T) {
 	}
 }
 
+func TestFilters_SanitizedSetParamsByID_TrimmedRequestedModelID(t *testing.T) {
+	f := Filters{SetParamsByID: map[string]map[string]any{
+		"model1": {"temperature": 0.2},
+	}}
+	params, keys, _ := f.SanitizedSetParamsByID(" model1 ")
+	assert.Equal(t, map[string]any{"temperature": 0.2}, params)
+	assert.Equal(t, []string{"temperature"}, keys)
+}
+
 func TestFilters_SanitizedSetParamsByID(t *testing.T) {
 	tests := []struct {
 		name             string

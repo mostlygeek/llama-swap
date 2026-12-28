@@ -6,8 +6,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -186,6 +188,84 @@ func TestServer_ApplyFilters(t *testing.T) {
 		}
 		if got := gjson.GetBytes(out, "top_p").Float(); got != 0.1 {
 			t.Errorf("top_p = %v, want 0.1", got)
+		}
+	})
+}
+
+func TestServer_TrimmedSetParamsByIDListedAndApplied(t *testing.T) {
+	t.Run("padded key", func(t *testing.T) {
+		cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+includeAliasesInList: true
+models:
+  model1:
+    cmd: echo ${PORT}
+    filters:
+      setParamsByID:
+        " model1:high ":
+          temperature: 0.2
+`))
+		if err != nil {
+			t.Fatalf("LoadConfigFromReader: %v", err)
+		}
+		local := newStubRouter([]string{"model1"}, "")
+		var upstreamBody []byte
+		local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+			upstreamBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusOK)
+		}
+		s := grantServer(t, cfg, local, grant.FullAccess...)
+
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /v1/models status = %d: %s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), `"id":"model1:high"`) {
+			t.Fatalf("listing missing trimmed alias: %s", w.Body.String())
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"model1:high"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w = httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("POST /v1/chat/completions status = %d: %s", w.Code, w.Body.String())
+		}
+		if got := gjson.GetBytes(upstreamBody, "temperature").Float(); got != 0.2 {
+			t.Fatalf("temperature = %v, want 0.2 (body %s)", got, upstreamBody)
+		}
+	})
+
+	t.Run("model ID with surrounding spaces", func(t *testing.T) {
+		cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+models:
+  " model1 ":
+    cmd: echo ${PORT}
+    filters:
+      setParamsByID:
+        "${MODEL_ID}":
+          temperature: 0.2
+`))
+		if err != nil {
+			t.Fatalf("LoadConfigFromReader: %v", err)
+		}
+		local := newStubRouter([]string{" model1 "}, "")
+		var upstreamBody []byte
+		local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+			upstreamBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusOK)
+		}
+		s := grantServer(t, cfg, local, grant.FullAccess...)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":" model1 "}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("POST /v1/chat/completions status = %d: %s", w.Code, w.Body.String())
+		}
+		if got := gjson.GetBytes(upstreamBody, "temperature").Float(); got != 0.2 {
+			t.Fatalf("temperature = %v, want 0.2 (body %s)", got, upstreamBody)
 		}
 	})
 }
