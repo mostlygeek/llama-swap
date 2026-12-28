@@ -346,12 +346,30 @@ func (r *Peer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// request's context values — notably the client context that tells a real
 	// disconnect apart from a server-side cancel. AfterFunc links the unrelated
 	// shutdown context in without a goroutine leak.
+	clientCtx := swaputil.ClientContext(req.Context())
 	ctx, cancel := context.WithCancel(req.Context())
 	stopShutdown := context.AfterFunc(r.shutdownCtx, cancel)
+	defer stopShutdown()
+	defer cancel()
 	req = req.WithContext(ctx)
 
+	// httputil.ReverseProxy panics with http.ErrAbortHandler when the client
+	// disconnects after response headers have been sent. Recover here so
+	// the abort is treated as a normal termination and outer middleware
+	// (metrics recording, access logging) still runs; without this the
+	// panic unwinds past them and aborted streams vanish from activity.
+	// see: https://github.com/golang/go/issues/23643
+	defer func() {
+		if rec := recover(); rec != nil {
+			if rec == http.ErrAbortHandler && clientCtx.Err() != nil {
+				r.logger.Debugf("peer %s: recovered from client disconnection during streaming", pp.peerID)
+				if m, ok := w.(swaputil.AbortMarker); ok {
+					m.MarkAborted()
+				}
+				return
+			}
+			panic(rec)
+		}
+	}()
 	pp.reverseProxy.ServeHTTP(w, req)
-
-	stopShutdown()
-	cancel()
 }

@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bufio"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -264,6 +265,93 @@ func TestPeer_ServeHTTP_Success(t *testing.T) {
 	}
 	if w.Body.String() != "response from peer" {
 		t.Errorf("expected 'response from peer', got %q", w.Body.String())
+	}
+}
+
+func TestPeer_ServeHTTP_ClientDisconnectMidStream(t *testing.T) {
+	proceed := make(chan struct{})
+	var proceedOnce sync.Once
+	release := func() { proceedOnce.Do(func() { close(proceed) }) }
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: chunk1\n\n"))
+		w.(http.Flusher).Flush()
+		<-proceed
+		_, _ = w.Write([]byte("data: chunk2\n\n"))
+	}))
+	defer upstream.Close()
+
+	proxyURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err := NewPeer(config.Config{Peers: config.PeerDictionaryConfig{
+		"peer1": {
+			Proxy:    upstream.URL,
+			ProxyURL: proxyURL,
+			Models:   []string{"test-model"},
+		},
+	}}, testLogger)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	returned := make(chan struct{})
+	disconnected := make(chan struct{})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		go func() {
+			<-ctx.Done()
+			close(disconnected)
+		}()
+		pr.ServeHTTP(w, r)
+		close(returned)
+	}))
+	defer front.Close()
+	defer release()
+
+	req, err := http.NewRequest(http.MethodPost, front.URL, strings.NewReader(`{"model":"test-model","stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line != "data: chunk1\n" {
+		t.Fatalf("first line = %q, want data: chunk1", line)
+	}
+	line, err = reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line != "\n" {
+		t.Fatalf("second line = %q, want blank line", line)
+	}
+
+	_ = resp.Body.Close()
+	select {
+	case <-disconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client disconnect was not observed")
+	}
+	release()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Peer.ServeHTTP did not return after client disconnect")
 	}
 }
 
