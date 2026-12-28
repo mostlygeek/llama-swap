@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { VideoJob } from "./types";
+import type { GenerationJob } from "./types";
 import { apiFetch } from "./uiAuth";
 import {
   buildSdcppRequest,
@@ -10,8 +10,8 @@ import {
   fetchSdcppCapabilities,
   sdcppDefault,
   waitForSdcppVideo,
-} from "./sdcppVideo";
-import { VideoNotFoundError } from "./videoApi";
+} from "./sdcpp";
+import { GenerationJobNotFoundError } from "./videoApi";
 
 vi.mock("./uiAuth", () => ({ apiFetch: vi.fn() }));
 const fetchMock = vi.mocked(apiFetch);
@@ -87,7 +87,7 @@ describe("sd-server video API", () => {
       .mockResolvedValueOnce(json({ id: "job_1", status: "completed", result: { b64_json: btoa("webm"), mime_type: "video/webm" } }));
     expect(await createSdcppVideo({ model: "m", prompt: "p" })).toMatchObject({ id: "job_1", status: "queued" });
 
-    const seen: VideoJob[] = [];
+    const seen: GenerationJob[] = [];
     const done = waitForSdcppVideo("job_1", (job) => seen.push(job), signal);
     await vi.runAllTimersAsync();
     const video = await done;
@@ -103,7 +103,7 @@ describe("sd-server video API", () => {
     fetchMock.mockResolvedValueOnce(json({ id: "j", status: "failed", error: { message: "out of memory" } }));
     await expect(waitForSdcppVideo("j", () => {}, signal)).rejects.toThrow("out of memory");
     fetchMock.mockResolvedValueOnce(json({ error: "job expired" }, 410));
-    await expect(waitForSdcppVideo("j", () => {}, signal)).rejects.toBeInstanceOf(VideoNotFoundError);
+    await expect(waitForSdcppVideo("j", () => {}, signal)).rejects.toBeInstanceOf(GenerationJobNotFoundError);
   });
 
   it("allows 30 seconds to discard an SD.cpp job", async () => {

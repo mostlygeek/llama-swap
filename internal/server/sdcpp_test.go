@@ -19,7 +19,7 @@ import (
 const sdcppJobPath = "/sdcpp/v1/jobs/job_19b4_00000001"
 
 // sdcppVideo is larger than what is kept of a status response.
-var sdcppVideo = strings.Repeat("GkXf", maxVideoStatusBytes)
+var sdcppVideo = strings.Repeat("GkXf", maxGenerationStatusBytes)
 
 // sdcppUpstream answers like sd-server. As there, the keys of a job are sorted,
 // which puts its status behind the video.
@@ -227,7 +227,7 @@ func TestServer_JSONOutline(t *testing.T) {
 		testJSONOutline(t, long)
 	}
 
-	_, err := (&jsonOutline{}).Write(make([]byte, maxVideoStatusBytes+1))
+	_, err := (&jsonOutline{}).Write(make([]byte, maxGenerationStatusBytes+1))
 	assert.ErrorIs(t, err, io.ErrShortBuffer)
 }
 
