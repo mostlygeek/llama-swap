@@ -32,6 +32,10 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		return Config{}, err
 	}
 
+	if err := resolveCapacityPercentages(raw); err != nil {
+		return Config{}, err
+	}
+
 	var node yaml.Node
 	if err = node.Encode(raw); err != nil {
 		return Config{}, err

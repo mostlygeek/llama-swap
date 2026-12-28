@@ -34,6 +34,15 @@ const capacityRouting = `routing:
         pools: {ram: 10, gpu0: 8}
 `
 
+func TestConfig_PercentagePoolNames(t *testing.T) {
+	for _, pools := range []string{"0: 24, ram: 10", "ram: 10, 0: 24"} {
+		raw := strings.Replace(capacityModels, "ram: 4", "ram: 50%", 1) +
+			strings.Replace(capacityRouting, "ram: 10", pools, 1)
+		_, err := LoadConfigFromReader(strings.NewReader(raw))
+		require.ErrorContains(t, err, "capacity.pools pool names must be nonempty strings")
+	}
+}
+
 // TestConfig_Capacity checks pool requirements and zero-usage, zero-cost defaults.
 func TestConfig_Capacity(t *testing.T) {
 	cfg, err := LoadConfigFromReader(strings.NewReader(capacityModels + capacityRouting))
@@ -72,6 +81,12 @@ func TestConfig_CapacityValidation(t *testing.T) {
 		{"nonfinite total", "ram: 10", "ram: .inf", "must be an integer"},
 		{"overflow total", "ram: 10", "ram: 9223372036854775808", "cannot unmarshal"},
 		{"duplicate pool", "gpu0: 8", "ram: 8", "already defined"},
+		{"negative percentage", "ram: 4", "ram: -1%", "whole percentage"},
+		{"fractional percentage", "ram: 4", "ram: 0.5%", "whole percentage"},
+		{"too large percentage", "ram: 4", "ram: 101%", "whole percentage"},
+		{"missing percentage", "ram: 4", "ram: '%'", "whole percentage"},
+		{"unknown percentage pool", "ram: 4", "disk: 50%", "capacities.disk"},
+		{"percentage pool total", "ram: 10", "ram: 50%", "must be an integer"},
 		{"negative usage", "ram: 4", "ram: -1", "must be a nonnegative integer"},
 		{"fraction usage", "ram: 4", "ram: 4.5", "must be an integer"},
 		{"quoted usage", "ram: 4", "ram: '4'", "must be an integer"},
@@ -81,6 +96,7 @@ func TestConfig_CapacityValidation(t *testing.T) {
 		{"unknown pool", "ram: 4", "typo: 4", "unknown capacity pool"},
 		{"unknown zero pool", "ram: 4", "typo: 0", "unknown capacity pool"},
 		{"blank requirement", "ram: 4", "' ': 4", "nonempty strings"},
+		{"blank percentage requirement", "ram: 4", "' ': 50%", "nonempty strings"},
 		{"numeric requirement", "ram: 4", "42: 4", "nonempty strings"},
 		{"duplicate requirement", "ram: 4, gpu0: 2", "ram: 4, ram: 2", "already defined"},
 		{"null capacities", "capacities: {ram: 4, gpu0: 2}", "capacities: null", "must be a mapping"},
@@ -171,6 +187,11 @@ func TestConfig_CapacitySchema(t *testing.T) {
 		valid       bool
 	}{
 		{"valid", capacityModels + capacityRouting, true},
+		{"mixed units", strings.Replace(capacityModels, "ram: 4", "ram: 50%", 1) + capacityRouting, true},
+		{"endpoints", strings.Replace(capacityModels, "ram: 4, gpu0: 2", "ram: 0%, gpu0: '100%'", 1) + capacityRouting, true},
+		{"out of range", strings.Replace(capacityModels, "ram: 4", "ram: 101%", 1) + capacityRouting, false},
+		{"fractional percent", strings.Replace(capacityModels, "ram: 4", "ram: 33.5%", 1) + capacityRouting, false},
+		{"quoted units", strings.Replace(capacityModels, "ram: 4", "ram: '4'", 1) + capacityRouting, false},
 		{"missing pools", capacityModels + strings.Replace(capacityRouting, "pools: {ram: 10, gpu0: 8}", "{}", 1), false},
 		{"empty pools", capacityModels + strings.Replace(capacityRouting, "{ram: 10, gpu0: 8}", "{}", 1), false},
 		{"zero total", capacityModels + strings.Replace(capacityRouting, "ram: 10", "ram: 0", 1), false},
@@ -229,4 +250,31 @@ func TestConfig_CapacityGuideExamples(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "capacity", cfg.Routing.Router.Use)
 	}
+}
+
+func TestConfig_ModelCapacityPercent(t *testing.T) {
+	for _, tc := range []struct {
+		share       string
+		total, want int64
+	}{
+		{"0%", 11, 0},
+		{"1%", 1, 1},
+		{"50%", 11, 6},
+		{"'50%'", math.MaxInt64, 1 << 62},
+		{"100%", math.MaxInt64, math.MaxInt64},
+	} {
+		t.Run(fmt.Sprintf("%s of %d", tc.share, tc.total), func(t *testing.T) {
+			models := strings.Replace(capacityModels, "ram: 4", "ram: "+tc.share, 1)
+			models = strings.Replace(models, "ram: 6", "ram: 0", 1)
+			routing := strings.Replace(capacityRouting, "ram: 10", fmt.Sprintf("ram: %d", tc.total), 1)
+			cfg, err := LoadConfigFromReader(strings.NewReader(models + routing))
+			require.NoError(t, err)
+			require.Equal(t, map[string]int64{"ram": tc.want, "gpu0": 2}, cfg.Models["a"].Capacities)
+		})
+	}
+
+	models := strings.Replace(capacityModels, "ram: 4", "ram: 100%", 1)
+	routing := strings.Replace(capacityRouting, "ram: 10", fmt.Sprintf("ram: %d", int64(math.MaxInt64)), 1)
+	_, err := LoadConfigFromReader(strings.NewReader(models + routing))
+	require.ErrorContains(t, err, "sum of capacities exceeds int64 range")
 }

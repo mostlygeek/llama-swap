@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +26,28 @@ func newCapacityPlanner(total int64, usage map[string]int64, costs map[string]in
 		models[id] = config.ModelConfig{Capacities: map[string]int64{"ram": amount}, EvictCost: costs[id]}
 	}
 	return &capacitySwapper{capacity: &config.CapacityConfig{Pools: map[string]int64{"ram": total}}, models: models, logger: logmon.NewWriter(io.Discard)}
+}
+
+// The same 50% model fits next to five fixed units but not six on an
+// eleven-unit pool. A full GPU share still excludes other GPU users.
+func TestCapacity_PoolPercentages(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`models:
+  target: {cmd: "echo ${PORT}", capacities: {ram: 50%, gpu: 100%}}
+  small: {cmd: "echo ${PORT}", capacities: {ram: 5, gpu: 0%}}
+  large: {cmd: "echo ${PORT}", capacities: {ram: 6}}
+  gpu: {cmd: "echo ${PORT}", capacities: {gpu: 1}}
+routing:
+  router:
+    use: capacity
+    settings:
+      capacity:
+        pools: {ram: 11, gpu: 8}
+`))
+	require.NoError(t, err)
+	s := &capacitySwapper{capacity: cfg.Routing.Router.Settings.Capacity, models: cfg.Models, logger: logmon.NewWriter(io.Discard)}
+	require.Empty(t, s.EvictionFor("target", []string{"small"}, nil))
+	require.Equal(t, []string{"large"}, s.EvictionFor("target", []string{"large"}, nil))
+	require.Equal(t, []string{"gpu"}, s.EvictionFor("target", []string{"small", "gpu"}, nil))
 }
 
 // TestCapacity_EvictionFor checks feasibility, manual costs, and deterministic

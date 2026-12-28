@@ -4,7 +4,7 @@ summary: Choosing between group, matrix and capacity routers, and how each decid
 category: guides
 tags: [routing, groups, matrix, capacity, concurrency, swap, vram, memory]
 config_keys: [routing, routing.router.use, routing.router.settings.groups, routing.router.settings.matrix, routing.router.settings.capacity.pools, models.*.capacities, models.*.evict_cost, routing.scheduler.settings.fifo.priority]
-updated: 2026-12-07
+updated: 2026-12-27
 ---
 
 # Running several models at once: groups, matrix and capacity
@@ -193,7 +193,7 @@ models:
     cmd: llama-server -m /models/a.gguf --port ${PORT}
     capacities:
       ram: 10000
-      gpu0: 6000
+      gpu0: 50%
     evict_cost: 100
   b:
     cmd: llama-server -m /models/b.gguf --port ${PORT}
@@ -232,10 +232,17 @@ consume zero; an omitted or empty dictionary declares no resource usage and
 does not force other models out. Declare all resources a model actually needs
 to avoid exceeding hardware limits. Peer models consume no local capacity.
 
-Pool limits must be positive integers; requirements and eviction costs must be
-nonnegative integers within int64. Unknown pool names, requirements exceeding
-a pool's limit, fractions, and overflowing sums of requirements or costs are
-configuration errors. Other engines' settings may remain under
+Use fixed units or a whole percentage from `0%` to `100%` for each model
+requirement. In the example, A reserves 10,000 units of RAM and half of
+`gpu0` (6,000 units). Each share rounds up separately. On an 11-unit pool,
+two models requesting `50%` each need 6 units, so they cannot run together.
+Use `100%` to exclude other users of the pool and `0%` to reserve nothing.
+
+Pool limits must be positive integers. Fixed requirements and eviction costs
+must be nonnegative integers within int64. Percentages need a declared pool
+even if another router is active. Unknown pools, oversized requirements,
+fractions and overflowing sums of requirements or costs are configuration
+errors. Other engines' settings may remain under
 `routing.router.settings`; `use` selects the active engine. Migrate legacy
 top-level `groups`/`matrix` into `routing` before using the new routing block.
 

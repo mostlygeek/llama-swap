@@ -938,15 +938,16 @@
                     },
                     "capacities": {
                         "type": "object",
-                        "description": "Resource requirements for the capacity router, in each pool's units. Keys must name declared pools. Omitted pools consume zero; an omitted or empty dictionary declares no usage.",
+                        "description": "Model requirements in pool units or whole percentages of the named pool, rounded up to the next unit. Omitted pools consume zero.",
                         "default": {},
                         "propertyNames": {"pattern": "\\S"},
                         "additionalProperties": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": 9223372036854775807
+                            "oneOf": [
+                                {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+                                {"type": "string", "pattern": "^(100|[1-9]?[0-9])%$"}
+                            ]
                         },
-                        "examples": [{"gpu0": 12, "ram": 128}]
+                        "examples": [{"gpu0": 12, "ram": 128}, {"gpu0": "100%", "ram": 128}]
                     },
                     "evict_cost": {
                         "type": "integer",

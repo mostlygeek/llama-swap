@@ -537,10 +537,11 @@ models:
     # capacities: resource requirements for use: capacity
     # - optional, default: empty dictionary (no declared usage)
     # - keys name routing.router.settings.capacity.pools; omitted pools use zero
-    # - values: nonnegative integers in the corresponding pool's unit
+    # - use nonnegative integer units or 0% to 100% of the named pool
+    # - whole percentages round up to a full unit for each model
     # capacities:
     #   ram: 18000
-    #   gpu0: 12000
+    #   gpu0: 100%
 
     # evict_cost: manual eviction preference for the capacity router
     # - optional, default: 0; nonnegative integer; higher favors keeping resident
