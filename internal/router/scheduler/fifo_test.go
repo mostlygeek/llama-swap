@@ -22,10 +22,14 @@ import (
 
 // stubPlanner returns a fixed eviction list per target.
 type stubPlanner struct {
-	evict map[string][]string
+	evict  map[string][]string
+	onPlan func()
 }
 
 func (s *stubPlanner) EvictionFor(target string, _ []string, _ map[string]int) []string {
+	if s.onPlan != nil {
+		s.onPlan()
+	}
 	if s.evict == nil {
 		return nil
 	}
@@ -744,6 +748,53 @@ func TestFIFO_OnCancel_QueuedRequest(t *testing.T) {
 
 	if got := eff.startsFor("b"); got != 0 {
 		t.Errorf("StartSwap(b)=%d want 0 (cancelled request should not trigger a load)", got)
+	}
+}
+
+// A completion or retry can reach the run loop before the cancellation notice.
+// Neither should have to wait for OnCancel to free the disconnected caller's slot.
+func TestFIFO_QueuedCancellationBeforeOnCancel(t *testing.T) {
+	for _, event := range []string{"completion", "retry", "during planning"} {
+		t.Run(event, func(t *testing.T) {
+			eff := newFakeEffects()
+			eff.states["a"] = process.StateReady
+			eff.states["b"] = process.StateStopped
+			planner := &stubPlanner{evict: map[string][]string{"b": {"a"}}}
+			models := map[string]config.ModelConfig{"b": {ConcurrencyLimit: 1}}
+			s := NewFIFO("test", logmon.NewWriter(io.Discard), planner, config.FifoConfig{}, models, eff)
+
+			s.OnRequest(req("a"))
+			waiting := reqCh("b")
+			ctx, cancel := context.WithCancel(t.Context())
+			waiting.Ctx = ctx
+			s.OnRequest(waiting)
+			assertAdmitted(t, waiting)
+			if event == "during planning" {
+				planner.onPlan = cancel
+			} else {
+				cancel()
+			}
+
+			if event != "retry" {
+				s.OnServeDone(ServeDoneEvent{ModelID: "a"})
+				planner.onPlan = nil
+				if got := eff.startsFor("b"); got != 0 {
+					t.Errorf("cancelled request started %d swaps for b", got)
+				}
+			}
+
+			retry := reqCh("b")
+			s.OnRequest(retry)
+			assertAdmitted(t, retry)
+			s.OnCancel(waiting)
+			if event == "retry" {
+				s.OnServeDone(ServeDoneEvent{ModelID: "a"})
+			}
+			s.OnSwapDone(eff.swapDone("b", nil))
+			if eff.served("b") != 1 || eff.lastServeReq.Respond != retry.Respond {
+				t.Fatal("only the retry should have received a handler")
+			}
+		})
 	}
 }
 
