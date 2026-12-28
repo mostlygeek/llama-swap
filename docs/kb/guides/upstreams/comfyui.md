@@ -4,7 +4,7 @@ summary: Name a model comfyui_auto and use /comfyui/ so ComfyUI's websocket does
 category: guides
 tags: [comfyui, image, websocket, upstream, swapping, ttl, docker]
 config_keys: [models.*.compat.ignoreWebsockets, models.*.concurrencyLimit, models.*.checkEndpoint, models.*.cmdStop, models.*.unloadTimeout, models.*.ttl, models.*.unlisted, upstream.ignorePaths]
-updated: 2026-09-21
+updated: 2026-12-28
 ---
 
 # ComfyUI with the /comfyui endpoint
@@ -67,8 +67,10 @@ Two settings are applied while the config loads:
 | `compat.ignoreWebsockets` | forced to `true` | a websocket connection does not start or queue the model, and does not count toward concurrency, in-flight requests, TTL activity, or swap decisions |
 | `concurrencyLimit` | raised to at least `999` | the per-model default is 10; one open ComfyUI tab makes many parallel asset and API requests |
 
-Setting `ignoreWebsockets: false` yourself has no effect, and a
-`concurrencyLimit` below 999 is raised. A higher one is kept.
+Setting `ignoreWebsockets: false` yourself has no effect. Negative
+`concurrencyLimit` values fail config loading before the override is applied;
+`0` (the default) and positive values below 999 are raised to 999, and higher
+values are kept.
 
 ## What cannot start the model
 
