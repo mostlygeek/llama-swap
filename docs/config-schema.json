@@ -864,11 +864,12 @@
                         "type": "string",
                         "enum": [
                             "warm",
+                            "warm_cluster",
                             "pin",
                             "spillover",
                             "fit"
                         ],
-                        "description": "How a target is selected for each request. fit selectors are ignored, with a warning, unless routing.router.use is capacity."
+                        "description": "How a target is selected for each request. warm_cluster checks local models and llama-swap peers for ready or starting targets and empty hosts. fit selectors are ignored, with a warning, unless routing.router.use is capacity."
                     },
                     "targets": {
                         "type": "array",

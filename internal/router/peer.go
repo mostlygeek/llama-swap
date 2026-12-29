@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/mostlygeek/llama-swap/internal/tailcat"
 )
@@ -198,6 +200,39 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 		minManualRefresh: peerCatalogMinManualRefresh,
 	}
 	return r, nil
+}
+
+// RunningOnPeer reads just the local process states from a llama-swap peer.
+// An explicit empty list is the only evidence that the peer is empty.
+func (r *Peer) RunningOnPeer(ctx context.Context, peerID string) (map[string]process.ProcessState, error) {
+	member := r.byID[peerID]
+	if member == nil {
+		return nil, ErrPeerNotFound
+	}
+	body, err := member.fetchJSON(ctx, r.cfg.Peers[peerID], "/running")
+	if err != nil {
+		return nil, err
+	}
+	var reply struct {
+		Running []struct {
+			Model string               `json:"model"`
+			State process.ProcessState `json:"state"`
+		} `json:"running"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return nil, err
+	}
+	if reply.Running == nil {
+		return nil, errors.New("missing running list")
+	}
+	states := make(map[string]process.ProcessState, len(reply.Running))
+	for _, entry := range reply.Running {
+		if entry.Model == "" || entry.State == "" {
+			return nil, errors.New("incomplete running model")
+		}
+		states[entry.Model] = entry.State
+	}
+	return states, nil
 }
 
 func (r *Peer) Handles(model string) bool {

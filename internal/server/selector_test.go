@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -121,6 +123,85 @@ func TestServer_SelectorStrategyWarm(t *testing.T) {
 	target, err = strategyWarm(cfg, selector, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "a", target)
+}
+
+func TestServer_SelectorStrategyWarmCluster(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		local  map[string]process.ProcessState
+		remote string
+		want   string
+		probes int32
+	}{
+		{"busy local", map[string]process.ProcessState{"y": process.StateReady}, `{"running":[]}`, "b", 1},
+		{"both empty", nil, `{"running":[]}`, "a", 1},
+		{"both busy", map[string]process.ProcessState{"y": process.StateReady}, `{"running":[{"model":"y","state":"ready"}]}`, "a", 1},
+		{"local alias ready", map[string]process.ProcessState{"x": process.StateReady}, `{"running":[]}`, "a", 0},
+		{"remote ready", map[string]process.ProcessState{"x": process.StateStarting}, `{"running":[{"model":"x","state":"ready"}]}`, "b", 1},
+		{"remote starting", nil, `{"running":[{"model":"x","state":"starting"}]}`, "b", 1},
+		{"missing list", map[string]process.ProcessState{"y": process.StateReady}, `{}`, "a", 1},
+		{"null list", map[string]process.ProcessState{"y": process.StateReady}, `{"running":null}`, "a", 1},
+		{"unavailable", map[string]process.ProcessState{"y": process.StateReady}, "forbidden", "a", 1},
+		{"timeout", map[string]process.ProcessState{"y": process.StateReady}, "timeout", "a", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var probes atomic.Int32
+			b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/running":
+					probes.Add(1)
+					assert.Equal(t, http.MethodGet, r.Method)
+					assert.Equal(t, "Bearer peer-key", r.Header.Get("Authorization"))
+					switch tc.remote {
+					case "forbidden":
+						w.WriteHeader(http.StatusForbidden)
+					case "timeout":
+						<-r.Context().Done()
+					default:
+						io.WriteString(w, tc.remote)
+					}
+				case "/v1/chat/completions":
+					body, _ := io.ReadAll(r.Body)
+					assert.Equal(t, "x", gjson.GetBytes(body, "model").String())
+					io.WriteString(w, `{"host":"b"}`)
+				default:
+					t.Errorf("unexpected peer request %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer b.Close()
+			cfg, err := config.LoadConfigFromReader(strings.NewReader(fmt.Sprintf(`
+models:
+  x:
+    cmd: echo ${PORT}
+    aliases: [local-x]
+  y:
+    cmd: echo ${PORT}
+peers:
+  b:
+    proxy: %s
+    apiKey: peer-key
+    models: [x, z]
+selectors:
+  x-any:
+    strategy: warm_cluster
+    targets: [local-x, b/x, b/z]
+`, b.URL)))
+			require.NoError(t, err)
+			peer, err := router.NewPeer(cfg, logmon.NewWriter(io.Discard))
+			require.NoError(t, err)
+			defer peer.Shutdown(0)
+			local := newStubRouter([]string{"x", "y"}, `{"host":"a"}`)
+			local.running = tc.local
+			s := newTestServerWithConfig(cfg, local, peer)
+			defer s.store.Close()
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, chatRequest("x-any"))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.Equal(t, tc.want, gjson.GetBytes(w.Body.Bytes(), "host").String())
+			assert.Equal(t, tc.probes, probes.Load())
+		})
+	}
 }
 
 func TestServer_SelectorStrategySpillover(t *testing.T) {

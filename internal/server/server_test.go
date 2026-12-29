@@ -58,6 +58,9 @@ func newStubRouter(models []string, response string) *stubRouter {
 
 func (s *stubRouter) Handles(model string) bool                 { return s.models[model] }
 func (s *stubRouter) CatalogStatus() []router.PeerCatalogStatus { return nil }
+func (s *stubRouter) RunningOnPeer(context.Context, string) (map[string]process.ProcessState, error) {
+	return s.running, nil
+}
 func (s *stubRouter) RefreshCatalog(context.Context, string) (bool, error) {
 	return false, nil
 }

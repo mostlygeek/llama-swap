@@ -4,7 +4,7 @@ summary: Switch model sets at runtime with profiles, or resolve a virtual model 
 category: guides
 tags: [profiles, selectors, aliases, routing, virtual-models, fit, eviction, capacity]
 config_keys: [profiles, profiles.*.pins, selectors, selectors.*.strategy, selectors.*.targets, selectors.*.settings.no_evict]
-updated: 2026-11-15
+updated: 2026-12-29
 ---
 
 # Profiles and selectors
@@ -66,11 +66,39 @@ selectors:
     description: "Best currently loaded coding model"
 ```
 
-Four strategies:
+Five strategies:
 
 **`warm`** — use the first target that is already ready; failing that, one that
 is already starting; failing that, cold-start the first. This is the one you
 want for "just use whatever is already loaded and don't make me wait".
+
+**`warm_cluster`** — consider local models and llama-swap peers. Prefer a
+ready target, then a starting one, then a target on a host with no running
+models. Ties and the final fallback follow target order. A target that has
+yet to appear in the peer's catalog is skipped.
+
+```yaml
+peers:
+  b:
+    proxy: http://192.168.1.23:8080
+    models: [x]
+selectors:
+  x-any:
+    strategy: warm_cluster
+    targets: [x, b/x]
+```
+
+Suppose this host serves `y` and can also run `x`. If B reports an empty
+`/running` list, a request for `x-any` starts `x` on B and leaves `y` alone.
+This works best with one GPU per host. A running model counts as occupying
+the host even between requests. The snapshot gives no GPU utilization or
+reservation guarantee.
+
+Each request checks the relevant peers in parallel with a shared 250 ms
+timeout. The probes use the configured peer `apiKey`. With auth enabled,
+`GET /running` requires the `operator` grant. Missing, denied, malformed or
+slow responses give the peer no preference, though it can still be the
+first target chosen by the fallback.
 
 **`pin`** — always the first target. The remaining entries are reference data
 only. Useful as a stable indirection you can edit in one place.

@@ -468,6 +468,12 @@ selectors:
     metadata:
       purpose: coding
 
+  # warm_cluster checks local state and the named llama-swap peers' /running
+  # lists. Prefer ready, then starting, then a host with no running models.
+  "cluster-model":
+    strategy: warm_cluster
+    targets: ["gpt-oss-120b", "llama-swap-peer/model_a"]
+
   # pin always uses the first target; remaining entries are reference data
   "llm-plan":
     strategy: pin

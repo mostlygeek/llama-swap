@@ -8,10 +8,11 @@ import (
 )
 
 const (
-	SelectorStrategyWarm      = "warm"
-	SelectorStrategyPin       = "pin"
-	SelectorStrategySpillover = "spillover"
-	SelectorStrategyFit       = "fit"
+	SelectorStrategyWarm        = "warm"
+	SelectorStrategyWarmCluster = "warm_cluster"
+	SelectorStrategyPin         = "pin"
+	SelectorStrategySpillover   = "spillover"
+	SelectorStrategyFit         = "fit"
 )
 
 // SelectorSettings contains strategy-specific selector settings.
@@ -63,11 +64,11 @@ func validateSelectors(config Config) error {
 		}
 
 		switch selector.Strategy {
-		case SelectorStrategyPin, SelectorStrategyWarm, SelectorStrategySpillover, SelectorStrategyFit:
+		case SelectorStrategyPin, SelectorStrategyWarm, SelectorStrategyWarmCluster, SelectorStrategySpillover, SelectorStrategyFit:
 		case "":
 			return fmt.Errorf("selectors.%s.strategy is required", selectorID)
 		default:
-			return fmt.Errorf("selectors.%s.strategy: unknown strategy %q (valid: warm, pin, spillover, fit)", selectorID, selector.Strategy)
+			return fmt.Errorf("selectors.%s.strategy: unknown strategy %q (valid: warm, warm_cluster, pin, spillover, fit)", selectorID, selector.Strategy)
 		}
 		if selector.Settings.NoEvict && selector.Strategy != SelectorStrategyFit {
 			return fmt.Errorf("selectors.%s.settings.no_evict only applies to strategy %q", selectorID, SelectorStrategyFit)
