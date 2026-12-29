@@ -878,6 +878,10 @@
     @apply border-border outline-ring/50;
   }
 
+  :root {
+    scrollbar-color: var(--muted-foreground) var(--popover);
+  }
+
   body {
     @apply bg-background text-foreground;
   }
@@ -903,6 +907,23 @@
 }
 
 @layer components {
+  /* Keep dropdowns within the space available above or below their trigger. */
+  [data-slot="select-content"],
+  [data-slot="combobox-content"] {
+    max-height: min(60dvh, var(--bits-floating-available-height, 60dvh));
+  }
+
+  /* Bits UI hides native scrollbars on both viewports with !important. */
+  [data-select-viewport],
+  [data-combobox-viewport] {
+    scrollbar-width: auto !important;
+    overscroll-behavior: contain;
+
+    &::-webkit-scrollbar {
+      display: block !important;
+    }
+  }
+
   /* default padding for ad-hoc tables (header/detail views) */
   table th {
     @apply p-2 font-semibold;

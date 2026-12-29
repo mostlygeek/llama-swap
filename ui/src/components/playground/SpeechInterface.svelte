@@ -228,7 +228,7 @@
         onValueChange={(v) => v && selectedVoiceStore.set(v)}
       >
         <Select.Trigger class="h-9 w-40">{$selectedVoiceStore}</Select.Trigger>
-        <Select.Content class="max-h-[60vh]">
+        <Select.Content>
           {#each availableVoices as voice (voice)}
             <Select.Item value={voice}>{voice}</Select.Item>
           {/each}

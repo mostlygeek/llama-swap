@@ -10,6 +10,7 @@
   import { generateImage } from "../../lib/imageApi";
   import { generateSdImage, fetchSdLoras } from "../../lib/sdApi";
   import { playgroundStores } from "../../stores/playgroundActivity";
+  import LoraPicker from "./LoraPicker.svelte";
   import ModelSelector from "./ModelSelector.svelte";
   import ExpandableTextarea from "./ExpandableTextarea.svelte";
   import EmptyState from "../EmptyState.svelte";
@@ -452,25 +453,10 @@
             {isLoadingLoras ? "Loading..." : lorasLoaded ? "Reload LoRAs" : "Load LoRAs"}
           </Button>
           {#if lorasLoaded && availableLoras.length > 0}
-            <Select.Root
-              type="single"
-              value=""
-              onValueChange={(v) => {
-                if (v) {
-                  const lora = availableLoras.find((l) => l.path === v);
-                  if (lora && !selectedLoras.some((s) => s.path === v)) {
-                    selectedLoras = [...selectedLoras, { path: lora.path, multiplier: 1.0 }];
-                  }
-                }
-              }}
-            >
-              <Select.Trigger class="h-8 flex-1">Add a LoRA...</Select.Trigger>
-              <Select.Content>
-                {#each availableLoras.filter((l) => !selectedLoras.some((s) => s.path === l.path)) as lora (lora.path)}
-                  <Select.Item value={lora.path}>{lora.name}</Select.Item>
-                {/each}
-              </Select.Content>
-            </Select.Root>
+            <LoraPicker
+              loras={availableLoras.filter(lora => !selectedLoras.some(s => s.path === lora.path))}
+              onAdd={(path) => (selectedLoras = [...selectedLoras, { path, multiplier: 1 }])}
+            />
           {/if}
         </div>
         {#if loraError}
