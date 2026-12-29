@@ -112,6 +112,59 @@ models:
 	}
 }
 
+func TestConfig_ModelConcurrencyLimitValidation(t *testing.T) {
+	tests := []struct {
+		name             string
+		modelID          string
+		concurrencyLimit int
+		wantLimit        int
+		wantErr          string
+	}{
+		{
+			name:             "regular zero keeps default sentinel",
+			modelID:          "regular",
+			concurrencyLimit: 0,
+			wantLimit:        0,
+		},
+		{
+			name:             "comfyui_auto zero applies override",
+			modelID:          ComfyUIModelID,
+			concurrencyLimit: 0,
+			wantLimit:        999,
+		},
+		{
+			name:             "regular negative rejected",
+			modelID:          "regular",
+			concurrencyLimit: -1,
+			wantErr:          "model regular: invalid concurrencyLimit value -1",
+		},
+		{
+			name:             "comfyui_auto negative rejected",
+			modelID:          ComfyUIModelID,
+			concurrencyLimit: -1,
+			wantErr:          "model comfyui_auto: invalid concurrencyLimit value -1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := fmt.Sprintf(`
+models:
+  %s:
+    cmd: serve --port ${PORT}
+    concurrencyLimit: %d
+`, tt.modelID, tt.concurrencyLimit)
+			cfg, err := LoadConfigFromReader(strings.NewReader(content))
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tt.wantLimit, cfg.Models[tt.modelID].ConcurrencyLimit)
+		})
+	}
+}
+
 func TestConfig_ModelCompat(t *testing.T) {
 	content := `
 models:
