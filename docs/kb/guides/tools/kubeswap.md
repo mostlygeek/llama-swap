@@ -4,7 +4,7 @@ summary: Use the kubeswap wrapper as cmd/cmdStop so llama-swap starts and stops 
 category: guides
 tags: [kubernetes, kubeswap, deployment, k8s, operator, pod, namespace, pvc, gpu, dra, resourceclaim, multi-backend, sd-server, whisper-server, audiocpp_server]
 config_keys: [models.*.cmd, models.*.cmdStop, models.*.proxy, models.*.checkEndpoint, models.*.capabilities, healthCheckTimeout, unloadTimeout, routing]
-updated: 2026-12-22
+updated: 2026-12-29
 ---
 
 # Running inference servers in Kubernetes with kubeswap
@@ -80,6 +80,16 @@ Key flags:
   loading before restarting the pod (default 10m); it also gates
   readiness/liveness until the first answer. Keep llama-swap's global
   `healthCheckTimeout` at least this long.
+- `--startup-probe-period <dur>` / `--readiness-probe-period <dur>` — how
+  often kubelet re-runs the startup and readiness probes (default 5s each;
+  values under 1s clamp to 1s). The 5s grid adds up to several seconds of
+  detection lag after the backend really turns Ready — which delays the
+  first routed request — so fast-loading backends can lower both (e.g.
+  2s); the cost is more probe requests, not more load on the model.
+  The restart window counts attempts (`ceil(startup-timeout / period)`);
+  startup probe requests time out after `min(--probe-timeout, period)`, so
+  the window stays near `--startup-timeout` wall-clock even when probe
+  requests hang.
 - `--request name=quantity` / `--limit name=quantity` — generic resource
   overrides; `--gpu key=1` sets both request and limit for an exclusive
   device.

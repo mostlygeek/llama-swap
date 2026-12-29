@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -335,6 +336,8 @@ type serveFlags struct {
 	livenessPath         string
 	probeTimeout         time.Duration
 	startupTimeout       time.Duration
+	startupProbePeriod   time.Duration
+	readinessProbePeriod time.Duration
 	command              stringList
 	requests             stringList
 	limits               stringList
@@ -460,38 +463,59 @@ func (f *serveFlags) toConfig() (*serveConfig, error) {
 	if probeTimeout < 1 {
 		probeTimeout = 1
 	}
+	// Reject durations beyond the int32 range the rendered spec carries;
+	// narrowing them would wrap and could divide by zero downstream.
+	if f.startupProbePeriod > time.Duration(math.MaxInt32)*time.Second {
+		return nil, fmt.Errorf("--startup-probe-period %s exceeds the supported maximum (%ds)", f.startupProbePeriod, int64(math.MaxInt32))
+	}
+	if f.readinessProbePeriod > time.Duration(math.MaxInt32)*time.Second {
+		return nil, fmt.Errorf("--readiness-probe-period %s exceeds the supported maximum (%ds)", f.readinessProbePeriod, int64(math.MaxInt32))
+	}
+	// Sub-second or negative durations would truncate to zero and read as
+	// "unset" (the 5s default); clamp to the 1s API minimum instead, so an
+	// explicit fast interval is honored.
+	startupProbePeriod := int64(f.startupProbePeriod / time.Second)
+	if startupProbePeriod < 1 {
+		startupProbePeriod = 1
+	}
+	readinessProbePeriod := int64(f.readinessProbePeriod / time.Second)
+	if readinessProbePeriod < 1 {
+		readinessProbePeriod = 1
+	}
 	return &serveConfig{
-		Model:            f.model,
-		Sanitized:        sanitized,
-		DepName:          depName,
-		SvcName:          svcName,
-		Namespace:        f.namespace,
-		Image:            f.image,
-		Args:             nil, // set by the caller from the post "--" args
-		Port:             int32(f.port),
-		HealthPath:       f.healthPath,
-		CheckPath:        checkPath,
-		LivenessPath:     livenessPath,
-		ProbeTimeout:     probeTimeout,
-		StartupTimeout:   int64(f.startupTimeout / time.Second),
-		Command:          []string(f.command),
-		Requests:         requests,
-		Limits:           limits,
-		ServicePorts:     servicePorts,
-		Env:              envs,
-		GPUs:             gpus,
-		ResourceClaims:   claims,
-		NodeSel:          nodeSel,
-		Tolerations:      tols,
-		Volumes:          volumes,
-		ExtraLabels:      extra,
-		ExtraAnnotations: extraAnn,
-		ServiceAccount:   f.serviceAccount,
-		PVCSize:          f.pvcSize,
-		PVCClass:         f.pvcClass,
-		PVCAccessMode:    f.pvcMode,
-		GraceSeconds:     int64(f.grace / time.Second),
-		Strict:           f.strict,
+		Model:                f.model,
+		Sanitized:            sanitized,
+		DepName:              depName,
+		SvcName:              svcName,
+		Namespace:            f.namespace,
+		Image:                f.image,
+		Args:                 nil, // set by the caller from the post "--" args
+		Port:                 int32(f.port),
+		HealthPath:           f.healthPath,
+		CheckPath:            checkPath,
+		LivenessPath:         livenessPath,
+		ProbeTimeout:         probeTimeout,
+		StartupTimeout:       int64((f.startupTimeout + time.Second - 1) / time.Second),
+		StartupProbePeriod:   startupProbePeriod,
+		ReadinessProbePeriod: readinessProbePeriod,
+		Command:              []string(f.command),
+		Requests:             requests,
+		Limits:               limits,
+		ServicePorts:         servicePorts,
+		Env:                  envs,
+		GPUs:                 gpus,
+		ResourceClaims:       claims,
+		NodeSel:              nodeSel,
+		Tolerations:          tols,
+		Volumes:              volumes,
+		ExtraLabels:          extra,
+		ExtraAnnotations:     extraAnn,
+		ServiceAccount:       f.serviceAccount,
+		PVCSize:              f.pvcSize,
+		PVCClass:             f.pvcClass,
+		PVCAccessMode:        f.pvcMode,
+		GraceSeconds:         int64(f.grace / time.Second),
+		Strict:               f.strict,
 
 		PodSecurityContext:       f.podSecurityContext.DeepCopy(),
 		ContainerSecurityContext: f.containerSecurityContext.DeepCopy(),
@@ -509,7 +533,9 @@ func addServeFlags(fs *flag.FlagSet, f *serveFlags) {
 	fs.StringVar(&f.healthPath, "health-path", "/health", "backend health endpoint (drives the pod readiness probe)")
 	fs.StringVar(&f.livenessPath, "liveness-path", "", "backend liveness probe endpoint (default: same as --health-path)")
 	fs.DurationVar(&f.probeTimeout, "probe-timeout", 5*time.Second, "timeout for the readiness/liveness probe requests")
-	fs.DurationVar(&f.startupTimeout, "startup-timeout", 10*time.Minute, "model loading time the startup probe tolerates before the pod restarts; llama-swap's global healthCheckTimeout should be at least this long")
+	fs.DurationVar(&f.startupTimeout, "startup-timeout", 10*time.Minute, "model loading time the startup probe tolerates before the pod restarts; llama-swap's global healthCheckTimeout should be at least this long. The window counts probe attempts (ceil(startup-timeout / period)); startup probe requests time out after min(--probe-timeout, period), so the window stays near this duration wall-clock even when probe requests hang")
+	fs.DurationVar(&f.startupProbePeriod, "startup-probe-period", 5*time.Second, "interval between startup probe checks; lowering it shrinks the delay between a backend becoming ready and requests being routed to it, at the cost of more probe requests")
+	fs.DurationVar(&f.readinessProbePeriod, "readiness-probe-period", 5*time.Second, "interval between readiness probe checks; same trade-off as --startup-probe-period")
 	fs.Var(&f.command, "command", "container command token (repeatable; overrides the image entrypoint)")
 	fs.Var(&f.requests, "request", "resource request name=quantity, e.g. cpu=2 or memory=4Gi (repeatable)")
 	fs.Var(&f.limits, "limit", "resource limit name=quantity, e.g. cpu=4 (repeatable)")

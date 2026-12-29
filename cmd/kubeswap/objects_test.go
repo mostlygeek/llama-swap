@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -368,20 +369,48 @@ func TestKubeswap_RenderResourcesRejectsInvalidQuantity(t *testing.T) {
 // TestKubeswap_StartupFailureThreshold Verifies the startup probe failure threshold derives from the startup timeout.
 func TestKubeswap_StartupFailureThreshold(t *testing.T) {
 	cases := []struct {
-		secs int64
-		want int32
+		secs   int64
+		period int64
+		want   int32
 	}{
-		{0, int32(defaultStartupTimeout / 5)},  // unset -> default
-		{600, 120},                             // default value
-		{30, 6},                                // short load
-		{31, 7},                                // rounds up
-		{3, 1},                                 // clamped to at least 1
-		{-5, int32(defaultStartupTimeout / 5)}, // negative -> default
+		{0, 0, int32(defaultStartupTimeout / 5)}, // unset -> default
+		{600, 0, 120},                            // default value
+		{30, 0, 6},                               // short load
+		{31, 0, 7},                               // rounds up
+		{3, 0, 1},                                // clamped to at least 1
+		{-5, 0, int32(defaultStartupTimeout / 5)}, // negative -> default
+		{600, 2, 300},                  // 2s interval doubles attempts
+		{30, 2, 15},                    // short load, 2s interval
+		{600, 1, 600},                  // 1s interval
+		{2147483648, 1, math.MaxInt32}, // quotient beyond int32 caps instead of wrapping
 	}
 	for _, tc := range cases {
-		c := &serveConfig{StartupTimeout: tc.secs}
+		c := &serveConfig{StartupTimeout: tc.secs, StartupProbePeriod: tc.period}
 		if got := c.startupFailureThreshold(); got != tc.want {
 			t.Errorf("startupFailureThreshold(%d) = %d, want %d", tc.secs, got, tc.want)
+		}
+	}
+}
+
+// TestKubeswap_StartupProbeTimeout Verifies the startup probe's per-request
+// timeout is capped at the probe period so hung requests cannot stretch the
+// startup window past --startup-timeout wall-clock.
+func TestKubeswap_StartupProbeTimeout(t *testing.T) {
+	cases := []struct {
+		period  int64
+		timeout int64
+		want    int32
+	}{
+		{5, 5, 5},  // default: cap is a no-op
+		{1, 5, 1},  // 1s period caps the 5s timeout
+		{2, 5, 2},  // 2s period caps the 5s timeout
+		{10, 5, 5}, // period above timeout: timeout wins
+		{0, 5, 5},  // unset period uses the 5s default
+	}
+	for _, tc := range cases {
+		c := &serveConfig{StartupProbePeriod: tc.period, ProbeTimeout: tc.timeout}
+		if got := c.startupProbeTimeout(); got != tc.want {
+			t.Errorf("startupProbeTimeout(period=%d, timeout=%d) = %d, want %d", tc.period, tc.timeout, got, tc.want)
 		}
 	}
 }
@@ -907,5 +936,40 @@ func TestKubeswap_DeploymentSpecMatchesGracePeriod(t *testing.T) {
 	dep2.Spec.Template.Spec.TerminationGracePeriodSeconds = &grace
 	if deploymentSpecMatches(dep, dep2) {
 		t.Error("grace period drift should not match")
+	}
+}
+
+// TestKubeswap_ProbePeriods verifies the probe period flags flow into the rendered Deployment and default to 5s.
+func TestKubeswap_ProbePeriods(t *testing.T) {
+	cfg := testConfig()
+	if cfg.startupProbePeriod() != 5 || cfg.readinessProbePeriod() != 5 {
+		t.Errorf("default periods: startup=%d readiness=%d, want 5/5", cfg.startupProbePeriod(), cfg.readinessProbePeriod())
+	}
+	dep, err := cfg.renderDeployment()
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	c := dep.Spec.Template.Spec.Containers[0]
+	if c.StartupProbe == nil || c.StartupProbe.PeriodSeconds != 5 {
+		t.Errorf("default startup probe period: %+v", c.StartupProbe)
+	}
+	if c.ReadinessProbe == nil || c.ReadinessProbe.PeriodSeconds != 5 {
+		t.Errorf("default readiness probe period: %+v", c.ReadinessProbe)
+	}
+	cfg.StartupProbePeriod = 2
+	cfg.ReadinessProbePeriod = 1
+	dep, err = cfg.renderDeployment()
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	c = dep.Spec.Template.Spec.Containers[0]
+	if c.StartupProbe == nil || c.StartupProbe.PeriodSeconds != 2 {
+		t.Errorf("custom startup probe period: %+v", c.StartupProbe)
+	}
+	if c.ReadinessProbe == nil || c.ReadinessProbe.PeriodSeconds != 1 {
+		t.Errorf("custom readiness probe period: %+v", c.ReadinessProbe)
+	}
+	if got := c.StartupProbe.FailureThreshold; got != 300 {
+		t.Errorf("failure threshold with 2s period and default timeout: %d, want 300", got)
 	}
 }

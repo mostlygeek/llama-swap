@@ -606,6 +606,8 @@ in-cluster config else standard kubeconfig rules):
 | `--check-path` | `/health` | path the wrapper answers itself from pod readiness (200 ready / 503 + reason); point consumers' health checks here |
 | `--liveness-path` | (health-path) | backend liveness probe endpoint |
 | `--probe-timeout` | `5s` | readiness/liveness probe request timeout |
+| `--startup-probe-period` | `5s` | interval between startup probe checks; lowering it shrinks the delay between a backend becoming ready and requests being routed to it (detection quantization), at the cost of more probe requests. The startup window counts attempts (`ceil(startup-timeout / period)`); startup probe requests time out after `min(--probe-timeout, period)`, so the window stays near `startup-timeout` wall-clock even when probe requests hang. Helm users can pass it via `extraKubeArgs`. |
+| `--readiness-probe-period` | `5s` | interval between readiness probe checks; same trade-off as `--startup-probe-period` |
 | `--startup-timeout` | `10m` | model loading time the **startup probe** tolerates before the pod restarts; it also gates readiness/liveness until the backend answers once (llama-swap's global `healthCheckTimeout` should be at least this long) |
 | `--gpu` | — | GPU resource, e.g. `amd.com/gpu=1` (sets requests **and** limits — GPUs are exclusive) |
 | `--resource-claim` | — | attach an existing DRA ResourceClaim `name=claim` to the pod and the container, e.g. `gpu=my-gpu-claim` (repeatable; `name` is a DNS-1123 label, unique per pod) |
