@@ -48,7 +48,7 @@ func newVideoUpstream(t *testing.T) *videoUpstream {
 	t.Helper()
 	u := &videoUpstream{}
 	u.set("in_progress")
-	files := map[string][]byte{}
+	files := map[string][]byte{"failed.json": []byte(`{"status":"failed"}`)}
 	for _, name := range []string{"create.json", "in_progress.json", "completed.json", "deleted.json", "video.mp4"} {
 		files[name] = videoFixture(t, name)
 	}
@@ -231,6 +231,10 @@ func TestServer_VideoWaitZero(t *testing.T) {
 	path := createVideo(t, s)
 	upstream.set("completed")
 	require.Eventually(t, func() bool { return inflightVideo(s).Job.State == "completed" }, 5*time.Second, 50*time.Millisecond)
+	entries := metricsEntries(t, s.metrics)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "video_generation", entries[0].Task)
+	assert.Equal(t, videosPath, entries[0].ReqPath)
 	other := requestOther(t, s)
 	assertBlocked(t, s, other)
 
@@ -247,6 +251,53 @@ func TestServer_VideoWaitZeroEndsOnUnload(t *testing.T) {
 	s.local.Unload(time.Second, "video")
 	require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, 50*time.Millisecond)
 	createVideo(t, s) // needs the only concurrency slot
+}
+
+func TestServer_VideoLateResponseAfterIDReuse(t *testing.T) {
+	upstream := newVideoUpstream(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("delayed") {
+			close(started)
+			<-release
+			io.WriteString(w, `{"status":"failed"}`)
+			return
+		}
+		upstream.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	s := newVideoServerFor(t, 0, proxy.URL)
+	path := createVideo(t, s)
+	result := make(chan int, 1)
+	go func() { result <- videoCall(s, "GET", path+"?delayed=1", "").Code }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("status request did not reach upstream")
+	}
+	id := strings.TrimPrefix(path, videosPath+"/")
+	_, lease := router.WithLease(httptest.NewRequest("POST", videosPath, nil))
+	replacement := s.tasks.Track(&generationJob{api: openAIVideos, id: id, model: "video", lease: lease}, async.Status{}, nil)
+	close(release)
+	require.Equal(t, http.StatusOK, <-result)
+	assert.Equal(t, async.Queued, replacement.Status().State)
+}
+
+func TestServer_VideoStatusBeforeDelete(t *testing.T) {
+	for state, code := range map[string]int{"completed": http.StatusOK, "failed": http.StatusInternalServerError} {
+		t.Run(state, func(t *testing.T) {
+			s, u := newVideoServer(t, 0)
+			path := createVideo(t, s)
+			u.set(state)
+			require.Equal(t, http.StatusOK, videoCall(s, "GET", path, "").Code)
+			require.Equal(t, http.StatusOK, videoCall(s, "DELETE", path, "").Code)
+			require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, 10*time.Millisecond)
+			entries := metricsEntries(t, s.metrics)
+			require.Len(t, entries, 1)
+			assert.Equal(t, code, entries[0].RespStatusCode)
+		})
+	}
 }
 
 func TestServer_VideoDeleteUnblocksSwap(t *testing.T) {
@@ -266,6 +317,10 @@ func TestServer_VideoUnloadEndsJob(t *testing.T) {
 	s.local.Unload(time.Second, "video")
 	assert.Equal(t, http.StatusNotFound, videoCall(s, "GET", path, "").Code)
 	assert.Empty(t, s.local.RunningModels())
+	require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, 10*time.Millisecond)
+	entries := metricsEntries(t, s.metrics)
+	require.Len(t, entries, 1)
+	assert.Equal(t, http.StatusGone, entries[0].RespStatusCode)
 	assertSwapped(t, s, requestOther(t, s))
 }
 
@@ -389,6 +444,19 @@ func TestServer_VideoTruncatedDownloadKeepsModel(t *testing.T) {
 	assertSwapped(t, s, other)
 }
 
+func TestServer_VideoCancelStaleRow(t *testing.T) {
+	s := newTestServer(newStubRouter([]string{"m"}, "ok"), newStubRouter(nil, ""))
+	t.Cleanup(func() { s.tasks.Close(); s.store.Close() })
+	r, lease := router.WithLease(httptest.NewRequest("POST", videosPath, nil))
+	job := &generationJob{api: openAIVideos, id: "reused", model: "m", lease: lease}
+	original := s.tasks.Track(job, async.Status{}, nil)
+	row := s.inflight.AddJob(r, original, async.Status{})
+	defer s.inflight.Remove(row)
+	replacement := s.tasks.Track(job, async.Status{}, nil)
+	require.Equal(t, http.StatusNotFound, videoCall(s, "POST", "/api/inflight/"+row+"/cancel", "").Code)
+	assert.Equal(t, async.Queued, replacement.Status().State)
+}
+
 func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
 	s := newTestServer(newStubRouter([]string{"m"}, "ok"), newStubRouter(nil, ""))
 	t.Cleanup(func() { s.tasks.Close(); s.store.Close() })
@@ -405,9 +473,11 @@ func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
 			}
 		}()
 		r, lease := router.WithLease(httptest.NewRequest("POST", "/v1/videos", nil))
-		s.trackTask(r, &generationJob{api: openAIVideos, id: id, model: "m", lease: lease}, async.Status{}, lease)
+		s.trackTask(r, &generationJob{api: openAIVideos, id: id, model: "m", lease: lease}, async.Status{}, lease, nil)
 		require.True(t, <-tracked, "listed before it was tracked")
-		s.tasks.Remove(id)
+		task, ok := s.tasks.Lookup(id)
+		require.True(t, ok)
+		task.Remove(async.Gone)
 		require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, time.Millisecond)
 	}
 }

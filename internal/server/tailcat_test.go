@@ -239,12 +239,12 @@ func TestServer_TailcatVideosFollowModelAllowlist(t *testing.T) {
 				}
 				_, lease := router.WithLease(tailcatRequest("POST", api.createPath, ""))
 				tt.job.api, tt.job.id, tt.job.lease = api, "job", lease
-				s.tasks.Track(tt.job, async.Status{}, nil)
+				task := s.tasks.Track(tt.job, async.Status{}, nil)
 				call("GET", api.jobsPath+"/job", "")
 				if _, tracked := s.tasks.Lookup("job"); tracked == tt.reached {
 					t.Errorf("%s: reached = %v, want %v", tt.name, !tracked, tt.reached)
 				}
-				s.tasks.Remove("job")
+				task.Remove(async.Gone)
 			}
 		})
 	}

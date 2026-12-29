@@ -16,6 +16,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
@@ -63,6 +64,7 @@ type inflightTracker struct {
 type inflightRequest struct {
 	entry       swaputil.InflightRequestEntry
 	cancel      context.CancelFunc
+	task        async.Task
 	lastEmitted time.Time
 	timer       *time.Timer
 }
@@ -83,13 +85,14 @@ func newInflightTrackerWithPublisher(size int, publish func(swaputil.InFlightReq
 }
 
 func (t *inflightTracker) Add(r *http.Request, cancel context.CancelFunc) string {
-	return t.add(r, cancel, nil)
+	return t.add(r, cancel, nil, nil)
 }
 
 // AddJob lists a background job that r created. Cancel does not apply to it;
 // its caller must Remove it when the job ends.
-func (t *inflightTracker) AddJob(r *http.Request, job swaputil.InflightJob) string {
-	return t.add(r, nil, &job)
+func (t *inflightTracker) AddJob(r *http.Request, task async.Task, status async.Status) string {
+	job := inflightJob(task.ID(), status)
+	return t.add(r, nil, task, &job)
 }
 
 // SetJob replaces what an entry added by AddJob says about its job.
@@ -103,18 +106,17 @@ func (t *inflightTracker) SetJob(id string, job swaputil.InflightJob) {
 	}
 }
 
-// JobID returns the job an entry stands for, if it was added by AddJob.
-func (t *inflightTracker) JobID(id string) (string, bool) {
+// JobTask returns the exact task listed in this row, even if its ID was reused.
+func (t *inflightTracker) JobTask(id string) async.Task {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	req, ok := t.requests[id]
-	if !ok || req.entry.Job == nil {
-		return "", false
+	if req := t.requests[id]; req != nil {
+		return req.task
 	}
-	return req.entry.Job.ID, true
+	return nil
 }
 
-func (t *inflightTracker) add(r *http.Request, cancel context.CancelFunc, job *swaputil.InflightJob) string {
+func (t *inflightTracker) add(r *http.Request, cancel context.CancelFunc, task async.Task, job *swaputil.InflightJob) string {
 	id := strconv.FormatUint(t.nextID.Add(1), 10)
 	entry := swaputil.InflightRequestEntry{
 		ID:          id,
@@ -133,7 +135,7 @@ func (t *inflightTracker) add(r *http.Request, cancel context.CancelFunc, job *s
 	}
 
 	t.mu.Lock()
-	req := &inflightRequest{entry: entry, cancel: cancel, lastEmitted: time.Now()}
+	req := &inflightRequest{entry: entry, cancel: cancel, task: task, lastEmitted: time.Now()}
 	t.requests[id] = req
 	t.enqueueLocked(upsertInflightEvent(req.entry))
 	t.mu.Unlock()

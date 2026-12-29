@@ -34,7 +34,9 @@ func sdcppStatus(body []byte) (async.Status, error) {
 		status.Progress = sdcppProgress(gjson.GetBytes(body, "progress"))
 	case "completed":
 		status.State = async.Completed
-	case "failed", "cancelled":
+	case "cancelled":
+		status.State = async.Cancelled
+	case "failed":
 		status.State = async.Failed
 	default:
 		return status, fmt.Errorf("unknown job status %q", name)

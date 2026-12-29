@@ -11,6 +11,7 @@ const (
 	TaskRerank          Task = "rerank"
 	TaskTokenCount      Task = "token_count"
 	TaskImageGeneration Task = "image_generation"
+	TaskVideoGeneration Task = "video_generation"
 	TaskImageEdit       Task = "image_edit"
 	TaskSpeech          Task = "speech"
 	TaskTranscription   Task = "transcription"
