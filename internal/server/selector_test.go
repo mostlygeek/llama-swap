@@ -144,6 +144,7 @@ func TestServer_SelectorStrategyWarmCluster(t *testing.T) {
 		{"both busy", map[string]process.ProcessState{"y": process.StateReady}, "**", `{"running":[{"model":"y","state":"ready"}]}`, "a", 1},
 		{"local alias ready", map[string]process.ProcessState{"x": process.StateReady}, "**", `{"running":[]}`, "a", 0},
 		{"remote ready", map[string]process.ProcessState{"x": process.StateStarting}, "**", `{"running":[{"model":"x","state":"ready"}]}`, "b", 1},
+		{"remote alias ready", nil, "**", `{"running":[{"model":"actual-x","aliases":["x"],"state":"ready"}]}`, "b", 1},
 		{"remote starting", nil, "**", `{"running":[{"model":"x","state":"starting"}]}`, "b", 1},
 		{"missing list", map[string]process.ProcessState{"y": process.StateReady}, "**", `{}`, "a", 1},
 		{"null list", map[string]process.ProcessState{"y": process.StateReady}, "**", `{"running":null}`, "a", 1},

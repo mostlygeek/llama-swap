@@ -107,6 +107,11 @@ probes use the configured peer `apiKey`. With auth enabled,
 slow responses give the peer no preference, though it can still be the
 first target chosen by the fallback.
 
+A peer reports aliases with the running model, so a target like
+`b/remote-x` can match a running `x` while keeping the requested alias
+for permissions and routing. With older peers that omit aliases from
+`/running`, use the peer's model ID to detect a warm target.
+
 **`pin`** — always the first target. The remaining entries are reference data
 only. Useful as a stable indirection you can edit in one place.
 

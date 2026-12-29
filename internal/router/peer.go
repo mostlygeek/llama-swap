@@ -215,8 +215,9 @@ func (r *Peer) RunningOnPeer(ctx context.Context, peerID string) (map[string]pro
 	}
 	var reply struct {
 		Running []struct {
-			Model string               `json:"model"`
-			State process.ProcessState `json:"state"`
+			Model   string               `json:"model"`
+			Aliases []string             `json:"aliases"`
+			State   process.ProcessState `json:"state"`
 		} `json:"running"`
 	}
 	if err := json.Unmarshal(body, &reply); err != nil {
@@ -231,6 +232,9 @@ func (r *Peer) RunningOnPeer(ctx context.Context, peerID string) (map[string]pro
 			return nil, errors.New("incomplete running model")
 		}
 		states[entry.Model] = entry.State
+		for _, alias := range entry.Aliases {
+			states[alias] = entry.State
+		}
 	}
 	return states, nil
 }

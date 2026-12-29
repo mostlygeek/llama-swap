@@ -480,6 +480,7 @@ func TestServer_Running(t *testing.T) {
 	s := newTestServer(local, newStubRouter(nil, ""))
 	s.cfg = config.Config{Models: map[string]config.ModelConfig{
 		"m1": {
+			Aliases:     []string{"remote-x"},
 			Cmd:         "llama-server",
 			Proxy:       "http://localhost:9999",
 			UnloadAfter: 300,
@@ -506,6 +507,7 @@ func TestServer_Running(t *testing.T) {
 	}
 	want := runningModel{
 		Model:       "m1",
+		Aliases:     []string{"remote-x"},
 		State:       "ready",
 		Cmd:         "llama-server",
 		Proxy:       "http://localhost:9999",
@@ -513,9 +515,7 @@ func TestServer_Running(t *testing.T) {
 		Name:        "Model One",
 		Description: "the first model",
 	}
-	if resp.Running[0] != want {
-		t.Errorf("got %+v want %+v", resp.Running[0], want)
-	}
+	assert.Equal(t, want, resp.Running[0])
 }
 
 // TestServer_Preload verifies preload success follows the model's process
