@@ -35,6 +35,7 @@ func TestUsage_TabbyAPI_RateValues(t *testing.T) {
 		{"string", `"prompt_tokens_per_sec":"35.17","completion_tokens_per_sec":"17.11"`, 35.17, 17.11},
 		{"null", `"prompt_tokens_per_sec":null,"completion_tokens_per_sec":null`, -1, -1},
 		{"missing", `"x":1`, -1, -1},
+		{"indeterminate", `"prompt_tokens_per_sec":"Indeterminate","completion_tokens_per_sec":17.11`, -1, 17.11},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
