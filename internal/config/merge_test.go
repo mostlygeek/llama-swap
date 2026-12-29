@@ -1,8 +1,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -390,11 +392,66 @@ models:
 }
 
 func TestLoadConfigSources_SelfReferencingAnchorErrors(t *testing.T) {
+	for name, content := range map[string]string{
+		"plain":                 "defs: &loop\n  again: *loop\n",
+		"overridden merge":      "defs: &loop\n  <<: {again: *loop}\n  again: ok\n",
+		"overridden merge list": "defs: &loop\n  <<: [{again: ok}, {again: *loop}]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeYAML(t, dir, "a.yaml", content)
+
+			_, err := LoadConfigSources("", dir)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "a.yaml")
+			assert.Contains(t, err.Error(), "contains itself")
+		})
+	}
+}
+
+// TestLoadConfigSources_ExcessiveAliasingErrors verifies that aliases in merged
+// values count towards the limit, even if an explicit key overrides the value.
+func TestLoadConfigSources_ExcessiveAliasingErrors(t *testing.T) {
+	var content strings.Builder
+	content.WriteString("defs:\n  n0: &n0 {value: leaf}\n")
+	for i := 1; i <= 6; i++ {
+		aliases := strings.Repeat(fmt.Sprintf("*n%d, ", i-1), 8)
+		fmt.Fprintf(&content, "  n%d: &n%d\n    <<: {value: [%s]}\n    value: leaf\n", i, i, aliases)
+	}
 	dir := t.TempDir()
-	writeYAML(t, dir, "a.yaml", "defs: &loop\n  again: *loop\n")
+	writeYAML(t, dir, "a.yaml", content.String())
 
 	_, err := LoadConfigSources("", dir)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "a.yaml")
-	assert.Contains(t, err.Error(), "contains itself")
+	assert.Contains(t, err.Error(), "excessive aliasing")
+}
+
+// TestLoadConfigSources_OverriddenMergeValues verifies that an explicit key
+// still wins over a merged one that repeats an alias.
+func TestLoadConfigSources_OverriddenMergeValues(t *testing.T) {
+	dir := t.TempDir()
+	writeYAML(t, dir, "a.yaml", `defs:
+  filters: &filters
+    stripParams: temperature
+  common: &common
+    ttl: 100
+    filters: *filters
+models:
+  m1:
+    <<: *common
+    ttl: 300
+    cmd: echo m1 ${PORT}
+  m2:
+    <<: [*common, {ttl: 500}]
+    cmd: echo m2 ${PORT}
+    filters: *filters
+`)
+
+	cfg, err := LoadConfigSources("", dir)
+	require.NoError(t, err)
+	assert.Equal(t, 300, cfg.Models["m1"].UnloadAfter)
+	assert.Equal(t, "temperature", cfg.Models["m1"].Filters.StripParams)
+	assert.Equal(t, 100, cfg.Models["m2"].UnloadAfter)
+	assert.Equal(t, "temperature", cfg.Models["m2"].Filters.StripParams)
 }

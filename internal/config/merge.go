@@ -157,13 +157,39 @@ func parseSource(path string) (*yaml.Node, error) {
 		return nil, fmt.Errorf("config %s: top-level YAML must be a mapping", path)
 	}
 
-	// Decoding rejects anchors that contain themselves and excessive
-	// aliasing, so expandAliases always ends.
-	var decoded any
-	if err := root.Decode(&decoded); err != nil {
+	if err := checkAliases(root); err != nil {
 		return nil, fmt.Errorf("failed to parse config %s: %w", path, err)
 	}
 	return expandAliases(root), nil
+}
+
+// checkAliases returns an error if an anchor contains itself or the aliases
+// expand to too much, so that expandAliases always ends. The decoder checks
+// both, but it skips merged values that an explicit key overrides, and
+// expandAliases copies those too. Decoding "<<" as a plain key visits them.
+func checkAliases(root *yaml.Node) error {
+	mergeKeys := findMergeKeys(root)
+	for _, key := range mergeKeys {
+		key.Tag = "!!str"
+	}
+	var decoded any
+	err := root.Decode(&decoded)
+	for _, key := range mergeKeys {
+		key.Tag = "!!merge"
+	}
+	return err
+}
+
+// findMergeKeys returns the "<<" merge keys in n, without following aliases.
+func findMergeKeys(n *yaml.Node) []*yaml.Node {
+	if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!merge" {
+		return []*yaml.Node{n}
+	}
+	var keys []*yaml.Node
+	for _, child := range n.Content {
+		keys = append(keys, findMergeKeys(child)...)
+	}
+	return keys
 }
 
 // expandAliases returns a deep copy of n with every alias replaced by the
