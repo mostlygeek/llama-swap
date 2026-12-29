@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/auth"
+	"github.com/mostlygeek/llama-swap/internal/auth/grant"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/process"
@@ -129,20 +134,24 @@ func TestServer_SelectorStrategyWarmCluster(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		local  map[string]process.ProcessState
+		grant  string
 		remote string
 		want   string
 		probes int32
 	}{
-		{"busy local", map[string]process.ProcessState{"y": process.StateReady}, `{"running":[]}`, "b", 1},
-		{"both empty", nil, `{"running":[]}`, "a", 1},
-		{"both busy", map[string]process.ProcessState{"y": process.StateReady}, `{"running":[{"model":"y","state":"ready"}]}`, "a", 1},
-		{"local alias ready", map[string]process.ProcessState{"x": process.StateReady}, `{"running":[]}`, "a", 0},
-		{"remote ready", map[string]process.ProcessState{"x": process.StateStarting}, `{"running":[{"model":"x","state":"ready"}]}`, "b", 1},
-		{"remote starting", nil, `{"running":[{"model":"x","state":"starting"}]}`, "b", 1},
-		{"missing list", map[string]process.ProcessState{"y": process.StateReady}, `{}`, "a", 1},
-		{"null list", map[string]process.ProcessState{"y": process.StateReady}, `{"running":null}`, "a", 1},
-		{"unavailable", map[string]process.ProcessState{"y": process.StateReady}, "forbidden", "a", 1},
-		{"timeout", map[string]process.ProcessState{"y": process.StateReady}, "timeout", "a", 1},
+		{"busy local", map[string]process.ProcessState{"y": process.StateReady}, "**", `{"running":[]}`, "b", 1},
+		{"both empty", nil, "**", `{"running":[]}`, "a", 1},
+		{"both busy", map[string]process.ProcessState{"y": process.StateReady}, "**", `{"running":[{"model":"y","state":"ready"}]}`, "a", 1},
+		{"local alias ready", map[string]process.ProcessState{"x": process.StateReady}, "**", `{"running":[]}`, "a", 0},
+		{"remote ready", map[string]process.ProcessState{"x": process.StateStarting}, "**", `{"running":[{"model":"x","state":"ready"}]}`, "b", 1},
+		{"remote starting", nil, "**", `{"running":[{"model":"x","state":"starting"}]}`, "b", 1},
+		{"missing list", map[string]process.ProcessState{"y": process.StateReady}, "**", `{}`, "a", 1},
+		{"null list", map[string]process.ProcessState{"y": process.StateReady}, "**", `{"running":null}`, "a", 1},
+		{"unavailable", map[string]process.ProcessState{"y": process.StateReady}, "**", "forbidden", "a", 1},
+		{"timeout", map[string]process.ProcessState{"y": process.StateReady}, "**", "timeout", "a", 1},
+		{"local only", nil, "x", `{"running":[{"model":"x","state":"ready"}]}`, "a", 0},
+		{"peer only", map[string]process.ProcessState{"x": process.StateReady}, "b/x", `{"running":[]}`, "b", 1},
+		{"no allowed target", nil, "y", `{"running":[]}`, "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var probes atomic.Int32
@@ -171,6 +180,9 @@ func TestServer_SelectorStrategyWarmCluster(t *testing.T) {
 			}))
 			defer b.Close()
 			cfg, err := config.LoadConfigFromReader(strings.NewReader(fmt.Sprintf(`
+auth:
+  - use: anonymous
+    settings: {grants: [inference, {model: "%s"}]}
 models:
   x:
     cmd: echo ${PORT}
@@ -186,7 +198,7 @@ selectors:
   x-any:
     strategy: warm_cluster
     targets: [local-x, b/x, b/z]
-`, b.URL)))
+`, tc.grant, b.URL)))
 			require.NoError(t, err)
 			peer, err := router.NewPeer(cfg, logmon.NewWriter(io.Discard))
 			require.NoError(t, err)
@@ -197,11 +209,53 @@ selectors:
 			defer s.store.Close()
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, chatRequest("x-any"))
+			assert.Equal(t, tc.probes, probes.Load())
+			if tc.want == "" {
+				require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+				return
+			}
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			assert.Equal(t, tc.want, gjson.GetBytes(w.Body.Bytes(), "host").String())
-			assert.Equal(t, tc.probes, probes.Load())
 		})
 	}
+}
+
+func TestServer_SelectorStrategyWarmClusterSharedTimeout(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+models:
+  x:
+    cmd: echo ${PORT}
+peers:
+  b: {proxy: "http://b:8080", models: [x]}
+  c: {proxy: "http://c:8080", models: [x]}
+selectors:
+  x-any:
+    strategy: warm_cluster
+    targets: [b/x, c/x, x]
+`))
+	require.NoError(t, err)
+	synctest.Test(t, func(t *testing.T) {
+		peer := newStubRouter(nil, "")
+		probes := make(chan string, 2)
+		peer.runningOnPeer = func(ctx context.Context, id string) (map[string]process.ProcessState, error) {
+			assert.NoError(t, ctx.Err())
+			probes <- id
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		s := &Server{cfg: cfg, local: newStubRouter([]string{"x"}, ""), peer: peer}
+		id := &auth.Identity{}
+		id.Grants().Set(grant.Model("**"))
+		r := chatRequest("x-any")
+		r = r.WithContext(auth.NewContext(r.Context(), id))
+		start := time.Now()
+		target, err := s.strategyWarmCluster(r, cfg.Selectors["x-any"])
+		require.NoError(t, err)
+		assert.Equal(t, warmClusterTimeout, time.Since(start))
+		require.Len(t, probes, 2)
+		assert.ElementsMatch(t, []string{"b", "c"}, []string{<-probes, <-probes})
+		assert.Equal(t, "x", target)
+	})
 }
 
 func TestServer_SelectorStrategySpillover(t *testing.T) {

@@ -74,10 +74,16 @@ want for "just use whatever is already loaded and don't make me wait".
 
 **`warm_cluster`** — consider local models and llama-swap peers. Prefer a
 ready target, then a starting one, then a target on a host with no running
-models. Ties and the final fallback follow target order. A target that has
-yet to appear in the peer's catalog is skipped.
+models. Ties and the final fallback follow target order. Only targets the
+client may use are considered. Models discovered through a peer's catalog
+must appear there first. Explicitly listed models need no discovery.
 
 ```yaml
+models:
+  x:
+    cmd: llama-server -m /models/x.gguf --port ${PORT}
+  y:
+    cmd: llama-server -m /models/y.gguf --port ${PORT}
 peers:
   b:
     proxy: http://192.168.1.23:8080
@@ -94,8 +100,9 @@ This works best with one GPU per host. A running model counts as occupying
 the host even between requests. The snapshot gives no GPU utilization or
 reservation guarantee.
 
-Each request checks the relevant peers in parallel with a shared 250 ms
-timeout. The probes use the configured peer `apiKey`. With auth enabled,
+A ready local target rules out checking peers later in the list. Any
+remaining peers are checked in parallel with one 250 ms timeout. The
+probes use the configured peer `apiKey`. With auth enabled,
 `GET /running` requires the `operator` grant. Missing, denied, malformed or
 slow responses give the peer no preference, though it can still be the
 first target chosen by the fallback.

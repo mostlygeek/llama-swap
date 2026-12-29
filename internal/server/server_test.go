@@ -37,6 +37,7 @@ type stubRouter struct {
 	serveHTTP     func(http.ResponseWriter, *http.Request)
 	shutdownCalls atomic.Int32
 	running       map[string]process.ProcessState
+	runningOnPeer func(context.Context, string) (map[string]process.ProcessState, error)
 	readySince    map[string]time.Time
 	loading       map[string]*process.LoadingProgress
 	unloadCalls   atomic.Int32
@@ -58,7 +59,10 @@ func newStubRouter(models []string, response string) *stubRouter {
 
 func (s *stubRouter) Handles(model string) bool                 { return s.models[model] }
 func (s *stubRouter) CatalogStatus() []router.PeerCatalogStatus { return nil }
-func (s *stubRouter) RunningOnPeer(context.Context, string) (map[string]process.ProcessState, error) {
+func (s *stubRouter) RunningOnPeer(ctx context.Context, id string) (map[string]process.ProcessState, error) {
+	if s.runningOnPeer != nil {
+		return s.runningOnPeer(ctx, id)
+	}
 	return s.running, nil
 }
 func (s *stubRouter) RefreshCatalog(context.Context, string) (bool, error) {

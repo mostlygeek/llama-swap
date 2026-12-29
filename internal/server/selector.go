@@ -142,7 +142,11 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 			case config.SelectorStrategyWarm:
 				target, err = strategyWarm(s.cfg, selector, s.local.RunningModels())
 			case config.SelectorStrategyWarmCluster:
-				target, err = s.strategyWarmCluster(r.Context(), selector)
+				target, err = s.strategyWarmCluster(r, selector)
+				if errors.Is(err, errNoGrantedTarget) {
+					swaputil.SendResponse(w, r, http.StatusForbidden, err.Error())
+					return
+				}
 			case config.SelectorStrategySpillover:
 				target, err = strategySpillover(model, spillovers, s.local.RunningModels())
 			case config.SelectorStrategyFit:
@@ -216,7 +220,9 @@ func strategyWarm(cfg config.Config, selector config.SelectorConfig, running map
 // the delay before an inference request.
 const warmClusterTimeout = 250 * time.Millisecond
 
-func (s *Server) strategyWarmCluster(ctx context.Context, selector config.SelectorConfig) (string, error) {
+var errNoGrantedTarget = errors.New("forbidden: model not allowed")
+
+func (s *Server) strategyWarmCluster(r *http.Request, selector config.SelectorConfig) (string, error) {
 	type host struct {
 		running map[string]process.ProcessState
 		known   bool
@@ -228,8 +234,13 @@ func (s *Server) strategyWarmCluster(ctx context.Context, selector config.Select
 	local := &host{running: s.local.RunningModels(), known: true}
 	peers := make(map[string]*host)
 	var targets []candidate
+	denied := false
 	for _, target := range selector.Targets {
 		if id, ok := s.cfg.RealModelName(target); ok {
+			if !canUseModel(r, id) {
+				denied = true
+				continue
+			}
 			targets = append(targets, candidate{target, id, local})
 			if local.running[id] == process.StateReady {
 				// Only an earlier peer can beat a ready local target.
@@ -244,15 +255,23 @@ func (s *Server) strategyWarmCluster(ctx context.Context, selector config.Select
 		if !ok {
 			continue // not in the peer's current catalog
 		}
+		if !canUseModel(r, config.PeerModelFQN(peerID, id)) {
+			denied = true
+			continue
+		}
 		if peers[peerID] == nil {
 			peers[peerID] = &host{}
 		}
 		targets = append(targets, candidate{target, id, peers[peerID]})
 	}
 	if len(targets) == 0 {
+		if denied {
+			return "", errNoGrantedTarget
+		}
 		return "", fmt.Errorf("selector has no routable targets")
 	}
 
+	ctx := r.Context()
 	probeCtx, cancel := context.WithTimeout(ctx, warmClusterTimeout)
 	defer cancel()
 	var wg sync.WaitGroup
