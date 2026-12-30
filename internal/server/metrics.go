@@ -18,6 +18,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/server/usage"
 	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -243,15 +244,21 @@ func activitySource(r *http.Request) string {
 // who asked, where it was routed, and the request's metadata. It also returns
 // the upstream the router detected.
 func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Request, recorder *responseBodyCopier) (ActivityLogEntry, hint.Upstream) {
+	tm, upstream := requestActivity(modelID, task, r)
+	tm.RespContentType = recorder.Header().Get("Content-Type")
+	tm.RespStatusCode = recorder.Status()
+	tm.DurationMs = int(time.Since(recorder.StartTime()).Milliseconds())
+	return tm, upstream
+}
+
+// requestActivity snapshots caller and routing details while the request is live.
+func requestActivity(modelID string, task hint.Task, r *http.Request) (ActivityLogEntry, hint.Upstream) {
 	tm := ActivityLogEntry{
-		Timestamp:       time.Now(),
-		Model:           modelID,
-		Task:            string(task),
-		ReqPath:         r.URL.Path,
-		RespContentType: recorder.Header().Get("Content-Type"),
-		RespStatusCode:  recorder.Status(),
-		DurationMs:      int(time.Since(recorder.StartTime()).Milliseconds()),
-		Tokens:          TokenMetrics{ReasoningTokens: -1, PromptMs: -1, DecodeMs: -1, QueueMs: -1, CacheRestoreMs: -1},
+		Timestamp: time.Now(),
+		Model:     modelID,
+		Task:      string(task),
+		ReqPath:   r.URL.Path,
+		Tokens:    TokenMetrics{ReasoningTokens: -1, PromptMs: -1, DecodeMs: -1, QueueMs: -1, CacheRestoreMs: -1},
 	}
 	tm.Src = activitySource(r)
 
@@ -277,6 +284,42 @@ func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Reque
 		tm.Metadata["selector"] = selectorID
 	}
 	return tm, upstream
+}
+
+// generationActivity records the job outcome, excluding the wait for download.
+// Keep only the activity fields, since a job can outlive the request by hours.
+func (mp *metricsMonitor) generationActivity(modelID string, r *http.Request, started time.Time) func(async.Status) {
+	task := hint.TaskVideoGeneration
+	if r.URL.Path == sdcppImagesPath {
+		task = hint.TaskImageGeneration
+	}
+	tm, _ := requestActivity(modelID, task, r)
+	return func(status async.Status) {
+		state := status.State
+		tm.Timestamp = status.EndedAt
+		tm.DurationMs = int(tm.Timestamp.Sub(started).Milliseconds())
+		tm.RespContentType = "application/json"
+		switch state {
+		case async.Completed:
+			tm.RespStatusCode = http.StatusOK
+		case async.Cancelled:
+			tm.RespStatusCode = swaputil.StatusClientClosedRequest
+		case async.Unavailable:
+			tm.RespStatusCode = http.StatusGatewayTimeout
+			tm.ErrorMsg = "Job status unavailable, generation outcome unknown"
+		case async.Gone:
+			tm.RespStatusCode = http.StatusGone
+		default:
+			tm.RespStatusCode = http.StatusInternalServerError
+		}
+		if state != async.Completed && tm.ErrorMsg == "" {
+			tm.ErrorMsg = "Generation " + state.String()
+		}
+		if stored, ok := mp.queueMetrics(tm); ok {
+			// A stalled live subscriber must not hold the model lease.
+			event.TryPublish(event.Default, ActivityLogEvent{Metrics: stored})
+		}
+	}
 }
 
 // recordRealtime files one row for a finished /v1/realtime websocket. Its

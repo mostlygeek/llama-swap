@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -150,7 +151,9 @@ func videoStatus(body []byte) (async.Status, error) {
 		status.State = async.Running
 	case "completed":
 		status.State = async.Completed
-	case "failed", "cancelled", "canceled", "expired":
+	case "cancelled", "canceled":
+		status.State = async.Cancelled
+	case "failed", "expired":
 		status.State = async.Failed
 	default:
 		return status, fmt.Errorf("unknown video status %q", name)
@@ -160,6 +163,7 @@ func videoStatus(body []byte) (async.Status, error) {
 
 // handleGenerationCreate forwards a request that creates a job and tracks the job.
 func (s *Server) handleGenerationCreate(api *generationAPI, w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	data, err := swaputil.FetchContext(r, s.cfg)
 	if err != nil {
 		swaputil.SendError(w, r, swaputil.ErrNoModelInContext)
@@ -186,7 +190,8 @@ func (s *Server) handleGenerationCreate(api *generationAPI, w http.ResponseWrite
 
 	// The lease keeps the model from being swapped out between this request
 	// ending and its job being tracked, and then until the job is done.
-	r, lease := router.WithLease(r)
+	ctx, _ := hint.New(r.Context())
+	r, lease := router.WithLease(r.WithContext(ctx))
 	tracked := false
 	defer func() {
 		if !tracked {
@@ -214,7 +219,7 @@ func (s *Server) handleGenerationCreate(api *generationAPI, w http.ResponseWrite
 				host:  r.Host,
 
 				tailcat: isTailcatRequest(r.Context()),
-			}, status, lease)
+			}, status, lease, s.metrics.generationActivity(data.ModelID, r, started))
 		} else {
 			s.logs.ProxyLogs.Warnf("model %s: no job to follow in the response to %s", data.ModelID, r.URL.Path)
 		}
@@ -252,15 +257,19 @@ func authHeaders(h http.Header) http.Header {
 
 // trackTask follows a job created by r. Until it is done it keeps the lease
 // and is listed with the in-flight requests.
-func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.Status, lease *router.Lease) {
+func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.Status, lease *router.Lease, finished func(async.Status)) {
 	// Cancelling the row looks up the task, so the task must be there first.
 	var row string
 	listed := make(chan struct{})
 	task := s.tasks.Track(backend, status, func(status async.Status) {
 		<-listed
+		if status.State.Ended() && finished != nil {
+			finished(status)
+			finished = nil
+		}
 		s.inflight.SetJob(row, inflightJob(backend.ID(), status))
 	})
-	row = s.inflight.AddJob(r, inflightJob(backend.ID(), status))
+	row = s.inflight.AddJob(r, task, status)
 	close(listed)
 	go func() {
 		<-task.Done()
@@ -281,7 +290,7 @@ func inflightJob(id string, status async.Status) swaputil.InflightJob {
 // never starts a model: the job was lost when its model stopped.
 func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	job, ok := s.lookupGenerationJob(api, id)
+	task, job, ok := s.lookupGenerationJob(api, id)
 	if ok && isTailcatRequest(r.Context()) && !job.tailcat && !tailcatModelAllowed(s.cfg.Tailcat.Models, job.model) {
 		ok = false
 	}
@@ -291,49 +300,52 @@ func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, 
 	}
 	s.routeVia(w, r, job.model, func(w http.ResponseWriter, r *http.Request) {
 		status := &statusWriter{ResponseWriter: w}
-		if api.inlineResult {
+		if r.Method == http.MethodGet && r.Pattern == "GET "+api.jobsPath+"/{id}" {
 			status.outline = &jsonOutline{}
 			// As in handleGenerationCreate, to be able to read the response.
 			r.Header.Del("Accept-Encoding")
 		}
 		if !job.lease.Serve(status, r) {
 			if !job.lease.Active() {
-				s.tasks.Remove(id)
+				task.Remove(async.Gone)
 			}
 			api.sendNotFound(w, r, id)
 			return
 		}
 		if api.slowCancel && r.Method == api.cancelMethod && status.code == http.StatusOK {
 			// Even if the client did not stay for the answer.
-			s.tasks.Cancelled(id)
+			task.Cancelled()
 			return
 		}
 		if status.err != nil || r.Context().Err() != nil {
 			return
 		}
 		switch {
-		case api.inlineResult:
+		case status.outline != nil:
 			if status.code != http.StatusOK {
 				return
 			}
-			if st, err := api.status(status.outline.buf.Bytes()); err == nil && st.State == async.Completed {
-				s.tasks.Collected(id)
+			if st, err := api.status(status.outline.buf.Bytes()); err == nil && st.State.Ended() {
+				task.Observe(st)
+				if api.inlineResult && st.State == async.Completed {
+					task.Collected()
+				}
 			}
 		case r.Method == http.MethodDelete && status.code >= 200 && status.code <= 299:
-			s.tasks.Remove(id)
+			task.Remove(async.Cancelled)
 		case isVideoDownload(r) && status.code == http.StatusOK:
-			s.tasks.Collected(id)
+			task.Collected()
 		}
 	})
 }
 
-func (s *Server) lookupGenerationJob(api *generationAPI, id string) (*generationJob, bool) {
+func (s *Server) lookupGenerationJob(api *generationAPI, id string) (async.Task, *generationJob, bool) {
 	task, ok := s.tasks.Lookup(id)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	job, ok := task.Backend().(*generationJob)
-	return job, ok && job.api == api
+	return task, job, ok && job.api == api
 }
 
 // isVideoDownload reports whether r fetches the video itself. OpenAI serves

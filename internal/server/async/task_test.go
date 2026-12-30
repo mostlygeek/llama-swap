@@ -95,12 +95,12 @@ func TestAsync_CompletedWaitsForCollection(t *testing.T) {
 		backend.set(Completed)
 		pass(30 * time.Second)
 		assert.False(t, isDone(j))
-		tr.Collected("a")
+		j.Collected()
 		synctest.Wait()
 		assert.True(t, isDone(j))
 		_, ok := tr.Lookup("a")
 		assert.True(t, ok, "a finished task can still be looked up")
-		tr.Collected("a")
+		j.Collected()
 	})
 }
 
@@ -130,7 +130,7 @@ func TestAsync_CompletedZeroWaitHasNoLimit(t *testing.T) {
 		backend.set(Completed)
 		pass(24 * time.Hour)
 		assert.False(t, isDone(j))
-		tr.Collected("a")
+		j.Collected()
 		synctest.Wait()
 		assert.True(t, isDone(j))
 	})
@@ -158,7 +158,7 @@ func TestAsync_CompletedEndsWhenResultIsGone(t *testing.T) {
 func TestAsync_CollectedBeforePollSeesIt(t *testing.T) {
 	backend := &fakeBackend{id: "a", wait: time.Hour}
 	testTracker(t, backend, func(tr *Tracker, j Task) {
-		tr.Collected("a")
+		j.Collected()
 		synctest.Wait()
 		assert.True(t, isDone(j))
 	})
@@ -175,7 +175,7 @@ func TestAsync_SlowPollDoesNotDelayDone(t *testing.T) {
 			backend.hang.Store(true)
 			pass(pollInterval + time.Second)
 			assert.False(t, isDone(j))
-			tr.Collected("a")
+			j.Collected()
 			synctest.Wait()
 			assert.True(t, isDone(j), "collected during a poll, completed=%v", completed)
 			_, ok := tr.Lookup("a")
@@ -217,7 +217,7 @@ func TestAsync_GoneIsForgotten(t *testing.T) {
 func TestAsync_Remove(t *testing.T) {
 	backend := &fakeBackend{id: "a", wait: time.Hour}
 	testTracker(t, backend, func(tr *Tracker, j Task) {
-		tr.Remove("a")
+		j.Remove(Gone)
 		synctest.Wait()
 		assert.True(t, isDone(j))
 		_, ok := tr.Lookup("a")
@@ -237,7 +237,14 @@ func TestAsync_PollErrors(t *testing.T) {
 		pass(maxPollFailure - time.Minute)
 		assert.False(t, isDone(j), "an answer restarts the limit")
 		pass(2 * time.Minute)
+		assert.Equal(t, Unavailable, j.Status().State)
 		assert.True(t, isDone(j))
+
+		// A cancel request can still hold the task when polling gives up.
+		backend.cancelErr = errors.New("refused")
+		assert.ErrorIs(t, j.Cancel(t.Context()), backend.cancelErr)
+		assert.EqualValues(t, 1, backend.cancels.Load())
+		assert.Equal(t, Unavailable, j.Status().State)
 	})
 }
 
@@ -318,6 +325,61 @@ func TestAsync_CancelCompletedKeepsResult(t *testing.T) {
 		assert.Zero(t, backend.cancels.Load())
 		_, ok := tr.Lookup("a")
 		assert.True(t, ok)
+	})
+}
+
+func TestAsync_TerminalStatusWithoutPolling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := NewTracker(nopLogger{})
+		var got []State
+		track := func(id string, state State) Task {
+			return tr.Track(&fakeBackend{id: id}, Status{State: state}, func(s Status) { got = append(got, s.State) })
+		}
+		finished := track("finished", Completed)
+		synctest.Wait()
+		finished.Collected()
+		synctest.Wait()
+		assert.Equal(t, []State{Completed}, got)
+		assert.NoError(t, track("cancel", Running).Cancel(t.Context()))
+		synctest.Wait()
+		track("shutdown", Running)
+		tr.Close()
+		assert.Equal(t, []State{Completed, Cancelled}, got)
+	})
+}
+
+func TestAsync_ShutdownPreservesKnownOutcomes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := NewTracker(nopLogger{})
+		var results atomic.Int32
+		record := func(s Status) {
+			if s.State == Completed {
+				results.Add(1)
+			}
+		}
+		tr.Track(&fakeBackend{id: "initial"}, Status{State: Completed}, record)
+		tr.Track(&fakeBackend{id: "fast"}, Status{}, record).Collected()
+		tr.Close()
+		assert.EqualValues(t, 2, results.Load())
+	})
+}
+
+func TestAsync_ObservedCompletionStillWaitsForCollection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := NewTracker(nopLogger{})
+		defer tr.Close()
+		var got []Status
+		j := tr.Track(&fakeBackend{id: "a"}, Status{}, func(s Status) { got = append(got, s) })
+		when := time.Now()
+		j.Observe(Status{State: Completed})
+		pass(time.Minute)
+		assert.False(t, isDone(j))
+		j.Collected()
+		synctest.Wait()
+		assert.True(t, isDone(j))
+		if assert.Len(t, got, 1) {
+			assert.Equal(t, when, got[0].EndedAt)
+		}
 	})
 }
 

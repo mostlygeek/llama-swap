@@ -125,6 +125,10 @@ holds the model. The cancel button deletes a running job on the server, or with
 finished job that is waiting to be downloaded it releases the model instead: if
 another model is waiting, the swap starts at once and the video may be lost.
 
+Activity history shows one row per tracked image or video job when generation
+ends. Duration includes submission and generation up to the first observed
+outcome. Waiting for a download adds no time. Polls and downloads add no rows.
+
 ## What goes wrong
 
 - **Requests for other models hang.** They are queued behind the job. Cancel it

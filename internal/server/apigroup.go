@@ -578,12 +578,14 @@ func (s *Server) handleAPIDeleteCapture(w http.ResponseWriter, r *http.Request) 
 // the update.
 func (s *Server) handleAPICancelInflight(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if jobID, ok := s.inflight.JobID(id); ok {
-		if task, ok := s.tasks.Lookup(jobID); ok {
-			if err := task.Cancel(r.Context()); err != nil {
-				swaputil.SendResponse(w, r, http.StatusBadGateway, fmt.Sprintf("cancelling job %s: %v", jobID, err))
-				return
-			}
+	if task := s.inflight.JobTask(id); task != nil {
+		if current, _ := s.tasks.Lookup(task.ID()); current != task {
+			swaputil.SendResponse(w, r, http.StatusNotFound, "inflight request not found")
+			return
+		}
+		if err := task.Cancel(r.Context()); err != nil {
+			swaputil.SendResponse(w, r, http.StatusBadGateway, fmt.Sprintf("cancelling job %s: %v", task.ID(), err))
+			return
 		}
 	} else if !s.inflight.Cancel(id) {
 		swaputil.SendResponse(w, r, http.StatusNotFound, "inflight request not found")

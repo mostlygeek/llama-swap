@@ -102,6 +102,38 @@ func TestCloseDispatcher(t *testing.T) {
 	})
 }
 
+func TestDispatcher_TryPublishFullQueue(t *testing.T) {
+	d := NewDispatcherConfig(1)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	cancel := Subscribe(d, func(MyEvent1) { once.Do(func() { close(entered) }); <-release })
+	defer cancel()
+	defer close(release)
+	TryPublish(d, MyEvent1{})
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("subscriber did not start")
+	}
+	Publish(d, MyEvent1{}) // Fill only the stalled subscriber's queue.
+	received := make(chan int, 1)
+	unsubscribe := Subscribe(d, func(ev MyEvent1) { received <- ev.Number })
+	defer unsubscribe()
+	done := make(chan struct{})
+	go func() { TryPublish(d, MyEvent1{Number: 3}); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("full subscriber queue blocked publication")
+	}
+	select {
+	case n := <-received:
+		assert.Equal(t, 3, n)
+	case <-time.After(time.Second):
+		t.Fatal("healthy subscriber missed the update")
+	}
+}
+
 func TestCloseDispatcher_Backpressure(t *testing.T) {
 	d := NewDispatcherConfig(1)
 	entered, release := make(chan struct{}), make(chan struct{})

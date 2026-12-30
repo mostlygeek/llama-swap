@@ -29,6 +29,9 @@ const (
 	Failed
 	// Gone tasks are unknown to the server that ran them.
 	Gone
+	Cancelled
+	// Unavailable means polling timed out without a confirmed outcome.
+	Unavailable
 )
 
 func (s State) String() string {
@@ -41,6 +44,10 @@ func (s State) String() string {
 		return "completed"
 	case Failed:
 		return "failed"
+	case Cancelled:
+		return "cancelled"
+	case Unavailable:
+		return "unavailable"
 	case Gone:
 		return "gone"
 	}
@@ -55,6 +62,8 @@ type Status struct {
 	State State
 	// Progress is a percentage, or -1 when the server does not report one.
 	Progress int
+	// EndedAt is when the tracker first learned the outcome.
+	EndedAt time.Time
 }
 
 // Task is a task being followed by a Tracker.
@@ -71,6 +80,14 @@ type Task interface {
 	// its result was collected or given up on, or it was cancelled. Status
 	// can say Completed well before that.
 	Done() <-chan struct{}
+	// Apply client responses to this task even if its ID has since been reused.
+	// Observe records a terminal status. Collected also releases the result wait.
+	Observe(status Status)
+	Collected()
+	// Cancelled reports that the backend accepted a request to stop the task.
+	Cancelled()
+	// Remove forgets this task with the given terminal outcome.
+	Remove(reason State)
 	// Cancel stops the task and forgets it. When the backend needs time to
 	// stop, the task is followed until it did. A task that has already ended
 	// only stops needing its model; the backend is not asked to delete its
@@ -88,7 +105,7 @@ type Backend interface {
 	// Poll asks for the current status. An error means it could not be read;
 	// the task is assumed to be running until errors persist.
 	Poll(ctx context.Context) (Status, error)
-	// Cancel stops the work. It is only called for a task that has not ended.
+	// Cancel stops the work unless the task is already known to have ended.
 	// It returns false when the work goes on for a while, in which case Poll
 	// must report the end of it.
 	Cancel(ctx context.Context) (stopped bool, err error)
@@ -127,8 +144,10 @@ type task struct {
 	// followed. Polls use it, so that a slow one does not hold the model.
 	collected      context.Context
 	closeCollected func()
+	polling        context.Context
+	stopPolling    context.CancelFunc
 
-	// cancelled is set when the work was asked to stop but goes on for a while.
+	// cancelled is set when the backend accepts a cancellation request.
 	cancelled atomic.Bool
 
 	mu     sync.Mutex
@@ -146,18 +165,21 @@ func (tk *task) Status() Status {
 	return tk.status
 }
 
-func (tk *task) setStatus(status Status) {
+// Observe keeps the first terminal result. Only follow delivers callbacks,
+// so a client response can stop polling without releasing the model.
+func (tk *task) Observe(status Status) {
 	tk.mu.Lock()
-	same := tk.status == status
-	tk.status = status
-	tk.mu.Unlock()
-	if !same && tk.changed != nil {
-		tk.changed(status)
+	defer tk.mu.Unlock()
+	if !tk.status.State.Ended() && status.State.Ended() {
+		status.EndedAt = time.Now()
+		tk.status = status
+		tk.stopPolling()
 	}
 }
 
 func (tk *task) Cancel(ctx context.Context) error {
-	if tk.Status().State.Ended() {
+	// A polling timeout ends tracking, but the job may still be running.
+	if state := tk.Status().State; state.Ended() && state != Unavailable {
 		tk.closeCollected()
 		return nil
 	}
@@ -166,16 +188,26 @@ func (tk *task) Cancel(ctx context.Context) error {
 		return err
 	}
 	if stopped {
-		tk.tracker.forget(tk)
+		tk.Remove(Cancelled)
 	} else {
-		tk.setCancelled()
+		tk.Cancelled()
 	}
 	return nil
 }
 
-// setCancelled keeps the task from waiting for its result to be collected: the
+func (tk *task) Collected() {
+	tk.Observe(Status{State: Completed, Progress: 100})
+	tk.closeCollected()
+}
+
+func (tk *task) Remove(reason State) {
+	tk.Observe(Status{State: reason, Progress: -1})
+	tk.tracker.forget(tk)
+}
+
+// Cancelled keeps the task from waiting for its result to be collected: the
 // work can complete before it gets to stop, and nobody wants that result.
-func (tk *task) setCancelled() {
+func (tk *task) Cancelled() {
 	// Check the status after setting cancelled, as follow does it the other
 	// way around.
 	tk.cancelled.Store(true)
@@ -202,8 +234,9 @@ func NewTracker(logger Logger) *Tracker {
 }
 
 // Track follows a task that starts out as status. changed, if not nil, is
-// called with each new status, one at a time and never after Done is closed. A
-// task with the ID of one already tracked replaces it.
+// called serially for changes and once for the terminal status, even when
+// already finished at submission. Removing a task or closing the tracker
+// does not imply completion. A task with an existing ID replaces it.
 func (t *Tracker) Track(backend Backend, status Status, changed func(Status)) Task {
 	ctx, stop := context.WithCancel(t.ctx)
 	tk := &task{
@@ -212,10 +245,15 @@ func (t *Tracker) Track(backend Backend, status Status, changed func(Status)) Ta
 		changed: changed,
 		stop:    stop,
 		done:    make(chan struct{}),
-		status:  status,
 	}
 	tk.closeDone = sync.OnceFunc(func() { close(tk.done) })
 	tk.collected, tk.closeCollected = context.WithCancel(ctx)
+	tk.polling, tk.stopPolling = context.WithCancel(ctx)
+	if status.State.Ended() {
+		tk.Observe(status)
+	} else {
+		tk.status = status
+	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -244,37 +282,6 @@ func (t *Tracker) Lookup(id string) (Task, bool) {
 	return tk, true
 }
 
-// Collected reports that a task's result was delivered.
-func (t *Tracker) Collected(id string) {
-	t.mu.Lock()
-	tk, ok := t.tasks[id]
-	t.mu.Unlock()
-	if ok {
-		tk.closeCollected()
-	}
-}
-
-// Cancelled reports that the server was asked to stop a task by other means
-// than Task.Cancel. The task is followed until it did.
-func (t *Tracker) Cancelled(id string) {
-	t.mu.Lock()
-	tk, ok := t.tasks[id]
-	t.mu.Unlock()
-	if ok {
-		tk.setCancelled()
-	}
-}
-
-// Remove forgets a task, for example because it was deleted.
-func (t *Tracker) Remove(id string) {
-	t.mu.Lock()
-	tk, ok := t.tasks[id]
-	t.mu.Unlock()
-	if ok {
-		t.forget(tk)
-	}
-}
-
 // Close forgets every task and returns once all of them are done.
 func (t *Tracker) Close() {
 	t.mu.Lock()
@@ -288,7 +295,15 @@ func (t *Tracker) follow(ctx context.Context, tk *task) {
 	defer t.forget(tk)
 	defer tk.closeDone()
 
-	state := t.pollUntilEnded(ctx, tk)
+	// Report the terminal status even if the job finished at submission,
+	// collection beat the first poll, or the upstream stopped answering.
+	t.pollUntilEnded(tk)
+	status := tk.Status()
+	if status.State.Ended() && tk.changed != nil {
+		tk.changed(status)
+	}
+	tk.changed = nil
+	state := status.State
 	if state == Completed && !tk.cancelled.Load() {
 		state = t.waitForCollection(tk)
 	}
@@ -333,41 +348,45 @@ func (t *Tracker) waitForCollection(tk *task) State {
 	}
 }
 
-// pollUntilEnded returns the state the task ended in. The state means nothing
-// once ctx is done.
-func (t *Tracker) pollUntilEnded(ctx context.Context, tk *task) State {
-	if state := tk.Status().State; state.Ended() {
-		return state
-	}
+// pollUntilEnded stops on a terminal observation or tracker shutdown.
+func (t *Tracker) pollUntilEnded(tk *task) {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
-
 	lastAnswer := time.Now()
 	for {
 		select {
-		case <-tk.collected.Done():
-			return Completed
+		case <-tk.polling.Done():
+			return
 		case <-ticker.C:
 		}
-
-		pollCtx, cancel := context.WithTimeout(tk.collected, pollTimeout)
+		pollCtx, cancel := context.WithTimeout(tk.polling, pollTimeout)
 		status, err := tk.backend.Poll(pollCtx)
 		cancel()
-		if ctx.Err() != nil {
-			return Gone
+		if tk.polling.Err() != nil {
+			return
 		}
 		if err == nil {
 			lastAnswer = time.Now()
-			tk.setStatus(status)
 			if status.State.Ended() {
-				return status.State
+				tk.Observe(status)
+				return
+			}
+			tk.mu.Lock()
+			changed := !tk.status.State.Ended() && tk.status != status
+			if changed {
+				tk.status = status
+			}
+			tk.mu.Unlock()
+			if changed && tk.changed != nil {
+				tk.changed(status)
 			}
 			continue
 		}
 		t.logger.Debugf("async task %s: reading status: %v", tk.ID(), err)
 		if time.Since(lastAnswer) >= maxPollFailure {
 			t.logger.Warnf("async task %s: status unavailable for %v, no longer waiting for it: %v", tk.ID(), maxPollFailure, err)
-			return Failed
+			tk.Observe(Status{State: Unavailable, Progress: -1})
+			return
 		}
 	}
 }

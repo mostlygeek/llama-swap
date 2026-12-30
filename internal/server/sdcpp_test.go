@@ -208,7 +208,7 @@ func TestServer_SdcppStatus(t *testing.T) {
 		`{"status":"generating","progress":{"stage":"vae_decode","completed":1,"total":4}}`:         {State: async.Running, Progress: -1},
 		`{"status":"completed"}`: {State: async.Completed, Progress: -1},
 		`{"status":"failed"}`:    {State: async.Failed, Progress: -1},
-		`{"status":"cancelled"}`: {State: async.Failed, Progress: -1},
+		`{"status":"cancelled"}`: {State: async.Cancelled, Progress: -1},
 	} {
 		got, err := sdcppStatus([]byte(body))
 		assert.NoError(t, err, body)
@@ -271,4 +271,58 @@ func TestServer_SdcppImageBlocksSwapUntilResultIsRead(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "aW1hZ2U=", gjson.Get(w.Body.String(), "result.images.0.b64_json").String())
 	assertSwapped(t, s, other)
+}
+
+func TestServer_SdcppImageActivity(t *testing.T) {
+	u := newSdcppUpstream(t)
+	s := newVideoServerFor(t, 0, u.URL)
+	w := videoCall(s, "POST", sdcppImagesPath, `{"model":"video-alias","prompt":"cat"}`)
+	require.Equal(t, http.StatusAccepted, w.Code)
+	require.Empty(t, metricsEntries(t, s.metrics), "accepting a job is not completion")
+	require.Equal(t, http.StatusOK, videoCall(s, "GET", sdcppJobPath, "").Code)
+	u.status.Store("completed")
+	// The client can collect the result before the tracker's first poll.
+	for range 2 {
+		require.Equal(t, http.StatusOK, videoCall(s, "GET", sdcppJobPath, "").Code)
+	}
+	require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, 10*time.Millisecond)
+	entries := metricsEntries(t, s.metrics)
+	require.Len(t, entries, 1)
+	entry := entries[0]
+	assert.Equal(t, "image_generation", entry.Task)
+	assert.Equal(t, "video", entry.Model)
+	assert.Equal(t, sdcppImagesPath, entry.ReqPath)
+	assert.Equal(t, "ip:192.0.2.1", entry.Src)
+	assert.Equal(t, "local", entry.Route)
+	assert.Equal(t, http.StatusOK, entry.RespStatusCode)
+	assert.False(t, entry.HasCapture)
+}
+
+func TestServer_SdcppUnsuccessfulActivity(t *testing.T) {
+	for state, code := range map[string]int{"failed": http.StatusInternalServerError, "cancelled": 499} {
+		t.Run(state, func(t *testing.T) {
+			s, u := newSdcppServer(t, 0)
+			u.status.Store(state)
+			require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, 10*time.Millisecond)
+			entries := metricsEntries(t, s.metrics)
+			require.Len(t, entries, 1)
+			assert.Equal(t, code, entries[0].RespStatusCode)
+			assert.Contains(t, entries[0].ErrorMsg, state)
+		})
+	}
+}
+
+func TestServer_SdcppVideoActivity(t *testing.T) {
+	s, u := newSdcppServer(t, 0)
+	u.status.Store("completed")
+	waitForJobState(t, s, "completed")
+	// No client has downloaded the result, and async.wait is unlimited.
+	entries := metricsEntries(t, s.metrics)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "video_generation", entries[0].Task)
+	assert.Equal(t, "/sdcpp/v1/vid_gen", entries[0].ReqPath)
+	assert.GreaterOrEqual(t, entries[0].DurationMs, 1000)
+	assert.Equal(t, http.StatusOK, videoCall(s, "GET", sdcppJobPath, "").Code)
+	require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, 10*time.Millisecond)
+	assert.Len(t, metricsEntries(t, s.metrics), 1)
 }

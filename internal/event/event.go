@@ -168,6 +168,15 @@ func Publish[T Event](broker *Dispatcher, ev T) {
 	}
 }
 
+// TryPublish delivers to each subscriber whose queue has room.
+// Use it only when consumers can recover the event from persistent storage.
+func TryPublish[T Event](broker *Dispatcher, ev T) {
+	eventType := ev.Type()
+	if sub := broker.findGroup(eventType); sub != nil {
+		groupOf[T](eventType, sub).broadcast(ev, false)
+	}
+}
+
 // Count counts the number of subscribers, this is for testing only.
 func (d *Dispatcher) count(eventType uint32) int {
 	if group := d.findGroup(eventType); group != nil {
@@ -262,7 +271,9 @@ type group[T Event] struct {
 }
 
 // Broadcast sends an event to all consumers
-func (s *group[T]) Broadcast(ev T) {
+func (s *group[T]) Broadcast(ev T) { s.broadcast(ev, true) }
+
+func (s *group[T]) broadcast(ev T, wait bool) {
 	s.cond.L.Lock()
 	defer s.cond.L.Unlock()
 
@@ -275,7 +286,7 @@ func (s *group[T]) Broadcast(ev T) {
 	}
 
 	// Backpressure: wait if queues are full
-	for s.maxLen >= s.maxQueue && !s.closed {
+	for wait && s.maxLen >= s.maxQueue && !s.closed {
 		s.cond.Wait()
 
 		// Recalculate after wakeup
@@ -290,10 +301,12 @@ func (s *group[T]) Broadcast(ev T) {
 		return
 	}
 
-	// Add event to all queues and track new maximum
+	// Include skipped queues in the maximum so blocked publishers wake on drain.
 	newMax := 0
 	for _, sub := range s.subs {
-		sub.queue = append(sub.queue, ev)
+		if wait || len(sub.queue) < s.maxQueue {
+			sub.queue = append(sub.queue, ev)
+		}
 		if len(sub.queue) > newMax {
 			newMax = len(sub.queue)
 		}
