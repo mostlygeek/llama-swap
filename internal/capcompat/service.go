@@ -2,8 +2,6 @@ package capcompat
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,12 +79,10 @@ func New(cache store.CacheRepository, logger *logmon.Monitor) *Service {
 
 // LocalKey returns the cache key for a local model.
 //
-// The hash covers the fields that decide what the upstream will report, so
-// editing a model's command invalidates its entry instead of serving values
+// Editing a model's command invalidates its entry instead of serving values
 // discovered from the old one.
 func LocalKey(modelID string, mc config.ModelConfig) string {
-	sum := sha256.Sum256([]byte(mc.Cmd + "\x00" + mc.Proxy + "\x00" + mc.UseModelName))
-	return "capcompat:v1:local:" + modelID + ":" + hex.EncodeToString(sum[:4])
+	return "capcompat:v1:local:" + modelID + ":" + mc.Hash()
 }
 
 // UpstreamModelName returns the name the upstream knows this model by.

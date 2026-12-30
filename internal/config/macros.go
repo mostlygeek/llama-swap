@@ -19,6 +19,10 @@ var (
 
 type modelMacroConfig struct {
 	Macros MacroList `yaml:"macros"`
+
+	// Copied to the ModelConfig fields of the same name.
+	portlessCmd   string
+	portlessProxy string
 }
 
 // Keep the source positions of set definitions, not their unexpanded DSL.
@@ -195,6 +199,10 @@ func resolveConfigMacros(yamlStr string) (map[string]any, configMacroConfig, err
 			if !cmdHasPort && proxyHasPort {
 				return nil, configMacroConfig{}, fmt.Errorf("model %s: proxy uses ${PORT} but cmd does not - ${PORT} is only available when used in cmd", modelID)
 			}
+
+			declared := declarations.Models[modelID]
+			declared.portlessCmd, declared.portlessProxy = cmd, proxy
+			declarations.Models[modelID] = declared
 
 			portMacro := MacroList{{Name: "PORT", Value: nextPort}}
 			resolved = substituteMacroList(model, portMacro)

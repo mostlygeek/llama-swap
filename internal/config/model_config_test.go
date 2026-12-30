@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConfig_ModelConfigSanitizedCommand(t *testing.T) {
@@ -852,4 +853,60 @@ func TestConfig_ModelAsyncWait(t *testing.T) {
 
 	_, err := load("    async:\n      wait: -1\n")
 	assert.ErrorContains(t, err, "invalid async.wait value -1")
+}
+
+func TestConfig_ModelHash(t *testing.T) {
+	load := func(t *testing.T, yaml string) Config {
+		t.Helper()
+		cfg, err := LoadConfigFromReader(strings.NewReader(yaml))
+		require.NoError(t, err)
+		return cfg
+	}
+	const modelZ = `
+  z:
+    cmd: server --port ${PORT} -m z.gguf
+`
+	base := load(t, "models:"+modelZ).Models["z"]
+
+	t.Run("ignores the assigned port", func(t *testing.T) {
+		// Issue #1582: adding a model shifts the ports of those sorted after it.
+		added := load(t, "models:\n  a:\n    cmd: server --port ${PORT} -m a.gguf"+modelZ).Models["z"]
+		require.NotEqual(t, base.Cmd, added.Cmd)
+		require.NotEqual(t, base.Proxy, added.Proxy)
+		assert.Equal(t, base.Hash(), added.Hash())
+
+		moved := load(t, "startPort: 9000\nmodels:"+modelZ).Models["z"]
+		assert.Equal(t, base.Hash(), moved.Hash())
+	})
+
+	t.Run("ignores a port that comes from a macro", func(t *testing.T) {
+		const macros = "macros:\n  srv: server --port ${PORT}\n"
+		const model = "\n  z:\n    cmd: ${srv} -m z.gguf\n"
+		one := load(t, macros+"models:"+model).Models["z"]
+		two := load(t, macros+"models:\n  a:\n    cmd: ${srv}"+model).Models["z"]
+		require.NotEqual(t, one.Cmd, two.Cmd)
+		assert.Equal(t, one.Hash(), two.Hash())
+		assert.Equal(t, base.Hash(), one.Hash())
+	})
+
+	t.Run("ignores unrelated fields", func(t *testing.T) {
+		assert.Equal(t, base.Hash(), load(t, "models:"+modelZ+"    ttl: 60\n").Models["z"].Hash())
+	})
+
+	for name, yaml := range map[string]string{
+		"cmd":          "models:\n  z:\n    cmd: server --port ${PORT} -m other.gguf\n",
+		"proxy":        "models:" + modelZ + "    proxy: http://other:${PORT}\n",
+		"useModelName": "models:" + modelZ + "    useModelName: other\n",
+		"macro value":  "macros:\n  file: other.gguf\nmodels:\n  z:\n    cmd: server --port ${PORT} -m ${file}\n",
+	} {
+		t.Run("changes with "+name, func(t *testing.T) {
+			assert.NotEqual(t, base.Hash(), load(t, yaml).Models["z"].Hash())
+		})
+	}
+
+	t.Run("changes with a hardcoded port", func(t *testing.T) {
+		one := load(t, "models:\n  z:\n    cmd: server --port 9001\n    proxy: http://localhost:9001\n").Models["z"]
+		two := load(t, "models:\n  z:\n    cmd: server --port 9002\n    proxy: http://localhost:9002\n").Models["z"]
+		assert.NotEqual(t, one.Hash(), two.Hash())
+	})
 }
