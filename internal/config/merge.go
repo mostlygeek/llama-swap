@@ -166,8 +166,13 @@ func parseSource(path string) (*yaml.Node, error) {
 	return expanded, nil
 }
 
-// maxExpandedNodes is far above any real config, but stops an alias bomb.
-const maxExpandedNodes = 1_000_000
+// The expanded size of a config is counted as the length of its scalars plus a
+// fixed cost per node. The limit is far above any real config, but stops an
+// alias bomb.
+const (
+	expandedNodeCost = 64
+	maxExpandedSize  = 64 << 20
+)
 
 // aliasExpander replaces aliases by the value they point to. Anchor names are
 // only unique within one file, and merging can move an alias ahead of its
@@ -176,7 +181,7 @@ const maxExpandedNodes = 1_000_000
 // that, so expand does it.
 type aliasExpander struct {
 	active map[*yaml.Node]bool // anchored nodes that are being expanded
-	count  int
+	size   int
 }
 
 // expand returns a deep copy of n without aliases.
@@ -187,7 +192,7 @@ func (e *aliasExpander) expand(n *yaml.Node) (*yaml.Node, error) {
 	if e.active[n] {
 		return nil, fmt.Errorf("line %d: anchor '%s' value contains itself", n.Line, n.Anchor)
 	}
-	if e.count++; e.count > maxExpandedNodes {
+	if e.size += expandedNodeCost + len(n.Value); e.size > maxExpandedSize {
 		return nil, errors.New("document contains excessive aliasing")
 	}
 	if n.Anchor != "" {
@@ -230,6 +235,12 @@ func mergeNodes(dst, src *yaml.Node, path, srcPath string) error {
 		}
 
 		childPath := joinPath(path, key)
+
+		if keyNode.ShortTag() == "!!merge" {
+			// The decoder drops merged values that an explicit key overrides.
+			// Combining the "<<" values of two sources could lose entries.
+			return fmt.Errorf("conflict at %q: %s uses a merge key where a previous source has one too", childPath, srcPath)
+		}
 
 		if identityMapPaths[childPath] {
 			// Identity-keyed map: each child key names a discrete entity

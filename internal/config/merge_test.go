@@ -471,3 +471,37 @@ models:
 	require.NoError(t, err)
 	assert.Contains(t, cfg.Models, "m1")
 }
+
+// TestLoadConfigSources_MergeKeyInTwoSourcesErrors verifies that merge keys at
+// the same place in two files are a conflict, instead of dropping models.
+func TestLoadConfigSources_MergeKeyInTwoSourcesErrors(t *testing.T) {
+	dir := t.TempDir()
+	writeYAML(t, dir, "a.yaml", `defsA: &a {logLevel: info}
+<<: *a
+models:
+  m1:
+    cmd: echo m1 ${PORT}
+`)
+	writeYAML(t, dir, "b.yaml", `defsB: &b
+  models:
+    m2:
+      cmd: echo m2 ${PORT}
+<<: *b
+`)
+
+	_, err := LoadConfigSources("", dir)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `conflict at "<<"`)
+	assert.Contains(t, err.Error(), "b.yaml")
+}
+
+// TestLoadConfigSources_LargeScalarAliasesError verifies that the size of the
+// aliased values counts, not only their number.
+func TestLoadConfigSources_LargeScalarAliasesError(t *testing.T) {
+	content := "defs:\n  blob: &blob " + strings.Repeat("a", 1<<20) + "\n  list: [" + strings.Repeat("*blob, ", 100) + "]\n"
+	path := writeYAML(t, t.TempDir(), "a.yaml", content)
+
+	_, err := LoadConfigSources(path, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "excessive aliasing")
+}
