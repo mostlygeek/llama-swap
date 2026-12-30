@@ -24,7 +24,8 @@ Kubernetes API.
   with namespaced RBAC (deployments, services, PVCs, pods, pods/log).
 - **Backends**: one pod per model, labeled `llama-swap.io/managed-by:
   llama-swap`. The wrapper polls pod readiness, streams the backend's logs
-  into llama-swap's logs, and answers llama-swap's health check from pod
+  into llama-swap's logs (reattaching at the log tail when the stream is
+  closed), and answers llama-swap's health check from pod
   readiness, so `checkEndpoint` can stay at the default `/health` for every
   engine.
 - **Models**: a shared ReadWriteMany PVC (e.g. longhorn) holds the weights;

@@ -46,6 +46,13 @@ const strictReplaceTimeout = 5 * time.Minute
 // — forever. A variable so tests can shrink it.
 var apiCallTimeout = 30 * time.Second
 
+// Backoffs for the pod log stream: retry after a failed open, reattach
+// after an established stream ends. Variables so tests can shrink them.
+var (
+	logStreamRetryBackoff    = 15 * time.Second
+	logStreamReattachBackoff = 5 * time.Second
+)
+
 // ensureTimeout bounds the whole ensureResources pass; it must cover
 // the strict path's strictReplaceTimeout deletion wait plus the create
 // retries on top.
@@ -1187,40 +1194,62 @@ func (s *server) stopLogsLocked() {
 	s.logUID = ""
 }
 
-// streamLogs Follows the backend pod logs and forwards them to stderr until the pod or the wrapper goes away.
+// streamLogs Follows the backend pod logs and forwards them to stderr until the
+// pod or the wrapper goes away. A failed open or an established stream that
+// ends (the apiserver or kubelet closing it: log rotation, connection churn) is
+// reestablished; only a pod change or shutdown ends the forwarding, because
+// followPodLogs does not reattach while the pod UID stays the same.
 func (s *server) streamLogs(ctx context.Context, pod *corev1.Pod) {
-	stream, err := s.client.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{
-		Container: containerName,
-		Follow:    true,
-	}).Stream(ctx)
-	if err != nil {
-		perm := strings.Contains(strings.ToLower(err.Error()), "forbidden")
-		s.mu.Lock()
-		perm = perm || s.logsFailed
-		s.logsFailed = perm
-		s.mu.Unlock()
-		if perm {
-			log.Printf("log forwarding disabled: %v", err)
+	var since *metav1.Time
+	for {
+		if ctx.Err() != nil {
 			return
 		}
-		// Transient failure (container still creating/restarting): retry
-		// after a short delay until the stream context is canceled (pod
-		// change or shutdown).
+		opts := &corev1.PodLogOptions{Container: containerName, Follow: true}
+		if since != nil {
+			// Reattach at the tail: the lines up to the drop were already
+			// forwarded, and replaying the whole file would spam the swap log.
+			opts.SinceTime = since
+		}
+		stream, err := s.client.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, opts).Stream(ctx)
+		if err != nil {
+			perm := strings.Contains(strings.ToLower(err.Error()), "forbidden")
+			s.mu.Lock()
+			perm = perm || s.logsFailed
+			s.logsFailed = perm
+			s.mu.Unlock()
+			if perm {
+				log.Printf("log forwarding disabled: %v", err)
+				return
+			}
+			// Transient failure (container still creating/restarting): retry
+			// after a short delay until the stream context is canceled (pod
+			// change or shutdown).
+			select {
+			case <-time.After(logStreamRetryBackoff):
+			case <-ctx.Done():
+				return
+			}
+			continue
+		}
+		scanner := bufio.NewScanner(stream)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for scanner.Scan() {
+			fmt.Fprintf(os.Stderr, "[pod/%s] %s\n", pod.Name, scanner.Text())
+		}
+		// The scanner has consumed the stream to EOF; close releases the
+		// transport connection.
+		_ = stream.Close()
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("pod log stream for %s ended; reattaching", pod.Name)
+		recent := metav1.NewTime(time.Now().Add(-time.Second))
+		since = &recent
 		select {
-		case <-time.After(15 * time.Second):
+		case <-time.After(logStreamReattachBackoff):
 		case <-ctx.Done():
+			return
 		}
-		if ctx.Err() == nil {
-			s.streamLogs(ctx, pod)
-		}
-		return
 	}
-	scanner := bufio.NewScanner(stream)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		fmt.Fprintf(os.Stderr, "[pod/%s] %s\n", pod.Name, scanner.Text())
-	}
-	// The scanner has consumed the stream to EOF; close releases the
-	// transport connection.
-	_ = stream.Close()
 }

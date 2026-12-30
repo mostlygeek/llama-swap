@@ -696,6 +696,9 @@ error during a watch is printed and the watch continues.
   namespace (the RBAC role is namespaced).
 - If log forwarding is refused by RBAC it is disabled once with a warning
   (transient "container still starting" errors are retried automatically).
+  If an established stream is closed by the apiserver or kubelet (log
+  rotation, connection churn), kubeswap reattaches at the tail of the
+  pod's logs instead of going silent.
 
 `kubeswap` is part of the llama-swap project and documented here in that
 context; it does work standalone against any HTTP server container
