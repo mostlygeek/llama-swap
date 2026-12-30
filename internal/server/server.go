@@ -57,6 +57,10 @@ type Server struct {
 	build    BuildInfo
 	hardware *hw.HardwareSnapshot
 
+	// globalLimit is the globalConcurrencyLimit middleware, shared by the
+	// model routes and handleUpstream. It is nil when there is no limit.
+	globalLimit chain.Middleware
+
 	// reference is llama-swap's own embedded documentation, served to the
 	// Playground's agentic chat and to external MCP clients through /api/mcp.
 	// It is immutable and independent of cfg, so the same library is shared
@@ -499,7 +503,8 @@ func (s *Server) routes() {
 	// 0 (the default) means no limit, so the handler is left out of the chain
 	// entirely rather than wrapping every request in a no-op semaphore.
 	if s.cfg.GlobalConcurrencyLimit > 0 {
-		modelMWs = append(modelMWs, CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit))
+		s.globalLimit = CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit)
+		modelMWs = append(modelMWs, s.globalLimit)
 	}
 	modelMWs = append(modelMWs,
 		CreateProfileMiddleware(s),

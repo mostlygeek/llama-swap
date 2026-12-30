@@ -134,6 +134,9 @@ type HandlerReq struct {
 	Admit      chan error
 	Respond    chan HandlerResp
 	PositionCh chan int
+	// NoStart limits the request to a model that is ready to serve now; see
+	// FIFO.OnRequest.
+	NoStart bool
 }
 
 // HandlerResp is the routing decision returned to a HandlerReq's caller: either
