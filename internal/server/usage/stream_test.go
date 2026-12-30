@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"bytes"
 	"slices"
 	"testing"
 	"time"
@@ -77,4 +78,17 @@ func TestStream_ParserPanicBecomesAnError(t *testing.T) {
 			assert.False(t, u.Found)
 		})
 	}
+}
+
+// Recopying the unfinished line on every Write takes over 100 GB of copying
+// here, so the limit has a wide margin on slow machines.
+func TestStream_LongLineIsNotRecopied(t *testing.T) {
+	s := newTestStream()
+	chunk := bytes.Repeat([]byte("x"), 1<<10)
+	start := time.Now()
+	for range 16 << 10 {
+		s.Write(chunk)
+	}
+	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.Len(t, s.buf, 16<<20)
 }

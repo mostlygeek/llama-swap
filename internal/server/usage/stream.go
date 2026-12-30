@@ -101,7 +101,11 @@ func (s *Stream) parseLines() {
 		s.scanned = 0
 	}
 	s.scanned = len(rest)
-	s.buf = append(s.buf[:0], rest...)
+	// Moving an unfinished line on every Write would make a long one cost the
+	// square of its length.
+	if len(rest) < len(s.buf) {
+		s.buf = append(s.buf[:0], rest...)
+	}
 }
 
 // parseLine feeds a data: line to the parser. Other lines, the [DONE]
