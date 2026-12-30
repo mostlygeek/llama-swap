@@ -86,6 +86,37 @@ func TestKubeswap_ServeFlagsValidation(t *testing.T) {
 	if err := goodSA.validateServeFlags(); err != nil {
 		t.Errorf("valid service account: %v", err)
 	}
+	badRC := *base
+	badRC.runtimeClass = "BAD RC"
+	if err := badRC.validateServeFlags(); err == nil || !strings.Contains(err.Error(), "invalid --runtime-class") {
+		t.Errorf("bad runtime class: %v", err)
+	}
+	goodRC := *base
+	goodRC.runtimeClass = "nvidia"
+	if err := goodRC.validateServeFlags(); err != nil {
+		t.Errorf("valid runtime class: %v", err)
+	}
+}
+
+// TestKubeswap_RuntimeClassFlagToConfig verifies --runtime-class is registered
+// and copied into serveConfig.
+func TestKubeswap_RuntimeClassFlagToConfig(t *testing.T) {
+	var f serveFlags
+	fs := newFlagSet("serve")
+	addServeFlags(fs, &f)
+	if err := fs.Parse([]string{"--model", "m", "--image", "img", "--runtime-class", "nvidia"}); err != nil {
+		t.Fatalf("parse flags: %v", err)
+	}
+	if err := f.validateServeFlags(); err != nil {
+		t.Fatalf("validate flags: %v", err)
+	}
+	cfg, err := f.toConfig()
+	if err != nil {
+		t.Fatalf("toConfig: %v", err)
+	}
+	if cfg.RuntimeClass != "nvidia" {
+		t.Errorf("RuntimeClass = %q, want %q", cfg.RuntimeClass, "nvidia")
+	}
 }
 
 // TestKubeswap_ToConfigRejectsReservedLabels Verifies managed label keys are rejected as extra labels.

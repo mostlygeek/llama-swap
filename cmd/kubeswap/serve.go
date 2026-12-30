@@ -348,6 +348,7 @@ type serveFlags struct {
 	extraLbls            stringList
 	annotations          stringList
 	serviceAccount       string
+	runtimeClass         string
 	pvcSize              string
 	pvcClass             string
 	pvcMode              string
@@ -487,6 +488,7 @@ func (f *serveFlags) toConfig() (*serveConfig, error) {
 		ExtraLabels:      extra,
 		ExtraAnnotations: extraAnn,
 		ServiceAccount:   f.serviceAccount,
+		RuntimeClass:     f.runtimeClass,
 		PVCSize:          f.pvcSize,
 		PVCClass:         f.pvcClass,
 		PVCAccessMode:    f.pvcMode,
@@ -523,6 +525,7 @@ func addServeFlags(fs *flag.FlagSet, f *serveFlags) {
 	fs.Var(&f.extraLbls, "label", "extra pod label K=V (repeatable)")
 	fs.Var(&f.annotations, "annotation", "extra pod annotation K=V (repeatable; the value may contain '=')")
 	fs.StringVar(&f.serviceAccount, "service-account", "", "service account for the backend pod (default: the namespace's default)")
+	fs.StringVar(&f.runtimeClass, "runtime-class", "", "runtimeClassName for the backend pod (default: cluster default)")
 	fs.Func("pod-security-context", "pod securityContext as a Kubernetes JSON object", func(value string) error {
 		var context corev1.PodSecurityContext
 		if err := parseSecurityContext(value, &context); err != nil {
@@ -568,6 +571,11 @@ func (f *serveFlags) validateServeFlags() error {
 		// a bad name must fail at flag parse, not at Deployment creation.
 		if errs := kvalidation.IsDNS1123Subdomain(f.serviceAccount); len(errs) > 0 {
 			return fmt.Errorf("invalid --service-account %q: %v", f.serviceAccount, errs)
+		}
+	}
+	if f.runtimeClass != "" {
+		if errs := kvalidation.IsDNS1123Subdomain(f.runtimeClass); len(errs) > 0 {
+			return fmt.Errorf("invalid --runtime-class %q: %v", f.runtimeClass, errs)
 		}
 	}
 	return nil

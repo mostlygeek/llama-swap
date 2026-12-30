@@ -618,6 +618,7 @@ in-cluster config else standard kubeconfig rules):
 | `--label` | — | extra pod label `K=V`, repeatable; `llama-swap.io/managed-by`, `llama-swap.io/model`, `llama-swap.io/deployment` and `app.kubernetes.io/name` are reserved |
 | `--annotation` | — | extra pod annotation `K=V`, repeatable; the value may contain `=`; `llama-swap.io/model-id` is reserved; keys in the `kubernetes.io`/`k8s.io` domains are ignored by `--strict` (reserved for Kubernetes, e.g. the rollout controller's `deployment.kubernetes.io/revision`) |
 | `--service-account` | namespace default | service account for the backend pod |
+| `--runtime-class` | cluster default | `runtimeClassName` for the backend pod (e.g. `nvidia`) |
 | `--pod-security-context` | unset | backend pod `securityContext` as a Kubernetes JSON object |
 | `--container-security-context` | unset | backend `server` container `securityContext` as a Kubernetes JSON object |
 | `--volume` | — | `kind:name:path[:ro]`; kinds: `pvc`, `emptydir`, `hostpath`, `nfs`. `emptydir` also accepts `:size=<positive quantity>` and `:medium=Memory`; repeatable |

@@ -4,7 +4,7 @@ summary: Use the kubeswap wrapper as cmd/cmdStop so llama-swap starts and stops 
 category: guides
 tags: [kubernetes, kubeswap, deployment, k8s, operator, pod, namespace, pvc, gpu, dra, resourceclaim, multi-backend, sd-server, whisper-server, audiocpp_server]
 config_keys: [models.*.cmd, models.*.cmdStop, models.*.proxy, models.*.checkEndpoint, models.*.capabilities, healthCheckTimeout, unloadTimeout, routing]
-updated: 2026-12-22
+updated: 2026-12-30
 ---
 
 # Running inference servers in Kubernetes with kubeswap
@@ -96,6 +96,10 @@ Key flags:
 - `--service-account name` — run the backend pod under a service account
   other than the namespace default (e.g. to read Secrets). The name is
   checked with the API server's object-name rule at flag parse.
+- `--runtime-class name` — set `runtimeClassName` on the backend pod (e.g.
+  `nvidia` for k3s/k3d GPU runtimes). The name is checked with the API
+  server's DNS-1123 subdomain rule at flag parse, and `--strict` replaces
+  the backend when it changes.
 - `--pod-security-context '<JSON>'` / `--container-security-context '<JSON>'`
   — set Kubernetes security contexts on the backend pod and its `server`
   container. The head-end's Helm security context is separate. For example:

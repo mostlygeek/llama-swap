@@ -44,6 +44,7 @@ type serveConfig struct {
 	ExtraLabels      map[string]string
 	ExtraAnnotations map[string]string
 	ServiceAccount   string // pod spec serviceAccountName ("" = namespace default)
+	RuntimeClass     string // pod spec runtimeClassName ("" = cluster default)
 
 	PodSecurityContext       *corev1.PodSecurityContext
 	ContainerSecurityContext *corev1.SecurityContext
@@ -162,6 +163,7 @@ func (c *serveConfig) renderDeployment() (*appsv1.Deployment, error) {
 				Spec: corev1.PodSpec{
 					Containers:                    []corev1.Container{container},
 					ServiceAccountName:            c.ServiceAccount,
+					RuntimeClassName:              strPtr(c.RuntimeClass),
 					SecurityContext:               c.PodSecurityContext.DeepCopy(),
 					ResourceClaims:                c.renderResourceClaims(),
 					Volumes:                       volumes,
@@ -422,7 +424,7 @@ func strPtr(s string) *string {
 // domains reserved for use by Kubernetes ignored (see
 // systemOwnedAnnotation), and in the pod template the image, command,
 // args, env, ports, volumes, resource claims, node selector, tolerations,
-// service account, grace period, probes and resources — so strict mode
+// service account, runtime class, grace period, probes and resources — so strict mode
 // replaces the Deployment whenever any of them drifted.
 func deploymentSpecMatches(have *appsv1.Deployment, want *appsv1.Deployment) bool {
 	if have == nil || want == nil {
@@ -453,6 +455,9 @@ func deploymentSpecMatches(have *appsv1.Deployment, want *appsv1.Deployment) boo
 		return false
 	}
 	if hs.ServiceAccountName != ws.ServiceAccountName {
+		return false
+	}
+	if derefString(hs.RuntimeClassName) != derefString(ws.RuntimeClassName) {
 		return false
 	}
 	// Omitted contexts leave admission-injected settings unowned. Compare
@@ -647,6 +652,14 @@ func resourceListEqual(a, b corev1.ResourceList) bool {
 func derefInt64(p *int64) int64 {
 	if p == nil {
 		return 0
+	}
+	return *p
+}
+
+// derefString dereferences a *string (nil counts as "").
+func derefString(p *string) string {
+	if p == nil {
+		return ""
 	}
 	return *p
 }
