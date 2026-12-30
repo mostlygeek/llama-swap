@@ -21,6 +21,7 @@ type responseObserver struct {
 	start   time.Time
 	hint    *hint.Request
 	capture bool // the capture stores the response body
+	noUsage bool // a successful response has no usage to read
 
 	stream *usage.Stream // nil unless usage is read from a stream
 	keep   bool
@@ -34,6 +35,10 @@ func newResponseObserver(ex *exchange.Writer, path string, h *hint.Request, capt
 
 // Header implements exchange.Observer.
 func (o *responseObserver) Header(status int, h http.Header) {
+	if status == http.StatusOK && o.noUsage {
+		o.keep = o.capture
+		return
+	}
 	if status != http.StatusOK || h.Get("Content-Encoding") != "" {
 		o.keep = true
 		return

@@ -43,6 +43,9 @@ type generationAPI struct {
 	// ownModelParam is set when the server has its own meaning for "model" in
 	// the body, so the name that picked the model here must not reach it.
 	ownModelParam bool
+	// extras are what else can be read of a job, each added to the path of its
+	// status. Reading one is not the download.
+	extras []string
 }
 
 const videosPath = "/v1/videos"
@@ -55,7 +58,7 @@ var openAIVideos = &generationAPI{
 	status:       videoStatus,
 }
 
-var generationAPIs = []*generationAPI{openAIVideos, sdcppJobs}
+var generationAPIs = append([]*generationAPI{openAIVideos, sdcppJobs}, gufoMediaJobs...)
 
 func isGenerationCreate(r *http.Request) bool {
 	return r.Method == http.MethodPost && (r.URL.Path == sdcppImagesPath || slices.ContainsFunc(generationAPIs, func(api *generationAPI) bool {
@@ -321,7 +324,7 @@ func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, 
 			}
 		case r.Method == http.MethodDelete && status.code >= 200 && status.code <= 299:
 			s.tasks.Remove(id)
-		case isVideoDownload(r) && status.code == http.StatusOK:
+		case api.isDownload(r) && status.code == http.StatusOK:
 			s.tasks.Collected(id)
 		}
 	})
@@ -336,11 +339,11 @@ func (s *Server) lookupGenerationJob(api *generationAPI, id string) (*generation
 	return job, ok && job.api == api
 }
 
-// isVideoDownload reports whether r fetches the video itself. OpenAI serves
+// isDownload reports whether r fetches the result itself. OpenAI serves
 // thumbnails and spritesheets from the same path, and a client may read those
 // before the video.
-func isVideoDownload(r *http.Request) bool {
-	if r.Method != http.MethodGet || r.Pattern != "GET "+videosPath+"/{id}/content" {
+func (api *generationAPI) isDownload(r *http.Request) bool {
+	if r.Method != http.MethodGet || r.Pattern != "GET "+api.jobsPath+"/{id}/content" {
 		return false
 	}
 	variant := r.URL.Query().Get("variant")
@@ -348,9 +351,9 @@ func isVideoDownload(r *http.Request) bool {
 }
 
 func (api *generationAPI) sendNotFound(w http.ResponseWriter, r *http.Request, id string) {
-	kind := "video"
-	if api == sdcppJobs {
-		kind = "job"
+	kind := "job"
+	if api == openAIVideos {
+		kind = "video"
 	}
 	swaputil.SendResponse(w, r, http.StatusNotFound, fmt.Sprintf("%s %s not found", kind, id))
 }

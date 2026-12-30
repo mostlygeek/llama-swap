@@ -270,7 +270,8 @@ type CompatConfig struct {
 }
 
 // AsyncConfig configures APIs that work in the background after answering,
-// such as /v1/videos and /sdcpp/v1/vid_gen.
+// such as /v1/videos, /sdcpp/v1/vid_gen and Gufo's music, sound effect and
+// 3D jobs.
 type AsyncConfig struct {
 	// Wait is how many seconds a finished job keeps its model from being
 	// swapped out when its result has not been downloaded. 0 has no limit.

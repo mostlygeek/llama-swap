@@ -51,6 +51,9 @@ Built in Go for performance and simplicity, llama-swap has zero dependencies and
   - `POST /sdcpp/v1/jobs/{id}/cancel` - request cancellation
   - `GET /sdcpp/v1/capabilities?model={model_id}` - get supported options and defaults
   - Set `model` in the JSON body when creating a job. llama-swap keeps the model loaded while the job runs. In the Playground, select **SD.cpp** in Images or Videos for [settings and live previews](docs/kb/guides/api-integration/v1-videos.md).
+- ✅ [Gufo](https://github.com/gufo-org/gufo) [media endpoints](https://github.com/gufo-org/gufo/blob/main/docs/server/media.md) ([#1458](https://github.com/mostlygeek/llama-swap/issues/1458))
+  - `v1/audio/music`, `v1/audio/sound-effects`, `v1/3d/generations` - a model is not swapped out while it has a job ([docs](docs/kb/guides/api-integration/v1-videos.md))
+  - `v1/images/upscale`
 - ✅ [audio.cpp](https://github.com/0xShug0/audio.cpp) supported [extra endpoints](https://github.com/0xShug0/audio.cpp/blob/main/app/server/README.md#post-v1tasksrun)
   - `/audioapi/v1/tasks/run`
 - ✅ `/audiocpp/` - audio.cpp UI endpoint, served by the `audiocpp_auto` model ([#1221](https://github.com/mostlygeek/llama-swap/issues/1221))

@@ -695,6 +695,7 @@ func TestServer_MeteredTask(t *testing.T) {
 		{"/v1/messages/count_tokens", hint.TaskTokenCount, true},
 		{"/v1/images/generations", hint.TaskImageGeneration, true},
 		{"/sdapi/v1/img2img", hint.TaskImageEdit, true},
+		{"/v1/images/upscale", hint.TaskImageEdit, true},
 		{"/v1/audio/speech", hint.TaskSpeech, true},
 		{"/v1/audio/transcriptions", hint.TaskTranscription, true},
 		{"/v1/systemone", hint.TaskDecision, true},
@@ -704,6 +705,9 @@ func TestServer_MeteredTask(t *testing.T) {
 		{"/v1/audio/voices", "", false},
 		{"/v1/models", "", false},
 		{"/props", "", false},
+		// jobs are followed instead
+		{"/v1/videos", "", false},
+		{"/v1/audio/music", "", false},
 	}
 	for _, tt := range tests {
 		task, metered := meteredTask(tt.path)

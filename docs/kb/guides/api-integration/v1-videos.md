@@ -1,10 +1,10 @@
 ---
 title: Video generation with /v1/videos and sd-server
-summary: Proxy the OpenAI style video API and the vid_gen API of stable-diffusion.cpp; a model is not swapped out while it has a video job, and async.wait leaves time to download the result.
+summary: Proxy the OpenAI style video API, sd-server's vid_gen API and Gufo's media jobs; a model is not swapped out while it has a job, and async.wait leaves time to download the result.
 category: guides
-tags: [video, async, background, job, swapping, ttl, download, playground, stable-diffusion.cpp, sd-server, sdcpp, vid_gen]
+tags: [video, async, background, job, swapping, ttl, download, playground, stable-diffusion.cpp, sd-server, sdcpp, vid_gen, gufo, music, sound-effects, 3d, upscale]
 config_keys: [models.*.async, models.*.async.wait, models.*.ttl, models.*.concurrencyLimit, models.*.capabilities]
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # Video generation with /v1/videos and sd-server
@@ -92,6 +92,43 @@ the configured model ID. The same status and cancel routes apply as for video.
 A completed job returns the batch in `result.images[].b64_json`. Reading the
 result releases the model.
 
+## Music, sound effects and 3D with Gufo
+
+Gufo's media routes that answer with a job are followed in the same way:
+`/v1/audio/music`, `/v1/audio/sound-effects` and `/v1/3d/generations`. Each has
+the requests of `/v1/videos` under its own path:
+
+| request | does |
+| --- | --- |
+| `POST /v1/audio/music` | creates a job; `model` in the JSON or form body picks the model |
+| `GET /v1/audio/music/{id}` | status and progress |
+| `GET /v1/audio/music/{id}/content` | downloads the result |
+| `GET /v1/audio/music/{id}/score` | the score of a music job |
+| `DELETE /v1/audio/music/{id}` | cancels or deletes the job |
+
+```yaml
+models:
+  yue2-3b:
+    cmd: |
+      gufo serve --host 127.0.0.1 --port ${PORT} audio-generation
+      --model yue2-3b --served-model-name yue2-3b
+    checkEndpoint: /ready
+```
+
+- Read the score before the content: downloading the content releases the
+  model, and the job is lost if a swap follows.
+- With `Prefer: wait` Gufo answers the `POST` with the result once the job has
+  ended. That is one long request, and no job is followed: its status, score
+  and `DELETE` answer 404 here. Reach them through `/upstream/<model>/...`,
+  which needs the `upstream` grant. A client without it can leave `Prefer: wait`
+  out, so that its job is followed.
+- `POST /v1/images/upscale` answers with the image. It is routed by `model` like
+  any other request.
+- `/v1/videos/upscale` and `/v1/videos/interpolate` are not routed, because
+  their job paths collide with those of `/v1/videos`. Reach them through
+  `/upstream/<model>/...` with the `upstream` grant, where a swap can interrupt
+  their jobs.
+
 ## How long the model is held
 
 llama-swap asks the server for the job's status every 2 seconds, so the client
@@ -137,11 +174,11 @@ another model is waiting, the swap starts at once and the video may be lost.
   the job is lost. Unloading by hand, pausing the model and reloading the config
   do not wait for jobs. Asking about a lost job does not load the model again.
 - **A swap interrupts a job.** Only jobs created through `/v1/videos`,
-  `/sdcpp/v1/vid_gen` and `/sdcpp/v1/img_gen` are followed. Jobs created through `/upstream/<model>/...`
-  are not.
+  `/sdcpp/v1/vid_gen`, `/sdcpp/v1/img_gen` and Gufo's three routes above are
+  followed. Jobs created through `/upstream/<model>/...` are not.
 - **`does not support peer models`.** The model must run on this llama-swap.
 - **404 for `GET /v1/videos`.** Listing jobs is not supported. Tailcat clients
-  without `admin` cannot use the video API at all.
+  without `admin` cannot use any of these job APIs.
 
 ## Related
 
