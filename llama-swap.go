@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -110,20 +111,46 @@ func loadTailcatListenerKey(keyPath string, enabled bool) (*tailcat.PrivateKey, 
 	return privateKey, nil
 }
 
-func serveUnixHTTP(srv *http.Server, path, certFile, keyFile string) error {
+// listenHTTP binds addr, a TCP address or unix:///absolute/path. A Unix
+// socket is readable and writable by its owner only. A TLS certificate and
+// key, when given, are loaded before anything is bound and returned for
+// serveHTTP, so serving never reads them again.
+func listenHTTP(addr, certFile, keyFile string) (net.Listener, *tls.Certificate, error) {
+	var cert *tls.Certificate
+	if certFile != "" || keyFile != "" {
+		pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, nil, err
+		}
+		cert = &pair
+	}
+	path, useUnix := strings.CutPrefix(addr, "unix://")
+	if !useUnix {
+		listener, err := net.Listen("tcp", addr)
+		return listener, cert, err
+	}
 	if !filepath.IsAbs(path) {
-		return fmt.Errorf("expected an absolute Unix socket path, got %q", path)
+		return nil, nil, fmt.Errorf("expected an absolute Unix socket path, got %q", path)
 	}
 	listener, err := net.Listen("unix", path)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	defer listener.Close() // ServeTLS can fail before it takes ownership of the listener.
 	if err := os.Chmod(path, 0600); err != nil {
-		return err
+		listener.Close()
+		return nil, nil, err
 	}
-	if certFile != "" || keyFile != "" {
-		return srv.ServeTLS(listener, certFile, keyFile)
+	return listener, cert, nil
+}
+
+func serveHTTP(srv *http.Server, listener net.Listener, cert *tls.Certificate) error {
+	defer listener.Close() // ServeTLS can fail before it takes ownership of the listener.
+	if cert != nil {
+		if srv.TLSConfig == nil {
+			srv.TLSConfig = &tls.Config{}
+		}
+		srv.TLSConfig.Certificates = []tls.Certificate{*cert}
+		return srv.ServeTLS(listener, "", "")
 	}
 	return srv.Serve(listener)
 }
@@ -308,7 +335,6 @@ func main() {
 		initialStore.Close()
 		os.Exit(1)
 	}
-	initialSrv.StartPreload()
 
 	// activeSrv is swapped atomically during hot reload.
 	var activeMu sync.RWMutex
@@ -368,7 +394,12 @@ func main() {
 	var reloading bool
 	var reloadMu sync.Mutex
 
+	// startupDone holds reloads back until the initial server has bound its
+	// listener and started preloading, so a reload never preloads first.
+	startupDone := make(chan struct{})
+
 	reload := func() {
+		<-startupDone
 		reloadMu.Lock()
 		if reloading {
 			reloadMu.Unlock()
@@ -494,25 +525,54 @@ func main() {
 		}
 	}
 
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	// Termination has its own channel so a SIGHUP queued during startup
+	// cannot crowd out a later SIGTERM.
+	termChan := make(chan os.Signal, 1)
+	signal.Notify(termChan, syscall.SIGINT, syscall.SIGTERM)
+	hupChan := make(chan os.Signal, 1)
+	signal.Notify(hupChan, syscall.SIGHUP)
 
-	socketPath, useUnix := strings.CutPrefix(listenAddr, "unix://")
-	go func() {
-		var startErr error
-		switch {
-		case useUnix:
-			proxyLog.Infof("llama-swap listening on Unix socket %s (TLS=%t)", socketPath, useTLS)
-			startErr = serveUnixHTTP(httpServer, socketPath, *flagCertFile, *flagKeyFile)
-		case useTLS:
-			proxyLog.Infof("llama-swap listening with TLS on %s", listenURL("https", listenAddr))
-			startErr = httpServer.ListenAndServeTLS(*flagCertFile, *flagKeyFile)
-		default:
-			proxyLog.Infof("llama-swap listening on %s", listenURL("http", listenAddr))
-			startErr = httpServer.ListenAndServe()
+	httpListener, httpCert, err := listenHTTP(listenAddr, *flagCertFile, *flagKeyFile)
+	if err != nil {
+		slog.Error("http server error", "error", err)
+		if activeTailcat != nil {
+			initialSrv.CloseStreams()
+			ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+			activeTailcat.Close(ctx)
+			cancel()
 		}
-		if startErr != nil && !errors.Is(startErr, http.ErrServerClosed) {
-			slog.Error("http server error", "error", startErr)
+		initialSrv.Shutdown(shutdownTimeout)
+		initialStore.Close()
+		os.Exit(1)
+	}
+	defer httpListener.Close()
+	socketPath, useUnix := strings.CutPrefix(listenAddr, "unix://")
+	switch {
+	case useUnix:
+		proxyLog.Infof("llama-swap listening on Unix socket %s (TLS=%t)", socketPath, useTLS)
+	case useTLS:
+		proxyLog.Infof("llama-swap listening with TLS on %s", listenURL("https", listenAddr))
+	default:
+		proxyLog.Infof("llama-swap listening on %s", listenURL("http", listenAddr))
+	}
+	// Preload only once llama-swap can serve: when the listener fails to bind
+	// it exits, and an upstream it had already started would keep running.
+	// A termination signal received during startup skips preload and reloads
+	// and goes back to the shutdown handler below.
+	select {
+	case sig := <-termChan:
+		select {
+		case termChan <- sig:
+		default: // another termination signal is already pending
+		}
+	default:
+		initialSrv.StartPreload()
+		close(startupDone)
+	}
+
+	go func() {
+		if err := serveHTTP(httpServer, httpListener, httpCert); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("http server error", "error", err)
 			os.Exit(1)
 		}
 	}()
@@ -526,7 +586,16 @@ func main() {
 
 	go func() {
 		for {
-			sig := <-sigChan
+			// Shutdown takes priority over a reload queued at the same time.
+			var sig os.Signal
+			select {
+			case sig = <-termChan:
+			default:
+				select {
+				case sig = <-termChan:
+				case sig = <-hupChan:
+				}
+			}
 			switch sig {
 			case syscall.SIGHUP:
 				proxyLog.Info("received SIGHUP, reloading config")
