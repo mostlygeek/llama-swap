@@ -8,12 +8,14 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/hint"
+	"github.com/mostlygeek/llama-swap/internal/server/exchange"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
 // CreateMetricsMiddleware returns middleware that records token metrics for
-// model-dispatched POST requests. It resolves the model, tees the response into
-// a buffer, and parses token usage once the upstream handler returns.
+// model-dispatched POST requests. It resolves the model, observes the response
+// for token usage and the capture, and files the row once the upstream handler
+// returns.
 //
 // /v1/realtime websocket upgrades are recorded too, once per session when the
 // socket closes; see realtime.go.
@@ -59,7 +61,8 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 			cf := captureFieldsFor(checkPath)
 			var reqBody []byte
 			var reqHeaders map[string]string
-			if mm.enableCaptures && !canSkipCaptures(r) {
+			capturing := mm.enableCaptures && !canSkipCaptures(r)
+			if capturing {
 				if cf&captureReqBody != 0 && r.Body != nil {
 					if buffered, err := io.ReadAll(r.Body); err == nil {
 						reqBody = buffered
@@ -74,7 +77,7 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 			}
 
 			// Restrict Accept-Encoding to encodings we can decompress so the
-			// buffered response body stays parseable. Delete the header when
+			// response body stays parseable. Delete the header when
 			// nothing survives filtering: an empty value would be forwarded
 			// alongside the transport's own gzip. See #1546.
 			if ae := r.Header.Get("Accept-Encoding"); ae != "" {
@@ -87,25 +90,29 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 
 			// The router or peer proxy fills the hint in while dispatching:
 			// where the request went and what kind of server answered it.
-			ctx, _ := hint.New(r.Context())
+			ctx, h := hint.New(r.Context())
 			r = r.WithContext(ctx)
 
-			recorder := newBodyCopier(w)
+			ex := exchange.Wrap(w)
+			resp := newResponseObserver(ex, r.URL.Path, h, capturing && cf&captureRespBody != 0)
+			ex.Attach(resp)
+			var session *realtimeSession
 			if websocket {
-				recorder.realtime = newRealtimeSession()
+				session = newRealtimeSession()
+				ex.AttachConn(session)
 			}
 			// For a websocket this returns when the session ends.
-			next.ServeHTTP(recorder, r)
+			next.ServeHTTP(ex, r)
 			// A request abandoned before any response was written must not be
 			// filed as a successful (empty-body) metric. See #1029.
-			swaputil.MarkClientClosed(recorder, r)
-			if websocket && recorder.Status() == http.StatusSwitchingProtocols {
-				mm.recordRealtime(data.ModelID, task, r, recorder)
+			swaputil.MarkClientClosed(ex, r)
+			if websocket && ex.Status() == http.StatusSwitchingProtocols {
+				mm.recordRealtime(data.ModelID, task, r, ex, resp.start, session)
 				return
 			}
 			// A refused upgrade (model failed to start, upstream error) is an
 			// ordinary failed request.
-			mm.record(data.ModelID, task, r, recorder, cf, reqBody, reqHeaders)
+			mm.record(data.ModelID, task, r, resp, cf, reqBody, reqHeaders)
 		})
 	}
 }

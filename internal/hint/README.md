@@ -16,8 +16,8 @@ another layer already knows.
 
 Rules:
 
-- Only the request goroutine writes a `Request`, and only before the handler
-  returns. No lock is needed.
+- Only the request goroutine writes a `Request`, and only before it passes on
+  the upstream's response. No lock is needed.
 - A missing or empty hint is valid. Consumers fall back to a best guess.
 - This package imports nothing from llama-swap, so any package can use it.
   Keep it to types and small helpers; usage parsing lives in

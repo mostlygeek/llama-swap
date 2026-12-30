@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/server/exchange"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,12 +36,8 @@ func TestProxy_ExpectContinueKeepsUpstreamStatus(t *testing.T) {
 		"statusRecorder": func(w http.ResponseWriter, _ *http.Request) http.ResponseWriter {
 			return &statusRecorder{ResponseWriter: w}
 		},
-		"responseBodyCopier": func(w http.ResponseWriter, _ *http.Request) http.ResponseWriter {
-			return newBodyCopier(w)
-		},
-		"inflightResponseWriter": func(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
-			tracker := newInflightTracker()
-			return &inflightResponseWriter{ResponseWriter: w, tracker: tracker, id: tracker.Add(r, func() {})}
+		"exchange.Writer": func(w http.ResponseWriter, _ *http.Request) http.ResponseWriter {
+			return exchange.Wrap(w)
 		},
 	}
 
@@ -73,14 +70,6 @@ func TestProxy_ExpectContinueKeepsUpstreamStatus(t *testing.T) {
 func TestProxy_RecordersIgnoreInformationalStatus(t *testing.T) {
 	t.Run("statusRecorder", func(t *testing.T) {
 		rec := &statusRecorder{ResponseWriter: httptest.NewRecorder()}
-		rec.WriteHeader(http.StatusContinue)
-		assert.False(t, rec.WroteHeader())
-		rec.WriteHeader(http.StatusInternalServerError)
-		assert.Equal(t, http.StatusInternalServerError, rec.status)
-	})
-
-	t.Run("responseBodyCopier", func(t *testing.T) {
-		rec := newBodyCopier(httptest.NewRecorder())
 		rec.WriteHeader(http.StatusContinue)
 		assert.False(t, rec.WroteHeader())
 		rec.WriteHeader(http.StatusInternalServerError)

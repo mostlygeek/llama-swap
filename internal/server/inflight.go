@@ -1,10 +1,7 @@
 package server
 
 import (
-	"bufio"
 	"context"
-	"fmt"
-	"net"
 	"net/http"
 	"sort"
 	"strconv"
@@ -16,6 +13,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/server/exchange"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
@@ -352,64 +350,14 @@ func copyMetadata(metadata map[string]string) map[string]string {
 	return out
 }
 
-type inflightResponseWriter struct {
-	http.ResponseWriter
-	tracker     *inflightTracker
-	id          string
-	wroteHeader bool
+// inflightObserver reports a response's headers and size to the tracker.
+type inflightObserver struct {
+	tracker *inflightTracker
+	id      string
 }
 
-func (w *inflightResponseWriter) WriteHeader(statusCode int) {
-	// Forward 1xx interim responses (e.g. 100 Continue) without treating them
-	// as the final status.
-	if swaputil.IsInformationalStatus(statusCode) {
-		w.ResponseWriter.WriteHeader(statusCode)
-		return
-	}
-	if w.wroteHeader {
-		return
-	}
-	w.wroteHeader = true
-	w.tracker.SetResponseHeaders(w.id, w.Header())
-	w.ResponseWriter.WriteHeader(statusCode)
-}
-
-func (w *inflightResponseWriter) Write(data []byte) (int, error) {
-	if !w.wroteHeader {
-		w.WriteHeader(http.StatusOK)
-	}
-	n, err := w.ResponseWriter.Write(data)
-	w.tracker.AddResponseBytes(w.id, n)
-	return n, err
-}
-
-// MarkStatus forwards a recorded-only status to the wrapped writer. The
-// tracker records bytes and headers rather than a status code, so there is
-// nothing to update here.
-func (w *inflightResponseWriter) MarkStatus(code int) {
-	if marker, ok := w.ResponseWriter.(swaputil.StatusMarker); ok {
-		marker.MarkStatus(code)
-	}
-}
-
-// WroteHeader reports whether a response status reached the client.
-func (w *inflightResponseWriter) WroteHeader() bool { return w.wroteHeader }
-
-func (w *inflightResponseWriter) Flush() {
-	if !w.wroteHeader {
-		w.WriteHeader(http.StatusOK)
-	}
-	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
-	}
-}
-
-func (w *inflightResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	if hijacker, ok := w.ResponseWriter.(http.Hijacker); ok {
-		return hijacker.Hijack()
-	}
-	return nil, nil, fmt.Errorf("underlying ResponseWriter does not support hijacking")
-}
+func (o *inflightObserver) Header(_ int, h http.Header) { o.tracker.SetResponseHeaders(o.id, h) }
+func (o *inflightObserver) Data(p []byte)               { o.tracker.AddResponseBytes(o.id, len(p)) }
 
 // CreateInflightMiddleware returns middleware that tracks model-dispatched
 // requests until downstream handling completes.
@@ -428,7 +376,9 @@ func CreateInflightMiddleware(t *inflightTracker, cfg config.Config) chain.Middl
 			id := t.Add(r, cancel)
 			defer t.Remove(id)
 
-			next.ServeHTTP(&inflightResponseWriter{ResponseWriter: w, tracker: t, id: id}, r)
+			ex := exchange.Wrap(w)
+			ex.Attach(&inflightObserver{tracker: t, id: id})
+			next.ServeHTTP(ex, r)
 		})
 	}
 }
@@ -469,7 +419,9 @@ func CreateUpstreamInflightMiddleware(t *inflightTracker, cfg config.Config) cha
 			id := t.Add(tracked, cancel)
 			defer t.Remove(id)
 
-			next.ServeHTTP(&inflightResponseWriter{ResponseWriter: w, tracker: t, id: id}, r)
+			ex := exchange.Wrap(w)
+			ex.Attach(&inflightObserver{tracker: t, id: id})
+			next.ServeHTTP(ex, r)
 		})
 	}
 }
