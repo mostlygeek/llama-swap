@@ -612,6 +612,51 @@ func TestProcessCommand_ReverseProxyPanicIsRecovered(t *testing.T) {
 	t.Errorf("expected proxy log to contain %q; got:\n%s", want, logBuf.String())
 }
 
+type disconnectWriter struct {
+	http.ResponseWriter
+	cancel  context.CancelFunc
+	aborted bool
+}
+
+func (w *disconnectWriter) Write([]byte) (int, error) {
+	w.cancel()
+	return 0, context.Canceled
+}
+
+func (w *disconnectWriter) MarkAborted() { w.aborted = true }
+
+func TestProcessCommand_ClientDisconnectDuringStreaming(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+
+	cmd, port := simpleResponderCmd(t, "-silent")
+	logger := logmon.NewWriter(io.Discard)
+	p, err := New(t.Context(), t.Name(), config.ModelConfig{
+		Cmd:                cmd,
+		Proxy:              fmt.Sprintf("http://127.0.0.1:%d", port),
+		CheckEndpoint:      "/health",
+		HealthCheckTimeout: 10,
+	}, logger, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(testStopTimeout)
+	runAsync(t, p)
+
+	// A server context makes ReverseProxy panic on a failed body write.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = context.WithValue(ctx, http.ServerContextKey, &http.Server{})
+	w := &disconnectWriter{ResponseWriter: httptest.NewRecorder(), cancel: cancel}
+	p.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/test", nil))
+
+	if !w.aborted {
+		t.Fatal("client disconnect did not mark the response aborted")
+	}
+	if log := string(logger.GetHistory()); strings.Contains(log, "upstream disconnection") {
+		t.Errorf("client disconnect was attributed to the upstream: %s", log)
+	}
+}
+
 // syncBuffer is a concurrent-safe bytes.Buffer for capturing logmon output.
 type syncBuffer struct {
 	mu  sync.Mutex
