@@ -517,15 +517,18 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 		}
 		return nil
 	}
-	// httputil.ReverseProxy panics with http.ErrAbortHandler when the upstream
-	// disconnects after response headers have been sent. Recover here so the
-	// streaming termination is treated as a normal client/upstream disconnect.
+	// httputil.ReverseProxy panics with http.ErrAbortHandler on both upstream
+	// read errors and client write errors after response headers have been sent.
 	// see: https://github.com/golang/go/issues/23643
 	handlerFn := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
 				if rec == http.ErrAbortHandler {
-					p.proxyLogger.Infof("<%s> recovered from upstream disconnection during streaming", p.id)
+					if err := r.Context().Err(); err != nil {
+						p.proxyLogger.Debugf("<%s> request cancelled during streaming: %v", p.id, err)
+					} else {
+						p.proxyLogger.Infof("<%s> recovered from upstream disconnection during streaming", p.id)
+					}
 					if m, ok := w.(swaputil.AbortMarker); ok {
 						m.MarkAborted()
 					}
