@@ -405,7 +405,7 @@ func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
 			}
 		}()
 		r, lease := router.WithLease(httptest.NewRequest("POST", "/v1/videos", nil))
-		s.trackTask(r, &videoJob{api: openAIVideos, id: id, model: "m", lease: lease}, async.Status{}, lease)
+		s.trackTask(r, &generationJob{api: openAIVideos, id: id, model: "m", lease: lease}, async.Status{}, lease)
 		require.True(t, <-tracked, "listed before it was tracked")
 		s.tasks.Remove(id)
 		require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, time.Millisecond)

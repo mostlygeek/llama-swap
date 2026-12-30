@@ -1,7 +1,7 @@
-import type { VideoJob } from "./types";
-import { pollVideo, videoRequest, withDeleteTimeout } from "./videoApi";
+import type { GenerationJob } from "./types";
+import { pollGenerationJob, generationRequest, withDeleteTimeout } from "./videoApi";
 
-// The video API of stable-diffusion.cpp's sd-server.
+// The image and video APIs of stable-diffusion.cpp's sd-server.
 // https://github.com/leejet/stable-diffusion.cpp/blob/master/examples/server/api.md
 
 /** Values by request path, such as "sample_params.eta". An absent one is left to the server. */
@@ -207,7 +207,7 @@ export function sdcppDefault(capabilities: SdcppCapabilities | null, path: strin
 
 /** Starts the model if it is not running. */
 export async function fetchSdcppCapabilities(model: string, signal?: AbortSignal): Promise<SdcppCapabilities> {
-  const response = await videoRequest(`/sdcpp/v1/capabilities?model=${encodeURIComponent(model)}`, { signal });
+  const response = await generationRequest(`/sdcpp/v1/capabilities?model=${encodeURIComponent(model)}`, { signal });
   return response.json();
 }
 
@@ -220,7 +220,7 @@ interface SdcppJob {
   error?: { code?: string; message?: string } | null;
 }
 
-function toVideoJob(job: SdcppJob): VideoJob {
+function toGenerationJob(job: SdcppJob): GenerationJob {
   const { stage, completed, total } = job.progress ?? {};
   return {
     id: job.id,
@@ -239,20 +239,20 @@ export function createSdcppVideo(request: Record<string, unknown>, signal?: Abor
   return createSdcppJob("vid_gen", request, signal);
 }
 
-async function createSdcppJob(kind: "vid_gen" | "img_gen", request: Record<string, unknown>, signal?: AbortSignal): Promise<VideoJob> {
-  const response = await videoRequest("/sdcpp/v1/" + kind, {
+async function createSdcppJob(kind: "vid_gen" | "img_gen", request: Record<string, unknown>, signal?: AbortSignal): Promise<GenerationJob> {
+  const response = await generationRequest("/sdcpp/v1/" + kind, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
     signal,
   });
-  return toVideoJob(await response.json());
+  return toGenerationJob(await response.json());
 }
 
 /** Polls a job until it completes and returns the video, which comes with the status. */
 export async function waitForSdcppVideo(
   id: string,
-  onUpdate: (job: VideoJob) => void,
+  onUpdate: (job: GenerationJob) => void,
   signal: AbortSignal,
 ): Promise<Blob> {
   const job = await pollSdcpp(id, onUpdate, signal);
@@ -261,17 +261,17 @@ export async function waitForSdcppVideo(
   return new Blob([bytes], { type: job.result.mime_type });
 }
 
-function pollSdcpp(id: string, onUpdate: (job: VideoJob) => void, signal: AbortSignal) {
-  return pollVideo(async () => {
-    const response = await videoRequest(jobPath(id), { signal, cache: "no-store" }, true);
+function pollSdcpp(id: string, onUpdate: (job: GenerationJob) => void, signal: AbortSignal) {
+  return pollGenerationJob(async () => {
+    const response = await generationRequest(jobPath(id), { signal, cache: "no-store" }, true);
     const raw = await response.json() as SdcppJob;
-    return { ...toVideoJob(raw), result: raw.result };
+    return { ...toGenerationJob(raw), result: raw.result };
   }, onUpdate, signal);
 }
 
 export function cancelSdcppJob(id: string): Promise<void> {
   return withDeleteTimeout(async (signal) => {
-    const response = await videoRequest(`${jobPath(id)}/cancel`, { method: "POST", signal }, true);
+    const response = await generationRequest(`${jobPath(id)}/cancel`, { method: "POST", signal }, true);
     // A finished job answers with its media. llama-swap holds the model
     // until the entire response has been read.
     await response.arrayBuffer();
@@ -287,7 +287,7 @@ export async function createSdcppImage(request: Record<string, unknown>): Promis
 
 export async function waitForSdcppImages(
   id: string,
-  update: (job: VideoJob) => void,
+  update: (job: GenerationJob) => void,
   signal: AbortSignal,
 ): Promise<string[]> {
   signal.throwIfAborted();

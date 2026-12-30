@@ -1,15 +1,16 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { VideoNotFoundError } from "../../lib/videoApi";
-  import NativeSettings from "./SdcppVideoSettings.svelte";
-  import { buildSdcppRequest, createSdcppImage, waitForSdcppImages, cancelSdcppJob, type SdcppSettings, type SdcppFile, type SdcppLora } from "../../lib/sdcppVideo";
-  import type { VideoJob } from "../../lib/types";
+  import { GenerationJobNotFoundError } from "../../lib/videoApi";
+  import NativeSettings from "./SdcppSettings.svelte";
+  import { buildSdcppRequest, createSdcppImage, waitForSdcppImages, cancelSdcppJob, type SdcppSettings, type SdcppFile, type SdcppLora } from "../../lib/sdcpp";
+  import type { GenerationJob } from "../../lib/types";
   import { hasListedModels } from "../../stores/api";
   import { persistentStore } from "../../stores/persistent";
   import { createPlaygroundInterface } from "../../lib/playgroundInterface";
   import { generateImage } from "../../lib/imageApi";
   import { generateSdImage, fetchSdLoras } from "../../lib/sdApi";
   import { playgroundStores } from "../../stores/playgroundActivity";
+  import LoraPicker from "./LoraPicker.svelte";
   import ModelSelector from "./ModelSelector.svelte";
   import ExpandableTextarea from "./ExpandableTextarea.svelte";
   import EmptyState from "../EmptyState.svelte";
@@ -34,7 +35,7 @@
   let files = $state.raw<Record<string, SdcppFile[]>>({});
   let loras = $state.raw<SdcppLora[]>([]);
   let reading = $state(0);
-  let job = $state<VideoJob>();
+  let job = $state<GenerationJob>();
   const savedJobStore = persistentStore<string | null>("playground-image-job", null);
   let savedJob = $derived(typeof $savedJobStore === "string" ? $savedJobStore : null);
   let isSdcpp = $derived($apiModeStore === "sdcpp");
@@ -195,7 +196,7 @@
     } catch (err) {
       if (signal.aborted) {
         await discardImage(id);
-      } else if (err instanceof VideoNotFoundError || (job && !["queued", "in_progress", "completed"].includes(job.status))) {
+      } else if (err instanceof GenerationJobNotFoundError || (job && !["queued", "in_progress", "completed"].includes(job.status))) {
         $savedJobStore = null;
       }
       throw err;
@@ -211,7 +212,7 @@
       try {
         await followImage(id, signal);
       } catch (err) {
-        if (!(err instanceof VideoNotFoundError)) throw err;
+        if (!(err instanceof GenerationJobNotFoundError)) throw err;
       }
     });
   });
@@ -452,25 +453,10 @@
             {isLoadingLoras ? "Loading..." : lorasLoaded ? "Reload LoRAs" : "Load LoRAs"}
           </Button>
           {#if lorasLoaded && availableLoras.length > 0}
-            <Select.Root
-              type="single"
-              value=""
-              onValueChange={(v) => {
-                if (v) {
-                  const lora = availableLoras.find((l) => l.path === v);
-                  if (lora && !selectedLoras.some((s) => s.path === v)) {
-                    selectedLoras = [...selectedLoras, { path: lora.path, multiplier: 1.0 }];
-                  }
-                }
-              }}
-            >
-              <Select.Trigger class="h-8 flex-1">Add a LoRA...</Select.Trigger>
-              <Select.Content>
-                {#each availableLoras.filter((l) => !selectedLoras.some((s) => s.path === l.path)) as lora (lora.path)}
-                  <Select.Item value={lora.path}>{lora.name}</Select.Item>
-                {/each}
-              </Select.Content>
-            </Select.Root>
+            <LoraPicker
+              loras={availableLoras.filter(lora => !selectedLoras.some(s => s.path === lora.path))}
+              onAdd={(path) => (selectedLoras = [...selectedLoras, { path, multiplier: 1 }])}
+            />
           {/if}
         </div>
         {#if loraError}

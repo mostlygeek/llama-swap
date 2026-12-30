@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { Combobox as ComboboxPrimitive } from "bits-ui";
 	import { cn, type WithoutChild } from "$lib/utils.js";
+	import ChevronUpIcon from "@lucide/svelte/icons/chevron-up";
+	import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
 
 	let {
 		ref = $bindable(null),
@@ -24,12 +26,16 @@
 	>
 		<ComboboxPrimitive.ScrollUpButton
 			class="bg-popover z-10 top-0 flex w-full cursor-default items-center justify-center py-1"
-		/>
+		>
+			<ChevronUpIcon class="size-4" aria-hidden="true" />
+		</ComboboxPrimitive.ScrollUpButton>
 		<ComboboxPrimitive.Viewport class="w-full min-w-(--bits-combobox-anchor-width) scroll-my-1">
 			{@render children?.()}
 		</ComboboxPrimitive.Viewport>
 		<ComboboxPrimitive.ScrollDownButton
 			class="bg-popover z-10 bottom-0 flex w-full cursor-default items-center justify-center py-1"
-		/>
+		>
+			<ChevronDownIcon class="size-4" aria-hidden="true" />
+		</ComboboxPrimitive.ScrollDownButton>
 	</ComboboxPrimitive.Content>
 </ComboboxPrimitive.Portal>

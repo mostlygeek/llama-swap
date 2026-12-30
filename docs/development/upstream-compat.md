@@ -25,9 +25,17 @@ Three packages are involved:
    sets `Route` local and `Upstream` from the process's detected `Info`;
    `internal/router/peer.go` sets `Route`, `PeerID` and the `Upstream`
    guessed from the peer's proxy host with `hint.ForURL`.
-4. After the handler returns, `metricsMonitor.record`
-   (`internal/server/metrics.go`) calls `usage.Extract` with the hinted
-   upstream, which picks an extractor with `extractorFor`.
+4. While the response is sent, `responseObserver`
+   (`internal/server/response_observer.go`) feeds an event stream to a
+   `usage.Stream`, which picks an extractor with `extractorFor` once the hint
+   names the route.
+5. After the handler returns, `metricsMonitor.record`
+   (`internal/server/metrics.go`) takes the stream's result. JSON and
+   compressed bodies were kept whole and go through `usage.Extract` instead.
+
+The observer sees the response through an `exchange.Writer`
+(`internal/server/exchange`), which stands in for the `http.ResponseWriter`
+and shows observers what the client was sent.
 
 ## Hints (`internal/hint`)
 
@@ -37,8 +45,8 @@ Three packages are involved:
 - `Task` (`task.go`) is the kind of inference, derived from the endpoint
   path. New metered endpoints go in `meteredRoutes`.
 - The package imports nothing from llama-swap. Keep it to types and small
-  helpers. Only the request goroutine writes a `Request`, before the handler
-  returns, so no lock is needed.
+  helpers. Only the request goroutine writes a `Request`, before it passes
+  on the upstream's response, so no lock is needed.
 - A missing or `Unknown` hint is valid. Consumers fall back to a best guess.
 
 ## capcompat (`internal/capcompat`)
@@ -90,7 +98,8 @@ extra endpoints) and add `TestCapcompat_Detect<Server>` in
 
 Each upstream has an extractor in `<upstream>.go` implementing
 `usageExtractor`. A parser receives every JSON event (each SSE `data:` line,
-or the whole body once) and returns a `Usage` at the end.
+or the whole body once) and returns a `Usage` at the end. Stream events arrive
+while the client is being served, so keep `event` cheap.
 
 Building blocks in `usage.go`:
 
