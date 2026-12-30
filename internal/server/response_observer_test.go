@@ -19,17 +19,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newTappedWriter wraps w the way the metrics middleware does for r, with a
+// newObservedWriter wraps w the way the metrics middleware does for r, with a
 // capture that stores the response body.
-func newTappedWriter(w http.ResponseWriter, r *http.Request) (*exchange.Writer, *responseTap) {
+func newObservedWriter(w http.ResponseWriter, r *http.Request) (*exchange.Writer, *responseObserver) {
 	h := hint.From(r.Context())
 	if h == nil {
 		h = &hint.Request{}
 	}
 	ex := exchange.Wrap(w)
-	tap := newResponseTap(ex, r.URL.Path, h, true)
-	ex.Attach(tap)
-	return ex, tap
+	obs := newResponseObserver(ex, r.URL.Path, h, true)
+	ex.Attach(obs)
+	return ex, obs
 }
 
 func gzipped(t *testing.T, s string) []byte {
@@ -42,7 +42,7 @@ func gzipped(t *testing.T, s string) []byte {
 	return buf.Bytes()
 }
 
-func TestResponseTap_KeepsOnlyWhatIsRead(t *testing.T) {
+func TestResponseObserver_KeepsOnlyWhatIsRead(t *testing.T) {
 	const body = "data: {\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4}}\n\n"
 	tests := []struct {
 		name        string
@@ -65,29 +65,29 @@ func TestResponseTap_KeepsOnlyWhatIsRead(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ex := exchange.Wrap(httptest.NewRecorder())
-			tap := newResponseTap(ex, "/v1/chat/completions", &hint.Request{}, tt.capture)
-			ex.Attach(tap)
+			obs := newResponseObserver(ex, "/v1/chat/completions", &hint.Request{}, tt.capture)
+			ex.Attach(obs)
 			ex.Header().Set("Content-Type", tt.contentType)
 			ex.Header().Set("Content-Encoding", tt.encoding)
 			ex.WriteHeader(tt.status)
 			_, err := ex.Write([]byte(body))
 			require.NoError(t, err)
 
-			assert.Equal(t, tt.wantStream, tap.stream != nil, "reads the stream")
-			assert.Equal(t, tt.wantKept, tap.body.Len() > 0, "keeps the body")
-			assert.EqualValues(t, len(body), tap.size)
+			assert.Equal(t, tt.wantStream, obs.stream != nil, "reads the stream")
+			assert.Equal(t, tt.wantKept, obs.body.Len() > 0, "keeps the body")
+			assert.EqualValues(t, len(body), obs.size)
 		})
 	}
 }
 
-func TestResponseTap_DecodedBody(t *testing.T) {
+func TestResponseObserver_DecodedBody(t *testing.T) {
 	decoded := func(encoding string, body []byte) ([]byte, error) {
 		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-		ex, tap := newTappedWriter(httptest.NewRecorder(), r)
+		ex, obs := newObservedWriter(httptest.NewRecorder(), r)
 		ex.Header().Set("Content-Encoding", encoding)
 		_, err := ex.Write(body)
 		require.NoError(t, err)
-		return tap.decodedBody()
+		return obs.decodedBody()
 	}
 
 	got, err := decoded("", []byte("plain"))

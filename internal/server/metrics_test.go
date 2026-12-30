@@ -229,11 +229,11 @@ func TestMetricsMonitor_RecordMetadata(t *testing.T) {
 	}))
 
 	w := httptest.NewRecorder()
-	copier, tap := newTappedWriter(w, r)
+	copier, obs := newObservedWriter(w, r)
 	copier.WriteHeader(http.StatusOK)
 	copier.Write([]byte(`{"usage":{"prompt_tokens":1,"completion_tokens":2}}`))
 
-	mm.record("m", hint.TaskChat, r, tap, 0, nil, nil)
+	mm.record("m", hint.TaskChat, r, obs, 0, nil, nil)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -256,11 +256,11 @@ func TestMetricsMonitor_RecordClientClosed(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
 	w := httptest.NewRecorder()
-	copier, tap := newTappedWriter(w, r)
+	copier, obs := newObservedWriter(w, r)
 	// Nothing is ever written: this is the cold-load cancellation shape.
 	copier.MarkStatus(swaputil.StatusClientClosedRequest)
 
-	mm.record("m", hint.TaskChat, r, tap, captureAll, []byte("req"), nil)
+	mm.record("m", hint.TaskChat, r, obs, captureAll, []byte("req"), nil)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -367,13 +367,13 @@ func TestMetricsMonitor_RecordFailedRequestCapture(t *testing.T) {
 	reqHeaders := map[string]string{"content-type": "application/json"}
 
 	w := httptest.NewRecorder()
-	copier, tap := newTappedWriter(w, r)
+	copier, obs := newObservedWriter(w, r)
 	copier.Header().Set("Content-Type", "application/json")
 	copier.WriteHeader(http.StatusBadGateway)
 	copier.Write([]byte(`{"error":{"message":"model unavailable"}}`))
 
 	reqBody := []byte(`{"model":"m","messages":[]}`)
-	mm.record("m", hint.TaskChat, r, tap, captureAll, reqBody, reqHeaders)
+	mm.record("m", hint.TaskChat, r, obs, captureAll, reqBody, reqHeaders)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -411,11 +411,11 @@ func TestMetricsMonitor_RecordFailedRequestStatusFallback(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
 	w := httptest.NewRecorder()
-	copier, tap := newTappedWriter(w, r)
+	copier, obs := newObservedWriter(w, r)
 	copier.WriteHeader(http.StatusBadGateway)
 	copier.Write([]byte("<html>upstream down</html>"))
 
-	mm.record("m", hint.TaskChat, r, tap, captureAll, nil, nil)
+	mm.record("m", hint.TaskChat, r, obs, captureAll, nil, nil)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -431,11 +431,11 @@ func TestMetricsMonitor_RecordFailedRequestCaptureDisabled(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
 	w := httptest.NewRecorder()
-	copier, tap := newTappedWriter(w, r)
+	copier, obs := newObservedWriter(w, r)
 	copier.WriteHeader(http.StatusInternalServerError)
 	copier.Write([]byte(`{"error":"boom"}`))
 
-	mm.record("m", hint.TaskChat, r, tap, captureAll, []byte("req"), nil)
+	mm.record("m", hint.TaskChat, r, obs, captureAll, []byte("req"), nil)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -458,12 +458,12 @@ func TestMetricsMonitor_RecordDecompressionFailureSetsErrorMsg(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
 	w := httptest.NewRecorder()
-	copier, tap := newTappedWriter(w, r)
+	copier, obs := newObservedWriter(w, r)
 	copier.Header().Set("Content-Encoding", "gzip")
 	copier.WriteHeader(http.StatusOK)
 	copier.Write([]byte("not-really-gzip"))
 
-	mm.record("m", hint.TaskChat, r, tap, captureAll, []byte("req"), nil)
+	mm.record("m", hint.TaskChat, r, obs, captureAll, []byte("req"), nil)
 
 	entries := metricsEntries(t, mm)
 	if len(entries) != 1 {
@@ -546,12 +546,12 @@ func TestMetricsMonitor_RecordStoresHint(t *testing.T) {
 	h.Upstream = hint.VLLM
 	r := httptest.NewRequest(http.MethodPost, "/v1/embeddings", nil).WithContext(ctx)
 
-	copier, tap := newTappedWriter(httptest.NewRecorder(), r)
+	copier, obs := newObservedWriter(httptest.NewRecorder(), r)
 	copier.Header().Set("Content-Type", "application/json")
 	copier.WriteHeader(http.StatusOK)
 	copier.Write([]byte(`{"usage":{"prompt_tokens":10,"completion_tokens":20},"metrics":{"time_to_first_token_ms":100,"mean_itl_ms":20}}`))
 
-	mm.record("m", hint.TaskEmbedding, r, tap, 0, nil, nil)
+	mm.record("m", hint.TaskEmbedding, r, obs, 0, nil, nil)
 
 	entries := metricsEntries(t, mm)
 	require.Len(t, entries, 1)
@@ -573,7 +573,7 @@ func TestMetricsMonitor_RecordHipfire(t *testing.T) {
 			h.Upstream = upstream
 			r = r.WithContext(ctx)
 			body := `{"usage":{"prompt_tokens":12,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":4}},"timings":{"prefill_tok_s":200,"decode_tok_s":40}}`
-			copier, tap := newTappedWriter(httptest.NewRecorder(), r)
+			copier, obs := newObservedWriter(httptest.NewRecorder(), r)
 			if streaming {
 				copier.Header().Set("Content-Type", "text/event-stream")
 				body = "data: " + body + "\n\ndata: [DONE]\n\n"
@@ -582,7 +582,7 @@ func TestMetricsMonitor_RecordHipfire(t *testing.T) {
 			}
 			copier.WriteHeader(http.StatusOK)
 			copier.Write([]byte(body))
-			mm.record("hipfire", hint.TaskChat, r, tap, 0, nil, nil)
+			mm.record("hipfire", hint.TaskChat, r, obs, 0, nil, nil)
 			entries := metricsEntries(t, mm)
 			require.Len(t, entries, 1)
 			tokens := entries[0].Tokens
@@ -599,11 +599,11 @@ func TestMetricsMonitor_RecordWithoutHint(t *testing.T) {
 	mm := newTestMetricsMonitor(t, nil, 10, 0)
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
-	copier, tap := newTappedWriter(httptest.NewRecorder(), r)
+	copier, obs := newObservedWriter(httptest.NewRecorder(), r)
 	copier.WriteHeader(http.StatusOK)
 	copier.Write([]byte(`{"error":"boom"}`))
 
-	mm.record("m", hint.TaskChat, r, tap, 0, nil, nil)
+	mm.record("m", hint.TaskChat, r, obs, 0, nil, nil)
 
 	entries := metricsEntries(t, mm)
 	require.Len(t, entries, 1)
@@ -625,11 +625,11 @@ func TestMetricsMonitor_NoCaptureHeaderFlag(t *testing.T) {
 		}
 		r = r.WithContext(auth.NewContext(r.Context(), id))
 
-		copier, tap := newTappedWriter(httptest.NewRecorder(), r)
+		copier, obs := newObservedWriter(httptest.NewRecorder(), r)
 		copier.Header().Set("Content-Type", "application/json")
 		copier.WriteHeader(http.StatusOK)
 		copier.Write([]byte(`{"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
-		mm.record("m", hint.TaskChat, r, tap, captureAll, []byte(`{}`), nil)
+		mm.record("m", hint.TaskChat, r, obs, captureAll, []byte(`{}`), nil)
 		entries := metricsEntries(t, mm)
 		if len(entries) != 1 {
 			t.Fatalf("want 1 entry, got %d", len(entries))

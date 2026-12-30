@@ -2,11 +2,12 @@
 //
 // A Writer takes the place of a request's http.ResponseWriter, so handlers
 // below it need not know about it. What it sends to the client it also shows
-// to its taps, in the order the client gets it. Taps only observe: they
+// to its observers, in the order the client gets it. Observers only look: they
 // cannot change or drop a byte.
 //
 // The package knows nothing about tokens, captures or activity. A user takes
-// part by implementing Tap, or ConnTap for connections that are hijacked.
+// part by implementing Observer, or ConnObserver for connections that are
+// hijacked.
 package exchange
 
 import (
@@ -18,9 +19,9 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
-// Tap observes a response. Its methods run on the goroutine writing the
+// Observer is shown a response. Its methods run on the goroutine writing the
 // response, never at the same time, and hold up the client while they run.
-type Tap interface {
+type Observer interface {
 	// Header is called once with the final status, before the headers are
 	// sent. 1xx interim statuses are not reported.
 	Header(status int, h http.Header)
@@ -29,30 +30,30 @@ type Tap interface {
 	Data(p []byte)
 }
 
-// ConnTap observes a connection a handler hijacked, such as a websocket. The
-// two directions are usually copied by different goroutines, so its methods
-// may run at the same time. The slices are only valid during the call.
-type ConnTap interface {
+// ConnObserver is shown a connection a handler hijacked, such as a websocket.
+// The two directions are usually copied by different goroutines, so its
+// methods may run at the same time. The slices are only valid during the call.
+type ConnObserver interface {
 	// ClientData is called with bytes read from the client.
 	ClientData(p []byte)
 	// ServerData is called with bytes sent to the client.
 	ServerData(p []byte)
 }
 
-// Writer is an http.ResponseWriter that shows the response to its taps.
+// Writer is an http.ResponseWriter that shows the response to its observers.
 //
 // It deliberately has no Unwrap or ReadFrom: either would let bytes reach the
-// client without passing the taps.
+// client without passing the observers.
 type Writer struct {
 	http.ResponseWriter
-	status      int
-	wroteHeader bool
-	taps        []Tap
-	connTaps    []ConnTap
+	status        int
+	wroteHeader   bool
+	observers     []Observer
+	connObservers []ConnObserver
 }
 
 // Wrap returns a Writer sending to w. If w already is one it is returned
-// as is, so middleware can each attach taps to the same Writer.
+// as is, so middleware can each attach observers to the same Writer.
 func Wrap(w http.ResponseWriter) *Writer {
 	if ex, ok := w.(*Writer); ok {
 		return ex
@@ -60,13 +61,13 @@ func Wrap(w http.ResponseWriter) *Writer {
 	return &Writer{ResponseWriter: w, status: http.StatusOK}
 }
 
-// Attach adds a tap. Attach before the response starts: a tap is not shown
-// what was sent earlier.
-func (w *Writer) Attach(t Tap) { w.taps = append(w.taps, t) }
+// Attach adds an observer. Attach before the response starts: an observer is
+// not shown what was sent earlier.
+func (w *Writer) Attach(o Observer) { w.observers = append(w.observers, o) }
 
-// AttachConn adds a tap for the connection Hijack returns. Attach before the
-// connection is hijacked.
-func (w *Writer) AttachConn(t ConnTap) { w.connTaps = append(w.connTaps, t) }
+// AttachConn adds an observer for the connection Hijack returns. Attach before
+// the connection is hijacked.
+func (w *Writer) AttachConn(o ConnObserver) { w.connObservers = append(w.connObservers, o) }
 
 // Status is the response status: 200 until another one is written or marked.
 func (w *Writer) Status() int { return w.status }
@@ -94,8 +95,8 @@ func (w *Writer) WriteHeader(code int) {
 	}
 	w.wroteHeader = true
 	w.status = code
-	for _, t := range w.taps {
-		t.Header(code, w.Header())
+	for _, o := range w.observers {
+		o.Header(code, w.Header())
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
@@ -107,8 +108,8 @@ func (w *Writer) Write(p []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(p)
 	// After a protocol upgrade the bytes are framed data, not a body.
 	if n > 0 && w.status != http.StatusSwitchingProtocols {
-		for _, t := range w.taps {
-			t.Data(p[:n])
+		for _, o := range w.observers {
+			o.Data(p[:n])
 		}
 	}
 	return n, err
@@ -144,33 +145,33 @@ func (w *Writer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	// through WriteHeader, so note it here.
 	w.status = http.StatusSwitchingProtocols
 	w.wroteHeader = true
-	if len(w.connTaps) > 0 {
-		conn = &tappedConn{Conn: conn, taps: w.connTaps}
+	if len(w.connObservers) > 0 {
+		conn = &observedConn{Conn: conn, observers: w.connObservers}
 	}
 	return conn, brw, nil
 }
 
-// tappedConn is a hijacked client connection shown to ConnTaps.
-type tappedConn struct {
+// observedConn is a hijacked client connection shown to ConnObservers.
+type observedConn struct {
 	net.Conn
-	taps []ConnTap
+	observers []ConnObserver
 }
 
-func (c *tappedConn) Read(p []byte) (int, error) {
+func (c *observedConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
-		for _, t := range c.taps {
-			t.ClientData(p[:n])
+		for _, o := range c.observers {
+			o.ClientData(p[:n])
 		}
 	}
 	return n, err
 }
 
-func (c *tappedConn) Write(p []byte) (int, error) {
+func (c *observedConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if n > 0 {
-		for _, t := range c.taps {
-			t.ServerData(p[:n])
+		for _, o := range c.observers {
+			o.ServerData(p[:n])
 		}
 	}
 	return n, err

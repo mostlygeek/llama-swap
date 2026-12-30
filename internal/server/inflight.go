@@ -350,14 +350,14 @@ func copyMetadata(metadata map[string]string) map[string]string {
 	return out
 }
 
-// inflightTap reports a response's headers and size to the tracker.
-type inflightTap struct {
+// inflightObserver reports a response's headers and size to the tracker.
+type inflightObserver struct {
 	tracker *inflightTracker
 	id      string
 }
 
-func (t *inflightTap) Header(_ int, h http.Header) { t.tracker.SetResponseHeaders(t.id, h) }
-func (t *inflightTap) Data(p []byte)               { t.tracker.AddResponseBytes(t.id, len(p)) }
+func (o *inflightObserver) Header(_ int, h http.Header) { o.tracker.SetResponseHeaders(o.id, h) }
+func (o *inflightObserver) Data(p []byte)               { o.tracker.AddResponseBytes(o.id, len(p)) }
 
 // CreateInflightMiddleware returns middleware that tracks model-dispatched
 // requests until downstream handling completes.
@@ -377,7 +377,7 @@ func CreateInflightMiddleware(t *inflightTracker, cfg config.Config) chain.Middl
 			defer t.Remove(id)
 
 			ex := exchange.Wrap(w)
-			ex.Attach(&inflightTap{tracker: t, id: id})
+			ex.Attach(&inflightObserver{tracker: t, id: id})
 			next.ServeHTTP(ex, r)
 		})
 	}
@@ -420,7 +420,7 @@ func CreateUpstreamInflightMiddleware(t *inflightTracker, cfg config.Config) cha
 			defer t.Remove(id)
 
 			ex := exchange.Wrap(w)
-			ex.Attach(&inflightTap{tracker: t, id: id})
+			ex.Attach(&inflightObserver{tracker: t, id: id})
 			next.ServeHTTP(ex, r)
 		})
 	}

@@ -13,8 +13,8 @@ import (
 )
 
 // CreateMetricsMiddleware returns middleware that records token metrics for
-// model-dispatched POST requests. It resolves the model, taps the response for
-// token usage and the capture, and files the row once the upstream handler
+// model-dispatched POST requests. It resolves the model, observes the response
+// for token usage and the capture, and files the row once the upstream handler
 // returns.
 //
 // /v1/realtime websocket upgrades are recorded too, once per session when the
@@ -94,7 +94,7 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 			r = r.WithContext(ctx)
 
 			ex := exchange.Wrap(w)
-			resp := newResponseTap(ex, r.URL.Path, h, capturing && cf&captureRespBody != 0)
+			resp := newResponseObserver(ex, r.URL.Path, h, capturing && cf&captureRespBody != 0)
 			ex.Attach(resp)
 			var session *realtimeSession
 			if websocket {

@@ -20,7 +20,7 @@ const (
 //
 // Only the request goroutine writes it, and only before it passes on the
 // upstream's response. Readers are the metrics middleware, once the handler
-// returned, and its response tap, on whichever goroutine is writing the
+// returned, and its response observer, on whichever goroutine is writing the
 // response. The router stops its loading messages before it fills this in, so
 // neither needs a lock.
 type Request struct {

@@ -25,16 +25,17 @@ Three packages are involved:
    sets `Route` local and `Upstream` from the process's detected `Info`;
    `internal/router/peer.go` sets `Route`, `PeerID` and the `Upstream`
    guessed from the peer's proxy host with `hint.ForURL`.
-4. While the response is sent, `responseTap` (`internal/server/response_tap.go`)
-   feeds an event stream to a `usage.Stream`, which picks an extractor with
-   `extractorFor` once the hint names the route.
+4. While the response is sent, `responseObserver`
+   (`internal/server/response_observer.go`) feeds an event stream to a
+   `usage.Stream`, which picks an extractor with `extractorFor` once the hint
+   names the route.
 5. After the handler returns, `metricsMonitor.record`
    (`internal/server/metrics.go`) takes the stream's result. JSON and
    compressed bodies were kept whole and go through `usage.Extract` instead.
 
-The tap sees the response through an `exchange.Writer`
+The observer sees the response through an `exchange.Writer`
 (`internal/server/exchange`), which stands in for the `http.ResponseWriter`
-and shows taps what the client was sent.
+and shows observers what the client was sent.
 
 ## Hints (`internal/hint`)
 

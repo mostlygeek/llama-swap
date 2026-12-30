@@ -14,12 +14,12 @@ import (
 // httputil.ReverseProxy copies raw bytes between the client and the upstream,
 // and no response body ever reaches the metrics recorder. To still file an
 // activity row, a realtimeSession is attached to the hijacked connection as an
-// exchange.ConnTap. Both directions pass through a websocket frame reader,
+// exchange.ConnObserver. Both directions pass through a websocket frame reader,
 // which hands it each JSON event to tally. The row is written when the socket
 // closes.
 //
-// The tap only reads; it never changes, delays or drops a byte. Anything it
-// cannot follow (an unknown opcode, a message over maxRealtimeMessage) is
+// The observer only reads; it never changes, delays or drops a byte. Anything
+// it cannot follow (an unknown opcode, a message over maxRealtimeMessage) is
 // skipped and the bytes still flow.
 
 // maxRealtimeMessage caps one buffered websocket message. Realtime events are
@@ -108,7 +108,7 @@ func (p *wsReader) parse() []byte {
 			return nil
 		}
 
-		// Unmasked in place: these bytes are the tap's own copy, already
+		// Unmasked in place: these bytes are the observer's own copy, already
 		// forwarded, so nothing else sees the change. endFrame copies what
 		// it keeps into p.msg, so p.buf and p.msg are the only buffers and
 		// both are reused for the life of the connection.
@@ -337,6 +337,6 @@ func audioSeconds(bytes int64, rate int) string {
 	return fmt.Sprintf("%.1fs", float64(bytes)/2/float64(rate))
 }
 
-// ClientData and ServerData implement exchange.ConnTap.
+// ClientData and ServerData implement exchange.ConnObserver.
 func (s *realtimeSession) ClientData(p []byte) { s.client.feed(p) }
 func (s *realtimeSession) ServerData(p []byte) { s.server.feed(p) }

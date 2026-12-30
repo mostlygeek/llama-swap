@@ -292,7 +292,7 @@ func (mp *metricsMonitor) recordRealtime(modelID string, task hint.Task, r *http
 // can be inspected without storing unreadable raw response bytes. reqBody and
 // reqHeaders are the request data buffered before dispatch. task is the kind
 // of inference, from the metered route table.
-func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request, resp *responseTap, cf captureFields, reqBody []byte, reqHeaders map[string]string) {
+func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request, resp *responseObserver, cf captureFields, reqBody []byte, reqHeaders map[string]string) {
 	ex := resp.ex
 	tm, upstream := mp.newEntry(modelID, task, r, ex, resp.start)
 
