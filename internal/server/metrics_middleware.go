@@ -95,6 +95,7 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 
 			ex := exchange.Wrap(w)
 			resp := newResponseObserver(ex, r.URL.Path, h, capturing && cf&captureRespBody != 0)
+			resp.noUsage = noUsageRoutes[checkPath]
 			ex.Attach(resp)
 			var session *realtimeSession
 			if websocket {

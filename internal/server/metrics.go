@@ -354,7 +354,7 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 	var u usage.Usage
 	if resp.stream != nil {
 		u, err = resp.stream.Usage()
-	} else {
+	} else if !resp.noUsage {
 		u, err = usage.Extract(upstream, r.URL.Path, ex.Header().Get("Content-Type"), body, resp.start)
 	}
 	if err != nil {

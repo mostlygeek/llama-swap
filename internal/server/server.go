@@ -171,6 +171,8 @@ var modelPostJSONRoutes = []string{
 	"/v1/audio/speech",
 	"/v1/audio/voices",
 	"/v1/images/generations",
+	// Gufo, which also takes it as multipart/form-data
+	"/v1/images/upscale",
 	"/sdapi/v1/txt2img",
 	"/sdapi/v1/img2img",
 	"/v1/systemone",
@@ -234,6 +236,7 @@ var meteredRoutes = map[string]hint.Task{
 	"/v1/images/generations": hint.TaskImageGeneration,
 	"/sdapi/v1/txt2img":      hint.TaskImageGeneration,
 	"/v1/images/edits":       hint.TaskImageEdit,
+	"/v1/images/upscale":     hint.TaskImageEdit,
 	"/sdapi/v1/img2img":      hint.TaskImageEdit,
 
 	"/v1/audio/speech":         hint.TaskSpeech,
@@ -254,6 +257,12 @@ var meteredRoutes = map[string]hint.Task{
 	"/v/embeddings":            hint.TaskEmbedding,
 	"/v/rerank":                hint.TaskRerank,
 	"/v/reranking":             hint.TaskRerank,
+}
+
+// noUsageRoutes are metered routes that answer with a large JSON document and
+// no usage in it, so the answer is not kept to read any.
+var noUsageRoutes = map[string]bool{
+	"/v1/images/upscale": true,
 }
 
 // meteredTask reports the task for a metered endpoint path, and whether the
@@ -547,6 +556,9 @@ func (s *Server) routes() {
 		rt.handleFunc(api.cancelMethod+" "+api.jobsPath+"/{id}"+api.cancelSuffix, grant.Inference, job)
 		if !api.inlineResult {
 			rt.handleFunc("GET "+api.jobsPath+"/{id}/content", grant.Inference, job)
+		}
+		for _, extra := range api.extras {
+			rt.handleFunc("GET "+api.jobsPath+"/{id}"+extra, grant.Inference, job)
 		}
 	}
 
