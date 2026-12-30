@@ -1,11 +1,11 @@
 // Package usage reads token usage from inference server responses and
 // normalizes it to store.TokenMetrics. Each upstream has an extractor in
-// <upstream>.go; Extract picks one from the request's hint.Upstream. See
+// <upstream>.go, picked by the request's hint.Upstream. Extract reads a
+// complete body; Stream reads an event stream while it arrives. See
 // docs/development/upstream-compat.md.
 package usage
 
 import (
-	"bytes"
 	"fmt"
 	"mime"
 	"strings"
@@ -80,35 +80,47 @@ func extractorFor(u hint.Upstream) usageExtractor {
 	}
 }
 
-// Extract runs a decoded (already decompressed) response body through
-// the extractor for u. A server-sent event stream is fed one data: line at a
-// time; anything else is parsed as one JSON document.
-func Extract(u hint.Upstream, path, contentType string, body []byte, start time.Time) (Usage, error) {
-	// Missing Content-Type retains compatibility with servers that omit it.
-	// Explicit binary/text responses carry no JSON token usage.
-	mediaType, _, _ := mime.ParseMediaType(contentType)
-	if contentType != "" && mediaType != "application/json" &&
-		!strings.HasSuffix(mediaType, "+json") && mediaType != "text/event-stream" {
-		return Usage{}, nil
-	}
-	p := extractorFor(u).newParser(path, start)
+// Format says how a response body can carry usage.
+type Format int
 
-	if mediaType == "text/event-stream" {
-		forEachSSEData(body, func(data []byte) {
-			if gjson.ValidBytes(data) {
-				p.event(gjson.ParseBytes(data))
-			}
-		})
-		usage := p.usage()
-		if !usage.Found {
-			return Usage{}, fmt.Errorf("no valid JSON data found in stream")
-		}
-		return usage, nil
+const (
+	// FormatNone bodies (audio, images, plain text) carry no JSON usage.
+	FormatNone Format = iota
+	// FormatJSON bodies are one JSON document.
+	FormatJSON
+	// FormatStream bodies are a server-sent event stream; see Stream.
+	FormatStream
+)
+
+// FormatOf returns the Format of a response with the given Content-Type. A
+// missing one counts as JSON, for servers that omit it.
+func FormatOf(contentType string) Format {
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	switch {
+	case mediaType == "text/event-stream":
+		return FormatStream
+	case contentType == "", mediaType == "application/json", strings.HasSuffix(mediaType, "+json"):
+		return FormatJSON
+	}
+	return FormatNone
+}
+
+// Extract runs a complete, decoded (already decompressed) response body
+// through the extractor for u.
+func Extract(u hint.Upstream, path, contentType string, body []byte, start time.Time) (Usage, error) {
+	switch FormatOf(contentType) {
+	case FormatNone:
+		return Usage{}, nil
+	case FormatStream:
+		s := NewStream(path, start, func() (hint.Upstream, bool) { return u, true })
+		s.Write(body)
+		return s.Usage()
 	}
 
 	if !gjson.ValidBytes(body) {
 		return Usage{}, fmt.Errorf("invalid JSON in response body")
 	}
+	p := extractorFor(u).newParser(path, start)
 	parsed := gjson.ParseBytes(body)
 	p.event(parsed)
 	usage := p.usage()
@@ -118,33 +130,6 @@ func Extract(u hint.Upstream, path, contentType string, body []byte, start time.
 		usage.Found = true
 	}
 	return usage, nil
-}
-
-// forEachSSEData calls fn with the payload of every non-empty data: line in
-// an event stream, skipping the [DONE] terminator.
-func forEachSSEData(body []byte, fn func(data []byte)) {
-	prefix := []byte("data:")
-	for offset := 0; offset < len(body); {
-		nl := bytes.IndexByte(body[offset:], '\n')
-		var line []byte
-		if nl == -1 {
-			line = body[offset:]
-			offset = len(body)
-		} else {
-			line = body[offset : offset+nl]
-			offset += nl + 1
-		}
-
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 || !bytes.HasPrefix(line, prefix) {
-			continue
-		}
-		data := bytes.TrimSpace(line[len(prefix):])
-		if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
-			continue
-		}
-		fn(data)
-	}
 }
 
 // apiUsage holds the token counts read from an API usage block. Each wire

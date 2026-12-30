@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/binary"
 	"fmt"
-	"net"
 	"strconv"
 	"sync"
 	"time"
@@ -14,10 +13,10 @@ import (
 // Realtime sessions (/v1/realtime) are websockets: once the upgrade is done
 // httputil.ReverseProxy copies raw bytes between the client and the upstream,
 // and no response body ever reaches the metrics recorder. To still file an
-// activity row, the hijacked client connection is wrapped so both directions
-// pass through a websocket frame reader, which hands each JSON event to a
-// realtimeSession that tallies the session. The row is written when the
-// socket closes.
+// activity row, a realtimeSession is attached to the hijacked connection as an
+// exchange.ConnTap. Both directions pass through a websocket frame reader,
+// which hands it each JSON event to tally. The row is written when the socket
+// closes.
 //
 // The tap only reads; it never changes, delays or drops a byte. Anything it
 // cannot follow (an unknown opcode, a message over maxRealtimeMessage) is
@@ -338,25 +337,6 @@ func audioSeconds(bytes int64, rate int) string {
 	return fmt.Sprintf("%.1fs", float64(bytes)/2/float64(rate))
 }
 
-// realtimeConn is the hijacked client connection with both directions
-// copied into the session's frame readers.
-type realtimeConn struct {
-	net.Conn
-	session *realtimeSession
-}
-
-func (c *realtimeConn) Read(b []byte) (int, error) {
-	n, err := c.Conn.Read(b)
-	if n > 0 {
-		c.session.client.feed(b[:n])
-	}
-	return n, err
-}
-
-func (c *realtimeConn) Write(b []byte) (int, error) {
-	n, err := c.Conn.Write(b)
-	if n > 0 {
-		c.session.server.feed(b[:n])
-	}
-	return n, err
-}
+// ClientData and ServerData implement exchange.ConnTap.
+func (s *realtimeSession) ClientData(p []byte) { s.client.feed(p) }
+func (s *realtimeSession) ServerData(p []byte) { s.server.feed(p) }
