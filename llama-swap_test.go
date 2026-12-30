@@ -137,6 +137,180 @@ models:
 	assert.Equal(t, "config is valid: 1 model(s), 0 peer(s)\n", buf.String())
 }
 
+func writePrintConfigFixture(t *testing.T) string {
+	t.Helper()
+	configPath := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+startPort: 9100
+macros:
+  kv: --cache-type-k q4_0
+models:
+  zeta:
+    cmd: zeta-server --port ${PORT} ${kv}
+    env:
+      - HF_TOKEN=supersecretvalue
+  alpha:
+    cmd: alpha-server --port ${PORT}
+`), 0644))
+	return configPath
+}
+
+func TestRunPrintConfig_ExpandsMacrosAndPorts(t *testing.T) {
+	for _, path := range []string{".", ""} {
+		t.Run("path="+path, func(t *testing.T) {
+			var buf strings.Builder
+			code := runPrintConfig(writePrintConfigFixture(t), "", path, &buf)
+
+			assert.Equal(t, 0, code)
+			out := buf.String()
+			// Ports follow model-ID order, so alpha gets startPort even
+			// though zeta comes first in the file.
+			assert.Contains(t, out, "alpha-server --port 9100")
+			assert.Contains(t, out, "zeta-server --port 9101 --cache-type-k q4_0")
+			assert.NotContains(t, out, "${kv}")
+			assert.NotContains(t, out, "${PORT}")
+		})
+	}
+}
+
+func TestRunPrintConfig_Subtree(t *testing.T) {
+	for _, path := range []string{"models.zeta", ".models.zeta"} {
+		t.Run(path, func(t *testing.T) {
+			var buf strings.Builder
+			code := runPrintConfig(writePrintConfigFixture(t), "", path, &buf)
+
+			assert.Equal(t, 0, code)
+			assert.Contains(t, buf.String(), "zeta-server --port 9101")
+			assert.NotContains(t, buf.String(), "alpha-server")
+		})
+	}
+}
+
+func TestRunPrintConfig_UnknownPath(t *testing.T) {
+	var buf strings.Builder
+	code := runPrintConfig(writePrintConfigFixture(t), "", "models.nope", &buf)
+
+	assert.Equal(t, 1, code)
+	assert.Contains(t, buf.String(), "not found")
+	assert.Contains(t, buf.String(), "models")
+}
+
+func TestRunPrintConfig_RedactsSecrets(t *testing.T) {
+	var buf strings.Builder
+	code := runPrintConfig(writePrintConfigFixture(t), "", ".", &buf)
+
+	assert.Equal(t, 0, code)
+	assert.Contains(t, buf.String(), "HF_TOKEN")
+	assert.NotContains(t, buf.String(), "supersecretvalue")
+}
+
+func TestRunPrintConfig_RedactsSelectedSecretPath(t *testing.T) {
+	var buf strings.Builder
+	code := runPrintConfig(writePrintConfigFixture(t), "", "models.zeta.env", &buf)
+
+	assert.Equal(t, 0, code)
+	assert.Contains(t, buf.String(), "HF_TOKEN")
+	assert.NotContains(t, buf.String(), "supersecretvalue")
+}
+
+func TestRunPrintConfig_OmitsMacroDeclarations(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+macros:
+  k: plain-global-secret
+models:
+  m1:
+    macros:
+      lk: plain-local-secret
+    cmd: server --port ${PORT} --api-key ${k} --other-key ${lk}
+`), 0644))
+
+	var buf strings.Builder
+	code := runPrintConfig(configPath, "", ".", &buf)
+
+	assert.Equal(t, 0, code)
+	out := buf.String()
+	assert.Contains(t, out, "server --port")
+	assert.NotContains(t, out, "plain-global-secret")
+	assert.NotContains(t, out, "plain-local-secret")
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, os.ErrClosed }
+
+func TestRunPrintConfig_WriteError(t *testing.T) {
+	code := runPrintConfig(writePrintConfigFixture(t), "", ".", failingWriter{})
+
+	assert.Equal(t, 1, code)
+}
+
+func TestRunPrintConfig_KeepsPIDInCmdStop(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+models:
+  model1:
+    cmd: server --port ${PORT}
+    cmdStop: stopper --pid ${PID}
+`), 0644))
+
+	var buf strings.Builder
+	code := runPrintConfig(configPath, "", "models.model1", &buf)
+
+	assert.Equal(t, 0, code)
+	assert.Contains(t, buf.String(), "stopper --pid ${PID}")
+}
+
+func TestRunPrintConfig_ConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.yml"), []byte(`
+models:
+  dirmodel:
+    cmd: server --port ${PORT}
+`), 0644))
+
+	var buf strings.Builder
+	code := runPrintConfig("", dir, "models", &buf)
+
+	assert.Equal(t, 0, code)
+	assert.Contains(t, buf.String(), "dirmodel")
+}
+
+func TestRunPrintConfig_MissingAuthFile(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+auth:
+  - use: authFile
+    settings:
+      path: `+filepath.Join(dir, "missing.yaml")+`
+models:
+  model1:
+    cmd: server --port ${PORT}
+`), 0644))
+
+	var buf strings.Builder
+	code := runPrintConfig(configPath, "", ".", &buf)
+
+	assert.Equal(t, 1, code)
+	assert.Contains(t, buf.String(), "building auth hooks")
+}
+
+func TestRunPrintConfig_BrokenConfig(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+models:
+  model1:
+    cmd: server --port ${PORT} ${UNKNOWN_MACRO}
+`), 0644))
+
+	var buf strings.Builder
+	code := runPrintConfig(configPath, "", ".", &buf)
+
+	assert.Equal(t, 1, code)
+	assert.Contains(t, buf.String(), "failed to load config")
+}
+
 func TestServeUnixHTTP_SocketLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses Unix filesystem socket semantics")
