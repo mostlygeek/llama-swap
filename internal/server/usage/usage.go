@@ -34,7 +34,7 @@ type usageExtractor interface {
 	newParser(path string, start time.Time) usageParser
 }
 
-// usageParser is fed every JSON event of one response: each SSE data: line,
+// usageParser is fed every JSON event of one response: each SSE event,
 // or the whole body once for a non-streaming response.
 type usageParser interface {
 	event(ev gjson.Result)

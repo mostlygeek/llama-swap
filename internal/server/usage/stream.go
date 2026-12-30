@@ -9,13 +9,17 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// Only multiline assembly is capped. Complete JSON lines of any size
+// still go straight to the parser.
+const maxPendingEventBytes = 64 << 10
+
 var (
 	sseDataPrefix = []byte("data:")
 	sseDone       = []byte("[DONE]")
 )
 
 // Stream reads usage from a server-sent event stream as it arrives, holding
-// no more than the line being received.
+// only the unfinished event once the upstream is known.
 type Stream struct {
 	path     string
 	start    time.Time
@@ -24,6 +28,7 @@ type Stream struct {
 	parser  usageParser // nil until the upstream is known
 	buf     []byte      // received, not yet parsed
 	scanned int         // length of buf known to hold no newline
+	pending []byte      // data fields of an unfinished multiline event
 	err     error       // a parser panicked; the rest is ignored
 }
 
@@ -71,7 +76,9 @@ func (s *Stream) Usage() (u Usage, err error) {
 	}
 	s.parseLines()
 	s.parseLine(s.buf)
+	s.flushEvent()
 	s.buf = nil
+	s.pending = nil
 	if u = s.parser.usage(); !u.Found {
 		return Usage{}, fmt.Errorf("no valid JSON data found in stream")
 	}
@@ -84,6 +91,7 @@ func (s *Stream) recoverParser() {
 	if r := recover(); r != nil {
 		s.err = fmt.Errorf("usage parser panicked: %v", r)
 		s.buf = nil
+		s.pending = nil
 	}
 }
 
@@ -108,16 +116,54 @@ func (s *Stream) parseLines() {
 	}
 }
 
-// parseLine feeds a data: line to the parser. Other lines, the [DONE]
-// terminator and invalid JSON are skipped.
+// parseLine handles complete JSON lines immediately, even when an upstream
+// omits the blank separators between events.
 func (s *Stream) parseLine(line []byte) {
-	data, ok := bytes.CutPrefix(bytes.TrimSpace(line), sseDataPrefix)
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		s.flushEvent()
+		return
+	}
+	data, ok := bytes.CutPrefix(line, sseDataPrefix)
 	if !ok {
 		return
 	}
 	data = bytes.TrimSpace(data)
-	if len(data) == 0 || bytes.Equal(data, sseDone) || !gjson.ValidBytes(data) {
+	if len(data) == 0 || bytes.Equal(data, sseDone) {
 		return
 	}
+	if len(s.pending) == 0 && s.parseData(data) {
+		return
+	}
+	// A bad line followed by a stream without blank separators must not
+	// turn the rest of the response into one growing event.
+	if len(s.pending)+len(data)+1 > maxPendingEventBytes {
+		s.flushEvent()
+		s.pending = nil
+		s.parseData(data)
+		return
+	}
+	s.pending = append(s.pending, data...)
+	s.pending = append(s.pending, '\n')
+}
+
+func (s *Stream) flushEvent() {
+	if len(s.pending) == 0 {
+		return
+	}
+	if !s.parseData(s.pending) {
+		// A malformed line must not hide later complete JSON lines.
+		for line := range bytes.Lines(s.pending) {
+			s.parseData(line)
+		}
+	}
+	s.pending = s.pending[:0]
+}
+
+func (s *Stream) parseData(data []byte) bool {
+	if !gjson.ValidBytes(data) {
+		return false
+	}
 	s.parser.event(gjson.ParseBytes(data))
+	return true
 }

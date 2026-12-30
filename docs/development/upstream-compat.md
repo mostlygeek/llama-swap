@@ -97,9 +97,12 @@ extra endpoints) and add `TestCapcompat_Detect<Server>` in
 ## Usage extraction (`internal/server/usage`)
 
 Each upstream has an extractor in `<upstream>.go` implementing
-`usageExtractor`. A parser receives every JSON event (each SSE `data:` line,
-or the whole body once) and returns a `Usage` at the end. Stream events arrive
-while the client is being served, so keep `event` cheap.
+`usageExtractor`. A parser receives one JSON document per SSE event or the
+whole body once for a non-streaming response. Multiple `data:` lines in an
+event are joined with newlines up to 64 KiB. Beyond that, the reader falls
+back to individual lines. Complete single-line events have no such limit.
+The parser returns a `Usage` at the end. Stream events arrive while the
+client is being served, so keep `event` cheap.
 
 Building blocks in `usage.go`:
 

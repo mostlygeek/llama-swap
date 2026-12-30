@@ -3,6 +3,7 @@ package usage
 import (
 	"bytes"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,35 @@ func TestStream_AnyChunking(t *testing.T) {
 		assert.Equal(t, 3, u.Tokens.InputTokens, "chunk size %d", size)
 		assert.Equal(t, 4, u.Tokens.OutputTokens, "chunk size %d", size)
 	}
+}
+
+func TestStream_MultilineUsage(t *testing.T) {
+	const body = "event: message_start\r\n" +
+		"data: {\"message\":{\"usage\":{\r\n" +
+		": keep-alive\r\n" +
+		"data:\"input_tokens\":7,\"cache_read_input_tokens\":2}}}\r\n\r\n" +
+		"event: message_delta\r\n" +
+		"data: {\"usage\":\r\n" +
+		"data: {\"output_tokens\":4}}"
+	for size := 1; size <= len(body); size++ {
+		s := NewStream("/v1/messages", time.Now(), func() (hint.Upstream, bool) { return hint.Anthropic, true })
+		for chunk := range slices.Chunk([]byte(body), size) {
+			s.Write(chunk)
+			clear(chunk)
+		}
+		u, err := s.Usage()
+		require.NoError(t, err, "chunk size %d", size)
+		assert.Equal(t, 9, u.Tokens.InputTokens, "input_tokens + cache_read_input_tokens")
+		assert.Equal(t, 2, u.Tokens.CachedTokens)
+		assert.Equal(t, 4, u.Tokens.OutputTokens)
+	}
+}
+
+func TestStream_DoesNotJoinSeparateEvents(t *testing.T) {
+	s := newTestStream()
+	s.Write([]byte("data: {\"usage\":\n\ndata: {\"prompt_tokens\":3}}\n\n"))
+	_, err := s.Usage()
+	assert.ErrorContains(t, err, "no valid JSON data found in stream")
 }
 
 func TestStream_HoldsOnlyTheUnfinishedLine(t *testing.T) {
@@ -91,4 +121,21 @@ func TestStream_LongLineIsNotRecopied(t *testing.T) {
 	}
 	assert.Less(t, time.Since(start), 2*time.Second)
 	assert.Len(t, s.buf, 16<<20)
+}
+
+func TestStream_MalformedLineDoesNotHoldTheRestOfTheStream(t *testing.T) {
+	s := newTestStream()
+	s.Write([]byte("data: {bad json}\ndata: {\"usage\":{\"prompt_tokens\":7}}\n"))
+	line := []byte("data: {\"text\":\"" + strings.Repeat("x", 4096) + "\"}\n")
+	for range 256 {
+		s.Write(line)
+	}
+	// No blank line or end of stream has arrived yet.
+	assert.Equal(t, 7, s.parser.usage().Tokens.InputTokens)
+	assert.Zero(t, len(s.pending))
+	s.Write([]byte("data: {\"usage\":{\"completion_tokens\":4}}\n\n"))
+	u, err := s.Usage()
+	require.NoError(t, err)
+	assert.Equal(t, 7, u.Tokens.InputTokens)
+	assert.Equal(t, 4, u.Tokens.OutputTokens)
 }
