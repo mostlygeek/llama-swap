@@ -28,6 +28,9 @@
         capabilities: { out: ["image"] },
       };
       const available = [model, { ...model, id: "second-image" }];
+      if (new URLSearchParams(location.search).has("manyModels")) {
+        available.push(...Array.from({ length: 40 }, (_, i) => ({ ...model, id: "test-model-" + i })));
+      }
       models.set(available);
       // The listing behind the Playground does not know the state of a model.
       playgroundModels.set(available.map(m => ({ ...m, state: "unknown" })));

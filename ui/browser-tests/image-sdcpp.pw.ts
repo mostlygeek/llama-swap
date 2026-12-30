@@ -113,6 +113,80 @@ test("TestImageSdcpp_IgnoresUploadFromPreviousModel", async ({ page }) => {
   await expect(page.getByText("previous.png")).toHaveCount(0);
 });
 
+test("TestImageSdcpp_MenusOnShortScreens", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 420 });
+  await page.goto("/browser-tests/image.html?manyModels");
+  await page.getByRole("combobox", { name: "Model" }).click();
+  const models = page.locator("[data-combobox-viewport]");
+  await expect(models).toHaveCSS("scrollbar-width", "auto");
+  const lastModel = models.getByRole("option").last();
+  await expect(page.getByRole("listbox")).toBeInViewport({ ratio: 0.99 });
+  await expect(lastModel).not.toBeInViewport();
+  await models.hover();
+  await page.mouse.wheel(0, 3000);
+  await expect(lastModel).toBeInViewport();
+  await page.keyboard.press("Escape");
+
+  await page.getByLabel("Image size").click();
+  await expect(page.locator("[data-select-viewport]")).toHaveCSS("scrollbar-width", "auto");
+  await expect(page.locator('[data-select-content][data-state="open"]')).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press("End");
+  await expect(page.getByRole("option", { name: "1024x1792 (SDXL)" })).toBeInViewport();
+});
+
+test("TestImageSdcpp_ScrollLongLoRAList", async ({ page }) => {
+  const loras = Array.from({ length: 60 }, (_, i) => ({ name: "LoRA " + i, path: i + ".safetensors" }));
+  await page.route("**/sdcpp/v1/capabilities?model=test-image", route => route.fulfill({ json: { loras } }));
+  await page.goto("/browser-tests/image.html");
+  await page.getByRole("button", { name: "Settings" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("LoRAs", { exact: true }).click();
+  const picker = dialog.getByRole("combobox", { name: "Add a LoRA" });
+  await picker.click();
+
+  const list = page.getByRole("listbox");
+  const last = list.getByRole("option", { name: "LoRA 59" });
+  await expect(list.locator("[data-combobox-viewport]")).toHaveCSS("scrollbar-width", "auto");
+  await expect(list).toBeInViewport({ ratio: 0.99 });
+  await expect(last).not.toBeInViewport();
+  await list.hover();
+  await page.mouse.wheel(0, 3000);
+  await expect(last).toBeInViewport();
+  await last.click();
+  await expect(dialog.getByText("LoRA 59", { exact: true })).toBeVisible();
+  await expect(picker).toHaveValue("");
+  await picker.fill("ra 42");
+  await expect(list.getByRole("option")).toHaveText(["LoRA 42"]);
+  await picker.press("Enter");
+  await expect(dialog.getByLabel("LoRA strength")).toHaveCount(2);
+  await expect(picker).toHaveValue("");
+  await picker.click();
+  await expect(list.getByRole("option")).toHaveCount(60);
+});
+
+test("TestImageSdapi_SearchAvailableLoRAs", async ({ page }) => {
+  await page.route("**/sdapi/v1/loras?model=test-image", route => route.fulfill({
+    json: [{ name: "Soft light", path: "soft.safetensors" }, { name: "Film", path: "film.safetensors" }],
+  }));
+  await page.goto("/browser-tests/image.html");
+  await page.getByLabel("Image API").click();
+  await page.getByRole("option", { name: "SDAPI", exact: true }).click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Load LoRAs" }).click();
+  const picker = page.getByRole("combobox", { name: "Add a LoRA" });
+  await picker.fill("light");
+  await page.getByRole("option", { name: "Soft light" }).click();
+  await picker.click();
+  await expect(page.getByRole("option")).toHaveText(["Film"]);
+  await picker.fill("light");
+  await expect(page.getByText("No matching LoRAs")).toBeVisible();
+  await picker.press("Escape");
+  await expect(picker).toHaveValue("");
+  await page.getByRole("button", { name: "Remove LoRA" }).click();
+  await picker.click();
+  await expect(page.getByRole("option")).toHaveText(["Soft light", "Film"]);
+});
+
 test("TestImageSdcpp_DiscardUnfinished", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("playground-image-job", JSON.stringify("missing")));
   await page.route("**/sdcpp/v1/jobs/missing", route => route.fulfill({ json: { id: "missing", status: "completed" } }));

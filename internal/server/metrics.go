@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
@@ -18,6 +17,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/server/exchange"
 	"github.com/mostlygeek/llama-swap/internal/server/usage"
 	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -232,25 +232,18 @@ func activitySource(r *http.Request) string {
 	return "ip:" + host
 }
 
-// record parses a completed response body and stores/emits an activity entry.
-// Successful requests store a zstd+CBOR capture (when enabled) with cf
-// controlling which parts are retained. Failed (non-200) requests capture the
-// request only and set ErrorMsg to a description of the failure, so the error
-// can be inspected without storing unreadable raw response bytes. reqBody and
-// reqHeaders are the request data buffered before dispatch. task is the kind
-// of inference, from the metered route table.
 // newEntry starts the activity row for a finished request: what was asked,
-// who asked, where it was routed, and the request's metadata. It also returns
-// the upstream the router detected.
-func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Request, recorder *responseBodyCopier) (ActivityLogEntry, hint.Upstream) {
+// who asked, where it was routed, and the request's metadata. start is when
+// the request began. It also returns the upstream the router detected.
+func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Request, ex *exchange.Writer, start time.Time) (ActivityLogEntry, hint.Upstream) {
 	tm := ActivityLogEntry{
 		Timestamp:       time.Now(),
 		Model:           modelID,
 		Task:            string(task),
 		ReqPath:         r.URL.Path,
-		RespContentType: recorder.Header().Get("Content-Type"),
-		RespStatusCode:  recorder.Status(),
-		DurationMs:      int(time.Since(recorder.StartTime()).Milliseconds()),
+		RespContentType: ex.Header().Get("Content-Type"),
+		RespStatusCode:  ex.Status(),
+		DurationMs:      int(time.Since(start).Milliseconds()),
 		Tokens:          TokenMetrics{ReasoningTokens: -1, PromptMs: -1, DecodeMs: -1, QueueMs: -1, CacheRestoreMs: -1},
 	}
 	tm.Src = activitySource(r)
@@ -282,9 +275,9 @@ func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Reque
 // recordRealtime files one row for a finished /v1/realtime websocket. Its
 // duration is the whole session, and its tokens and metadata are the
 // session's tallies. No capture is kept: the traffic is mostly audio.
-func (mp *metricsMonitor) recordRealtime(modelID string, task hint.Task, r *http.Request, recorder *responseBodyCopier) {
-	tm, _ := mp.newEntry(modelID, task, r, recorder)
-	recorder.realtime.fill(&tm)
+func (mp *metricsMonitor) recordRealtime(modelID string, task hint.Task, r *http.Request, ex *exchange.Writer, start time.Time, session *realtimeSession) {
+	tm, _ := mp.newEntry(modelID, task, r, ex, start)
+	session.fill(&tm)
 	stored, ok := mp.queueMetrics(tm)
 	if !ok {
 		return
@@ -292,8 +285,16 @@ func (mp *metricsMonitor) recordRealtime(modelID string, task hint.Task, r *http
 	mp.emitMetric(stored)
 }
 
-func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request, recorder *responseBodyCopier, cf captureFields, reqBody []byte, reqHeaders map[string]string) {
-	tm, upstream := mp.newEntry(modelID, task, r, recorder)
+// record stores and emits the activity entry for a finished response.
+// Successful requests store a zstd+CBOR capture (when enabled) with cf
+// controlling which parts are retained. Failed (non-200) requests capture the
+// request only and set ErrorMsg to a description of the failure, so the error
+// can be inspected without storing unreadable raw response bytes. reqBody and
+// reqHeaders are the request data buffered before dispatch. task is the kind
+// of inference, from the metered route table.
+func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request, resp *responseObserver, cf captureFields, reqBody []byte, reqHeaders map[string]string) {
+	ex := resp.ex
+	tm, upstream := mp.newEntry(modelID, task, r, ex, resp.start)
 
 	queueAndEmit := func() {
 		stored, ok := mp.queueMetrics(tm)
@@ -309,17 +310,20 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 	// synthesized upstream error message the failure path below would attach.
 	// No capture is stored — there is no response to inspect, and a client
 	// retrying in a loop would otherwise flood the capture store. See #1029.
-	if recorder.Status() == swaputil.StatusClientClosedRequest {
+	if ex.Status() == swaputil.StatusClientClosedRequest {
 		mp.debugf("metrics: client disconnected before response, path=%s", r.URL.Path)
 		tm.ErrorMsg = "client disconnected before response"
 		queueAndEmit()
 		return
 	}
 
-	if recorder.Status() != http.StatusOK {
-		mp.logger.Warnf("non-200 response, recording partial metrics: status=%d, path=%s", recorder.Status(), r.URL.Path)
-		decoded, decErr := mp.decodeResponseBody(recorder, r.URL.Path)
-		tm.ErrorMsg = failedErrorMessage(recorder.Status(), decoded, decErr)
+	if ex.Status() != http.StatusOK {
+		mp.logger.Warnf("non-200 response, recording partial metrics: status=%d, path=%s", ex.Status(), r.URL.Path)
+		decoded, decErr := resp.decodedBody()
+		if decErr != nil {
+			mp.logger.Warnf("metrics: response decompression failed: %v, path=%s", decErr, r.URL.Path)
+		}
+		tm.ErrorMsg = failedErrorMessage(ex.Status(), decoded, decErr)
 		tm.CaptureID = mp.newCaptureID(tm.Timestamp)
 		stored, ok := mp.queueMetrics(tm)
 		if !ok {
@@ -328,30 +332,32 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 		tm = stored
 		// Capture the request only; the failure is surfaced via ErrorMsg
 		// rather than storing the (possibly undisplayable) response body.
-		tm.HasCapture = mp.storeCapture(tm, r, recorder, cf&^captureRespBody, reqBody, reqHeaders, nil)
+		tm.HasCapture = mp.storeCapture(tm, r, ex, cf&^captureRespBody, reqBody, reqHeaders, nil)
 		mp.emitMetric(tm)
 		return
 	}
 
-	body := recorder.body.Bytes()
-	if len(body) == 0 {
+	if resp.size == 0 {
 		mp.logger.Warn("metrics: empty body, recording minimal metrics")
 		queueAndEmit()
 		return
 	}
 
-	if encoding := recorder.Header().Get("Content-Encoding"); encoding != "" {
-		decoded, err := decompressBody(body, encoding)
-		if err != nil {
-			mp.logger.Warnf("metrics: decompression failed: %v, path=%s, recording minimal metrics", err, r.URL.Path)
-			tm.ErrorMsg = fmt.Sprintf("response decompression failed: %v", err)
-			queueAndEmit()
-			return
-		}
-		body = decoded
+	body, err := resp.decodedBody()
+	if err != nil {
+		mp.logger.Warnf("metrics: decompression failed: %v, path=%s, recording minimal metrics", err, r.URL.Path)
+		tm.ErrorMsg = fmt.Sprintf("response decompression failed: %v", err)
+		queueAndEmit()
+		return
 	}
 
-	if u, err := usage.Extract(upstream, r.URL.Path, recorder.Header().Get("Content-Type"), body, recorder.StartTime()); err != nil {
+	var u usage.Usage
+	if resp.stream != nil {
+		u, err = resp.stream.Usage()
+	} else {
+		u, err = usage.Extract(upstream, r.URL.Path, ex.Header().Get("Content-Type"), body, resp.start)
+	}
+	if err != nil {
 		mp.logger.Warnf("metrics: %v, path=%s, recording minimal metrics", err, r.URL.Path)
 	} else if u.Found {
 		tm.Tokens = u.Tokens
@@ -364,7 +370,7 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 		return
 	}
 	tm = stored
-	tm.HasCapture = mp.storeCapture(tm, r, recorder, cf, reqBody, reqHeaders, body)
+	tm.HasCapture = mp.storeCapture(tm, r, ex, cf, reqBody, reqHeaders, body)
 	mp.emitMetric(tm)
 }
 
@@ -373,7 +379,7 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 // was assigned. body is the response body to
 // capture (already decompressed by the caller); pass nil to omit it. Returns
 // true if a capture was stored. A request canSkipCaptures allows is never stored.
-func (mp *metricsMonitor) storeCapture(tm ActivityLogEntry, r *http.Request, recorder *responseBodyCopier, cf captureFields, reqBody []byte, reqHeaders map[string]string, body []byte) bool {
+func (mp *metricsMonitor) storeCapture(tm ActivityLogEntry, r *http.Request, ex *exchange.Writer, cf captureFields, reqBody []byte, reqHeaders map[string]string, body []byte) bool {
 	if !mp.enableCaptures || tm.CaptureID == "" {
 		return false
 	}
@@ -390,7 +396,7 @@ func (mp *metricsMonitor) storeCapture(tm ActivityLogEntry, r *http.Request, rec
 		capture.ReqBody = reqBody
 	}
 	if cf&captureRespHeaders != 0 {
-		capture.RespHeaders = headerMap(recorder.Header())
+		capture.RespHeaders = headerMap(ex.Header())
 		redactHeaders(capture.RespHeaders)
 		delete(capture.RespHeaders, "Content-Encoding")
 	}
@@ -398,27 +404,6 @@ func (mp *metricsMonitor) storeCapture(tm ActivityLogEntry, r *http.Request, rec
 		capture.RespBody = body
 	}
 	return mp.addCapture(tm.CaptureID, capture)
-}
-
-// decodeResponseBody returns the buffered response body, decompressing it when
-// the upstream set a Content-Encoding we recognize. On decompression failure it
-// logs a warning and returns an error so the caller can record a description
-// (via ErrorMsg) instead of storing unreadable raw bytes.
-func (mp *metricsMonitor) decodeResponseBody(recorder *responseBodyCopier, path string) ([]byte, error) {
-	body := recorder.body.Bytes()
-	if len(body) == 0 {
-		return nil, nil
-	}
-	encoding := recorder.Header().Get("Content-Encoding")
-	if encoding == "" {
-		return body, nil
-	}
-	decoded, err := decompressBody(body, encoding)
-	if err != nil {
-		mp.logger.Warnf("metrics: response decompression failed: %v, path=%s", err, path)
-		return nil, err
-	}
-	return decoded, nil
 }
 
 // errorMessagePaths lists JSON paths where a human-readable error message can
@@ -500,108 +485,3 @@ func filterAcceptEncoding(acceptEncoding string) string {
 	}
 	return strings.Join(filtered, ", ")
 }
-
-// responseBodyCopier tees the upstream response to the client while buffering
-// it for metrics parsing. Status defaults to 200 until WriteHeader is called.
-type responseBodyCopier struct {
-	http.ResponseWriter
-	body        *bytes.Buffer
-	tee         io.Writer
-	status      int
-	wroteHeader bool
-	start       time.Time
-
-	// realtime, when set, taps the connection Hijack hands out so a
-	// /v1/realtime websocket can be tallied. See realtime.go.
-	realtime *realtimeSession
-}
-
-func newBodyCopier(w http.ResponseWriter) *responseBodyCopier {
-	buf := &bytes.Buffer{}
-	return &responseBodyCopier{
-		ResponseWriter: w,
-		body:           buf,
-		tee:            io.MultiWriter(w, buf),
-		status:         http.StatusOK,
-		start:          time.Now(),
-	}
-}
-
-func (w *responseBodyCopier) Write(b []byte) (int, error) {
-	if !w.wroteHeader {
-		w.WriteHeader(http.StatusOK)
-	}
-	// On a protocol upgrade (e.g. websocket) the body is raw framed data, not a
-	// metrics-parseable response, so write straight to the client without
-	// buffering a copy we can't use.
-	if w.status == http.StatusSwitchingProtocols {
-		return w.ResponseWriter.Write(b)
-	}
-	return w.tee.Write(b)
-}
-
-func (w *responseBodyCopier) WriteHeader(statusCode int) {
-	// Forward 1xx interim responses (e.g. 100 Continue) without treating them
-	// as the final status.
-	if swaputil.IsInformationalStatus(statusCode) {
-		w.ResponseWriter.WriteHeader(statusCode)
-		return
-	}
-	if w.wroteHeader {
-		return
-	}
-	w.wroteHeader = true
-	w.status = statusCode
-	w.ResponseWriter.WriteHeader(statusCode)
-}
-
-// MarkStatus records code for metrics without writing to the client, and
-// forwards to the wrapped writer so the access-log recorder agrees.
-func (w *responseBodyCopier) MarkStatus(code int) {
-	w.status = code
-	if marker, ok := w.ResponseWriter.(swaputil.StatusMarker); ok {
-		marker.MarkStatus(code)
-	}
-}
-
-// WroteHeader reports whether a response status reached the client.
-func (w *responseBodyCopier) WroteHeader() bool { return w.wroteHeader }
-
-// Flush forwards to the underlying writer so streaming responses still flush.
-func (w *responseBodyCopier) Flush() {
-	f, ok := w.ResponseWriter.(http.Flusher)
-	if !ok {
-		return
-	}
-	// Flushing commits the implicit 200, so the response has started even if
-	// nothing wrote a header. Recorded here for the same reason as in
-	// statusRecorder: the client-closed sentinel must not overwrite it.
-	if !w.wroteHeader {
-		w.WriteHeader(http.StatusOK)
-	}
-	f.Flush()
-}
-
-// Hijack forwards to the underlying writer so httputil.ReverseProxy can take
-// over the connection for websocket upgrades.
-func (w *responseBodyCopier) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	if hj, ok := w.ResponseWriter.(http.Hijacker); ok {
-		conn, brw, err := hj.Hijack()
-		if err != nil {
-			return conn, brw, err
-		}
-		// ReverseProxy hijacks only once the upstream has agreed to switch
-		// protocols, and writes that 101 straight to the connection rather
-		// than through WriteHeader, so note it here.
-		w.status = http.StatusSwitchingProtocols
-		w.wroteHeader = true
-		if w.realtime != nil {
-			conn = &realtimeConn{Conn: conn, session: w.realtime}
-		}
-		return conn, brw, nil
-	}
-	return nil, nil, fmt.Errorf("underlying ResponseWriter does not support hijacking")
-}
-
-func (w *responseBodyCopier) Status() int          { return w.status }
-func (w *responseBodyCopier) StartTime() time.Time { return w.start }

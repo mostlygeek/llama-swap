@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -343,7 +344,16 @@ func (s *FIFO) grantError(req HandlerReq, err error) {
 // one future serving slot until they serve, cancel while waiting, or receive a
 // post-admission error.
 func (s *FIFO) admit(req HandlerReq) bool {
-	if s.reserved[req.Model] >= s.limit(req.Model) {
+	limit := s.limit(req.Model)
+	if s.reserved[req.Model] >= limit && len(s.queued) > 0 {
+		// A retry can arrive before OnCancel frees its place in the queue.
+		before := len(s.queued)
+		s.queued = slices.DeleteFunc(s.queued, s.releaseCancelled)
+		if len(s.queued) != before {
+			broadcastQueuePositions(s.queued)
+		}
+	}
+	if s.reserved[req.Model] >= limit {
 		s.rejectAdmission(req, swaputil.ConcurrencyLimitError{})
 		return false
 	}
@@ -383,6 +393,18 @@ func reqDone(req HandlerReq) <-chan struct{} {
 	return req.Ctx.Done()
 }
 
+// releaseCancelled returns true when the request must be removed from the
+// queue. A late OnCancel then has no reservation left to release.
+func (s *FIFO) releaseCancelled(req HandlerReq) bool {
+	select {
+	case <-reqDone(req):
+		s.release(req.Model)
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *FIFO) release(modelID string) {
 	if s.reserved[modelID] <= 0 {
 		panic(fmt.Sprintf("%s: release without reservation for model %s", s.name, modelID))
@@ -405,6 +427,10 @@ func (s *FIFO) limit(modelID string) int {
 // startSwap records the swap as active and launches it via Effects. It passes
 // the same running set and in-flight counts to the planner for logging.
 func (s *FIFO) startSwap(initial HandlerReq, evict, running []string) {
+	// The caller may have disconnected while the planner chose victims.
+	if s.releaseCancelled(initial) {
+		return
+	}
 	s.nextGeneration++
 	sw := &activeSwap{
 		modelID:    initial.Model,
@@ -447,6 +473,9 @@ func (s *FIFO) drainQueue() {
 	pending := s.queued
 	var remaining []HandlerReq
 	for _, req := range pending {
+		if s.releaseCancelled(req) {
+			continue
+		}
 		state, ok := s.effects.ModelState(req.Model)
 		if !ok {
 			s.grantError(req, ErrModelNotFound)
