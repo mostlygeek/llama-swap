@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LoraPicker from "./LoraPicker.svelte";
   import { models } from "../../stores/api";
   import { fileToDataUrl } from "../../lib/chatImages";
   import {
@@ -288,20 +289,10 @@
                 {:else if !capabilities.loras?.length}
                   <p class="text-xs text-muted-foreground">The server has no LoRAs.</p>
                 {:else}
-                  <Select.Root
-                    type="single"
-                    value=""
-                    onValueChange={(path) => {
-                      if (path) loras = [...loras, { path, multiplier: 1, is_high_noise: false }];
-                    }}
-                  >
-                    <Select.Trigger class="h-8 w-full" aria-label="Add a LoRA">Add a LoRA...</Select.Trigger>
-                    <Select.Content>
-                      {#each capabilities.loras as lora (lora.path)}
-                        <Select.Item value={lora.path}>{lora.name}</Select.Item>
-                      {/each}
-                    </Select.Content>
-                  </Select.Root>
+                  <LoraPicker
+                    loras={capabilities.loras}
+                    onAdd={(path) => (loras = [...loras, { path, multiplier: 1, is_high_noise: false }])}
+                  />
                 {/if}
                 {#each loras as lora, index (index)}
                   <div class="flex flex-wrap items-center gap-2">

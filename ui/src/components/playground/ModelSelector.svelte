@@ -132,7 +132,7 @@
         oninput={handleInput}
       />
       <Combobox.Trigger {disabled} aria-label="Show models" />
-      <Combobox.Content class="max-h-[60vh]">
+      <Combobox.Content>
         {#if visible.length === 0}
           <div class="text-muted-foreground px-3 py-3 text-sm">No models match &quot;{query}&quot;</div>
         {/if}
