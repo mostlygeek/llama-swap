@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -157,49 +158,43 @@ func parseSource(path string) (*yaml.Node, error) {
 		return nil, fmt.Errorf("config %s: top-level YAML must be a mapping", path)
 	}
 
-	if err := checkAliases(root); err != nil {
+	expander := aliasExpander{active: map[*yaml.Node]bool{}}
+	expanded, err := expander.expand(root)
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse config %s: %w", path, err)
 	}
-	return expandAliases(root), nil
+	return expanded, nil
 }
 
-// checkAliases returns an error if an anchor contains itself or the aliases
-// expand to too much, so that expandAliases always ends. The decoder checks
-// both, but it skips merged values that an explicit key overrides, and
-// expandAliases copies those too. Decoding "<<" as a plain key visits them.
-func checkAliases(root *yaml.Node) error {
-	mergeKeys := findMergeKeys(root)
-	for _, key := range mergeKeys {
-		key.Tag = "!!str"
-	}
-	var decoded any
-	err := root.Decode(&decoded)
-	for _, key := range mergeKeys {
-		key.Tag = "!!merge"
-	}
-	return err
+// maxExpandedNodes is far above any real config, but stops an alias bomb.
+const maxExpandedNodes = 1_000_000
+
+// aliasExpander replaces aliases by the value they point to. Anchor names are
+// only unique within one file, and merging can move an alias ahead of its
+// anchor, so aliases have to be resolved before sources are merged into one
+// document. The decoder can't check for loops and excessive aliasing after
+// that, so expand does it.
+type aliasExpander struct {
+	active map[*yaml.Node]bool // anchored nodes that are being expanded
+	count  int
 }
 
-// findMergeKeys returns the "<<" merge keys in n, without following aliases.
-func findMergeKeys(n *yaml.Node) []*yaml.Node {
-	if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!merge" {
-		return []*yaml.Node{n}
-	}
-	var keys []*yaml.Node
-	for _, child := range n.Content {
-		keys = append(keys, findMergeKeys(child)...)
-	}
-	return keys
-}
-
-// expandAliases returns a deep copy of n with every alias replaced by the
-// value it points to. Anchor names are only unique within one file, and
-// merging can move an alias ahead of its anchor, so aliases have to be
-// resolved before sources are merged into one document.
-func expandAliases(n *yaml.Node) *yaml.Node {
+// expand returns a deep copy of n without aliases.
+func (e *aliasExpander) expand(n *yaml.Node) (*yaml.Node, error) {
 	if n.Kind == yaml.AliasNode {
-		return expandAliases(n.Alias)
+		return e.expand(n.Alias)
 	}
+	if e.active[n] {
+		return nil, fmt.Errorf("line %d: anchor '%s' value contains itself", n.Line, n.Anchor)
+	}
+	if e.count++; e.count > maxExpandedNodes {
+		return nil, errors.New("document contains excessive aliasing")
+	}
+	if n.Anchor != "" {
+		e.active[n] = true
+		defer delete(e.active, n)
+	}
+
 	expanded := *n
 	expanded.Anchor = ""
 	// yaml.v3 can write a comment inside a flow list or map in a way that
@@ -207,9 +202,13 @@ func expandAliases(n *yaml.Node) *yaml.Node {
 	expanded.HeadComment, expanded.LineComment, expanded.FootComment = "", "", ""
 	expanded.Content = make([]*yaml.Node, len(n.Content))
 	for i, child := range n.Content {
-		expanded.Content[i] = expandAliases(child)
+		node, err := e.expand(child)
+		if err != nil {
+			return nil, err
+		}
+		expanded.Content[i] = node
 	}
-	return &expanded
+	return &expanded, nil
 }
 
 // mergeNodes merges src into dst (both MappingNodes) in place. Keys present in

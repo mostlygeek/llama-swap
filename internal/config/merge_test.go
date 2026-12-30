@@ -455,3 +455,19 @@ models:
 	assert.Equal(t, 100, cfg.Models["m2"].UnloadAfter)
 	assert.Equal(t, "temperature", cfg.Models["m2"].Filters.StripParams)
 }
+
+// TestLoadConfigSources_OverriddenMergeValueWithListKey verifies that a merged
+// value that no key uses may have a key that Go maps don't support.
+func TestLoadConfigSources_OverriddenMergeValueWithListKey(t *testing.T) {
+	path := writeYAML(t, t.TempDir(), "a.yaml", `defs: &common
+  <<: {unused: {[a, b]: leaf}}
+  unused: ok
+models:
+  m1:
+    cmd: echo m1 ${PORT}
+`)
+
+	cfg, err := LoadConfigSources(path, "")
+	require.NoError(t, err)
+	assert.Contains(t, cfg.Models, "m1")
+}
