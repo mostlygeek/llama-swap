@@ -70,6 +70,11 @@ func (f Filters) SanitizedSetParamsByID(requestedModelID string) (map[string]any
 		return nil, nil, nil
 	}
 	params, found := f.SetParamsByID[requestedModelID]
+	if !found {
+		if trimmed := strings.TrimSpace(requestedModelID); trimmed != requestedModelID {
+			params, found = f.SetParamsByID[trimmed]
+		}
+	}
 	if !found || len(params) == 0 {
 		return nil, nil, nil
 	}

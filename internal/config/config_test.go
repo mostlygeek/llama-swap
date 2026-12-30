@@ -167,6 +167,59 @@ models:
 	require.EqualError(t, err, `model local-chat alias "chat" conflicts with an existing model ID`)
 }
 
+func TestConfig_ModelAliasesAreTrimmed(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  router:
+    cmd: echo ${PORT}
+    aliases: [" alias-one ", "alias-two"]
+`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"alias-one", "alias-two"}, cfg.Models["router"].Aliases)
+	realName, found := cfg.RealModelName("alias-one")
+	require.True(t, found)
+	assert.Equal(t, "router", realName)
+}
+
+func TestConfig_ModelAliasValidationAfterTrim(t *testing.T) {
+	tests := []struct {
+		name    string
+		alias   string
+		wantErr string
+	}{
+		{"empty", `"   "`, "model router has an empty alias"},
+		{"padding self", `" router "`, "model router alias must not equal its own model ID"},
+		{"padding model ID", `" chat "`, `model router alias "chat" conflicts with an existing model ID`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  router:
+    proxy: "http://127.0.0.1:8080"
+    aliases: [` + tc.alias + `]
+  chat:
+    proxy: "http://127.0.0.1:8081"
+`))
+			require.EqualError(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestConfig_ModelAliasDuplicateAfterTrim(t *testing.T) {
+	_, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  model1:
+    proxy: "http://127.0.0.1:8080"
+    aliases: [" shared "]
+  model2:
+    proxy: "http://127.0.0.1:8081"
+    aliases: ["shared"]
+`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "duplicate alias shared")
+}
+
 func TestConfig_ModelCmdMustNotBeEmpty(t *testing.T) {
 	tests := map[string]string{
 		"missing": `

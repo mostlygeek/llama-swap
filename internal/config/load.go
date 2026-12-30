@@ -127,7 +127,12 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	// Populate the aliases map
 	config.aliases = make(map[string]string)
 	for modelName, modelConfig := range config.Models {
-		for _, alias := range modelConfig.Aliases {
+		for i, alias := range modelConfig.Aliases {
+			alias = strings.TrimSpace(alias)
+			if alias == "" {
+				return Config{}, fmt.Errorf("model %s has an empty alias", modelName)
+			}
+			modelConfig.Aliases[i] = alias
 			if alias == modelName {
 				return Config{}, fmt.Errorf("model %s alias must not equal its own model ID", modelName)
 			}
@@ -139,6 +144,7 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 			}
 			config.aliases[alias] = modelName
 		}
+		config.Models[modelName] = modelConfig
 	}
 
 	// Sort model IDs for deterministic validation and normalization.
@@ -193,7 +199,16 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		}
 
 		// Auto-register setParamsByID keys as aliases (skip the model's own ID)
-		for key := range modelConfig.Filters.SetParamsByID {
+		rekeyed := make(map[string]map[string]any, len(modelConfig.Filters.SetParamsByID))
+		for rawKey, params := range modelConfig.Filters.SetParamsByID {
+			key := strings.TrimSpace(rawKey)
+			if key == "" {
+				return Config{}, fmt.Errorf("model %s filters.setParamsByID: key %q is empty", modelId, rawKey)
+			}
+			if _, duplicate := rekeyed[key]; duplicate {
+				return Config{}, fmt.Errorf("model %s filters.setParamsByID: key '%s' is repeated after trimming", modelId, key)
+			}
+			rekeyed[key] = params
 			if key == modelId {
 				continue
 			}
@@ -208,6 +223,9 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 			}
 			config.aliases[key] = modelId
 			modelConfig.Aliases = append(modelConfig.Aliases, key)
+		}
+		if len(modelConfig.Filters.SetParamsByID) > 0 {
+			modelConfig.Filters.SetParamsByID = rekeyed
 		}
 
 		if args, err := modelConfig.SanitizedCommand(); err != nil || args[0] == "" {

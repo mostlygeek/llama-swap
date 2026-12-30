@@ -215,6 +215,14 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	data := make([]modelRecord, 0, len(s.cfg.Models)+len(s.cfg.Selectors))
 	running := s.local.RunningModels()
 	modelIDs := make(map[string]struct{})
+	var pins map[string]string
+	if profile, ok := s.cfg.Profiles[s.ActiveProfile()]; ok {
+		pins = profile.Pins
+	}
+	pinnedTarget := func(name string) (string, bool) {
+		target, pinned := pins[name]
+		return target, pinned
+	}
 
 	modelStatus := func(id string) string {
 		if _, ok := running[id]; ok {
@@ -286,22 +294,44 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 
 	for id, mc := range s.cfg.Models {
 		modelIDs[id] = struct{}{}
-		for _, alias := range mc.Aliases {
+		for _, rawAlias := range mc.Aliases {
+			alias := strings.TrimSpace(rawAlias)
+			if alias == "" {
+				continue
+			}
+			if target, pinned := pinnedTarget(alias); pinned {
+				if target == "" {
+					continue
+				}
+				if s.cfg.IncludeAliasesInList {
+					if _, local := s.cfg.RealModelName(target); !local {
+						continue
+					}
+				}
+			}
 			modelIDs[alias] = struct{}{}
 		}
 
-		if mc.Unlisted {
-			continue
-		}
 		// A profile can pin the model and each alias to a different model,
-		// so each name is checked on its own.
-		listModel := s.modelNameGranted(r, id)
+		// so each name is checked on its own. Unlisted hides only the model's
+		// own ID; its aliases still follow includeAliasesInList.
+		listModel := !mc.Unlisted && s.modelNameGrantedWithPins(r, pins, id)
 		var aliases []string
 		if s.cfg.IncludeAliasesInList {
-			for _, alias := range mc.Aliases {
-				if alias := strings.TrimSpace(alias); alias != "" && s.modelNameGranted(r, alias) {
-					aliases = append(aliases, alias)
+			for _, rawAlias := range mc.Aliases {
+				alias := strings.TrimSpace(rawAlias)
+				if alias == "" || alias == id || !s.modelNameGrantedWithPins(r, pins, alias) {
+					continue
 				}
+				if target, pinned := pinnedTarget(alias); pinned {
+					if target == "" {
+						continue
+					}
+					if _, local := s.cfg.RealModelName(target); !local {
+						continue
+					}
+				}
+				aliases = append(aliases, alias)
 			}
 		}
 		if !listModel && len(aliases) == 0 {
@@ -312,7 +342,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		if len(mc.Aliases) > 0 {
 			internalMetadata["aliases"] = mc.Aliases
 		}
-		// Resolved once and reused for the aliases, which describe the same
+		// Resolved once and reused by unpinned aliases, which describe the same
 		// upstream and must not disagree with the model they point at.
 		caps := s.resolveCapabilities(r.Context(), id, mc)
 		upstream := s.localUpstream(r.Context(), id, mc)
@@ -324,17 +354,31 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		}
 
 		for _, alias := range aliases {
-			aliasMetadata := map[string]any{"type": "alias", "modelID": id}
-			if upstream != hint.Unknown {
-				aliasMetadata["upstream"] = string(upstream)
+			aliasID := id
+			aliasMC := mc
+			aliasStatus := status
+			aliasCaps := caps
+			aliasUpstream := upstream
+			if target, pinned := pinnedTarget(alias); pinned && target != "" {
+				if targetID, local := s.cfg.RealModelName(target); local {
+					aliasID = targetID
+					aliasMC = s.cfg.Models[targetID]
+					aliasStatus = modelStatus(targetID)
+					aliasCaps = s.resolveCapabilities(r.Context(), targetID, aliasMC)
+					aliasUpstream = s.localUpstream(r.Context(), targetID, aliasMC)
+				}
+			}
+			aliasMetadata := map[string]any{"type": "alias", "modelID": aliasID}
+			if aliasUpstream != hint.Unknown {
+				aliasMetadata["upstream"] = string(aliasUpstream)
 			}
 			data = append(data, newRecord(
 				alias,
-				mc.Name,
-				mc.Description,
-				mc.Metadata,
-				caps,
-				status,
+				aliasMC.Name,
+				aliasMC.Description,
+				aliasMC.Metadata,
+				aliasCaps,
+				aliasStatus,
 				aliasMetadata,
 			))
 		}
@@ -348,7 +392,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 				resolvedPeer == peerID && resolvedModel == modelID {
 				modelIDs[modelID] = struct{}{}
 			}
-			if !s.modelNameGranted(r, fqn) {
+			if !s.modelNameGrantedWithPins(r, pins, fqn) {
 				continue
 			}
 			if record, ok := s.cfg.PeerModelRecord(peerID, modelID); ok {
@@ -374,7 +418,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		modelIDs[selectorID] = struct{}{}
-		if selector.Unlisted || !s.modelNameGranted(r, selectorID) {
+		if selector.Unlisted || !s.modelNameGrantedWithPins(r, pins, selectorID) {
 			continue
 		}
 		status := "unloaded"
@@ -412,24 +456,25 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		))
 	}
 
-	if profile, ok := s.cfg.Profiles[s.ActiveProfile()]; ok {
-		for pin, target := range profile.Pins {
-			if target == "" {
-				continue
-			}
-			if _, shadowsModel := modelIDs[pin]; shadowsModel || !s.modelNameGranted(r, pin) {
-				continue
-			}
-			data = append(data, newRecord(
-				pin,
-				"",
-				"",
-				nil,
-				config.ModelCapConfig{},
-				"unloaded",
-				map[string]any{"type": "profile"},
-			))
+	for pin, target := range pins {
+		if target == "" {
+			continue
 		}
+		if selector, isSelector := s.cfg.Selectors[target]; isSelector && !s.cfg.SelectorEnabled(selector) {
+			continue
+		}
+		if _, shadowsModel := modelIDs[pin]; shadowsModel || !s.modelNameGrantedWithPins(r, pins, pin) {
+			continue
+		}
+		data = append(data, newRecord(
+			pin,
+			"",
+			"",
+			nil,
+			config.ModelCapConfig{},
+			"unloaded",
+			map[string]any{"type": "profile"},
+		))
 	}
 
 	sort.Slice(data, func(i, j int) bool { return data[i].ID < data[j].ID })
@@ -948,12 +993,24 @@ func appendUniqueString(list []string, values ...string) []string {
 // fully qualified name. A pin selector always picks its first target; any
 // other selector counts when any of its targets does.
 func (s *Server) modelNameGranted(r *http.Request, name string) bool {
+	var pins map[string]string
 	if profile, ok := s.cfg.Profiles[s.ActiveProfile()]; ok {
-		if target := profile.Pins[name]; target != "" {
-			name = target
+		pins = profile.Pins
+	}
+	return s.modelNameGrantedWithPins(r, pins, name)
+}
+
+func (s *Server) modelNameGrantedWithPins(r *http.Request, pins map[string]string, name string) bool {
+	if target, pinned := pins[name]; pinned {
+		if target == "" {
+			return false
 		}
+		name = target
 	}
 	if selector, ok := s.cfg.Selectors[name]; ok {
+		if !s.cfg.SelectorEnabled(selector) {
+			return false
+		}
 		targets := selector.Targets
 		if selector.Strategy == config.SelectorStrategyPin && len(targets) > 0 {
 			targets = targets[:1]

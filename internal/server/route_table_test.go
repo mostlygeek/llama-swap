@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,10 +11,31 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/auth/grant"
+	"github.com/mostlygeek/llama-swap/internal/capcompat"
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type profileSwitchCache struct {
+	onFirstGet func()
+	switched   bool
+}
+
+func (c *profileSwitchCache) Get(context.Context, string) (store.CacheEntry, bool, error) {
+	if !c.switched {
+		c.switched = true
+		if c.onFirstGet != nil {
+			c.onFirstGet()
+		}
+	}
+	return store.CacheEntry{}, false, nil
+}
+
+func (c *profileSwitchCache) Set(context.Context, store.CacheEntry) error { return nil }
+func (c *profileSwitchCache) Delete(context.Context, string) error        { return nil }
+func (c *profileSwitchCache) Prune(context.Context) error                 { return nil }
 
 // TestServer_RouteAccess pins which grant each route needs. A new route must
 // be added here, which makes choosing its grant part of reviewing it.
@@ -264,6 +286,258 @@ profiles:
 	// a is pinned to b; alias-a and extra still reach a.
 	assert.Equal(t, []string{"a", "b"}, list(grant.Inference, grant.Model("b")))
 	assert.Equal(t, []string{"alias-a", "extra", "first-a"}, list(grant.Inference, grant.Model("a")))
+}
+
+func TestServer_ListModelsPinnedAliasUsesTargetData(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+includeAliasesInList: true
+models:
+  a:
+    unlisted: true
+    cmd: echo ${PORT}
+    name: A Name
+    description: A description
+    metadata:
+      origin: a
+    aliases: [public]
+    capabilities:
+      disableAuto: true
+      context: 4096
+  b:
+    cmd: echo ${PORT}
+    name: B Name
+    description: B description
+    metadata:
+      origin: b
+    capabilities:
+      disableAuto: true
+      context: 8192
+profiles:
+  p:
+    pins:
+      public: b
+`))
+	require.NoError(t, err)
+
+	s := grantServer(t, cfg, newStubRouter(nil, ""), grant.Inference, grant.Model("b"))
+	_, err = s.setActiveProfile("p")
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp struct {
+		Data []modelRecord `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+
+	var alias *modelRecord
+	for i := range resp.Data {
+		switch resp.Data[i].ID {
+		case "a":
+			t.Fatalf("unlisted source model a must not be listed: %+v", resp.Data[i])
+		case "public":
+			alias = &resp.Data[i]
+		}
+	}
+	require.NotNil(t, alias, "pinned alias public should be listed: %s", w.Body.String())
+	assert.Equal(t, "B Name", alias.Name)
+	assert.Equal(t, "B description", alias.Description)
+	assert.Equal(t, 8192, alias.ContextLength)
+	llamaswap, ok := alias.Meta["llamaswap"].(map[string]any)
+	require.True(t, ok, "alias meta = %#v", alias.Meta)
+	assert.Equal(t, "b", llamaswap["modelID"])
+	assert.Equal(t, "b", llamaswap["origin"])
+
+	aOnly := grantServer(t, cfg, newStubRouter(nil, ""), grant.Inference, grant.Model("a"))
+	_, err = aOnly.setActiveProfile("p")
+	require.NoError(t, err)
+	w = httptest.NewRecorder()
+	aOnly.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotContains(t, w.Body.String(), `"id":"public"`)
+}
+
+func TestServer_ListModelsPinnedNonLocalAliasHiddenUnlessAliasesListed(t *testing.T) {
+	for _, include := range []bool{false, true} {
+		name := "hidden when aliases are not listed"
+		if include {
+			name = "listed when aliases are listed"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+includeAliasesInList: false
+models:
+  router:
+    unlisted: true
+    cmd: echo ${PORT}
+    aliases: [public]
+selectors:
+  target:
+    strategy: pin
+    targets: [router]
+profiles:
+  p:
+    pins:
+      public: target
+`))
+			require.NoError(t, err)
+			cfg.IncludeAliasesInList = include
+
+			s := grantServer(t, cfg, newStubRouter(nil, ""), grant.Inference, grant.Model("router"))
+			_, err = s.setActiveProfile("p")
+			require.NoError(t, err)
+
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.Equal(t, include, strings.Contains(w.Body.String(), `"id":"public"`), w.Body.String())
+		})
+	}
+}
+
+func TestServer_ListModelsStandalonePinsSkipDisabledSelectors(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+includeAliasesInList: true
+models:
+  a:
+    cmd: echo ${PORT}
+  router:
+    unlisted: true
+    cmd: echo ${PORT}
+    aliases: [public]
+peers:
+  remote:
+    proxy: http://example.com
+    models: [chat]
+selectors:
+  disabled-fit:
+    strategy: fit
+    targets: [router]
+  enabled-pin:
+    strategy: pin
+    targets: [router]
+  s1:
+    strategy: pin
+    targets: [router]
+profiles:
+  p:
+    pins:
+      public: disabled-fit
+      a: disabled-fit
+      s1: disabled-fit
+      visible-sel: enabled-pin
+      visible-peer: remote/chat
+`))
+	require.NoError(t, err)
+	s := grantServer(t, cfg, newStubRouter(nil, ""), grant.Inference, grant.Model("router"), grant.Model("remote/chat"))
+	_, err = s.setActiveProfile("p")
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotContains(t, w.Body.String(), `"id":"public"`)
+	assert.NotContains(t, w.Body.String(), `"id":"a"`)
+	assert.NotContains(t, w.Body.String(), `"id":"s1"`)
+	assert.Contains(t, w.Body.String(), `"id":"visible-sel"`)
+	assert.Contains(t, w.Body.String(), `"id":"visible-peer"`)
+}
+
+func TestServer_ListModelsExplicitlyDisabledAliasHidden(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+includeAliasesInList: true
+models:
+  router:
+    unlisted: true
+    cmd: echo ${PORT}
+    aliases: [public, alias-one]
+profiles:
+  p:
+    pins:
+      public: ~
+`))
+	require.NoError(t, err)
+
+	s := grantServer(t, cfg, newStubRouter(nil, ""), grant.Inference, grant.Model("router"))
+	_, err = s.setActiveProfile("p")
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotContains(t, w.Body.String(), `"id":"public"`)
+	assert.Contains(t, w.Body.String(), `"id":"alias-one"`)
+}
+
+func TestServer_ListModelsProfileSwitchDuringListingKeepsSnapshot(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+models:
+  a:
+    cmd: echo ${PORT}
+profiles:
+  p:
+    pins:
+      original: a
+  q:
+    pins:
+      replacement: a
+`))
+	require.NoError(t, err)
+	s := grantServer(t, cfg, newStubRouter(nil, ""), grant.Inference, grant.Model("a"))
+	_, err = s.setActiveProfile("p")
+	require.NoError(t, err)
+
+	cache := &profileSwitchCache{}
+	cache.onFirstGet = func() {
+		_, err := s.setActiveProfile("q")
+		require.NoError(t, err)
+	}
+	s.capcompat = capcompat.New(cache, s.logs.ProxyLogs)
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "q", s.ActiveProfile(), "cache read should switch the active profile during listing")
+	assert.Contains(t, w.Body.String(), `"id":"original"`)
+	assert.NotContains(t, w.Body.String(), `"id":"replacement"`)
+}
+
+func TestServer_ModelNameGrantedWithPinsUsesSnapshot(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+models:
+  a:
+    cmd: echo ${PORT}
+    aliases: [public]
+  b:
+    cmd: echo ${PORT}
+profiles:
+  p:
+    pins:
+      public: b
+`))
+	require.NoError(t, err)
+	s := newTestServerWithConfig(cfg, newStubRouter(nil, ""), newStubRouter(nil, ""))
+	t.Cleanup(func() { s.store.Close() })
+
+	_, err = s.setActiveProfile("p")
+	require.NoError(t, err)
+	pins := cfg.Profiles["p"].Pins
+	_, err = s.setActiveProfile("")
+	require.NoError(t, err)
+
+	reqWithGrant := func(model string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		id := &auth.Identity{}
+		id.Grants().Set(grant.Model(model))
+		return r.WithContext(auth.NewContext(r.Context(), id))
+	}
+
+	// Deactivated profile grants public through source model a, while the
+	// captured pins still route public to b.
+	assert.True(t, s.modelNameGranted(reqWithGrant("a"), "public"))
+	assert.False(t, s.modelNameGrantedWithPins(reqWithGrant("a"), pins, "public"))
+	assert.True(t, s.modelNameGrantedWithPins(reqWithGrant("b"), pins, "public"))
 }
 
 func TestServer_ConfiguredVoicesNeedModelGrant(t *testing.T) {

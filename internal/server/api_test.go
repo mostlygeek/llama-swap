@@ -129,6 +129,59 @@ func TestServer_HandleListModels_Aliases(t *testing.T) {
 	}
 }
 
+func TestServer_HandleListModels_UnlistedAliases(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	s.cfg = config.Config{
+		IncludeAliasesInList: true,
+		Models: map[string]config.ModelConfig{
+			"router": {Unlisted: true, Aliases: []string{" router ", "alias-one", "alias-two"}},
+			"hidden": {Unlisted: true},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+
+	var resp struct {
+		Data []modelRecord `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, m := range resp.Data {
+		ids[m.ID] = true
+	}
+	if ids["router"] || ids["hidden"] {
+		t.Errorf("unlisted model should not appear: %v", ids)
+	}
+	if !ids["alias-one"] || !ids["alias-two"] {
+		t.Errorf("unlisted model aliases should appear: %v", ids)
+	}
+}
+
+func TestServer_HandleListModels_UnlistedAliasesHiddenByDefault(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	s.cfg = config.Config{
+		Models: map[string]config.ModelConfig{
+			"router": {Unlisted: true, Aliases: []string{"alias-one"}},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+
+	var resp struct {
+		Data []modelRecord `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Data) != 0 {
+		t.Errorf("expected no models, got %+v", resp.Data)
+	}
+}
+
 func TestServer_HandleListModels_Status(t *testing.T) {
 	local := newStubRouter(nil, "")
 	local.running = map[string]process.ProcessState{"loaded-model": process.StateReady}
