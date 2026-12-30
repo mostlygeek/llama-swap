@@ -59,7 +59,10 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	}
 	config.Macros = macroConfig.Macros
 	for modelID, modelConfig := range config.Models {
-		modelConfig.Macros = macroConfig.Models[modelID].Macros
+		declared := macroConfig.Models[modelID]
+		modelConfig.Macros = declared.Macros
+		modelConfig.CmdTemplate = declared.cmdTemplate
+		modelConfig.ProxyTemplate = declared.proxyTemplate
 		config.Models[modelID] = modelConfig
 	}
 

@@ -338,6 +338,12 @@ type ModelConfig struct {
 
 	// Copy of HealthCheckTimeout from global config
 	HealthCheckTimeout int `yaml:"healthCheckTimeout"`
+
+	// CmdTemplate and ProxyTemplate are Cmd and Proxy with every macro except
+	// ${PORT} resolved. They are only set for models with an automatically
+	// allocated port, which changes when other models are added or removed.
+	CmdTemplate   string `yaml:"-"`
+	ProxyTemplate string `yaml:"-"`
 }
 
 // UnmarshalYAML applies model defaults and checks capacity values before YAML

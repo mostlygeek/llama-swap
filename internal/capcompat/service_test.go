@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -412,6 +413,32 @@ func TestCapcompat_LocalKey(t *testing.T) {
 	t.Run("differs per model id", func(t *testing.T) {
 		assert.NotEqual(t, key, LocalKey("model-b", base))
 	})
+}
+
+func TestCapcompat_LocalKeyIgnoresAutoPort(t *testing.T) {
+	load := func(yaml string) map[string]config.ModelConfig {
+		t.Helper()
+		cfg, err := config.LoadConfigFromReader(strings.NewReader(yaml))
+		require.NoError(t, err)
+		return cfg.Models
+	}
+	const modelB = `
+  model-b:
+    cmd: llama-server --port ${PORT} -m b.gguf
+`
+
+	before := load("models:\n  model-a:\n    cmd: llama-server --port ${PORT} -m a.gguf" + modelB)["model-b"]
+	after := load("models:" + modelB)["model-b"]
+	require.NotEqual(t, before.Cmd, after.Cmd, "removing model-a moves model-b to another port")
+	require.NotEqual(t, before.Proxy, after.Proxy)
+	assert.Equal(t, LocalKey("model-b", before), LocalKey("model-b", after))
+
+	edited := load("models:" + strings.ReplaceAll(modelB, "b.gguf", "c.gguf"))["model-b"]
+	assert.NotEqual(t, LocalKey("model-b", after), LocalKey("model-b", edited), "still changes with cmd")
+
+	fixedPort := load("models:" + strings.ReplaceAll(modelB, "${PORT}", "5800") + "    proxy: http://localhost:5800\n")["model-b"]
+	movedPort := load("models:" + strings.ReplaceAll(modelB, "${PORT}", "5801") + "    proxy: http://localhost:5801\n")["model-b"]
+	assert.NotEqual(t, LocalKey("model-b", fixedPort), LocalKey("model-b", movedPort), "a port set by the user still counts")
 }
 
 func TestCapcompat_UpstreamModelName(t *testing.T) {

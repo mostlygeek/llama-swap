@@ -83,9 +83,14 @@ func New(cache store.CacheRepository, logger *logmon.Monitor) *Service {
 //
 // The hash covers the fields that decide what the upstream will report, so
 // editing a model's command invalidates its entry instead of serving values
-// discovered from the old one.
+// discovered from the old one. An automatically allocated port is left out:
+// it depends on which other models are configured.
 func LocalKey(modelID string, mc config.ModelConfig) string {
-	sum := sha256.Sum256([]byte(mc.Cmd + "\x00" + mc.Proxy + "\x00" + mc.UseModelName))
+	cmd, proxy := mc.Cmd, mc.Proxy
+	if mc.CmdTemplate != "" {
+		cmd, proxy = mc.CmdTemplate, mc.ProxyTemplate
+	}
+	sum := sha256.Sum256([]byte(cmd + "\x00" + proxy + "\x00" + mc.UseModelName))
 	return "capcompat:v1:local:" + modelID + ":" + hex.EncodeToString(sum[:4])
 }
 
