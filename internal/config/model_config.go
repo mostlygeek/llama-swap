@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"runtime"
@@ -338,6 +340,26 @@ type ModelConfig struct {
 
 	// Copy of HealthCheckTimeout from global config
 	HealthCheckTimeout int `yaml:"healthCheckTimeout"`
+
+	// Cmd and Proxy with ${PORT} left unexpanded, for Hash. Both are empty
+	// when the model was not assigned a port.
+	portlessCmd   string
+	portlessProxy string
+}
+
+// Hash returns a short hash for use in cache keys. It covers only what decides
+// which upstream answers for the model: cmd, proxy and useModelName. Do not use
+// it to detect config changes, since edits to other fields leave it the same.
+//
+// An automatically assigned ${PORT} is left out because it shifts when other
+// models are added or removed.
+func (m ModelConfig) Hash() string {
+	cmd, proxy := m.Cmd, m.Proxy
+	if m.portlessCmd != "" {
+		cmd, proxy = m.portlessCmd, m.portlessProxy
+	}
+	sum := sha256.Sum256([]byte(cmd + "\x00" + proxy + "\x00" + m.UseModelName))
+	return hex.EncodeToString(sum[:4])
 }
 
 // UnmarshalYAML applies model defaults and checks capacity values before YAML
