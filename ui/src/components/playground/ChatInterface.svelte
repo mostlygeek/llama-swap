@@ -109,7 +109,8 @@
   let wasStreaming = $state(false);
   $effect(() => {
     if (wasStreaming && !isStreaming) {
-      inputRef?.focus();
+      // On touch screens this would open the keyboard over the reply.
+      if (!window.matchMedia("(pointer: coarse)").matches) inputRef?.focus();
     }
     wasStreaming = isStreaming;
   });

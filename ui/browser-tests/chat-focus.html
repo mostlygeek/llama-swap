@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chat focus test</title>
+  </head>
+  <body>
+    <main class="h-dvh"></main>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import ChatInterface from "../src/components/playground/ChatInterface.svelte";
+      import { playgroundModels } from "../src/stores/api";
+
+      playgroundModels.set([{ id: "test-model", name: "", state: "ready", playgroundType: "model" }]);
+      mount(ChatInterface, { target: document.querySelector("main") });
+    </script>
+  </body>
+</html>
