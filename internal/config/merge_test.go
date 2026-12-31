@@ -495,6 +495,37 @@ models:
 	assert.Contains(t, err.Error(), "b.yaml")
 }
 
+// TestLoadConfigSources_MergeKeyAndQuotedKeyErrors verifies that a merge key
+// is not combined with a quoted "<<" key, which is an ordinary string.
+func TestLoadConfigSources_MergeKeyAndQuotedKeyErrors(t *testing.T) {
+	quoted := `"<<": {logLevel: info}
+models:
+  m1:
+    cmd: echo m1 ${PORT}
+`
+	merge := `defs: &defs
+  models:
+    m2:
+      cmd: echo m2 ${PORT}
+<<: *defs
+`
+	for name, files := range map[string][2]string{
+		"quoted key first": {quoted, merge},
+		"merge key first":  {merge, quoted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeYAML(t, dir, "a.yaml", files[0])
+			writeYAML(t, dir, "b.yaml", files[1])
+
+			_, err := LoadConfigSources("", dir)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `conflict at "<<"`)
+			assert.Contains(t, err.Error(), "b.yaml")
+		})
+	}
+}
+
 // TestLoadConfigSources_LargeScalarAliasesError verifies that the size of the
 // aliased values counts, not only their number.
 func TestLoadConfigSources_LargeScalarAliasesError(t *testing.T) {

@@ -222,6 +222,7 @@ func (e *aliasExpander) expand(n *yaml.Node) (*yaml.Node, error) {
 // that introduced the conflict.
 func mergeNodes(dst, src *yaml.Node, path, srcPath string) error {
 	srcIdx := indexMapping(src)
+	srcHasMergeKey := hasMergeKey(src)
 
 	// First pass: merge shared keys in place.
 	for i := 0; i+1 < len(dst.Content); i += 2 {
@@ -236,10 +237,10 @@ func mergeNodes(dst, src *yaml.Node, path, srcPath string) error {
 
 		childPath := joinPath(path, key)
 
-		if keyNode.ShortTag() == "!!merge" {
+		if isMergeKey(keyNode) || (key == "<<" && srcHasMergeKey) {
 			// The decoder drops merged values that an explicit key overrides.
 			// Combining the "<<" values of two sources could lose entries.
-			return fmt.Errorf("conflict at %q: %s uses a merge key where a previous source has one too", childPath, srcPath)
+			return fmt.Errorf("conflict at %q: %s and a previous source both set this key, and merge keys can't be combined", childPath, srcPath)
 		}
 
 		if identityMapPaths[childPath] {
@@ -355,6 +356,21 @@ func indexMapping(n *yaml.Node) map[string]*yaml.Node {
 		idx[n.Content[i].Value] = n.Content[i+1]
 	}
 	return idx
+}
+
+// isMergeKey reports whether a key is a YAML merge key. A quoted "<<" is an
+// ordinary string key.
+func isMergeKey(key *yaml.Node) bool {
+	return key.ShortTag() == "!!merge"
+}
+
+func hasMergeKey(n *yaml.Node) bool {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if isMergeKey(n.Content[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 func joinPath(parent, key string) string {
