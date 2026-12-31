@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Activity table test</title>
+  </head>
+  <body>
+    <button>Update models</button>
+    <main></main>
+    <script type="module">
+      import { getAllContexts, mount } from "svelte";
+      import { TooltipProvider } from "../src/lib/components/ui/tooltip";
+      import Router from "svelte-spa-router";
+      import "../src/index.css";
+      import ActivityTable from "../src/components/ActivityTable.svelte";
+      import ModelDetail from "../src/routes/ModelDetail.svelte";
+      import { models } from "../src/stores/api";
+
+      const remote = { id: "remote/remote/foo", peerID: "remote" };
+      models.set([
+        { id: "qwen", peerID: "" },
+        { id: "kitchen/qwen", peerID: "kitchen" },
+        { id: "kitchen/org/qwen", peerID: "kitchen" },
+        remote,
+      ]);
+      document.querySelector("button").onclick = () => {
+        models.set([{ id: "qwen", peerID: "" }, remote, { id: "remote/foo", peerID: "remote" }]);
+      };
+
+      function entry(id, model, peer_id) {
+        return {
+          id, model, peer_id, timestamp: new Date().toISOString(), src: "test",
+          req_path: "/v1/chat/completions", resp_status_code: 200, resp_content_type: "application/json",
+          duration_ms: 10, has_capture: false,
+          tokens: {
+            input_tokens: 3, output_tokens: 1, cache_tokens: 0, draft_tokens: -1,
+            draft_acc_tokens: -1, draft_rounds: -1, prompt_ms: -1, decode_ms: -1,
+            queue_ms: -1, cache_restore_ms: -1, prompt_per_second: -1, tokens_per_second: -1,
+          },
+        };
+      }
+
+      const metrics = [
+        entry(42, "qwen", "kitchen"),
+        entry(41, "kitchen/qwen", "kitchen"),
+        entry(40, "org/qwen", "kitchen"),
+        entry(39, "remote/foo", "remote"),
+        entry(38, "local/model"),
+        entry(37, "kitchen/qwen", "other"),
+      ];
+
+      const target = document.querySelector("main");
+      function renderTable() {
+        const context = getAllContexts();
+        mount(ActivityTable, { target, context, props: { metrics, storagePrefix: "test" } });
+        mount(Router, { target, context, props: { routes: { "/models/:id": ModelDetail } } });
+      }
+      mount(TooltipProvider, { target, props: { children: renderTable } });
+    </script>
+  </body>
+</html>

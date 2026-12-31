@@ -436,7 +436,7 @@
         accessorKey: "model",
         header: "Model",
         cell: ({ row }) =>
-          renderComponent(ModelLink, { model: row.original.model }),
+          renderComponent(ModelLink, { model: row.original.model, peerID: row.original.peer_id }),
       });
     }
 
