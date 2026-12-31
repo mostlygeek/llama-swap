@@ -259,6 +259,27 @@ func TestCapacity_Pools(t *testing.T) {
 	}
 }
 
+// Models in a full but unneeded pool must not consume the search budget
+// before the planner can compare the two small victims with the large one.
+func TestCapacity_UnrelatedPoolDoesNotChangeEvictions(t *testing.T) {
+	s := newCapacityPlanner(20,
+		map[string]int64{"a": 5, "b": 5, "c": 10, "x": 10},
+		map[string]int64{"a": 2, "b": 3, "c": 4})
+	s.capacity.Pools["gpu"] = 17
+	running := []string{"a", "b", "c"}
+	// These zero-cost residents sort between a and b. Exploring every
+	// subset after choosing a used to exhaust the default search budget.
+	for i := range 17 {
+		id := fmt.Sprintf("aux-%02d", i)
+		s.models[id] = config.ModelConfig{Capacities: map[string]int64{"gpu": 1}}
+		running = append(running, id)
+	}
+	require.NoError(t, config.ValidateCapacity(s.capacity, s.models))
+	require.Equal(t, []string{"c"}, s.EvictionFor("x", running[:3], nil))
+	require.Equal(t, []string{"c"}, s.EvictionFor("x", running, nil))
+	require.False(t, s.searchLimited)
+}
+
 // TestCapacity_ExhaustiveOracle compares planning with independent subset
 // enumeration and checks feasible, irredundant results under search cutoffs.
 func TestCapacity_ExhaustiveOracle(t *testing.T) {
@@ -364,11 +385,11 @@ func TestCapacity_ExhaustiveOracle(t *testing.T) {
 }
 
 // TestCapacity_SearchCutoffRetainsRedundantVictim checks that a cheaper plan
-// found before a cutoff does not evict a model that frees no needed resources.
+// found before a cutoff does not evict a model that the other victim makes redundant.
 func TestCapacity_SearchCutoffRetainsRedundantVictim(t *testing.T) {
-	s := newCapacityPlanner(10, map[string]int64{"a": 0, "b": 6, "c": 2, "d": 2, "x": 4}, map[string]int64{"b": 6, "c": 4, "d": 4})
+	s := newCapacityPlanner(11, map[string]int64{"a": 1, "b": 6, "c": 2, "d": 2, "x": 4}, map[string]int64{"b": 6, "c": 4, "d": 4})
 	// The greedy seed evicts C+D (cost 8). DFS first finds A+B (cost 6)
-	// before the cutoff. A contributes nothing and must still be retained.
+	// before the cutoff. B alone frees enough, so A must still be retained.
 	s.searchLimit = 3
 	require.Equal(t, []string{"b"}, s.EvictionFor("x", []string{"a", "b", "c", "d"}, nil))
 	require.True(t, s.searchLimited)

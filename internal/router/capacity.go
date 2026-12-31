@@ -124,16 +124,23 @@ func (s *capacitySwapper) evictionFor(target string, running []string, inFlight 
 	if fits(make([]int64, len(totals))) {
 		return nil
 	}
-	if idleCapacity != nil && fits(idleCapacity) {
-		idleCandidates, idleUsage := candidates[:0], usage[:0]
-		for i, id := range candidates {
-			if inFlight[id] <= 0 {
-				idleCandidates = append(idleCandidates, id)
-				idleUsage = append(idleUsage, usage[i])
+	// A model that frees no capacity in an overfull pool cannot improve
+	// a plan, even at zero cost. Don't spend the search budget on it.
+	idleOnly := idleCapacity != nil && fits(idleCapacity)
+	kept := 0
+	for i, id := range candidates {
+		if idleOnly && inFlight[id] > 0 {
+			continue
+		}
+		for p, amount := range usage[i] {
+			if need[p] > 0 && amount > 0 {
+				candidates[kept], usage[kept] = id, usage[i]
+				kept++
+				break
 			}
 		}
-		candidates, usage = idleCandidates, idleUsage
 	}
+	candidates, usage = candidates[:kept], usage[:kept]
 	// Suffix sums also bound feasibility without overflowing validated totals.
 	suffix := make([][]int64, len(candidates)+1)
 	suffix[len(candidates)] = make([]int64, len(totals))
