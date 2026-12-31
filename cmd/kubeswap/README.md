@@ -80,9 +80,9 @@ upstreamable on its own):
   pod; multi-instance scaling is explicitly out of scope for now.
 - **Dumb proxy, no routing brain.** The `serve` proxy is a plain HTTP
   passthrough mirroring llama-swap's peer proxy for SSE
-  (`X-Accel-Buffering: no`) and client cancellation — no API-key injection,
-  model-name rewriting, or inflight accounting: all of llama-swap's
-  middleware runs *before* the wrapper.
+  (`X-Accel-Buffering: no`), websocket upgrades and client cancellation — no
+  API-key injection, model-name rewriting, or inflight accounting: all of
+  llama-swap's middleware runs *before* the wrapper.
 - **Poll, don't watch.** `serve` polls the cluster once per second
   (`--poll`) — deliberately not an informer: fake-clientset-testable, no
   warm-up/resync edge cases, and 1 s latency is irrelevant next to model

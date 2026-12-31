@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -319,6 +321,58 @@ func TestKubeswap_HandlerProxiesSSE(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), "data: hello") {
 		t.Errorf("body: %s", rr.Body.String())
+	}
+}
+
+// TestKubeswap_HandlerProxiesWebsocket Verifies websocket upgrades reach the
+// backend and bytes flow both ways (/v1/realtime, ComfyUI's /ws).
+func TestKubeswap_HandlerProxiesWebsocket(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("upstream hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		brw.Flush()
+		line, err := brw.ReadString('\n')
+		if err != nil {
+			t.Errorf("upstream read: %v", err)
+			return
+		}
+		brw.WriteString("echo " + line)
+		brw.Flush()
+	}))
+	defer upstream.Close()
+
+	s := newTestServer(testConfig(), "")
+	s.upstream.Store(upstream.URL)
+	s.ready.Store(true)
+	s.readyReason.Store("pod ready")
+	front := httptest.NewServer(http.HandlerFunc(s.handler))
+	defer front.Close()
+
+	conn, err := net.Dial("tcp", front.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(conn, "GET /v1/realtime HTTP/1.1\r\nHost: kubeswap\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("reading upgrade response: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want 101; body %q", resp.StatusCode, body)
+	}
+	io.WriteString(conn, "hello\n")
+	if got, err := br.ReadString('\n'); err != nil || got != "echo hello\n" {
+		t.Errorf("read %q, %v; want %q", got, err, "echo hello\n")
 	}
 }
 

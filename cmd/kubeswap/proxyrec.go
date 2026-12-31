@@ -1,6 +1,10 @@
 package main
 
-import "net/http"
+import (
+	"bufio"
+	"net"
+	"net/http"
+)
 
 // statusRecorder records whether the response has started, so proxy error
 // handling does not write a second status line.
@@ -26,4 +30,15 @@ func (r *statusRecorder) Flush() {
 	if f, ok := r.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// Hijack implements http.Hijacker, which httputil.ReverseProxy needs to pass a
+// websocket upgrade through. The connection then no longer belongs to
+// net/http, so later proxy errors must not be written to it either.
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, brw, err := http.NewResponseController(r.ResponseWriter).Hijack()
+	if err == nil {
+		r.wrote = true
+	}
+	return conn, brw, err
 }
