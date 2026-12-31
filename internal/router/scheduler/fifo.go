@@ -157,32 +157,18 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 func (s *FIFO) OnCancel(req HandlerReq) {
 	removed := false
 
-	// Prune from the queue.
-	if len(s.queued) > 0 {
-		kept := s.queued[:0]
-		for _, q := range s.queued {
-			if q.Respond == req.Respond {
-				removed = true
-				s.release(q.Model)
-				continue
-			}
-			kept = append(kept, q)
+	remove := func(w HandlerReq) bool {
+		if w.Respond != req.Respond {
+			return false
 		}
-		s.queued = kept
+		removed = true
+		s.release(w.Model)
+		return true
 	}
 
-	// Prune from any active swap's waiters.
+	s.queued = slices.DeleteFunc(s.queued, remove)
 	for _, sw := range s.active {
-		filtered := sw.waiters[:0]
-		for _, w := range sw.waiters {
-			if w.Respond == req.Respond {
-				removed = true
-				s.release(w.Model)
-				continue
-			}
-			filtered = append(filtered, w)
-		}
-		sw.waiters = filtered
+		sw.waiters = slices.DeleteFunc(sw.waiters, remove)
 	}
 
 	if removed {
@@ -253,17 +239,13 @@ func (s *FIFO) OnUnload(targets []string, timeout time.Duration) {
 
 	// Drop queued requests addressed to unloaded models. Requests for other
 	// models stay queued and may benefit from drainQueue at the end.
-	if len(s.queued) > 0 {
-		kept := s.queued[:0]
-		for _, w := range s.queued {
-			if targetSet[w.Model] {
-				s.grantError(w, unloadErr)
-				continue
-			}
-			kept = append(kept, w)
+	s.queued = slices.DeleteFunc(s.queued, func(w HandlerReq) bool {
+		if !targetSet[w.Model] {
+			return false
 		}
-		s.queued = kept
-	}
+		s.grantError(w, unloadErr)
+		return true
+	})
 
 	// Stop the targeted processes. Done synchronously so Unload's caller can
 	// rely on "after Unload returns, the process is stopped". inFlight is
