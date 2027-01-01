@@ -47,6 +47,7 @@
   import MiddleEllipsis from "./activity-table/MiddleEllipsis.svelte";
   import SourceCell from "./activity-table/SourceCell.svelte";
   import ExportDialog from "./activity-table/ExportDialog.svelte";
+  import { formatOutput, formatResult, formatSeconds, formatSize, modalityColumns, taskResult, type Modality } from "../lib/modality";
   import { buildActivityMarkdown, formatDrafted, formatPerRound } from "../lib/activityExport";
   import { elementToPngBlob } from "../lib/tableImage";
   import { formatDuration, formatSpeed, formatRelativeTime } from "../lib/format";
@@ -57,6 +58,8 @@
     metrics: ActivityLogEntry[];
     inflightRequests?: InflightRequestEntry[];
     storagePrefix: string;
+    /** Shows and remembers the columns that suit these rows. It must not change. */
+    modality?: Modality | null;
     showModelColumn?: boolean;
     showSourceColumn?: boolean;
     showInflight?: boolean;
@@ -82,6 +85,7 @@
     metrics,
     inflightRequests = [],
     storagePrefix,
+    modality = null,
     showModelColumn = true,
     showSourceColumn = true,
     showInflight = true,
@@ -113,6 +117,9 @@
     defaultVisible: boolean;
   }
 
+  // svelte-ignore state_referenced_locally
+  const columnsPrefix = modality ? `${storagePrefix}-${modality}` : storagePrefix;
+
   function buildColumnMeta(withModel: boolean, withSource: boolean): ColMeta[] {
     const cols: ColMeta[] = [
       { id: "id", label: "ID", defaultVisible: true },
@@ -122,6 +129,13 @@
     if (withModel) cols.push({ id: "model", label: "Model", defaultVisible: true });
     cols.push(
       { id: "task", label: "Task", defaultVisible: true },
+      { id: "output", label: "Output", defaultVisible: true },
+      { id: "task_status", label: "Outcome", defaultVisible: false },
+      { id: "count", label: "Count", defaultVisible: false },
+      { id: "seconds", label: "Length", defaultVisible: false },
+      { id: "size", label: "Size", defaultVisible: false },
+      { id: "steps", label: "Steps", defaultVisible: false },
+      { id: "dimensions", label: "Dimensions", defaultVisible: false },
       { id: "req_path", label: "Path", defaultVisible: false },
       { id: "resp_status_code", label: "Status", defaultVisible: true },
       { id: "resp_content_type", label: "Content-Type", defaultVisible: false },
@@ -141,6 +155,10 @@
       { id: "capture", label: "Capture", defaultVisible: true },
       { id: "meta", label: "Meta", defaultVisible: false }
     );
+    if (modality) {
+      const visible = modalityColumns[modality];
+      return cols.map((col) => ({ ...col, defaultVisible: visible.includes(col.id) }));
+    }
     return cols;
   }
 
@@ -158,7 +176,7 @@
 
   // svelte-ignore state_referenced_locally
   const storedVisibility = persistentStore<VisibilityState>(
-    `${storagePrefix}-columns`,
+    `${columnsPrefix}-columns`,
     {}
   );
 
@@ -170,7 +188,7 @@
   );
 
   // svelte-ignore state_referenced_locally
-  const storedColumnOrder = persistentStore<string[]>(`${storagePrefix}-column-order`, []);
+  const storedColumnOrder = persistentStore<string[]>(`${columnsPrefix}-column-order`, []);
 
   let defaultColumnOrder = $derived(columnMeta.map((c) => c.id));
 
@@ -446,6 +464,48 @@
         accessorKey: "task",
         header: "Task",
         cell: ({ row }) => row.original.task || "-",
+      },
+      {
+        id: "output",
+        header: () => renderComponent(HeaderLabel, { label: "Output", tooltip: "what a task other than text made" }),
+        enableSorting: false,
+        cell: ({ row }) => formatOutput(row.original),
+      },
+      {
+        id: "task_status",
+        accessorKey: "task_status",
+        header: () => renderComponent(HeaderLabel, { label: "Outcome", tooltip: "how the task ended, which for a background job is not its HTTP status" }),
+        cell: ({ row }) => row.original.task_status || "-",
+      },
+      {
+        id: "count",
+        accessorFn: (row) => taskResult(row, "count") ?? 0,
+        header: () => renderComponent(HeaderLabel, { label: "Count", tooltip: "images or embeddings made" }),
+        cell: ({ row }) => formatResult(row.original, "count"),
+      },
+      {
+        id: "seconds",
+        accessorFn: (row) => taskResult(row, "seconds") ?? 0,
+        header: () => renderComponent(HeaderLabel, { label: "Length", tooltip: "length of the video" }),
+        cell: ({ row }) => formatSeconds(row.original),
+      },
+      {
+        id: "size",
+        accessorFn: (row) => (taskResult(row, "width") ?? 0) * (taskResult(row, "height") ?? 0),
+        header: "Size",
+        cell: ({ row }) => formatSize(row.original),
+      },
+      {
+        id: "steps",
+        accessorFn: (row) => taskResult(row, "steps") ?? 0,
+        header: () => renderComponent(HeaderLabel, { label: "Steps", tooltip: "sampling steps, if the server reports them" }),
+        cell: ({ row }) => formatResult(row.original, "steps"),
+      },
+      {
+        id: "dimensions",
+        accessorFn: (row) => taskResult(row, "dimensions") ?? 0,
+        header: () => renderComponent(HeaderLabel, { label: "Dimensions", tooltip: "length of each embedding" }),
+        cell: ({ row }) => formatResult(row.original, "dimensions"),
       },
       {
         id: "req_path",
@@ -1111,8 +1171,8 @@
     </Table.Root>
 
     {#if showPagination && total > 0}
-      <div class="flex items-center justify-between gap-2 border-t px-4 py-2 text-sm">
-        <span class="text-muted-foreground text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-sm">
+        <span class="text-muted-foreground text-xs whitespace-nowrap">
           Page {page} of {pageCount} · {total} total
         </span>
         <div class="flex items-center gap-1">

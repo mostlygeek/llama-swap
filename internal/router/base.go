@@ -683,6 +683,7 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			lw.waitForCompletion(1 * time.Second)
 			if streamErr != nil {
 				lw.sendError(streamErr)
+				swaputil.MarkAborted(w)
 			}
 			lw.release()
 		}
@@ -707,6 +708,9 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case <-req.Context().Done():
 		// The client is gone, so there is nobody to report to.
 		finishLoading(nil)
+		if lw != nil {
+			swaputil.MarkAborted(w)
+		}
 		// Notify the scheduler so it can prune this request from its queue
 		// and swap waiters. Without this, a queued request whose client left
 		// would sit in the scheduler until drainQueue eventually starts a

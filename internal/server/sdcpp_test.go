@@ -53,12 +53,15 @@ func newSdcppUpstream(t *testing.T) *sdcppUpstream {
 		case "generating":
 			v["progress"] = map[string]any{"stage": "sampling", "completed": 7, "total": 28, "unit": "steps"}
 			v["preview"] = map[string]any{"b64_json": sdcppVideo}
+		case "failed":
+			v["error"] = map[string]any{"code": "generation_failed", "message": "out of memory"}
 		case "completed":
 			if u.kind.Load() == "img_gen" {
 				v["result"] = map[string]any{"output_format": "png", "images": []any{map[string]any{"index": 0, "b64_json": "aW1hZ2U="}}}
 			} else {
-				v["result"] = map[string]any{"b64_json": sdcppVideo, "mime_type": "video/webm"}
+				v["result"] = map[string]any{"b64_json": sdcppVideo, "mime_type": "video/webm", "frame_count": 25, "fps": 24}
 			}
+			v["created"], v["started"], v["completed"] = 1798756624359, 1798756624399, 1798756657697
 			if r.Method == http.MethodHead {
 				u.heads.Add(1)
 			} else {
@@ -220,7 +223,7 @@ func TestServer_SdcppStatus(t *testing.T) {
 
 func TestServer_JSONOutline(t *testing.T) {
 	for _, long := range []string{
-		strings.Repeat(`\"\\x`, 1000),
+		strings.Repeat(`\"\\x`, maxOutlineString),
 		strings.Repeat("x", maxOutlineString-1) + `\u0041\u0022tail`,
 		strings.Repeat("x", maxOutlineString) + `\u0041tail`,
 	} {
@@ -240,7 +243,7 @@ func testJSONOutline(t *testing.T, long string) {
 		require.NoError(t, err)
 	}
 	require.True(t, json.Valid(o.buf.Bytes()), o.buf.String())
-	assert.Less(t, o.buf.Len(), 1000)
+	assert.Less(t, o.buf.Len(), 2*maxOutlineString+100)
 	assert.Equal(t, `\`, gjson.GetBytes(o.buf.Bytes(), "b.c").String())
 	assert.Equal(t, "completed", gjson.GetBytes(o.buf.Bytes(), "status").String())
 }

@@ -68,7 +68,7 @@ func testTracker(t *testing.T, backend *fakeBackend, fn func(tr *Tracker, j Task
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		tr := NewTracker(nopLogger{})
-		j := tr.Track(backend, Status{}, nil)
+		j := tr.Track(backend, Status{}, nil, nil)
 		fn(tr, j)
 		tr.Close()
 		assert.True(t, isDone(j), "closing ends every task")
@@ -245,7 +245,7 @@ func TestAsync_SameIDReplaces(t *testing.T) {
 	first := &fakeBackend{id: "a"}
 	testTracker(t, first, func(tr *Tracker, j Task) {
 		second := &fakeBackend{id: "a"}
-		replacement := tr.Track(second, Status{}, nil)
+		replacement := tr.Track(second, Status{}, nil, nil)
 		synctest.Wait()
 		assert.True(t, isDone(j))
 		assert.False(t, isDone(replacement))
@@ -258,7 +258,7 @@ func TestAsync_SameIDReplaces(t *testing.T) {
 func TestAsync_TrackAfterClose(t *testing.T) {
 	tr := NewTracker(nopLogger{})
 	tr.Close()
-	assert.True(t, isDone(tr.Track(&fakeBackend{id: "a"}, Status{}, nil)))
+	assert.True(t, isDone(tr.Track(&fakeBackend{id: "a"}, Status{}, nil, nil)))
 	_, ok := tr.Lookup("a")
 	assert.False(t, ok)
 }
@@ -326,7 +326,7 @@ func TestAsync_ChangedReportsNewStatusOnly(t *testing.T) {
 		var got []State
 		tr := NewTracker(nopLogger{})
 		backend := &fakeBackend{id: "a"}
-		tr.Track(backend, Status{}, func(s Status) { got = append(got, s.State) })
+		tr.Track(backend, Status{}, func(s Status) { got = append(got, s.State) }, nil)
 		pass(3 * pollInterval)
 		backend.set(Running)
 		pass(3 * pollInterval)

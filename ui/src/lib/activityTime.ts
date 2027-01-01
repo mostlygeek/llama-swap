@@ -17,3 +17,16 @@ export function formatActivityRange(from: number, to: number, showZone = false):
   }
   return dateTime.formatRange(start, end);
 }
+
+const bucketLabels: Record<number, string> = {
+  300: "5 minutes",
+  1800: "30 minutes",
+  3600: "hour",
+  10800: "3 hours",
+  86400: "day",
+};
+
+/** A graph bucket's length, to follow "per". */
+export function bucketLabel(seconds: number): string {
+  return bucketLabels[seconds] ?? `${seconds / 60} minutes`;
+}

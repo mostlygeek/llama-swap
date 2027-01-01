@@ -81,4 +81,5 @@ type ActivityDiagnostics struct {
 	Routes         []ActivityStatusGroup      `json:"routes"`
 	Tasks          []ActivityStatusGroup      `json:"tasks"`
 	RecordedModels []RecordedActivityModel    `json:"recorded_models"`
+	RecordedTasks  []string                   `json:"recorded_tasks"` // see ActivityOverview
 }

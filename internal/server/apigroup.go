@@ -290,7 +290,7 @@ func activityGraphWindow(r *http.Request) (store.ActivityFilter, time.Duration, 
 		}
 	}
 	end := time.Now().Truncate(time.Second)
-	return store.ActivityFilter{Start: end.Add(-span), End: end, BucketZone: zone, ModelScope: r.URL.Query()["model"]}, bucket, nil
+	return store.ActivityFilter{Start: end.Add(-span), End: end, BucketZone: zone, ModelScope: r.URL.Query()["model"], Tasks: r.URL.Query()["task"]}, bucket, nil
 }
 
 func (s *Server) handleAPIActivityOverview(w http.ResponseWriter, r *http.Request) {
@@ -372,6 +372,7 @@ func parseActivityQuery(r *http.Request) (store.ActivityQuery, error) {
 	}
 	query.SrcPrefix = r.URL.Query().Get("src_prefix")
 	query.ModelScope = r.URL.Query()["model_scope"]
+	query.Tasks = r.URL.Query()["task"]
 
 	// model repeats to filter on several models at once (?model=a&model=b).
 	// A single ?model=x stays a plain exact match.

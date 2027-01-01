@@ -78,6 +78,9 @@ func New(path, capturesPath string) (*Store, error) {
 		keyValue:   &keyValueRepository{db: db.write, read: db.read},
 		captures:   captures,
 	}
+	if err := s.activity.interruptUnfinished(ctx); err != nil {
+		return fail(err)
+	}
 	// Drop cache rows that expired while the process was not running, so a
 	// long-lived database does not accumulate them.
 	if err := s.cache.Prune(ctx); err != nil {

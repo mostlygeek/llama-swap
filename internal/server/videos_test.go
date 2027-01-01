@@ -35,6 +35,8 @@ type videoUpstream struct {
 	truncate     atomic.Bool
 	key          atomic.Pointer[string]
 	deletes      atomic.Int32
+	onDelete     func() // called before DELETE is answered
+	gone         atomic.Bool
 }
 
 func videoFixture(t *testing.T, name string) []byte {
@@ -61,8 +63,22 @@ func newVideoUpstream(t *testing.T) *videoUpstream {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(http.ResponseWriter, *http.Request) {})
-	mux.HandleFunc("POST /v1/videos", func(w http.ResponseWriter, r *http.Request) { send(w, "create.json") })
-	mux.HandleFunc("GET /v1/videos/{id}", func(w http.ResponseWriter, r *http.Request) { send(w, *u.status.Load()+".json") })
+	mux.HandleFunc("POST /v1/videos", func(w http.ResponseWriter, r *http.Request) {
+		if u.truncate.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(files["create.json"][:20])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
+		send(w, "create.json")
+	})
+	mux.HandleFunc("GET /v1/videos/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if u.gone.Load() {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		send(w, *u.status.Load()+".json")
+	})
 	mux.HandleFunc("GET /v1/videos/{id}/content", func(w http.ResponseWriter, r *http.Request) {
 		if u.truncate.Load() {
 			w.Header().Set("Content-Type", "video/mp4")
@@ -78,6 +94,9 @@ func newVideoUpstream(t *testing.T) *videoUpstream {
 			return
 		}
 		u.deletes.Add(1)
+		if u.onDelete != nil {
+			u.onDelete()
+		}
 		send(w, "deleted.json")
 	})
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -405,7 +424,7 @@ func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
 			}
 		}()
 		r, lease := router.WithLease(httptest.NewRequest("POST", "/v1/videos", nil))
-		s.trackTask(r, &generationJob{api: openAIVideos, id: id, model: "m", lease: lease}, async.Status{}, lease)
+		s.trackTask(r, &generationJob{api: openAIVideos, id: id, model: "m", lease: lease}, async.Status{}, lease, nil)
 		require.True(t, <-tracked, "listed before it was tracked")
 		s.tasks.Remove(id)
 		require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, time.Millisecond)

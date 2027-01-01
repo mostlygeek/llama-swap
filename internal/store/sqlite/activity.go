@@ -26,6 +26,10 @@ var _ store.ActivityRepository = (*activityRepository)(nil)
 const activityModelID = `CASE WHEN peer_id != '' AND instr(model_id, peer_id || '/') != 1
 	THEN peer_id || '/' || model_id ELSE model_id END`
 
+// activityUnfinished is written like the condition of idx_activity_unfinished,
+// which SQLite only uses for a query that repeats it.
+const activityUnfinished = `task_status IN ('queued', 'running')`
+
 const activityUncachedTokens = `MAX(input_tokens - MAX(cache_tokens, 0), 0)`
 
 // Prefer reported phase times, then infer them from the reported rates.
@@ -41,6 +45,20 @@ const activityDecodeMs = `CASE
 	WHEN tokens_per_second > 0 THEN 1000.0 * output_tokens / tokens_per_second
 	ELSE MAX(duration_ms, 0) END`
 
+// The SQL for a field of a row's store.TaskResults, or 0.
+var (
+	activityCount      = activityResult("count")
+	activityWidth      = activityResult("width")
+	activityHeight     = activityResult("height")
+	activitySteps      = activityResult("steps")
+	activitySeconds    = activityResult("seconds")
+	activityDimensions = activityResult("dimensions")
+)
+
+func activityResult(field string) string {
+	return `CASE WHEN task_results_json = '' THEN 0 ELSE COALESCE(task_results_json ->> '` + field + `', 0) END`
+}
+
 // activitySortColumns maps the store's sortable keys onto SQL columns. Only
 // these column names ever reach a query; TestActivity_SortColumnsCoverStoreKeys
 // checks the map stays in step with store.ActivitySortKeys.
@@ -50,6 +68,12 @@ var activitySortColumns = map[string]string{
 	"model":             "model_id",
 	"src":               "src",
 	"task":              "task",
+	"task_status":       "task_status",
+	"count":             activityCount,
+	"size":              "(" + activityWidth + ") * (" + activityHeight + ")",
+	"seconds":           activitySeconds,
+	"steps":             activitySteps,
+	"dimensions":        activityDimensions,
 	"req_path":          "req_path",
 	"resp_status_code":  "resp_status_code",
 	"resp_content_type": "resp_content_type",
@@ -71,22 +95,29 @@ var activitySortColumns = map[string]string{
 	"duration":            "duration_ms",
 }
 
-func (r *activityRepository) Insert(ctx context.Context, entry store.ActivityLogEntry) (store.ActivityLogEntry, error) {
-	if entry.Timestamp.IsZero() {
-		entry.Timestamp = time.Now()
-	}
-	metadataJSON, err := marshalMetadata(entry.Metadata)
-	if err != nil {
-		return store.ActivityLogEntry{}, err
-	}
+// activityColumns are the columns written by activityValues and read, after id,
+// by scanActivity. All three keep the same order.
+const activityColumns = `ts_created, src, model_id, req_path, resp_content_type, resp_status_code,
+	cache_tokens, draft_tokens, draft_acc_tokens, draft_rounds, input_tokens, output_tokens,
+	prompt_ms, decode_ms, queue_ms, cache_restore_ms, prompt_per_second, tokens_per_second, duration_ms, error_msg, metadata_json,
+	task, route, peer_id, reasoning_tokens, capture_id, task_status, task_results_json`
 
-	res, err := r.db.ExecContext(ctx, `
-		INSERT INTO activity (
-			ts_created, src, model_id, req_path, resp_content_type, resp_status_code,
-			cache_tokens, draft_tokens, draft_acc_tokens, draft_rounds, input_tokens, output_tokens,
-			prompt_ms, decode_ms, queue_ms, cache_restore_ms, prompt_per_second, tokens_per_second, duration_ms, error_msg, metadata_json,
-			task, route, peer_id, reasoning_tokens, capture_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+var activityPlaceholders = "(?" + strings.Repeat(", ?", strings.Count(activityColumns, ",")) + ")"
+
+func activityValues(entry store.ActivityLogEntry) ([]any, error) {
+	metadataJSON, err := marshalActivityMetadata(entry.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	resultsJSON := ""
+	if entry.TaskResults != nil {
+		data, err := json.Marshal(entry.TaskResults)
+		if err != nil {
+			return nil, fmt.Errorf("marshal activity task results: %w", err)
+		}
+		resultsJSON = string(data)
+	}
+	return []any{
 		entry.Timestamp.Unix(),
 		entry.Src,
 		entry.Model,
@@ -113,7 +144,20 @@ func (r *activityRepository) Insert(ctx context.Context, entry store.ActivityLog
 		entry.PeerID,
 		entry.Tokens.ReasoningTokens,
 		entry.CaptureID,
-	)
+		entry.TaskStatus,
+		resultsJSON,
+	}, nil
+}
+
+func (r *activityRepository) Insert(ctx context.Context, entry store.ActivityLogEntry) (store.ActivityLogEntry, error) {
+	if entry.Timestamp.IsZero() {
+		entry.Timestamp = time.Now()
+	}
+	values, err := activityValues(entry)
+	if err != nil {
+		return store.ActivityLogEntry{}, err
+	}
+	res, err := r.db.ExecContext(ctx, `INSERT INTO activity (`+activityColumns+`) VALUES `+activityPlaceholders, values...)
 	if err != nil {
 		return store.ActivityLogEntry{}, fmt.Errorf("insert activity: %w", err)
 	}
@@ -123,6 +167,31 @@ func (r *activityRepository) Insert(ctx context.Context, entry store.ActivityLog
 	}
 	entry.ID = int(id)
 	return entry, nil
+}
+
+func (r *activityRepository) Update(ctx context.Context, entry store.ActivityLogEntry) error {
+	values, err := activityValues(entry)
+	if err != nil {
+		return err
+	}
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE activity SET (`+activityColumns+`) = `+activityPlaceholders+` WHERE id = ?`,
+		append(values, entry.ID)...,
+	); err != nil {
+		return fmt.Errorf("update activity: %w", err)
+	}
+	return nil
+}
+
+// interruptUnfinished ends the rows of tasks that were still going when
+// llama-swap last stopped. Nothing is left to finish them.
+func (r *activityRepository) interruptUnfinished(ctx context.Context) error {
+	if _, err := r.db.ExecContext(ctx, `
+		UPDATE activity SET task_status = 'interrupted', error_msg = 'llama-swap stopped before the task finished'
+		WHERE `+activityUnfinished); err != nil {
+		return fmt.Errorf("interrupt unfinished activity: %w", err)
+	}
+	return nil
 }
 
 func (r *activityRepository) List(ctx context.Context, query store.ActivityQuery) (store.ActivityPage, error) {
@@ -136,11 +205,7 @@ func (r *activityRepository) List(ctx context.Context, query store.ActivityQuery
 	}
 
 	rows, err := r.read.QueryContext(ctx, `
-		SELECT
-			id, ts_created, src, model_id, req_path, resp_content_type, resp_status_code,
-			cache_tokens, draft_tokens, draft_acc_tokens, draft_rounds, input_tokens, output_tokens,
-			prompt_ms, decode_ms, queue_ms, cache_restore_ms, prompt_per_second, tokens_per_second, duration_ms, error_msg, metadata_json,
-			task, route, peer_id, reasoning_tokens, capture_id
+		SELECT id, `+activityColumns+`
 		FROM activity`+where+activityOrderBy(query)+`
 		LIMIT ? OFFSET ?`,
 		append(args, query.Limit, offset)...,
@@ -211,6 +276,7 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 		Start: start, End: end, BucketSeconds: seconds,
 		Buckets: activityUsageBuckets(starts),
 		Models:  []store.ActivityModelUsage{}, RecordedModels: []store.RecordedActivityModel{},
+		TaskRequests: make(map[string][]int64),
 	}
 	queryStarts := starts
 	hour := int64(time.Hour / time.Second)
@@ -236,19 +302,25 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 			FROM json_each(?)
 		), timed AS (
 			SELECT bucket, (`+activityModelID+`) AS qualified_model,
+			       task, task_status, MAX(duration_ms, 0) AS duration,
+			       `+activityCount+` AS items, `+activitySeconds+` AS media_seconds,
 			       resp_status_code, MAX(input_tokens, 0) AS input_count,
 			       MAX(output_tokens, 0) AS output_count,
 			       MAX(MIN(cache_tokens, input_tokens), 0) AS cached_count,
 			       `+activityPrefillMs+` AS prefill_ms, `+activityDecodeMs+` AS generation_ms
 			FROM bounds CROSS JOIN activity ON ts_created >= lo AND ts_created < hi`+where+`
 		)
-		SELECT bucket, qualified_model, COUNT(*), SUM(resp_status_code >= 400),
+		SELECT bucket, qualified_model, task, COUNT(*), SUM(resp_status_code >= 400),
 		       SUM(input_count), SUM(output_count), SUM(cached_count),
 		       SUM(CASE WHEN prefill_ms > 0 THEN input_count - cached_count ELSE 0 END),
 		       SUM(CASE WHEN generation_ms > 0 THEN output_count ELSE 0 END),
-		       SUM(prefill_ms), SUM(generation_ms)
+		       SUM(prefill_ms), SUM(generation_ms),
+		       SUM(task_status = 'completed'), SUM(task_status IN ('failed', 'interrupted')),
+		       SUM(CASE WHEN task_status = 'completed' THEN duration ELSE 0 END),
+		       CAST(SUM(items) AS INTEGER), SUM(CASE WHEN items > 0 THEN duration ELSE 0 END),
+		       SUM(media_seconds), SUM(CASE WHEN media_seconds > 0 THEN duration ELSE 0 END)
 		FROM timed
-		GROUP BY bucket, qualified_model`, append([]any{string(bounds)}, args...)...)
+		GROUP BY bucket, qualified_model, task`, append([]any{string(bounds)}, args...)...)
 	if err != nil {
 		return store.ActivityOverview{}, err
 	}
@@ -257,14 +329,21 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 	byModel := make(map[string]store.ActivityUsage)
 	for rows.Next() {
 		var bucketIndex int
-		var model string
+		var model, task string
 		var usage store.ActivityUsage
-		if err := rows.Scan(&bucketIndex, &model, &usage.Requests, &usage.HTTPError,
+		if err := rows.Scan(&bucketIndex, &model, &task, &usage.Requests, &usage.HTTPError,
 			&usage.InputTokens, &usage.OutputTokens, &usage.CacheTokens,
-			&usage.TimedInputTokens, &usage.TimedOutputTokens, &usage.PromptMs, &usage.DecodeMs); err != nil {
+			&usage.TimedInputTokens, &usage.TimedOutputTokens, &usage.PromptMs, &usage.DecodeMs,
+			&usage.Completed, &usage.Failed, &usage.CompletedMs, &usage.Items, &usage.ItemsMs,
+			&usage.MediaSeconds, &usage.MediaMs); err != nil {
 			return store.ActivityOverview{}, err
 		}
-		overview.Buckets[activityBucketIndex(starts, max(start, queryStarts[bucketIndex]))].Add(usage)
+		i := activityBucketIndex(starts, max(start, queryStarts[bucketIndex]))
+		overview.Buckets[i].Add(usage)
+		if overview.TaskRequests[task] == nil {
+			overview.TaskRequests[task] = make([]int64, len(starts))
+		}
+		overview.TaskRequests[task][i] += usage.Requests
 		if len(overview.HourlyTokens) > 0 {
 			overview.HourlyTokens[bucketIndex].Add(usage)
 		}
@@ -282,8 +361,89 @@ func (r *activityRepository) Overview(ctx context.Context, filter store.Activity
 		return overview.Models[i].Model < overview.Models[j].Model
 	})
 
+	if overview.RecordedTasks, err = r.activityRecordedTasks(ctx, filter.ModelScope); err != nil {
+		return store.ActivityOverview{}, err
+	}
+	if len(filter.Tasks) > 0 {
+		if overview.Sizes, err = r.activityMediaSizes(ctx, filter); err != nil {
+			return store.ActivityOverview{}, err
+		}
+	}
 	overview.RecordedModels, err = r.activityRecordedModels(ctx)
 	return overview, err
+}
+
+// activityTasksQuery lists the recorded tasks. Like activityRecordedModels it
+// seeks from one distinct group of idx_activity_task_model_peer to the next, so
+// the cost does not grow with the number of rows.
+func activityTasksQuery(modelScope []string) (string, []any) {
+	where, args := activityWhere(store.ActivityFilter{ModelScope: modelScope, Unfinished: true})
+	return `
+		WITH RECURSIVE groups(task, model_id, peer_id) AS (
+			SELECT * FROM (SELECT task, model_id, peer_id FROM activity INDEXED BY idx_activity_task_model_peer
+				ORDER BY task, model_id, peer_id LIMIT 1)
+			UNION ALL
+			SELECT a.task, a.model_id, a.peer_id FROM groups g JOIN activity a ON a.rowid = COALESCE(
+				(SELECT rowid FROM activity INDEXED BY idx_activity_task_model_peer
+				 WHERE task = g.task AND model_id = g.model_id AND peer_id > g.peer_id
+				 ORDER BY peer_id LIMIT 1),
+				(SELECT rowid FROM activity INDEXED BY idx_activity_task_model_peer
+				 WHERE task = g.task AND model_id > g.model_id
+				 ORDER BY model_id, peer_id LIMIT 1),
+				(SELECT rowid FROM activity INDEXED BY idx_activity_task_model_peer
+				 WHERE task > g.task
+				 ORDER BY task, model_id, peer_id LIMIT 1))
+		), finished AS (
+			SELECT * FROM groups g WHERE EXISTS (
+				SELECT 1 FROM activity a INDEXED BY idx_activity_task_model_peer
+				WHERE a.task = g.task AND a.model_id = g.model_id AND a.peer_id = g.peer_id
+				AND a.id NOT IN (SELECT id FROM activity WHERE ` + activityUnfinished + `))
+		)
+		SELECT DISTINCT task FROM finished` + where + ` ORDER BY task`, args
+}
+
+func (r *activityRepository) activityRecordedTasks(ctx context.Context, modelScope []string) ([]string, error) {
+	query, args := activityTasksQuery(modelScope)
+	rows, err := r.read.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("recorded activity tasks: %w", err)
+	}
+	defer rows.Close()
+	tasks := []string{}
+	for rows.Next() {
+		var task string
+		if err := rows.Scan(&task); err != nil {
+			return nil, fmt.Errorf("recorded activity tasks: %w", err)
+		}
+		tasks = append(tasks, task)
+	}
+	return tasks, rows.Err()
+}
+
+const maxActivityMediaSizes = 6
+
+func (r *activityRepository) activityMediaSizes(ctx context.Context, filter store.ActivityFilter) ([]store.ActivityMediaSize, error) {
+	where, args := activityWhere(filter)
+	rows, err := r.read.QueryContext(ctx, `
+		SELECT CAST(`+activityWidth+` AS INTEGER) AS width,
+		       CAST(`+activityHeight+` AS INTEGER) AS height,
+		       CAST(SUM(MAX(`+activityCount+`, 1)) AS INTEGER) AS items
+		FROM activity`+where+`
+		GROUP BY 1, 2 HAVING width > 0 AND height > 0
+		ORDER BY items DESC, width * height DESC, width DESC LIMIT ?`, append(args, maxActivityMediaSizes)...)
+	if err != nil {
+		return nil, fmt.Errorf("activity media sizes: %w", err)
+	}
+	defer rows.Close()
+	var sizes []store.ActivityMediaSize
+	for rows.Next() {
+		var size store.ActivityMediaSize
+		if err := rows.Scan(&size.Width, &size.Height, &size.Items); err != nil {
+			return nil, fmt.Errorf("activity media sizes: %w", err)
+		}
+		sizes = append(sizes, size)
+	}
+	return sizes, rows.Err()
 }
 
 func activityUsageBuckets(starts []int64) []store.ActivityUsageBucket {
@@ -411,9 +571,11 @@ func (r *activityRepository) Prune(ctx context.Context, maxRows int) error {
 	// the newest maxRows are exactly those with id <= MAX(id) - maxRows.
 	// One statement keeps the per-insert prune cheap; if ids ever become
 	// sparse this retains fewer than maxRows rows, which is fine for a
-	// bounded recent-activity cap.
+	// bounded recent-activity cap. Unfinished rows stay until they have ended,
+	// or there would be nothing left to update.
 	if _, err := r.db.ExecContext(ctx,
-		`DELETE FROM activity WHERE id <= (SELECT MAX(id) FROM activity) - ?`, maxRows,
+		`DELETE FROM activity WHERE id <= (SELECT MAX(id) FROM activity) - ?
+			AND id NOT IN (SELECT id FROM activity WHERE `+activityUnfinished+`)`, maxRows,
 	); err != nil {
 		return fmt.Errorf("prune activity: %w", err)
 	}
@@ -487,13 +649,23 @@ func activityWhere(filter store.ActivityFilter) (string, []any) {
 		args = append(args, filter.SrcPrefix, filter.SrcPrefix+"\U0010FFFF")
 	}
 
+	if len(filter.Tasks) > 0 {
+		conditions = append(conditions, "task IN (?"+strings.Repeat(", ?", len(filter.Tasks)-1)+")")
+		for _, task := range filter.Tasks {
+			args = append(args, task)
+		}
+	}
+	if !filter.Unfinished {
+		conditions = append(conditions, "id NOT IN (SELECT id FROM activity WHERE "+activityUnfinished+")")
+	}
+
 	if len(conditions) == 0 {
 		return "", nil
 	}
 	return " WHERE " + strings.Join(conditions, " AND "), args
 }
 
-func marshalMetadata(metadata map[string]string) (string, error) {
+func marshalActivityMetadata(metadata map[string]string) (string, error) {
 	if len(metadata) == 0 {
 		return "", nil
 	}
@@ -511,7 +683,7 @@ type activityScanner interface {
 func scanActivity(scanner activityScanner) (store.ActivityLogEntry, error) {
 	var entry store.ActivityLogEntry
 	var ts int64
-	var metadataJSON string
+	var metadataJSON, resultsJSON string
 	if err := scanner.Scan(
 		&entry.ID,
 		&ts,
@@ -540,6 +712,8 @@ func scanActivity(scanner activityScanner) (store.ActivityLogEntry, error) {
 		&entry.PeerID,
 		&entry.Tokens.ReasoningTokens,
 		&entry.CaptureID,
+		&entry.TaskStatus,
+		&resultsJSON,
 	); err != nil {
 		return store.ActivityLogEntry{}, fmt.Errorf("scan activity: %w", err)
 	}
@@ -548,6 +722,13 @@ func scanActivity(scanner activityScanner) (store.ActivityLogEntry, error) {
 		if err := json.Unmarshal([]byte(metadataJSON), &entry.Metadata); err != nil {
 			return store.ActivityLogEntry{}, fmt.Errorf("unmarshal activity metadata: %w", err)
 		}
+	}
+	if resultsJSON != "" {
+		results, err := store.UnmarshalTaskResults(entry.Task, []byte(resultsJSON))
+		if err != nil {
+			return store.ActivityLogEntry{}, fmt.Errorf("unmarshal activity task results: %w", err)
+		}
+		entry.TaskResults = results
 	}
 	return entry, nil
 }

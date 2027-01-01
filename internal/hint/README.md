@@ -9,6 +9,8 @@ another layer already knows.
   `ForHost` guesses it for peers from their proxy host.
 - `Task` names the kind of inference a request performs (`chat`,
   `embedding`, `rerank`, ...).
+- `TaskStatus` names where a task is in its life (`queued`, `running`,
+  `completed`, ...).
 - `Request` is a per-request hint carried in the request context. The
   metrics middleware creates it with `New` before dispatching; the router and
   peer proxy fill it in through `From`; the middleware reads it after the

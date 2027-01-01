@@ -2,6 +2,7 @@
 // Svelte so the arithmetic and rendering rules can be unit tested directly.
 
 import type { ActivityLogEntry } from "./types";
+import { formatOutput, formatResult, formatSeconds, formatSize } from "./modality";
 import { formatAbsoluteTime, formatDuration, formatSpeed } from "./format";
 
 /** Format a draft acceptance rate as "p% (accepted/drafted)". */
@@ -166,6 +167,18 @@ export function activityCellText(row: ActivityLogEntry, columnId: string): strin
       return row.src || "-";
     case "task":
       return row.task || "-";
+    case "output":
+      return formatOutput(row);
+    case "task_status":
+      return row.task_status || "-";
+    case "count":
+    case "steps":
+    case "dimensions":
+      return formatResult(row, columnId);
+    case "size":
+      return formatSize(row);
+    case "seconds":
+      return formatSeconds(row);
     case "req_path":
       return row.req_path || "-";
     case "resp_status_code":

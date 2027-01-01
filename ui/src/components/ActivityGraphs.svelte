@@ -4,10 +4,17 @@
   import ActivityModelUsage from "./ActivityModelUsage.svelte";
   import ActivityTokenHeatmap from "./ActivityTokenHeatmap.svelte";
   import SegmentedControl from "./SegmentedControl.svelte";
+  import { bucketLabel } from "../lib/activityTime";
   import { tokenRate } from "../lib/activityRate";
+  import { modalityLabel, modalityRequests, recordedModalities } from "../lib/modality";
   import * as Card from "$lib/components/ui/card/index.js";
 
-  let { overview, showModelBreakdown = true }: { overview: ActivityOverview; showModelBreakdown?: boolean } = $props();
+  let { overview, showModelBreakdown = true, showModalities = false }: {
+    overview: ActivityOverview;
+    showModelBreakdown?: boolean;
+    /** Compares the modalities, if more than one is recorded. */
+    showModalities?: boolean;
+  } = $props();
 
   const colors = {
     prompt: "var(--activity-prompt)",
@@ -35,14 +42,7 @@
   ]);
 
   const starts = $derived(overview.buckets.map((bucket) => bucket.start));
-  const bucketLabels: Record<number, string> = {
-    300: "5 minutes",
-    1800: "30 minutes",
-    3600: "hour",
-    10800: "3 hours",
-    86400: "day",
-  };
-  const bucketLabel = $derived(bucketLabels[overview.bucket_seconds] ?? `${overview.bucket_seconds / 60} minutes`);
+  const perBucket = $derived(bucketLabel(overview.bucket_seconds));
   const formatThroughput = (value: number) => `${compact.format(value)} t/s`;
 
   const tokenSeries: TimelineSeries[] = $derived([
@@ -65,6 +65,11 @@
     { label: "Requests without HTTP errors", color: colors.requests, values: overview.buckets.map((b) => b.requests - b.http_errors) },
     { label: "HTTP errors", color: colors.errors, values: overview.buckets.map((b) => b.http_errors) },
   ]);
+  const modalitySeries: TimelineSeries[] = $derived(showModalities && recordedModalities(overview.recorded_tasks).length > 1
+    ? modalityRequests(overview.task_requests, overview.buckets.length).map(({ modality, values }) => ({
+      label: modalityLabel(modality), color: `var(--modality-${modality})`, values,
+    }))
+    : []);
 </script>
 
 <div class="activity-graphs space-y-4">
@@ -86,7 +91,7 @@
         <div>
           <h2 class="pb-0 text-base font-semibold">Token usage</h2>
           <p class="text-muted-foreground mt-0.5 text-sm">
-            {usageMode ? "Tokens per second of processing time in each time bucket" : `Tokens per ${bucketLabel}`}
+            {usageMode ? "Tokens per second of processing time in each time bucket" : `Tokens per ${perBucket}`}
           </p>
         </div>
         <SegmentedControl items={usageModes} selected={usageMode} onSelect={(i) => usageMode = i} />
@@ -107,9 +112,23 @@
       />
     </Card.Root>
     {#if showModelBreakdown}
-      <ActivityModelUsage models={overview.models} />
+      <ActivityModelUsage
+        models={overview.models.map((model) => ({ model: model.model, value: model.input_tokens + model.output_tokens }))}
+        subtitle="Share of input and output tokens"
+        unit="tokens"
+      />
     {/if}
   </div>
+
+  {#if modalitySeries.length}
+    <Card.Root class="min-w-0 gap-4 p-4 sm:p-5">
+      <div>
+        <h2 class="pb-0 text-base font-semibold">Task types</h2>
+        <p class="text-muted-foreground mt-0.5 text-sm">Requests per {perBucket}</p>
+      </div>
+      <ActivityTimeline label="Task types by time" {starts} from={overview.start} to={overview.end} interval={overview.bucket_seconds} series={modalitySeries} height={172} gaps />
+    </Card.Root>
+  {/if}
 
   <div class="grid items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
     <ActivityTokenHeatmap {overview} />
@@ -117,7 +136,7 @@
     <Card.Root class="min-w-0 gap-4 p-4 sm:p-5">
       <div>
         <h2 class="pb-0 text-base font-semibold">Request volume</h2>
-        <p class="text-muted-foreground mt-0.5 text-sm">Requests per {bucketLabel}</p>
+        <p class="text-muted-foreground mt-0.5 text-sm">Requests per {perBucket}</p>
       </div>
       <ActivityTimeline label="Request volume by time" {starts} from={overview.start} to={overview.end} interval={overview.bucket_seconds} series={requestSeries} height={125} />
     </Card.Root>
@@ -131,6 +150,13 @@
     --activity-output: #e4a449;
     --activity-requests: #6082c6;
     --activity-errors: #da645b;
+    /* Chosen so that neighbors in the stack stay apart for color-blind readers. */
+    --modality-text: #008a17;
+    --modality-image: #257de0;
+    --modality-video: #f2a600;
+    --modality-audio: #6a4ce2;
+    --modality-embedding: #ee7fac;
+    --modality-other: #94a3b8;
   }
   :global(.dark) .activity-graphs {
     --activity-prompt: #8597fb;
@@ -138,5 +164,11 @@
     --activity-output: #efb860;
     --activity-requests: #7ca1ee;
     --activity-errors: #fb8579;
+    --modality-text: #0aac23;
+    --modality-image: #338ced;
+    --modality-video: #d28e05;
+    --modality-audio: #9887ef;
+    --modality-embedding: #e24d8b;
+    --modality-other: #64748b;
   }
 </style>

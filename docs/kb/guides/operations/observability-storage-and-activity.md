@@ -4,7 +4,7 @@ summary: Use logs, metrics, captures and the Activity view to diagnose requests 
 category: guides
 tags: [operations, logs, metrics, activity, captures, stdout, http, realtime, websocket]
 config_keys: [logLevel, logToStdout, metricsMaxInMemory, captureBuffer, store.path, store.persistCaptures]
-updated: 2026-11-03
+updated: 2026-12-31
 ---
 
 # Observability, storage and Activity
@@ -93,6 +93,50 @@ What goes wrong:
 - At very high request rates two requests in the same hour can draw the
   same capture ID. The second capture is skipped with a warning; the first
   is never overwritten.
+
+## Task status and results
+
+Each row returned by `GET /api/metrics/activity` has a `task`, such as `chat`,
+`image_generation` or `video_generation`, and a `task_status`:
+
+| Status | Meaning |
+| --- | --- |
+| `completed` | The task gave a result |
+| `failed` | The server answered with an error or stopped partway, or its job failed. See `error_msg` |
+| `cancelled` | The client hung up, or the job was cancelled |
+| `interrupted` | A background job was lost, for example because its model was unloaded or llama-swap stopped |
+
+`task_results` has numbers that token counts cannot express:
+
+| Task | Results |
+| --- | --- |
+| Images | `count`, `width`, `height`, `steps` |
+| Videos | `width`, `height`, `seconds`, `steps`, `frames`, `fps` |
+| Embeddings | `count`, `dimensions` |
+
+Video jobs, and image jobs created through `/sdcpp/v1/img_gen`, are listed under
+In-flight Requests while they run and get their row when they end.
+
+The Activity view has buttons to show one modality: text, images, video, audio
+or embeddings. The graphs and table columns change to suit it, for example to
+the time per image and the most common sizes. "All" has a graph of task types
+that compares the modalities over time. In the Table tab, "Group by modality"
+gives each modality its own table.
+
+The API takes the same filter as a `task` parameter, which can be repeated:
+
+```
+GET /api/metrics/activity?task=image_generation&task=image_edit
+```
+
+What goes wrong:
+
+- **A result is missing.** The server did not report it. Only
+  stable-diffusion.cpp reports the `steps` of an image, and image sizes are only
+  known for PNGs or when the response names the size. Streamed images have no
+  results.
+- **The modality buttons are missing.** They appear once the Activity log has
+  more than one modality for the chosen models.
 
 ## Realtime sessions
 

@@ -58,14 +58,20 @@ var openAIVideos = &generationAPI{
 var generationAPIs = []*generationAPI{openAIVideos, sdcppJobs}
 
 func isGenerationCreate(r *http.Request) bool {
-	return r.Method == http.MethodPost && (r.URL.Path == sdcppImagesPath || slices.ContainsFunc(generationAPIs, func(api *generationAPI) bool {
-		return r.URL.Path == api.createPath
-	}))
+	return r.Method == http.MethodPost && isGenerationCreatePath(r.URL.Path)
+}
+
+func isGenerationCreatePath(path string) bool {
+	return path == sdcppImagesPath || slices.ContainsFunc(generationAPIs, func(api *generationAPI) bool {
+		return path == api.createPath
+	})
 }
 
 // maxGenerationStatusBytes bounds a status, which is small JSON once the contents
 // of long strings are left out.
 const maxGenerationStatusBytes = 1 << 20
+
+const finalStatusTimeout = 3 * time.Second
 
 // generationJob is the async.Backend for a generationAPI.
 type generationJob struct {
@@ -83,6 +89,8 @@ type generationJob struct {
 	// tailcat is set when a Tailcat client created the job, for which the model
 	// had to be one that Tailcat exposes.
 	tailcat bool
+	// row is the job's activity row. It is nil when activity is not recorded.
+	row *jobRow
 	// completed is only used by Poll, which is never called concurrently.
 	completed bool
 }
@@ -130,11 +138,36 @@ func (j *generationJob) Poll(ctx context.Context) (async.Status, error) {
 	}
 	status, err := j.api.status(body)
 	j.completed = err == nil && status.State == async.Completed
+	if err == nil {
+		j.row.observe(status, body)
+	}
 	return status, err
 }
 
+// readFinalStatus gets the results of a job that was downloaded before a status
+// said that it completed.
+func (j *generationJob) readFinalStatus() {
+	if j.row.ended() {
+		return
+	}
+	// The client may already be gone.
+	ctx, cancel := context.WithTimeout(context.Background(), finalStatusTimeout)
+	defer cancel()
+	body, gone, err := j.send(ctx, http.MethodGet, "")
+	if gone || err != nil {
+		return
+	}
+	if status, err := j.api.status(body); err == nil {
+		j.row.observe(status, body)
+	}
+}
+
 func (j *generationJob) Cancel(ctx context.Context) (stopped bool, err error) {
+	j.row.setCancelled(true)
 	_, gone, err := j.send(ctx, j.api.cancelMethod, j.api.cancelSuffix)
+	if err != nil {
+		j.row.setCancelled(false)
+	}
 	return gone || !j.api.slowCancel, err
 }
 
@@ -203,7 +236,12 @@ func (s *Server) handleGenerationCreate(api *generationAPI, w http.ResponseWrite
 		if id != "" && lease.Active() {
 			tracked = true
 			// Polling reports a status that cannot be read here.
-			status, _ := api.status(capture.body.Bytes())
+			status, err := api.status(capture.body.Bytes())
+			row := jobRowFrom(r.Context())
+			row.jobCreated()
+			if err == nil {
+				row.observe(status, capture.body.Bytes())
+			}
 			s.trackTask(r, &generationJob{
 				api:   api,
 				id:    id,
@@ -214,7 +252,8 @@ func (s *Server) handleGenerationCreate(api *generationAPI, w http.ResponseWrite
 				host:  r.Host,
 
 				tailcat: isTailcatRequest(r.Context()),
-			}, status, lease)
+				row:     row,
+			}, status, lease, row.close)
 		} else {
 			s.logs.ProxyLogs.Warnf("model %s: no job to follow in the response to %s", data.ModelID, r.URL.Path)
 		}
@@ -251,15 +290,15 @@ func authHeaders(h http.Header) http.Header {
 }
 
 // trackTask follows a job created by r. Until it is done it keeps the lease
-// and is listed with the in-flight requests.
-func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.Status, lease *router.Lease) {
+// and is listed with the in-flight requests. ended is called when it is.
+func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.Status, lease *router.Lease, ended func()) {
 	// Cancelling the row looks up the task, so the task must be there first.
 	var row string
 	listed := make(chan struct{})
 	task := s.tasks.Track(backend, status, func(status async.Status) {
 		<-listed
 		s.inflight.SetJob(row, inflightJob(backend.ID(), status))
-	})
+	}, ended)
 	row = s.inflight.AddJob(r, inflightJob(backend.ID(), status))
 	close(listed)
 	go func() {
@@ -291,19 +330,30 @@ func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, 
 	}
 	s.routeVia(w, r, job.model, func(w http.ResponseWriter, r *http.Request) {
 		status := &statusWriter{ResponseWriter: w}
-		if api.inlineResult {
+		// The client can learn that the job ended before the next poll does,
+		// and with an inline result that is also the download.
+		readsStatus := r.Method == http.MethodGet && r.URL.Path == api.jobsPath+"/"+id
+		if api.inlineResult || readsStatus {
 			status.outline = &jsonOutline{}
 			// As in handleGenerationCreate, to be able to read the response.
 			r.Header.Del("Accept-Encoding")
 		}
-		if !job.lease.Serve(status, r) {
+		cancels := r.Method == api.cancelMethod
+		if cancels {
+			job.row.setCancelled(true)
+		}
+		served := job.lease.Serve(status, r)
+		if cancels && status.code >= 400 && status.code != http.StatusNotFound && status.code != http.StatusGone {
+			job.row.setCancelled(false)
+		}
+		if !served {
 			if !job.lease.Active() {
 				s.tasks.Remove(id)
 			}
 			api.sendNotFound(w, r, id)
 			return
 		}
-		if api.slowCancel && r.Method == api.cancelMethod && status.code == http.StatusOK {
+		if api.slowCancel && cancels && status.code == http.StatusOK {
 			// Even if the client did not stay for the answer.
 			s.tasks.Cancelled(id)
 			return
@@ -311,17 +361,23 @@ func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, 
 		if status.err != nil || r.Context().Err() != nil {
 			return
 		}
-		switch {
-		case api.inlineResult:
-			if status.code != http.StatusOK {
+		if readsStatus && status.code == http.StatusOK {
+			st, err := api.status(status.outline.buf.Bytes())
+			if err != nil {
 				return
 			}
-			if st, err := api.status(status.outline.buf.Bytes()); err == nil && st.State == async.Completed {
+			job.row.observe(st, status.outline.buf.Bytes())
+			if api.inlineResult && st.State == async.Completed {
 				s.tasks.Collected(id)
 			}
+			return
+		}
+		switch {
 		case r.Method == http.MethodDelete && status.code >= 200 && status.code <= 299:
 			s.tasks.Remove(id)
 		case isVideoDownload(r) && status.code == http.StatusOK:
+			job.readFinalStatus()
+			job.row.downloaded()
 			s.tasks.Collected(id)
 		}
 	})
@@ -411,6 +467,9 @@ func (c *jobCapture) MarkStatus(code int) {
 
 func (c *jobCapture) WroteHeader() bool { return c.wroteHeader }
 
+// MarkAborted implements swaputil.AbortMarker.
+func (c *jobCapture) MarkAborted() { swaputil.MarkAborted(c.ResponseWriter) }
+
 // send delivers a captured response to the client.
 func (c *jobCapture) send() {
 	if c.capturing {
@@ -490,7 +549,10 @@ func (r *pollRecorder) Write(b []byte) (int, error) {
 }
 
 // maxOutlineString is how much of each string a jsonOutline keeps.
-const maxOutlineString = 256
+//
+// stable-diffusion.cpp only reports the size of a video in a text that starts
+// with the prompts, so this has to be longer than most prompts.
+const maxOutlineString = 4096
 
 // jsonOutline keeps the JSON written to it with long strings cut short, so that
 // a status can be read from a response that also has generated media or a preview

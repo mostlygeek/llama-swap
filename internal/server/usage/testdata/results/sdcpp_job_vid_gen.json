@@ -1,0 +1,30 @@
+{
+  "cancel_requested": false,
+  "completed": 1798756657697,
+  "created": 1798756624359,
+  "error": null,
+  "id": "job_1a2ce3fe7e9_00000000",
+  "kind": "vid_gen",
+  "progress": {
+    "completed": null,
+    "detail": "video",
+    "elapsed_ms": 33336,
+    "pass": 1,
+    "rate": null,
+    "stage": "encoding",
+    "stage_elapsed_ms": 407,
+    "total": null,
+    "unit": null
+  },
+  "queue_position": 0,
+  "result": {
+    "b64_json": "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECGFOAZwEAAAAAI03B",
+    "fps": 24,
+    "frame_count": 25,
+    "generation_info": "# version: 0.0.0\n\nvar {\n    audio_scale = 1.0\n    audio_vae_path = \"/models/vae/ltx-2.5-audio-vae-bf16.safetensors\"\n    cfg_scale = 3.0\n    eta = 0.0\n    fps = 24\n    frames = 25\n    height = 320\n    method = \"euler\"\n    model_path = \"/models/ltx-2.5-22b-dev-Q4_K_M.gguf\"\n    negative_prompt = \"worst quality, low quality, blurry, distorted, artifacts\"\n    prompt = \"a red cube spinning\"\n    rng_type = \"cuda\"\n    scheduler = \"ltx2\"\n    seed = 8560478790167145319\n    steps = 4\n    text_path = \"/models/text_encoders/gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf\"\n    vae_path = \"/models/vae/ltx-2.5-video-vae-conv-bf16.safetensors\"\n    width = 512\n\n}\n\nfn main() {\n    steps = 1\n    width = 1\n}\n",
+    "mime_type": "video/webm",
+    "output_format": "webm"
+  },
+  "started": 1798756624361,
+  "status": "completed"
+}

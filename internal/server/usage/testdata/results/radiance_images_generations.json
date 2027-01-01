@@ -1,0 +1,24 @@
+{
+  "created": 1798695258,
+  "model": "qwen-image-turbo",
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAIAAAB7GkOtAAAKhWlUWHRkZ2wAAAAA",
+      "revised_prompt": "a red cube",
+      "seed": 8627291364562021
+    }
+  ],
+  "background": "opaque",
+  "output_format": "png",
+  "quality": "auto",
+  "size": "512x512",
+  "usage": {
+    "total_tokens": 1049,
+    "input_tokens": 25,
+    "output_tokens": 1024,
+    "input_tokens_details": {
+      "text_tokens": 25,
+      "image_tokens": 0
+    }
+  }
+}

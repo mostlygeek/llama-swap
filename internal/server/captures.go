@@ -51,6 +51,10 @@ var captureFieldsByPath = map[string]captureFields{
 	"/v1/images/edits":         captureReqHeaders | captureRespHeaders,
 	"/sdapi/v1/txt2img":        captureReqAll | captureRespHeaders,
 	"/sdapi/v1/img2img":        captureReqHeaders | captureRespHeaders,
+	// These requests can contain images. The response only describes the job.
+	videosPath:      captureReqHeaders | captureRespAll,
+	sdcppVideosPath: captureReqHeaders | captureRespAll,
+	sdcppImagesPath: captureReqHeaders | captureRespAll,
 }
 
 // captureFieldsFor returns the capture mask for a request path. Unlisted routes

@@ -32,6 +32,12 @@ Three packages are involved:
 5. After the handler returns, `metricsMonitor.record`
    (`internal/server/metrics.go`) takes the stream's result. JSON and
    compressed bodies were kept whole and go through `usage.Extract` instead.
+   `usage.ReadResults` reads what else a JSON body says about the task.
+
+A request that creates a background job (`/v1/videos`, `/sdcpp/v1/*_gen`) gets a
+`jobRow` (`internal/server/jobrow.go`) instead. Its row is inserted when the
+create request ends and updated from each status that llama-swap or the client
+reads, until the job ends. Unfinished rows are left out of activity queries.
 
 The observer sees the response through an `exchange.Writer`
 (`internal/server/exchange`), which stands in for the `http.ResponseWriter`
@@ -151,6 +157,18 @@ real answer.
 
 If a server's numbers cannot be mapped with confidence, keep what it reports
 and say so in the extractor's doc comment.
+
+### Task results
+
+`ReadResults` (`results.go`) fills `ActivityLogEntry.TaskResults` with what
+`TokenMetrics` cannot hold, such as the size of an image. Each kind of task has
+its own struct in `internal/store/task_results.go`: `ImageResults`,
+`VideoResults` and `EmbeddingResults`. Which one is used depends on the `Task`,
+and how it is read on the shape of the response instead of the upstream, since
+image and video servers are often not identified. Leave a field at zero when the
+server does not report it. Fields of different structs that mean the same share
+a JSON name, because SQL queries read them by that name. Fixtures go in
+`testdata/results/`, with generated media cut to its first bytes.
 
 ### Tests
 

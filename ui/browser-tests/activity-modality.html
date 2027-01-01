@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Activity modality test</title>
+  </head>
+  <body>
+    <main></main>
+    <script type="module">
+      import { mount } from "svelte";
+      import "../src/index.css";
+      import ActivityModality from "./ActivityModality.svelte";
+      import { connectionState } from "../src/stores/theme";
+
+      connectionState.set("connected");
+      mount(ActivityModality, { target: document.querySelector("main") });
+    </script>
+  </body>
+</html>
