@@ -27,6 +27,8 @@ function entry(overrides: Partial<ActivityLogEntry> = {}): ActivityLogEntry {
       draft_tokens: 0,
       draft_acc_tokens: 0,
       draft_rounds: -1,
+      draft_mean_length: -1,
+      draft_acc_mean_length: -1,
       input_tokens: 0,
       output_tokens: 0,
       prompt_ms: -1,
@@ -116,6 +118,8 @@ describe("summarizeActivity", () => {
           draft_tokens: 10,
           draft_acc_tokens: 6,
           draft_rounds: 4,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 200,
           output_tokens: 50,
           prompt_ms: 2500,
@@ -133,6 +137,8 @@ describe("summarizeActivity", () => {
           draft_tokens: 30,
           draft_acc_tokens: 12,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 300,
           output_tokens: 150,
           prompt_ms: -1,
@@ -171,6 +177,8 @@ describe("summarizeActivity", () => {
           draft_tokens: 0,
           draft_acc_tokens: 0,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 200,
           output_tokens: 0,
           prompt_ms: -1,
@@ -187,6 +195,8 @@ describe("summarizeActivity", () => {
           draft_tokens: 0,
           draft_acc_tokens: 0,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 300,
           output_tokens: 0,
           prompt_ms: -1,
@@ -215,6 +225,8 @@ describe("summarizeActivity", () => {
           draft_tokens: 0,
           draft_acc_tokens: 0,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 1000,
           output_tokens: 0,
           prompt_ms: -1,
@@ -231,6 +243,8 @@ describe("summarizeActivity", () => {
           draft_tokens: 0,
           draft_acc_tokens: 0,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 300,
           output_tokens: 0,
           prompt_ms: -1,
@@ -256,6 +270,8 @@ describe("summarizeActivity", () => {
           draft_tokens: 0,
           draft_acc_tokens: 0,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 200,
           output_tokens: 0,
           prompt_ms: -1,
@@ -279,6 +295,8 @@ describe("summarizeActivity", () => {
           draft_tokens: 0,
           draft_acc_tokens: 0,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 500,
           output_tokens: 0,
           prompt_ms: -1,
@@ -302,6 +320,8 @@ describe("summarizeActivity", () => {
           draft_tokens: 0,
           draft_acc_tokens: 0,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 100,
           output_tokens: 40,
           prompt_ms: -1,
@@ -318,6 +338,8 @@ describe("summarizeActivity", () => {
           draft_tokens: 0,
           draft_acc_tokens: 0,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 0,
           output_tokens: 0,
           prompt_ms: -1,
@@ -350,6 +372,8 @@ describe("activityCellText", () => {
       draft_tokens: 10,
       draft_acc_tokens: 5,
       draft_rounds: 4,
+      draft_mean_length: -1,
+      draft_acc_mean_length: -1,
       input_tokens: 2048,
       output_tokens: 512,
       prompt_ms: 7000,
@@ -381,8 +405,25 @@ describe("activityCellText", () => {
     expect(activityCellText(row, "cache_restore_ms")).toBe("55ms");
     expect(activityCellText(row, "prompt_speed")).toBe("123.46 t/s");
     expect(activityCellText(row, "gen_speed")).toBe("unknown");
+    expect(activityCellText(row, "mean_len")).toBe("-");
     expect(activityCellText(row, "duration")).toBe("2.50s");
     expect(activityCellText(row, "meta")).toBe("user=bob; tier=gold");
+  });
+
+  it("renders mean lengths the way the table shows them", () => {
+    const measured = entry({
+      tokens: {
+        ...row.tokens,
+        draft_mean_length: 3,
+        draft_acc_mean_length: 1.75,
+      },
+    });
+    expect(activityCellText(measured, "mean_len")).toBe("1.75");
+
+    const zero = entry({
+      tokens: { ...row.tokens, draft_acc_mean_length: 0 },
+    });
+    expect(activityCellText(zero, "mean_len")).toBe("0.00");
   });
 
   it("renders dashes for empty values", () => {
@@ -452,6 +493,8 @@ describe("summaryMarkdown", () => {
           draft_tokens: 240,
           draft_acc_tokens: 148,
           draft_rounds: 120,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 18158,
           output_tokens: 1904,
           prompt_ms: 7169.8,
@@ -493,6 +536,8 @@ describe("summaryMarkdown", () => {
           draft_tokens: -1,
           draft_acc_tokens: -1,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 10,
           output_tokens: 5,
           prompt_ms: 0,
@@ -522,6 +567,8 @@ describe("summaryMarkdown", () => {
           draft_tokens: 10,
           draft_acc_tokens: 6,
           draft_rounds: 4,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 200,
           output_tokens: 50,
           prompt_ms: 2500,
@@ -539,6 +586,8 @@ describe("summaryMarkdown", () => {
           draft_tokens: 30,
           draft_acc_tokens: 12,
           draft_rounds: -1,
+          draft_mean_length: -1,
+          draft_acc_mean_length: -1,
           input_tokens: 300,
           output_tokens: 150,
           prompt_ms: -1,

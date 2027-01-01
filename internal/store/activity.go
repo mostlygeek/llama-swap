@@ -19,6 +19,11 @@ type TokenMetrics struct {
 	// DraftRounds is the number of speculative decoding rounds. Only some
 	// servers report it (e.g. TensorFold); -1 means not reported.
 	DraftRounds int `json:"draft_rounds"`
+	// DraftMeanLength is the mean draft tokens generated per speculative
+	// step; DraftAccMeanLength the mean accepted per step. -1 when the
+	// upstream did not report them.
+	DraftMeanLength    float64 `json:"draft_mean_length"`
+	DraftAccMeanLength float64 `json:"draft_acc_mean_length"`
 	// InputTokens is the whole prompt, cached tokens included.
 	InputTokens int `json:"input_tokens"`
 	// OutputTokens is every generated token, reasoning included.
@@ -124,6 +129,7 @@ var activitySortKeys = []string{
 	"drafted",
 	"draft_acc_per_round",
 	"draft_per_round",
+	"mean_len",
 	"prompt_ms",
 	"decode_ms",
 	"queue_ms",
