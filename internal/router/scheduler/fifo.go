@@ -345,8 +345,11 @@ func (s *FIFO) grantError(req HandlerReq, err error) {
 // post-admission error.
 func (s *FIFO) admit(req HandlerReq) bool {
 	limit := s.limit(req.Model)
-	if s.reserved[req.Model] >= limit && len(s.queued) > 0 {
-		// A retry can arrive before OnCancel frees its place in the queue.
+	if s.reserved[req.Model] >= limit {
+		// A retry can arrive before OnCancel frees its place in the swap or the queue.
+		if sw := s.active[req.Model]; sw != nil {
+			sw.waiters = slices.DeleteFunc(sw.waiters, s.releaseCancelled)
+		}
 		before := len(s.queued)
 		s.queued = slices.DeleteFunc(s.queued, s.releaseCancelled)
 		if len(s.queued) != before {
@@ -394,7 +397,7 @@ func reqDone(req HandlerReq) <-chan struct{} {
 }
 
 // releaseCancelled returns true when the request must be removed from the
-// queue. A late OnCancel then has no reservation left to release.
+// queue or a swap's waiters. A late OnCancel then has no reservation left to release.
 func (s *FIFO) releaseCancelled(req HandlerReq) bool {
 	select {
 	case <-reqDone(req):
