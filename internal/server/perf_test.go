@@ -79,6 +79,11 @@ func TestServer_WritePrometheus(t *testing.T) {
 		tm(perf.MetricGPUMemUsed, nvidiaGPU, 8*mib, perfT0),
 		tm(perf.MetricGPUMemTotal, nvidiaGPU, 16*mib, perfT0),
 		tm(perf.MetricGPUTemp, amdGPU, 40, perfT0),
+		tm(perf.MetricGPUPcieRx, nvidiaGPU, 6511, perfT0),
+		tm(perf.MetricGPUPcieTx, nvidiaGPU, 741, perfT0),
+		tm(perf.MetricGPUPcieLimit, nvidiaGPU, 8000, perfT0),
+		tm(perf.MetricGPUPcieGen, nvidiaGPU, 3, perfT0),
+		tm(perf.MetricGPUPcieWidth, nvidiaGPU, 8, perfT0),
 	}
 	var b strings.Builder
 	writePrometheus(&b, metrics)
@@ -97,6 +102,11 @@ func TestServer_WritePrometheus(t *testing.T) {
 		`llamaswap_gpu_temperature_celsius{gpu="pci:0000:01:00.0",id="0",name="RTX 4090"} 65` + "\n",
 		`llamaswap_gpu_temperature_celsius{gpu="pci:0000:03:00.0",id="0",name="R9700 \"AI\""} 40` + "\n",
 		`llamaswap_gpu_memory_util_percent{gpu="pci:0000:01:00.0",id="0",name="RTX 4090"} 50` + "\n",
+		`llamaswap_gpu_pcie_rx_bytes_per_second{gpu="pci:0000:01:00.0",id="0",name="RTX 4090"} 6511000000` + "\n",
+		`llamaswap_gpu_pcie_tx_bytes_per_second{gpu="pci:0000:01:00.0",id="0",name="RTX 4090"} 741000000` + "\n",
+		`llamaswap_gpu_pcie_link_limit_bytes_per_second{gpu="pci:0000:01:00.0",id="0",name="RTX 4090"} 8000000000` + "\n",
+		`llamaswap_gpu_pcie_link_generation{gpu="pci:0000:01:00.0",id="0",name="RTX 4090"} 3` + "\n",
+		`llamaswap_gpu_pcie_link_width{gpu="pci:0000:01:00.0",id="0",name="RTX 4090"} 8` + "\n",
 	} {
 		assert.Contains(t, out, want)
 	}

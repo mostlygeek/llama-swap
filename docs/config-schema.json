@@ -363,6 +363,7 @@
                                     "d3dkmt",
                                     "sysfs",
                                     "xpu-smi",
+                                    "dmon",
                                     "testdata-smi"
                                 ],
                                 "description": "Monitor to run."
@@ -641,6 +642,42 @@
                                             },
                                             "additionalProperties": false,
                                             "description": "Linux GPUs from kernel interfaces, without vendor tools: hwmon sensors, amdgpu counters and DRM fdinfo (Intel xe/i915). Sensors are only read while the GPU is in use."
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "use": {
+                                            "const": "dmon"
+                                        }
+                                    }
+                                },
+                                "then": {
+                                    "properties": {
+                                        "settings": {
+                                            "type": [
+                                                "object",
+                                                "null"
+                                            ],
+                                            "properties": {
+                                                "every": {
+                                                    "type": "string",
+                                                    "pattern": "^[-+]?(\\d+(\\.\\d+)?(ns|us|ms|s|m|h))+$",
+                                                    "description": "Polling interval for this monitor. Overrides performance.every. Minimum 5s."
+                                                },
+                                                "disableIdlePause": {
+                                                    "type": "boolean",
+                                                    "description": "Overrides performance.disableIdlePause for this monitor."
+                                                },
+                                                "path": {
+                                                    "type": "string",
+                                                    "description": "Path to the nvidia-smi binary. dmon is a nvidia-smi subcommand. Default: looked up in PATH."
+                                                }
+                                            },
+                                            "additionalProperties": false,
+                                            "description": "NVIDIA GPUs. Streams `nvidia-smi dmon -s t` for per-GPU PCIe rx/tx throughput and the negotiated link ceiling."
                                         }
                                     }
                                 }

@@ -117,6 +117,21 @@ export function valueAt(p: Points, t: number, maxGap: number): number | undefine
 }
 
 /**
+ * The timestamp of the point nearest t, or undefined if no point is within
+ * maxGap of t. Matches valueAt's selection, so a series read with valueAt
+ * can have its sample time recovered for correlating with another series.
+ */
+export function timeAt(p: Points, t: number, maxGap: number): number | undefined {
+  if (p.t.length === 0) return undefined;
+  const i = lowerBound(p.t, t);
+  let best = -1;
+  if (i < p.t.length) best = i;
+  if (i > 0 && (best < 0 || t - p.t[i - 1] <= p.t[best] - t)) best = i - 1;
+  if (best < 0 || Math.abs(p.t[best] - t) > maxGap) return undefined;
+  return p.t[best];
+}
+
+/**
  * How far apart p's points may be before a line breaks: 2.5 of its own
  * intervals, so a monitor polling every 30s is not cut up by a 5s one, but
  * never less than floor.

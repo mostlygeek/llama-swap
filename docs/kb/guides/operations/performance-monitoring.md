@@ -3,7 +3,7 @@ title: Performance monitoring and GPU stats
 summary: Choose which monitors collect CPU, RAM and GPU stats, combine tools for mixed GPUs, and stop polling idle GPUs.
 category: guides
 tags: [performance, gpu, nvidia-smi, rocm-smi, lact, mactop, xpu-smi, sysfs, intel, metrics, prometheus, power, testdata-smi]
-config_keys: [performance, performance.disabled, performance.every, performance.disableIdlePause, performance.monitors]
+config_keys: [performance, performance.disabled, performance.every, performance.disableIdlePause, performance.monitors, performance.monitors.*.use, performance.monitors.*.settings]
 updated: 2026-11-29
 ---
 
@@ -25,7 +25,7 @@ preference:
 
 | OS | Monitors, preferred first |
 | --- | --- |
-| Linux | sysmon, xpu-smi, sysfs, nvidia-smi, rocm-smi, lactd |
+| Linux | sysmon, xpu-smi, sysfs, nvidia-smi, dmon, rocm-smi, lactd |
 | Windows | sysmon, nvidia-smi, d3dkmt |
 | macOS | sysmon, mactop, ioreg |
 
@@ -85,9 +85,30 @@ performance:
 ```
 
 Every monitor accepts `every` and `disableIdlePause`, which override the
-global values. Extra settings: `path` for `nvidia-smi`, `rocm-smi`,
+global values. Extra settings: `path` for `nvidia-smi`, `dmon`, `rocm-smi`,
 `xpu-smi` and `mactop`; `socket` for `lactd`. An unknown monitor or setting
 stops the config from loading.
+
+`dmon` adds per-GPU PCIe rx/tx throughput (`gpu.pcie.rx` / `gpu.pcie.tx`)
+and the negotiated link ceiling (`gpu.pcie.limit`, plus `gpu.pcie.gen` and
+`gpu.pcie.width`) to the Performance page. `path` points at the
+`nvidia-smi` binary, because dmon is one of its subcommands:
+
+```yaml
+performance:
+  monitors:
+    - use: dmon
+      settings:
+        path: /usr/bin/nvidia-smi
+```
+
+The ceiling is the raw line rate of the negotiated link (generation GT/s
+times lane count, divided by 8), with no encoding or protocol efficiency
+factor, so a saturated link reads slightly above 100%: dmon counts
+TLP/protocol overhead on the wire. The negotiated generation and width are
+sampled when the monitor starts and refreshed every 60 seconds while it
+runs. Power management can drop an idle link to a lower generation, so
+a link change may take up to a minute to appear.
 
 ## Intel GPUs
 
