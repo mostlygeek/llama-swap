@@ -357,6 +357,7 @@ export function fetchPlaygroundModels(): Promise<Model[]> {
 export async function getActivity(params: {
   model?: string;
   modelScope?: string[];
+  tasks?: string[];
   page?: number;
   limit?: number;
   sort?: string;
@@ -367,6 +368,7 @@ export async function getActivity(params: {
   const query = new URLSearchParams();
   if (params.model) query.append("model", params.model);
   for (const model of params.modelScope ?? []) query.append("model_scope", model);
+  for (const task of params.tasks ?? []) query.append("task", task);
   if (params.page) query.set("page", String(params.page));
   if (params.limit) query.set("limit", String(params.limit));
   if (params.sort) query.set("sort", params.sort);
@@ -422,17 +424,18 @@ export async function refreshPeer(peerID: string): Promise<PeerStatus> {
   return await response.json() as PeerStatus;
 }
 
-export async function getActivityOverview(window: ActivityWindow, models: string[]): Promise<ActivityOverview> {
-  return getActivityGraphData("overview", window, models);
+export async function getActivityOverview(window: ActivityWindow, models: string[], tasks: string[] = []): Promise<ActivityOverview> {
+  return getActivityGraphData("overview", window, models, tasks);
 }
 
-export async function getActivityDiagnostics(window: ActivityWindow, models: string[]): Promise<ActivityDiagnostics> {
-  return getActivityGraphData("diagnostics", window, models);
+export async function getActivityDiagnostics(window: ActivityWindow, models: string[], tasks: string[] = []): Promise<ActivityDiagnostics> {
+  return getActivityGraphData("diagnostics", window, models, tasks);
 }
 
-async function getActivityGraphData<T>(view: "overview" | "diagnostics", window: ActivityWindow, models: string[]): Promise<T> {
+async function getActivityGraphData<T>(view: "overview" | "diagnostics", window: ActivityWindow, models: string[], tasks: string[] = []): Promise<T> {
   const query = new URLSearchParams({ window, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
   for (const model of models) query.append("model", model);
+  for (const task of tasks) query.append("task", task);
   const response = await apiFetch(`/api/metrics/${view}?${query}`);
   if (!response.ok) {
     throw new Error(`Failed to fetch activity ${view}: ${response.status}`);

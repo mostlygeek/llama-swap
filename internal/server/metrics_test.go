@@ -361,6 +361,35 @@ func TestServer_MetricsMiddleware_ServerSideCancelIsNotClientClosed(t *testing.T
 	}
 }
 
+// A response that is cut off already has its 200.
+func TestServer_MetricsMiddleware_Aborted(t *testing.T) {
+	for want, clientLeaves := range map[hint.TaskStatus]bool{hint.StatusCancelled: true, hint.StatusFailed: false} {
+		mm := newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 10, 0)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		handler := CreateMetricsMiddleware(mm, config.Config{Models: map[string]config.ModelConfig{"m": {}}})(
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {}\n\n")
+				if clientLeaves {
+					cancel()
+				}
+				swaputil.MarkAborted(w)
+			}))
+		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"m"}`)).WithContext(ctx)
+		r.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(httptest.NewRecorder(), r)
+
+		entries := metricsEntries(t, mm)
+		if len(entries) != 1 {
+			t.Fatalf("want 1 entry, got %d", len(entries))
+		}
+		if got := entries[0]; got.TaskStatus != string(want) || got.RespStatusCode != http.StatusOK || (got.ErrorMsg == "") != clientLeaves {
+			t.Errorf("task status = %q, status = %d, error = %q, want %q", got.TaskStatus, got.RespStatusCode, got.ErrorMsg, want)
+		}
+	}
+}
+
 func TestMetricsMonitor_RecordFailedRequestCapture(t *testing.T) {
 	mm := newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 10, 5)
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)

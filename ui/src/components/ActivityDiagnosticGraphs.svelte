@@ -8,7 +8,12 @@
   import * as Card from "$lib/components/ui/card/index.js";
   import { niceMax } from "../lib/perfData";
 
-  let { data, compareModels }: { data: ActivityDiagnostics; compareModels: boolean } = $props();
+  let { data, compareModels, showTokens = true }: {
+    data: ActivityDiagnostics;
+    compareModels: boolean;
+    /** Whether to include the graphs about prompts and generated text. */
+    showTokens?: boolean;
+  } = $props();
   type Ratio = keyof Omit<ActivityDiagnosticValues, "latency">;
 
   const colors = {
@@ -133,7 +138,7 @@
 {/snippet}
 
 <div class="diagnostic-graphs grid gap-4 xl:grid-cols-2">
-  {@render ratioCard(ratioCards[0])}
+  {#if showTokens}{@render ratioCard(ratioCards[0])}{/if}
 
   <Card.Root class="min-w-0 gap-3 p-4 sm:p-5">
     <div>
@@ -155,20 +160,22 @@
     {/if}
   </Card.Root>
 
-  <Card.Root class="min-w-0 gap-3 p-4 sm:p-5">
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h2 class="pb-0 text-base font-semibold">Speed vs. prompt size</h2>
-        <p class="text-muted-foreground mt-0.5 text-sm">Speed distribution by uncached input tokens</p>
+  {#if showTokens}
+    <Card.Root class="min-w-0 gap-3 p-4 sm:p-5">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 class="pb-0 text-base font-semibold">Speed vs. prompt size</h2>
+          <p class="text-muted-foreground mt-0.5 text-sm">Speed distribution by uncached input tokens</p>
+        </div>
+        <SegmentedControl items={speedModes} selected={speedIndex} onSelect={(i) => speedIndex = i} />
       </div>
-      <SegmentedControl items={speedModes} selected={speedIndex} onSelect={(i) => speedIndex = i} />
-    </div>
-    {#if data.prompt_sizes.some((size) => size[speedModes[speedIndex].key].samples > 0)}
-      <ActivitySpeedDistribution sizes={data.prompt_sizes} mode={speedModes[speedIndex].key} color={colors[speedModes[speedIndex].key]} />
-    {:else}
-      <p class="text-muted-foreground py-4 text-sm">No requests reported both uncached input size and this speed.</p>
-    {/if}
-  </Card.Root>
+      {#if data.prompt_sizes.some((size) => size[speedModes[speedIndex].key].samples > 0)}
+        <ActivitySpeedDistribution sizes={data.prompt_sizes} mode={speedModes[speedIndex].key} color={colors[speedModes[speedIndex].key]} />
+      {:else}
+        <p class="text-muted-foreground py-4 text-sm">No requests reported both uncached input size and this speed.</p>
+      {/if}
+    </Card.Root>
+  {/if}
 
   <Card.Root class="min-w-0 gap-3 p-4 sm:p-5">
     <div class="flex flex-wrap items-start justify-between gap-2">
@@ -190,8 +197,10 @@
     {/if}
   </Card.Root>
 
-  {@render ratioCard(ratioCards[1])}
-  {@render ratioCard(ratioCards[2])}
+  {#if showTokens}
+    {@render ratioCard(ratioCards[1])}
+    {@render ratioCard(ratioCards[2])}
+  {/if}
 </div>
 
 <style>

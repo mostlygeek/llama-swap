@@ -146,6 +146,17 @@ func (mp *metricsMonitor) queueMetrics(metric ActivityLogEntry) (ActivityLogEntr
 	return stored, true
 }
 
+// updateMetrics replaces a stored row and reports whether that worked.
+func (mp *metricsMonitor) updateMetrics(metric ActivityLogEntry) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mp.store.Activity().Update(ctx, metric); err != nil {
+		mp.warnf("failed to update activity metric: %v", err)
+		return false
+	}
+	return true
+}
+
 // emitMetric publishes an ActivityLogEvent for the given metric.
 func (mp *metricsMonitor) emitMetric(metric ActivityLogEntry) {
 	event.Emit(ActivityLogEvent{Metrics: metric})
@@ -240,11 +251,21 @@ func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Reque
 		Timestamp:       time.Now(),
 		Model:           modelID,
 		Task:            string(task),
+		TaskStatus:      string(responseTaskStatus(ex.Status())),
 		ReqPath:         r.URL.Path,
 		RespContentType: ex.Header().Get("Content-Type"),
 		RespStatusCode:  ex.Status(),
 		DurationMs:      int(time.Since(start).Milliseconds()),
 		Tokens:          TokenMetrics{ReasoningTokens: -1, PromptMs: -1, DecodeMs: -1, QueueMs: -1, CacheRestoreMs: -1},
+	}
+	if ex.Aborted() && tm.TaskStatus == string(hint.StatusCompleted) {
+		// The status was sent before the response was cut off.
+		if r.Context().Err() != nil {
+			tm.TaskStatus = string(hint.StatusCancelled)
+		} else {
+			tm.TaskStatus = string(hint.StatusFailed)
+			tm.ErrorMsg = "the response ended before it was complete"
+		}
 	}
 	tm.Src = activitySource(r)
 
@@ -270,6 +291,31 @@ func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Reque
 		tm.Metadata["selector"] = selectorID
 	}
 	return tm, upstream
+}
+
+// responseTaskStatus is the status of a task that ended with its response.
+func responseTaskStatus(code int) hint.TaskStatus {
+	switch code {
+	case http.StatusOK, http.StatusSwitchingProtocols:
+		return hint.StatusCompleted
+	case swaputil.StatusClientClosedRequest:
+		return hint.StatusCancelled
+	}
+	return hint.StatusFailed
+}
+
+// recordJob files the row of a request that created a background job. The row
+// is updated until the job ends. Only the create request is captured.
+func (mp *metricsMonitor) recordJob(modelID string, row *jobRow, r *http.Request, resp *responseObserver, cf captureFields, reqBody []byte, reqHeaders map[string]string) {
+	tm, _ := mp.newEntry(modelID, row.task, r, resp.ex, resp.start)
+	body, err := resp.decodedBody()
+	if err != nil {
+		mp.warnf("metrics: response decompression failed: %v, path=%s", err, r.URL.Path)
+	}
+	tm.CaptureID = mp.newCaptureID(tm.Timestamp)
+	if stored, ok := row.insert(tm); ok {
+		mp.storeCapture(stored, r, resp.ex, cf, reqBody, reqHeaders, body)
+	}
 }
 
 // recordRealtime files one row for a finished /v1/realtime websocket. Its
@@ -362,6 +408,9 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 	} else if u.Found {
 		tm.Tokens = u.Tokens
 		tm.DurationMs = u.DurationMs
+	}
+	if err == nil && resp.stream == nil && usage.FormatOf(ex.Header().Get("Content-Type")) == usage.FormatJSON {
+		tm.TaskResults = usage.ReadResults(task, body)
 	}
 
 	tm.CaptureID = mp.newCaptureID(tm.Timestamp)

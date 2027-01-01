@@ -46,6 +46,13 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 				next.ServeHTTP(w, r)
 				return
 			}
+			// Jobs created through /upstream are not followed, so nothing
+			// would tell how they went.
+			createsJob := isGenerationCreatePath(checkPath)
+			if createsJob && checkPath != r.URL.Path {
+				next.ServeHTTP(w, r)
+				return
+			}
 
 			// Resolve the model now so downstream dispatch hits the context
 			// fast path; FetchContext restores the request body for regular
@@ -91,10 +98,15 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 			// The router or peer proxy fills the hint in while dispatching:
 			// where the request went and what kind of server answered it.
 			ctx, h := hint.New(r.Context())
-			r = r.WithContext(ctx)
 
 			ex := exchange.Wrap(w)
 			resp := newResponseObserver(ex, r.URL.Path, h, capturing && cf&captureRespBody != 0)
+			var job *jobRow
+			if createsJob {
+				job = &jobRow{mm: mm, task: task, start: resp.start}
+				ctx = withJobRow(ctx, job)
+			}
+			r = r.WithContext(ctx)
 			ex.Attach(resp)
 			var session *realtimeSession
 			if websocket {
@@ -106,6 +118,11 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 			// A request abandoned before any response was written must not be
 			// filed as a successful (empty-body) metric. See #1029.
 			swaputil.MarkClientClosed(ex, r)
+			// The job goes on even if the client did not stay for the answer.
+			if job.tracked() {
+				mm.recordJob(data.ModelID, job, r, resp, cf, reqBody, reqHeaders)
+				return
+			}
 			if websocket && ex.Status() == http.StatusSwitchingProtocols {
 				mm.recordRealtime(data.ModelID, task, r, ex, resp.start, session)
 				return

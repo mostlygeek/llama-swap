@@ -1,8 +1,8 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { ChartNoAxesCombined, Table2 } from "@lucide/svelte";
-  import type { ActivityDiagnostics, ActivityLogEntry, ActivityOverview, ActivityWindow, RecordedActivityModel } from "../lib/types";
-  import { activityRevision, getActivity, getActivityDiagnostics, getActivityOverview, inflightRequestEntries } from "../stores/api";
+  import { ChartNoAxesCombined, Rows3, Table2 } from "@lucide/svelte";
+  import type { ActivityDiagnostics, ActivityOverview, ActivityWindow, RecordedActivityModel } from "../lib/types";
+  import { activityRevision, getActivityDiagnostics, getActivityOverview, inflightRequestEntries } from "../stores/api";
   import { connectionState } from "../stores/theme";
   import { persistentStore } from "../stores/persistent";
   import {
@@ -12,9 +12,12 @@
   } from "../lib/activityFilters";
   import ActivityGraphs from "./ActivityGraphs.svelte";
   import ActivityDiagnosticGraphs from "./ActivityDiagnosticGraphs.svelte";
-  import ActivityTable from "./ActivityTable.svelte";
+  import ActivityTablePanel from "./ActivityTablePanel.svelte";
+  import ActivityTaskGraphs from "./ActivityTaskGraphs.svelte";
   import SegmentedControl from "./SegmentedControl.svelte";
   import ActivityModelFilter from "./ActivityModelFilter.svelte";
+  import { activeModality, modalityLabel, modalityTasks, recordedModalities, type Modality } from "../lib/modality";
+  import { Button } from "$lib/components/ui/button/index.js";
   import * as Tabs from "$lib/components/ui/tabs/index.js";
 
   let { modelId }: { modelId?: string } = $props();
@@ -32,26 +35,28 @@
   const selectedWindow = $derived(windows.find((window) => window.value === $storedWindow)?.value ?? "7d");
   const windowIndex = $derived(windows.findIndex((window) => window.value === selectedWindow));
   const selectedModels = persistentStore<string[]>("activity-models", []);
-  const storedPageSize = persistentStore<number>(`${preferencePrefix}-page-size`, 25);
+  const storedModality = persistentStore<string>(`${preferencePrefix}-modality`, "all");
+  const storedGrouped = persistentStore<boolean>(`${preferencePrefix}-grouped`, false);
   const storedFilters = persistentStore<ActivityFilters>(`${preferencePrefix}-filters`, emptyActivityFilters());
 
   const modelScope = $derived(modelId ? [modelId] : $selectedModels);
 
   let tab = $state("graphs");
-  let overview = $state<ActivityOverview | null>(null);
-  let diagnostics = $state<ActivityDiagnostics | null>(null);
+  // Data is kept with the modality it was loaded for, which decides its graphs.
+  let overview = $state.raw<{ data: ActivityOverview; modality: Modality | null } | null>(null);
+  let diagnostics = $state.raw<{ data: ActivityDiagnostics; modality: Modality | null } | null>(null);
+  let recordedTasks = $state.raw<string[] | null>(null);
   let recordedModels = $state<RecordedActivityModel[]>([]);
   let graphError = $state(false);
   let graphPending = $state(false);
-  let rows = $state<ActivityLogEntry[]>([]);
-  let page = $state(1);
-  let limit = $state($storedPageSize);
-  let sort = $state("id");
-  let order = $state<"asc" | "desc">("desc");
-  let total = $state(0);
-  let totalPages = $state(0);
   // svelte-ignore state_referenced_locally
   let filters = $state<ActivityFilters>(normalizeActivityFilters($storedFilters));
+
+  const available = $derived(recordedModalities(recordedTasks ?? []));
+  const modality = $derived(activeModality($storedModality, recordedTasks));
+  const choices = $derived<(Modality | null)[]>([null, ...available]);
+  const grouped = $derived($storedGrouped && modality === null && available.length > 1);
+
   let requestID = 0;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRefresh = 0;
@@ -66,35 +71,26 @@
     lastRefresh = Date.now();
     const id = ++requestID;
 
-    if (tab !== "table") {
-      graphPending = true;
-      try {
-        const data = tab === "diagnostics"
-          ? await getActivityDiagnostics(selectedWindow, modelScope)
-          : await getActivityOverview(selectedWindow, modelScope);
-        if (id !== requestID) return;
-        if ("prompt_sizes" in data) diagnostics = data;
-        else overview = data;
-        recordedModels = data.recorded_models;
-        graphError = false;
-      } catch (error) {
-        if (id !== requestID) return;
-        graphError = true;
-        console.error("Failed to refresh activity graphs:", error);
-      } finally {
-        if (id === requestID) graphPending = false;
-      }
-      return;
-    }
-
+    const shown = modality;
+    const tasks = modalityTasks(shown, recordedTasks ?? []);
+    graphPending = true;
     try {
-      const activity = await getActivity({ page, limit, sort, order, filters, modelScope });
+      // The table needs the overview too, to know which modalities there are.
+      const data = tab === "diagnostics"
+        ? await getActivityDiagnostics(selectedWindow, modelScope, tasks)
+        : await getActivityOverview(selectedWindow, modelScope, tasks);
       if (id !== requestID) return;
-      rows = activity.data;
-      total = activity.total;
-      totalPages = activity.total_pages;
+      if ("prompt_sizes" in data) diagnostics = { data, modality: shown };
+      else overview = { data, modality: shown };
+      recordedModels = data.recorded_models;
+      recordedTasks = data.recorded_tasks;
+      graphError = false;
     } catch (error) {
-      if (id === requestID) console.error("Failed to refresh activity:", error);
+      if (id !== requestID) return;
+      graphError = true;
+      console.error("Failed to refresh activity graphs:", error);
+    } finally {
+      if (id === requestID) graphPending = false;
     }
   }
 
@@ -107,19 +103,12 @@
   $effect(() => {
     if ($connectionState !== "connected") return;
     modelScope;
-    const showingGraphs = tab !== "table";
-    if (showingGraphs) {
-      selectedWindow;
-      graphError = false;
-    } else {
-      page;
-      limit;
-      sort;
-      order;
-      filters;
-    }
+    modality;
+    tab;
+    selectedWindow;
+    graphError = false;
     untrack(refreshActivity);
-    const timer = showingGraphs ? setInterval(scheduleRefresh, 60_000) : undefined;
+    const timer = setInterval(scheduleRefresh, 60_000);
     return () => {
       requestID++;
       graphPending = false;
@@ -135,10 +124,33 @@
     untrack(() => {
       if (revision === seenRevision) return;
       seenRevision = revision;
-      if (tab === "graphs" || (tab === "table" && page === 1)) scheduleRefresh();
+      if (tab !== "diagnostics") scheduleRefresh();
     });
   });
 </script>
+
+{#snippet table(key: Modality | null, section: boolean, showInflight: boolean)}
+  <ActivityTablePanel
+    modality={key}
+    tasks={modalityTasks(key, recordedTasks ?? [])}
+    {modelScope}
+    {storagePrefix}
+    pageSizeKey={`${preferencePrefix}${section ? "-grouped" : ""}-page-size`}
+    defaultPageSize={section ? 5 : 25}
+    inflightRequests={$inflightRequestEntries.filter((request) => !modelScope.length || modelScope.includes(request.model))}
+    {showInflight}
+    showModelColumn={!modelId}
+    {filters}
+    onFiltersChange={(next) => {
+      filters = next;
+      storedFilters.set(next);
+    }}
+    compact={!!modelId || section}
+    title={section && key ? modalityLabel(key) : modelId ? "Recent Activity" : undefined}
+    cardClass={modelId || section ? undefined : "min-h-[30rem] overflow-auto"}
+    emptyMessage={modelId ? "No activity recorded for this model" : "No activity recorded"}
+  />
+{/snippet}
 
 <Tabs.Root bind:value={tab} class="gap-4 pb-6">
   <div class="border-border flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b pb-3">
@@ -157,21 +169,40 @@
         <ActivityModelFilter
           {recordedModels}
           selected={$selectedModels}
-          onChange={(next) => {
-            selectedModels.set(next);
-            page = 1;
-          }}
+          onChange={(next) => selectedModels.set(next)}
         />
       {/if}
     </div>
   </div>
+
+  {#if available.length > 1}
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div role="group" aria-label="Modality" class="max-w-full overflow-x-auto p-0.5">
+        <SegmentedControl
+          items={choices.map((key) => ({ label: key ? modalityLabel(key) : "All" }))}
+          selected={choices.indexOf(modality)}
+          onSelect={(index) => storedModality.set(choices[index] ?? "all")}
+        />
+      </div>
+      {#if tab === "table" && modality === null}
+        <Button variant={$storedGrouped ? "default" : "outline"} size="sm" aria-pressed={$storedGrouped}
+          onclick={() => storedGrouped.set(!$storedGrouped)}>
+          <Rows3 class="size-4" /> Group by modality
+        </Button>
+      {/if}
+    </div>
+  {/if}
 
   <Tabs.Content value="graphs" aria-busy={graphPending}>
     {#if overview}
       {#if graphError || $connectionState !== "connected"}
         <p class="text-muted-foreground mb-3 text-sm" role="status">Showing the last available activity data.</p>
       {/if}
-      <ActivityGraphs {overview} showModelBreakdown={!modelId} />
+      {#if overview.modality === null || overview.modality === "text"}
+        <ActivityGraphs overview={overview.data} showModelBreakdown={!modelId} showModalities={overview.modality === null} />
+      {:else}
+        <ActivityTaskGraphs overview={overview.data} modality={overview.modality} showModelBreakdown={!modelId} />
+      {/if}
     {:else}
       <p class="border-border text-muted-foreground rounded-xl border p-6 text-sm" role="status">
         {graphError || $connectionState === "disconnected" ? "Activity graphs are unavailable." : "Loading activity graphs…"}
@@ -184,7 +215,11 @@
       {#if graphError || $connectionState !== "connected"}
         <p class="text-muted-foreground mb-3 text-sm" role="status">Showing the last available activity data.</p>
       {/if}
-      <ActivityDiagnosticGraphs data={diagnostics} compareModels={!modelId} />
+      <ActivityDiagnosticGraphs
+        data={diagnostics.data}
+        compareModels={!modelId}
+        showTokens={diagnostics.modality === null || diagnostics.modality === "text"}
+      />
     {:else}
       <p class="border-border text-muted-foreground rounded-xl border p-6 text-sm" role="status">
         {graphError || $connectionState === "disconnected" ? "Activity diagnostics are unavailable." : "Loading activity diagnostics…"}
@@ -193,39 +228,14 @@
   </Tabs.Content>
 
   <Tabs.Content value="table">
-    <ActivityTable
-      metrics={rows}
-      inflightRequests={$inflightRequestEntries.filter((request) => !modelScope.length || modelScope.includes(request.model))}
-      {storagePrefix}
-      showModelColumn={!modelId}
-      showPagination={true}
-      {page}
-      {limit}
-      {total}
-      {totalPages}
-      onPageChange={(next) => page = next}
-      onPageSizeChange={(next) => {
-        limit = next;
-        page = 1;
-        storedPageSize.set(next);
-      }}
-      {sort}
-      {order}
-      onSortChange={(nextSort, nextOrder) => {
-        sort = nextSort;
-        order = nextOrder;
-        page = 1;
-      }}
-      {filters}
-      onFiltersChange={(next) => {
-        filters = next;
-        page = 1;
-        storedFilters.set(next);
-      }}
-      compact={!!modelId}
-      title={modelId ? "Recent Activity" : undefined}
-      cardClass={modelId ? undefined : "min-h-[30rem] overflow-auto"}
-      emptyMessage={modelId ? "No activity recorded for this model" : "No activity recorded"}
-    />
+    {#if grouped}
+      {#each available as key, i (key)}
+        {@render table(key, true, i === 0)}
+      {/each}
+    {:else}
+      {#key modality}
+        {@render table(modality, false, true)}
+      {/key}
+    {/if}
   </Tabs.Content>
 </Tabs.Root>

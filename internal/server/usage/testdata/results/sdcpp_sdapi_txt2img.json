@@ -1,0 +1,13 @@
+{
+  "images": [
+    "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAIAAAB7GkOtAAAKhGlUWHRkZ2wAAAAA"
+  ],
+  "info": "{\"all_negative_prompts\": [\"\"], \"all_prompts\": [\"a red cube\"], \"all_seeds\": [3389256781443938763], \"cfg_scale\": 1.0, \"extra_generation_params\": {\"Schedule type\": \"logit_normal\"}, \"generation_info\": [\"# version: 0.0.0\\n\\nvar {\\n    cfg_scale = 1.0\\n    eta = 0.0\\n    height = 512\\n    method = \\\"euler\\\"\\n    model_path = \\\"/models/ideogram_4.6-Q8_0.gguf\\\"\\n    negative_prompt = \\\"\\\"\\n    prompt = \\\"a red cube\\\"\\n    rng_type = \\\"cuda\\\"\\n    scheduler = \\\"logit_normal\\\"\\n    seed = 3389256781443938763\\n    steps = 4\\n    text_path = \\\"/models/Qwen3-VL-8B-Instruct-Q8_0.gguf\\\"\\n    vae_path = \\\"/models/split_files/vae/flux2-vae.safetensors\\\"\\n    width = 512\\n\\n}\\n\\nfn main() {\\n    steps = 1\\n    width = 1\\n}\\n\"], \"height\": 512, \"infotexts\": [\"a red cube\\nCFG scale: 1.0, Eta: 0.0, Seed: 3389256781443938763, Steps: 4, Sampler: Euler, SDCPP Schedule: logit_normal, Size: 512x512, Model: ideogram_4.6-Q8_0.gguf, VAE: flux2-vae.safetensors, Version: stable-diffusion.cpp\"], \"negative_prompt\": \"\", \"prompt\": \"a red cube\", \"sampler_name\": \"euler\", \"seed\": 3389256781443938763, \"steps\": 4, \"version\": \"stable-diffusion.cpp\", \"width\": 512}",
+  "parameters": {
+    "height": 512,
+    "model": "ideogram-4.6",
+    "prompt": "a red cube",
+    "steps": 4,
+    "width": 512
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "created": 1798696399,
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAIAAAB7GkOtAAAKhWlUWHRkZ2wAAAAA",
+      "generation_info": "# version: 0.0.0\n\nvar {\n    cfg_scale = 1.0\n    eta = 0.0\n    height = 512\n    method = \"euler\"\n    model_path = \"/models/ideogram_4.6-Q8_0.gguf\"\n    negative_prompt = \"\"\n    prompt = \"a red cube\"\n    rng_type = \"cuda\"\n    scheduler = \"logit_normal\"\n    seed = 2881562300029402561\n    steps = 12\n    text_path = \"/models/Qwen3-VL-8B-Instruct-Q8_0.gguf\"\n    vae_path = \"/models/split_files/vae/flux2-vae.safetensors\"\n    width = 512\n\n}\n\nfn main() {\n    steps = 1\n    width = 1\n}\n"
+    }
+  ],
+  "output_format": "png"
+}

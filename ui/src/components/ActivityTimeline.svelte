@@ -32,9 +32,11 @@
     emptyMessage?: string;
     trend?: "line" | "band";
     overlay?: TimelineOverlay;
+    /** Draws a gap between stacked bars, for series whose colors are hard to tell apart. */
+    gaps?: boolean;
   }
 
-  let { label, starts, from, to, interval, series, height = 158, maximum, format, notes, emptyMessage, trend, overlay }: Props = $props();
+  let { label, starts, from, to, interval, series, height = 158, maximum, format, notes, emptyMessage, trend, overlay, gaps = false }: Props = $props();
   let active = $state<number | null>(null);
   let keyboardIndex = $state(0);
   let bucketSlots = $state(0);
@@ -218,10 +220,11 @@
               style:left={`${Math.max(0, i) / starts.length * 100}%`}
               style:width={i >= 0 ? `${100 / starts.length}%` : "0%"}
             >
-              {#each series as item (item.label)}
+              {#each series as item, s (item.label)}
                 {@const value = i >= 0 && visibleSeries.includes(item) ? item.values[i] : null}
                 <span
                   class="timeline-bar block"
+                  class:stacked={gaps && !!value && series.slice(0, s).some((below) => below.values[i] && visibleSeries.includes(below))}
                   style:--bar-height={`${(value ?? 0) / max * 100}%`}
                   style:background={item.color}
                 ></span>
@@ -283,6 +286,10 @@
 <style>
   .timeline-bar {
     height: var(--bar-height);
+  }
+
+  .timeline-bar.stacked {
+    border-bottom: 1px solid var(--card);
   }
 
   .trend-segment {

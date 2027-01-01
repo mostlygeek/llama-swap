@@ -51,6 +51,9 @@ type ActivityLogEntry struct {
 	Model     string    `json:"model"`
 	// Task is the kind of inference (chat, embedding, ...); see hint.Task.
 	Task string `json:"task,omitempty"`
+	// TaskStatus is where the task is in its life; see hint.TaskStatus.
+	TaskStatus  string      `json:"task_status,omitempty"`
+	TaskResults TaskResults `json:"task_results,omitempty"`
 	// Route is "local" or "peer"; PeerID names the peer for peer requests.
 	Route           string       `json:"route,omitempty"`
 	PeerID          string       `json:"peer_id,omitempty"`
@@ -69,7 +72,7 @@ type ActivityLogEntry struct {
 }
 
 // ActivityFilter narrows which activity rows a query matches. The zero value
-// matches every row, and each field is independent: set fields are ANDed.
+// matches every finished row, and each field is independent: set fields are ANDed.
 type ActivityFilter struct {
 	Models     []string       // model IN (...); blank entries are ignored, empty matches all models
 	ModelScope []string       // same filter using qualified peer model IDs
@@ -79,6 +82,8 @@ type ActivityFilter struct {
 	MinID      int            // inclusive lower bound on ID; 0 is unbounded
 	MaxID      int            // inclusive upper bound on ID; 0 is unbounded
 	SrcPrefix  string         // literal source prefix; empty matches every source
+	Tasks      []string       // task IN (...); empty matches all tasks
+	Unfinished bool           // also match queued and running tasks
 }
 
 // ActivityQuery selects one page of activity rows.
@@ -115,6 +120,12 @@ var activitySortKeys = []string{
 	"model",
 	"src",
 	"task",
+	"task_status",
+	"count",
+	"size",
+	"seconds",
+	"steps",
+	"dimensions",
 	"req_path",
 	"resp_status_code",
 	"resp_content_type",
@@ -195,6 +206,18 @@ type ActivityUsage struct {
 	TimedOutputTokens int64   `json:"timed_output_tokens"`
 	PromptMs          float64 `json:"prompt_ms"`
 	DecodeMs          float64 `json:"decode_ms"`
+	// Completed and Failed count tasks by how they ended. Failed includes
+	// interrupted ones. The remaining requests were cancelled.
+	Completed   int64   `json:"completed"`
+	Failed      int64   `json:"failed"`
+	CompletedMs float64 `json:"completed_ms"`
+	// Items sums the images or embeddings that tasks returned and
+	// MediaSeconds the length of generated videos. ItemsMs and MediaMs are the
+	// durations of just the tasks that reported those.
+	Items        int64   `json:"items"`
+	ItemsMs      float64 `json:"items_ms"`
+	MediaSeconds float64 `json:"media_seconds"`
+	MediaMs      float64 `json:"media_ms"`
 }
 
 func (u *ActivityUsage) Add(other ActivityUsage) {
@@ -207,6 +230,13 @@ func (u *ActivityUsage) Add(other ActivityUsage) {
 	u.TimedOutputTokens += other.TimedOutputTokens
 	u.PromptMs += other.PromptMs
 	u.DecodeMs += other.DecodeMs
+	u.Completed += other.Completed
+	u.Failed += other.Failed
+	u.CompletedMs += other.CompletedMs
+	u.Items += other.Items
+	u.ItemsMs += other.ItemsMs
+	u.MediaSeconds += other.MediaSeconds
+	u.MediaMs += other.MediaMs
 }
 
 type ActivityUsageBucket struct {
@@ -224,6 +254,13 @@ type RecordedActivityModel struct {
 	PeerID string `json:"peer_id,omitempty"`
 }
 
+// ActivityMediaSize counts the generated images or videos of one size.
+type ActivityMediaSize struct {
+	Width  int64 `json:"width"`
+	Height int64 `json:"height"`
+	Items  int64 `json:"items"`
+}
+
 type ActivityOverview struct {
 	Start          int64                   `json:"start"` // unix seconds
 	End            int64                   `json:"end"`
@@ -232,6 +269,14 @@ type ActivityOverview struct {
 	HourlyTokens   []ActivityUsageBucket   `json:"hourly_tokens,omitempty"`
 	Models         []ActivityModelUsage    `json:"models"`
 	RecordedModels []RecordedActivityModel `json:"recorded_models"`
+	// TaskRequests counts the requests of each task in every one of Buckets.
+	TaskRequests map[string][]int64 `json:"task_requests"`
+	// RecordedTasks lists every task the selected models have done, also
+	// outside the window and the selected tasks.
+	RecordedTasks []string `json:"recorded_tasks"`
+	// Sizes has the most common media sizes, but only when the filter selects
+	// tasks.
+	Sizes []ActivityMediaSize `json:"sizes,omitempty"`
 }
 
 // HistogramData is a binned distribution with percentile summaries.

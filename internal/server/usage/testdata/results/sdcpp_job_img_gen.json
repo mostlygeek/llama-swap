@@ -1,0 +1,32 @@
+{
+  "cancel_requested": false,
+  "completed": 1798696400892,
+  "created": 1798696393618,
+  "error": null,
+  "id": "job_1a2caa8db93_00000001",
+  "kind": "img_gen",
+  "progress": {
+    "completed": 1,
+    "detail": "image",
+    "elapsed_ms": 7273,
+    "pass": 1,
+    "rate": null,
+    "stage": "encoding",
+    "stage_elapsed_ms": 36,
+    "total": 1,
+    "unit": "images"
+  },
+  "queue_position": 0,
+  "result": {
+    "images": [
+      {
+        "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAIAAAB7GkOtAAAKhGlUWHRkZ2wAAAAA",
+        "generation_info": "# version: 0.0.0\n\nvar {\n    cfg_scale = 1.0\n    eta = 0.0\n    height = 512\n    method = \"euler\"\n    model_path = \"/models/ideogram_4.6-Q8_0.gguf\"\n    negative_prompt = \"\"\n    prompt = \"a red cube\"\n    rng_type = \"cuda\"\n    scheduler = \"logit_normal\"\n    seed = 7582176014504479537\n    steps = 4\n    text_path = \"/models/Qwen3-VL-8B-Instruct-Q8_0.gguf\"\n    vae_path = \"/models/split_files/vae/flux2-vae.safetensors\"\n    width = 512\n\n}\n\nfn main() {\n    steps = 1\n    width = 1\n}\n",
+        "index": 0
+      }
+    ],
+    "output_format": "png"
+  },
+  "started": 1798696393619,
+  "status": "completed"
+}

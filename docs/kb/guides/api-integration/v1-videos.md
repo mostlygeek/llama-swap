@@ -125,6 +125,13 @@ holds the model. The cancel button deletes a running job on the server, or with
 finished job that is waiting to be downloaded it releases the model instead: if
 another model is waiting, the swap starts at once and the video may be lost.
 
+The activity table gets one row per job, once the job has ended. Its duration
+runs from the create request to the end of the generation, so it includes
+loading the model but not the wait for the download. Servers other than
+`sd-server` do not report exact times, which makes it up to 2 seconds too long.
+The row's `task_status` and `task_results` are described in
+`guides/operations/observability-storage-and-activity`.
+
 ## What goes wrong
 
 - **Requests for other models hang.** They are queued behind the job. Cancel it
@@ -145,5 +152,6 @@ another model is waiting, the swap starts at once and the video may be lost.
 
 ## Related
 
+- `guides/operations/observability-storage-and-activity`: the activity table
 - `guides/routing/capacity-and-queues`: how waiting requests are queued
 - `guides/tools/fake-model`: try this without a GPU

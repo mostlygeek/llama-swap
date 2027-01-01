@@ -905,6 +905,40 @@ func TestBaseRouter_DispatchErrorFramedIntoLoadingStream(t *testing.T) {
 	}
 }
 
+type abortRecorder struct {
+	*httptest.ResponseRecorder
+	aborted bool
+}
+
+func (w *abortRecorder) MarkAborted() { w.aborted = true }
+
+// The loading stream has sent a 200, so that no longer tells how it went.
+func TestBaseRouter_LoadingStreamMarksAborted(t *testing.T) {
+	sendLoading := true
+	conf := config.Config{
+		HealthCheckTimeout: 5,
+		Models:             map[string]config.ModelConfig{"a": {SendLoadingState: &sendLoading}},
+	}
+	serve := func(a *fakeProcess, ctx context.Context) *abortRecorder {
+		b := newTestBaseWithConfig(t, conf, map[string]process.Process{"a": a}, &stubPlanner{})
+		w := &abortRecorder{ResponseRecorder: httptest.NewRecorder()}
+		b.ServeHTTP(w, newStreamRequest("a").WithContext(ctx))
+		return w
+	}
+
+	failing := newFakeProcess("a")
+	failing.ensureErr = fmt.Errorf("upstream command exited prematurely")
+	if !serve(failing, context.Background()).aborted {
+		t.Error("a failed load is not marked")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if !serve(newFakeProcess("a"), ctx).aborted {
+		t.Error("a client that left during the load is not marked")
+	}
+}
+
 func TestBaseRouter_Shutdown_StopsAllProcesses(t *testing.T) {
 	a := newFakeProcess("a")
 	a.markReady()

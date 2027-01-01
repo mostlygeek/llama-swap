@@ -236,6 +236,11 @@ var meteredRoutes = map[string]hint.Task{
 	"/v1/images/edits":       hint.TaskImageEdit,
 	"/sdapi/v1/img2img":      hint.TaskImageEdit,
 
+	// background jobs, followed by an async.Tracker
+	videosPath:      hint.TaskVideoGeneration,
+	sdcppVideosPath: hint.TaskVideoGeneration,
+	sdcppImagesPath: hint.TaskImageGeneration,
+
 	"/v1/audio/speech":         hint.TaskSpeech,
 	"/v1/audio/transcriptions": hint.TaskTranscription,
 

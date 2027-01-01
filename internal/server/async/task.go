@@ -202,9 +202,10 @@ func NewTracker(logger Logger) *Tracker {
 }
 
 // Track follows a task that starts out as status. changed, if not nil, is
-// called with each new status, one at a time and never after Done is closed. A
-// task with the ID of one already tracked replaces it.
-func (t *Tracker) Track(backend Backend, status Status, changed func(Status)) Task {
+// called with each new status, one at a time and never after Done is closed.
+// ended, if not nil, is called once, right before Done is closed. Close waits for
+// it. A task with the ID of one already tracked replaces it.
+func (t *Tracker) Track(backend Backend, status Status, changed func(Status), ended func()) Task {
 	ctx, stop := context.WithCancel(t.ctx)
 	tk := &task{
 		backend: backend,
@@ -214,7 +215,12 @@ func (t *Tracker) Track(backend Backend, status Status, changed func(Status)) Ta
 		done:    make(chan struct{}),
 		status:  status,
 	}
-	tk.closeDone = sync.OnceFunc(func() { close(tk.done) })
+	tk.closeDone = sync.OnceFunc(func() {
+		if ended != nil {
+			ended()
+		}
+		close(tk.done)
+	})
 	tk.collected, tk.closeCollected = context.WithCancel(ctx)
 
 	t.mu.Lock()

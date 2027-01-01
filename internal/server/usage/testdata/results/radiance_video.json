@@ -1,0 +1,20 @@
+{
+  "id": "video_158a0c17be1a608fdac30fd2",
+  "object": "video",
+  "model": "ltx",
+  "status": "completed",
+  "progress": 100,
+  "steps_done": 8,
+  "steps_total": 8,
+  "created_at": 1798695281,
+  "completed_at": 1798695287,
+  "expires_at": 1798698887,
+  "prompt": "a red cube spinning",
+  "seconds": "1.04",
+  "size": "512x320",
+  "seed": 3860370063108724,
+  "sampler": "euler",
+  "guidance_scale": 1.0,
+  "remixed_from_video_id": null,
+  "error": null
+}

@@ -83,12 +83,43 @@ export interface TokenMetrics {
   tokens_per_second: number;
 }
 
+/** A result that is missing was not reported by the server. */
+export interface ImageResults {
+  count?: number;
+  /** Pixels. */
+  width?: number;
+  height?: number;
+  /** Sampling steps. */
+  steps?: number;
+}
+
+export interface VideoResults {
+  /** Pixels. */
+  width?: number;
+  height?: number;
+  /** Sampling steps. */
+  steps?: number;
+  frames?: number;
+  fps?: number;
+  seconds?: number;
+}
+
+export interface EmbeddingResults {
+  count?: number;
+  /** Length of one embedding. */
+  dimensions?: number;
+}
+
 export interface ActivityLogEntry {
   id: number;
   timestamp: string;
   src: string;
   model: string;
   task?: string;
+  /** queued, running, completed, failed, cancelled or interrupted. */
+  task_status?: string;
+  /** What the task made. Its type depends on the task. */
+  task_results?: ImageResults | VideoResults | EmbeddingResults;
   req_path: string;
   resp_content_type: string;
   resp_status_code: number;
@@ -239,6 +270,16 @@ export interface ActivityUsage {
   timed_output_tokens: number;
   prompt_ms: number;
   decode_ms: number;
+  completed: number;
+  /** Includes interrupted tasks. The remaining requests were cancelled. */
+  failed: number;
+  completed_ms: number;
+  /** Images or embeddings, and the duration of the tasks that reported them. */
+  items: number;
+  items_ms: number;
+  /** Length of generated videos, and the duration of the tasks that reported it. */
+  media_seconds: number;
+  media_ms: number;
 }
 
 export interface RecordedActivityModel {
@@ -254,6 +295,12 @@ export interface ActivityOverview {
   hourly_tokens?: (ActivityUsage & { start: number })[];
   models: (ActivityUsage & { model: string })[];
   recorded_models: RecordedActivityModel[];
+  /** The requests of each task, one count per bucket. */
+  task_requests: Record<string, number[]>;
+  /** Every task the selected models have done, also outside the window. */
+  recorded_tasks: string[];
+  /** The most common media sizes. Only sent when asking for certain tasks. */
+  sizes?: { width: number; height: number; items: number }[];
 }
 
 export interface ActivityTokenRatio {
@@ -297,6 +344,7 @@ export interface ActivityDiagnostics {
   routes: ActivityStatusGroup[];
   tasks: ActivityStatusGroup[];
   recorded_models: RecordedActivityModel[];
+  recorded_tasks: string[];
 }
 
 export interface VersionInfo {

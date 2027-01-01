@@ -113,8 +113,16 @@ type StatusMarker interface {
 // AbortMarker is implemented by a ResponseWriter that needs to know whether it
 // got the whole response.
 type AbortMarker interface {
-	// MarkAborted records that the upstream stopped partway through the body.
+	// MarkAborted records that the response ended before it was complete.
 	MarkAborted()
+}
+
+// MarkAborted tells w, if it wants to know, that it did not get the whole
+// response.
+func MarkAborted(w http.ResponseWriter) {
+	if m, ok := w.(AbortMarker); ok {
+		m.MarkAborted()
+	}
 }
 
 // clientCtxKey carries the connection's own context past middleware that derive
