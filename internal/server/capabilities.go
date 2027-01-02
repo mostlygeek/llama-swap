@@ -29,7 +29,23 @@ func (s *Server) onUpstreamDetected(e capcompat.DetectedEvent) {
 	if e.Key != capcompat.LocalKey(e.ModelID, mc) {
 		return
 	}
-	go s.recordDetection(e, mc)
+
+	// A slow write from a previous start must not overwrite a later
+	// detection. Wait off the dispatcher, and only for the same key.
+	done := make(chan struct{})
+	previous, pending := s.detectionWrites.Swap(e.Key, done)
+	go func() {
+		defer s.detectionWrites.CompareAndDelete(e.Key, done)
+		defer close(done)
+		if pending {
+			select {
+			case <-previous.(chan struct{}):
+			case <-s.shutdownCtx.Done():
+				return
+			}
+		}
+		s.recordDetection(e, mc)
+	}()
 }
 
 // recordDetection caches one detection result and announces a change in
@@ -45,8 +61,8 @@ func (s *Server) recordDetection(e capcompat.DetectedEvent, mc config.ModelConfi
 		// transcription servers with no capability surface, and a model that
 		// stopped again mid-probe is normal. Neither is worth a warning on
 		// every model start.
-		s.logs.ProxyLogs.Debugf("capcompat: <%s> discovery failed: %v", e.ModelID, err)
-		return
+		s.logs.ProxyLogs.Debugf("capcompat: <%s> recording detection: %v", e.ModelID, err)
+		// A failed write can still change what the in-memory cache serves.
 	}
 
 	// The listing pushed when this model went ready may predate the

@@ -70,6 +70,9 @@ type Server struct {
 	// discovery; Service methods are nil-receiver safe.
 	capcompat *capcompat.Service
 
+	// Last pending capability write per model key (string -> chan struct{}).
+	detectionWrites sync.Map
+
 	// capcompatCancel unsubscribes the listener that stores what processes
 	// detect about their upstream. The event dispatcher is process-wide, so a
 	// hot config reload would otherwise leave the retired Server storing
