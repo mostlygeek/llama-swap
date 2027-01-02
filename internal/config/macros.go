@@ -204,6 +204,10 @@ func resolveConfigMacros(yamlStr string) (map[string]any, configMacroConfig, err
 			declared.portlessCmd, declared.portlessProxy = cmd, proxy
 			declarations.Models[modelID] = declared
 
+			if nextPort > 65535 {
+				return nil, configMacroConfig{}, fmt.Errorf("model %s: automatic port assignment %d exceeds maximum port 65535", modelID, nextPort)
+			}
+
 			portMacro := MacroList{{Name: "PORT", Value: nextPort}}
 			resolved = substituteMacroList(model, portMacro)
 			model = resolved.(map[string]any)
@@ -248,8 +252,8 @@ func rawStartPort(raw map[string]any) (int, error) {
 	if err := node.Decode(&value); err != nil {
 		return 0, err
 	}
-	if value.StartPort < 1 {
-		return 0, fmt.Errorf("startPort must be greater than 1")
+	if value.StartPort < 1 || value.StartPort > 65535 {
+		return 0, fmt.Errorf("startPort must be between 1 and 65535, got %d", value.StartPort)
 	}
 	return value.StartPort, nil
 }

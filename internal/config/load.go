@@ -78,8 +78,8 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		return Config{}, fmt.Errorf("performance: %w", err)
 	}
 
-	if config.StartPort < 1 {
-		return Config{}, fmt.Errorf("startPort must be greater than 1")
+	if config.StartPort < 1 || config.StartPort > 65535 {
+		return Config{}, fmt.Errorf("startPort must be between 1 and 65535, got %d", config.StartPort)
 	}
 
 	if config.GlobalTTL < 0 {

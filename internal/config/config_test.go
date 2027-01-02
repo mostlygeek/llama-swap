@@ -406,6 +406,38 @@ func TestConfig_AutomaticPortAssignments(t *testing.T) {
 		assert.NotNil(t, err)
 	})
 
+	t.Run("start port must not exceed 65535", func(t *testing.T) {
+		content := `startPort: 65536`
+		_, err := LoadConfigFromReader(strings.NewReader(content))
+		assert.ErrorContains(t, err, "between 1 and 65535")
+	})
+
+	t.Run("automatic port assignment at 65535 boundary", func(t *testing.T) {
+		content := `
+startPort: 65535
+models:
+  model1:
+    cmd: svr --port ${PORT}
+`
+		cfg, err := LoadConfigFromReader(strings.NewReader(content))
+		assert.NoError(t, err)
+		assert.Equal(t, "svr --port 65535", cfg.Models["model1"].Cmd)
+		assert.Equal(t, "http://localhost:65535", cfg.Models["model1"].Proxy)
+	})
+
+	t.Run("automatic port assignment rejects overflow past 65535", func(t *testing.T) {
+		content := `
+startPort: 65535
+models:
+  model1:
+    cmd: svr --port ${PORT}
+  model2:
+    cmd: svr --port ${PORT}
+`
+		_, err := LoadConfigFromReader(strings.NewReader(content))
+		assert.ErrorContains(t, err, "exceeds maximum port 65535")
+	})
+
 	t.Run("Automatic port assignments", func(t *testing.T) {
 		content := `
 startPort: 5800

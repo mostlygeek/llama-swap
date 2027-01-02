@@ -4,7 +4,7 @@ summary: Minimal model config using cmd and ${PORT}, plus proxy, checkEndpoint l
 category: guides
 tags: [cmd, port, proxy, model-id, check-endpoint, health-check, loading-progress, tools, tool-calling, jinja, llama-server, minimal, configuration, getting-started, docker, container]
 config_keys: [models.*.cmd, models.*.proxy, models.*.checkEndpoint, models.*.env, startPort, healthCheckTimeout]
-updated: 2026-11-04
+updated: 2026-12-31
 ---
 
 # Writing the `cmd` for a model
@@ -59,6 +59,14 @@ cmd: |
 
 These names are reserved — you cannot define a macro called `PORT`, `PID` or
 `MODEL_ID`.
+
+`startPort` must be between 1 and 65535, inclusive, even if no model uses
+`${PORT}`. llama-swap assigns consecutive ports starting at `startPort` to
+each model whose `cmd` uses `${PORT}`, and these ports cannot exceed 65535.
+If `startPort` is outside this range or there are not enough ports for all
+such models, configuration loading fails. For example, `startPort: 65535`
+works with one model using `${PORT}`, but fails with two. Lower `startPort`
+to leave enough ports for every model that needs one.
 
 ## `proxy`: when you need it
 
