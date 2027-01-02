@@ -682,6 +682,49 @@ func TestFIFO_OnUnload_DropsQueuedRequests(t *testing.T) {
 	}
 }
 
+func TestFIFO_NotifyChangedPositions(t *testing.T) {
+	eff := newFakeEffects()
+	for _, model := range []string{"loading", "first", "second", "urgent"} {
+		eff.states[model] = process.StateStopped
+	}
+	planner := &stubPlanner{evict: map[string][]string{"loading": {"first", "second", "urgent"}}}
+	cfg := config.FifoConfig{Priority: map[string]int{"urgent": 1}}
+	s := NewFIFO("test", logmon.NewWriter(io.Discard), planner, cfg, nil, eff)
+	s.OnRequest(req("loading"))
+	queue := func(model string) HandlerReq {
+		r := reqCh(model)
+		r.PositionCh = make(chan int, 1)
+		s.OnRequest(r)
+		return r
+	}
+	check := func(r HandlerReq, want int) {
+		t.Helper()
+		var got int
+		select {
+		case got = <-r.PositionCh:
+		default:
+		}
+		if got != want {
+			t.Errorf("%s position update = %d, want %d (0 means none)", r.Model, got, want)
+		}
+	}
+
+	first := queue("first")
+	check(first, 1)
+	second := queue("second")
+	check(first, 0)
+	check(second, 2)
+	urgent := queue("urgent")
+	check(urgent, 1)
+	check(first, 2)
+	// Leave the second client's update unread. Removal must replace it.
+	s.OnCancel(urgent)
+	check(first, 1)
+	check(second, 2)
+	s.OnCancel(second)
+	check(first, 0)
+}
+
 // TestFIFO_PriorityQueueOrder verifies queued requests are ordered by descending
 // priority, with arrival (FIFO) order preserved among equal-priority models.
 func TestFIFO_PriorityQueueOrder(t *testing.T) {
