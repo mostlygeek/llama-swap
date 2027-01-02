@@ -253,6 +253,8 @@ config:
     budget: 5              # gpu-budget: how many GPU models may run at once
     evict_costs:           # optional: model id -> cost (default 1); a high
       qwen3-8-27b: 10      # cost makes the router evict other models first
+    eviction_tiebreaker: lru  # optional: lexical | lru; lru evicts the
+                           # longest-idle model when costs tie
     exclusive:             # optional: models that run alone, outside the budget
     - gpt-oss-120b
 ```
