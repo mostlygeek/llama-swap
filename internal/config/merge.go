@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -156,7 +157,63 @@ func parseSource(path string) (*yaml.Node, error) {
 	if root.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("config %s: top-level YAML must be a mapping", path)
 	}
-	return root, nil
+
+	expander := aliasExpander{active: map[*yaml.Node]bool{}}
+	expanded, err := expander.expand(root)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse config %s: %w", path, err)
+	}
+	return expanded, nil
+}
+
+// The expanded size of a config is counted as the length of its scalars plus a
+// fixed cost per node. The limit is far above any real config, but stops an
+// alias bomb.
+const (
+	expandedNodeCost = 64
+	maxExpandedSize  = 64 << 20
+)
+
+// aliasExpander replaces aliases by the value they point to. Anchor names are
+// only unique within one file, and merging can move an alias ahead of its
+// anchor, so aliases have to be resolved before sources are merged into one
+// document. The decoder can't check for loops and excessive aliasing after
+// that, so expand does it.
+type aliasExpander struct {
+	active map[*yaml.Node]bool // anchored nodes that are being expanded
+	size   int
+}
+
+// expand returns a deep copy of n without aliases.
+func (e *aliasExpander) expand(n *yaml.Node) (*yaml.Node, error) {
+	if n.Kind == yaml.AliasNode {
+		return e.expand(n.Alias)
+	}
+	if e.active[n] {
+		return nil, fmt.Errorf("line %d: anchor '%s' value contains itself", n.Line, n.Anchor)
+	}
+	if e.size += expandedNodeCost + len(n.Value); e.size > maxExpandedSize {
+		return nil, errors.New("document contains excessive aliasing")
+	}
+	if n.Anchor != "" {
+		e.active[n] = true
+		defer delete(e.active, n)
+	}
+
+	expanded := *n
+	expanded.Anchor = ""
+	// yaml.v3 can write a comment inside a flow list or map in a way that
+	// no longer parses. The merged document doesn't need them.
+	expanded.HeadComment, expanded.LineComment, expanded.FootComment = "", "", ""
+	expanded.Content = make([]*yaml.Node, len(n.Content))
+	for i, child := range n.Content {
+		node, err := e.expand(child)
+		if err != nil {
+			return nil, err
+		}
+		expanded.Content[i] = node
+	}
+	return &expanded, nil
 }
 
 // mergeNodes merges src into dst (both MappingNodes) in place. Keys present in
@@ -165,6 +222,7 @@ func parseSource(path string) (*yaml.Node, error) {
 // that introduced the conflict.
 func mergeNodes(dst, src *yaml.Node, path, srcPath string) error {
 	srcIdx := indexMapping(src)
+	srcHasMergeKey := hasMergeKey(src)
 
 	// First pass: merge shared keys in place.
 	for i := 0; i+1 < len(dst.Content); i += 2 {
@@ -178,6 +236,12 @@ func mergeNodes(dst, src *yaml.Node, path, srcPath string) error {
 		}
 
 		childPath := joinPath(path, key)
+
+		if isMergeKey(keyNode) || (key == "<<" && srcHasMergeKey) {
+			// The decoder drops merged values that an explicit key overrides.
+			// Combining the "<<" values of two sources could lose entries.
+			return fmt.Errorf("conflict at %q: %s and a previous source both set this key, and merge keys can't be combined", childPath, srcPath)
+		}
 
 		if identityMapPaths[childPath] {
 			// Identity-keyed map: each child key names a discrete entity
@@ -292,6 +356,21 @@ func indexMapping(n *yaml.Node) map[string]*yaml.Node {
 		idx[n.Content[i].Value] = n.Content[i+1]
 	}
 	return idx
+}
+
+// isMergeKey reports whether a key is a YAML merge key. A quoted "<<" is an
+// ordinary string key.
+func isMergeKey(key *yaml.Node) bool {
+	return key.ShortTag() == "!!merge"
+}
+
+func hasMergeKey(n *yaml.Node) bool {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if isMergeKey(n.Content[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 func joinPath(parent, key string) string {

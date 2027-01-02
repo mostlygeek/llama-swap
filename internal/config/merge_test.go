@@ -1,8 +1,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -301,4 +303,236 @@ func TestLoadConfigSources_NullYieldsToValue(t *testing.T) {
 	cfg, err := LoadConfigSources("", dir)
 	require.NoError(t, err)
 	assert.Contains(t, cfg.Routing.Router.Settings.Groups, "g1")
+}
+
+// TestLoadConfigSources_AnchorsAreScopedToTheirFile verifies that a YAML alias
+// resolves to the anchor in its own file, whatever the other sources define.
+func TestLoadConfigSources_AnchorsAreScopedToTheirFile(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b string
+	}{
+		{
+			// The merged document lists a's models key before b's defs key.
+			name: "anchor defined under a key only the second file has",
+			a: `models:
+  m1:
+    ttl: 100
+    cmd: echo m1 ${PORT}
+`,
+			b: `defs:
+  common: &common
+    ttl: 300
+models:
+  m2:
+    <<: *common
+    cmd: echo m2 ${PORT}
+`,
+		},
+		{
+			name: "same anchor name in both files",
+			a: `defs:
+  a: &common
+    ttl: 100
+models:
+  m1:
+    <<: *common
+    cmd: echo m1 ${PORT}
+`,
+			b: `defs:
+  b: &common
+    ttl: 300
+models:
+  m2:
+    <<: [*common]
+    cmd: echo m2 ${PORT}
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeYAML(t, dir, "a.yaml", tt.a)
+			writeYAML(t, dir, "b.yaml", tt.b)
+
+			cfg, err := LoadConfigSources("", dir)
+			require.NoError(t, err)
+			assert.Equal(t, 100, cfg.Models["m1"].UnloadAfter)
+			assert.Equal(t, 300, cfg.Models["m2"].UnloadAfter)
+		})
+	}
+}
+
+// TestLoadConfigSources_CommentInAnchoredBlock verifies that a comment in an
+// anchored block doesn't break the document when the alias is in a flow list.
+func TestLoadConfigSources_CommentInAnchoredBlock(t *testing.T) {
+	dir := t.TempDir()
+	path := writeYAML(t, dir, "a.yaml", `defs:
+  common: &common
+    ttl: 100
+    filters: # drop client sampling
+      stripParams: temperature
+models:
+  m1:
+    <<: [*common]
+    cmd: echo m1 ${PORT}
+`)
+
+	for name, load := range map[string]func() (Config, error){
+		"config":     func() (Config, error) { return LoadConfigSources(path, "") },
+		"config-dir": func() (Config, error) { return LoadConfigSources("", dir) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load()
+			require.NoError(t, err)
+			assert.Equal(t, 100, cfg.Models["m1"].UnloadAfter)
+			assert.Equal(t, "temperature", cfg.Models["m1"].Filters.StripParams)
+		})
+	}
+}
+
+func TestLoadConfigSources_SelfReferencingAnchorErrors(t *testing.T) {
+	for name, content := range map[string]string{
+		"plain":                 "defs: &loop\n  again: *loop\n",
+		"overridden merge":      "defs: &loop\n  <<: {again: *loop}\n  again: ok\n",
+		"overridden merge list": "defs: &loop\n  <<: [{again: ok}, {again: *loop}]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeYAML(t, dir, "a.yaml", content)
+
+			_, err := LoadConfigSources("", dir)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "a.yaml")
+			assert.Contains(t, err.Error(), "contains itself")
+		})
+	}
+}
+
+// TestLoadConfigSources_ExcessiveAliasingErrors verifies that aliases in merged
+// values count towards the limit, even if an explicit key overrides the value.
+func TestLoadConfigSources_ExcessiveAliasingErrors(t *testing.T) {
+	var content strings.Builder
+	content.WriteString("defs:\n  n0: &n0 {value: leaf}\n")
+	for i := 1; i <= 6; i++ {
+		aliases := strings.Repeat(fmt.Sprintf("*n%d, ", i-1), 8)
+		fmt.Fprintf(&content, "  n%d: &n%d\n    <<: {value: [%s]}\n    value: leaf\n", i, i, aliases)
+	}
+	dir := t.TempDir()
+	writeYAML(t, dir, "a.yaml", content.String())
+
+	_, err := LoadConfigSources("", dir)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "a.yaml")
+	assert.Contains(t, err.Error(), "excessive aliasing")
+}
+
+// TestLoadConfigSources_OverriddenMergeValues verifies that an explicit key
+// still wins over a merged one that repeats an alias.
+func TestLoadConfigSources_OverriddenMergeValues(t *testing.T) {
+	dir := t.TempDir()
+	writeYAML(t, dir, "a.yaml", `defs:
+  filters: &filters
+    stripParams: temperature
+  common: &common
+    ttl: 100
+    filters: *filters
+models:
+  m1:
+    <<: *common
+    ttl: 300
+    cmd: echo m1 ${PORT}
+  m2:
+    <<: [*common, {ttl: 500}]
+    cmd: echo m2 ${PORT}
+    filters: *filters
+`)
+
+	cfg, err := LoadConfigSources("", dir)
+	require.NoError(t, err)
+	assert.Equal(t, 300, cfg.Models["m1"].UnloadAfter)
+	assert.Equal(t, "temperature", cfg.Models["m1"].Filters.StripParams)
+	assert.Equal(t, 100, cfg.Models["m2"].UnloadAfter)
+	assert.Equal(t, "temperature", cfg.Models["m2"].Filters.StripParams)
+}
+
+// TestLoadConfigSources_OverriddenMergeValueWithListKey verifies that a merged
+// value that no key uses may have a key that Go maps don't support.
+func TestLoadConfigSources_OverriddenMergeValueWithListKey(t *testing.T) {
+	path := writeYAML(t, t.TempDir(), "a.yaml", `defs: &common
+  <<: {unused: {[a, b]: leaf}}
+  unused: ok
+models:
+  m1:
+    cmd: echo m1 ${PORT}
+`)
+
+	cfg, err := LoadConfigSources(path, "")
+	require.NoError(t, err)
+	assert.Contains(t, cfg.Models, "m1")
+}
+
+// TestLoadConfigSources_MergeKeyInTwoSourcesErrors verifies that merge keys at
+// the same place in two files are a conflict, instead of dropping models.
+func TestLoadConfigSources_MergeKeyInTwoSourcesErrors(t *testing.T) {
+	dir := t.TempDir()
+	writeYAML(t, dir, "a.yaml", `defsA: &a {logLevel: info}
+<<: *a
+models:
+  m1:
+    cmd: echo m1 ${PORT}
+`)
+	writeYAML(t, dir, "b.yaml", `defsB: &b
+  models:
+    m2:
+      cmd: echo m2 ${PORT}
+<<: *b
+`)
+
+	_, err := LoadConfigSources("", dir)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `conflict at "<<"`)
+	assert.Contains(t, err.Error(), "b.yaml")
+}
+
+// TestLoadConfigSources_MergeKeyAndQuotedKeyErrors verifies that a merge key
+// is not combined with a quoted "<<" key, which is an ordinary string.
+func TestLoadConfigSources_MergeKeyAndQuotedKeyErrors(t *testing.T) {
+	quoted := `"<<": {logLevel: info}
+models:
+  m1:
+    cmd: echo m1 ${PORT}
+`
+	merge := `defs: &defs
+  models:
+    m2:
+      cmd: echo m2 ${PORT}
+<<: *defs
+`
+	for name, files := range map[string][2]string{
+		"quoted key first": {quoted, merge},
+		"merge key first":  {merge, quoted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeYAML(t, dir, "a.yaml", files[0])
+			writeYAML(t, dir, "b.yaml", files[1])
+
+			_, err := LoadConfigSources("", dir)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `conflict at "<<"`)
+			assert.Contains(t, err.Error(), "b.yaml")
+		})
+	}
+}
+
+// TestLoadConfigSources_LargeScalarAliasesError verifies that the size of the
+// aliased values counts, not only their number.
+func TestLoadConfigSources_LargeScalarAliasesError(t *testing.T) {
+	content := "defs:\n  blob: &blob " + strings.Repeat("a", 1<<20) + "\n  list: [" + strings.Repeat("*blob, ", 100) + "]\n"
+	path := writeYAML(t, t.TempDir(), "a.yaml", content)
+
+	_, err := LoadConfigSources(path, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "excessive aliasing")
 }
