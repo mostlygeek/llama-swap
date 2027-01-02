@@ -223,6 +223,37 @@ func TestServer_MetricsMiddleware_TensorFold(t *testing.T) {
 	}
 }
 
+func TestMetricsMonitor_ActivityLimitAfterReload(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		old, next, want int
+	}{
+		{"raise", 1, 8, 5},
+		{"lower", 8, 2, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			log := logmon.NewWriter(io.Discard)
+			old := newTestMetricsMonitor(t, log, tt.old, 0)
+			current := newMetricsMonitor(log, tt.next, 0, old.store)
+			defer current.Close()
+			next := &Server{metrics: current}
+			next.TakeOverRetention(&Server{metrics: old})
+			old.Close()
+			for range 4 {
+				_, ok := current.queueMetrics(ActivityLogEntry{RespStatusCode: 200})
+				require.True(t, ok)
+			}
+			// The last activity row belongs to a request accepted before the reload.
+			_, ok := old.queueMetrics(ActivityLogEntry{RespStatusCode: 500})
+			require.True(t, ok)
+			got := metricsEntries(t, current)
+			require.Len(t, got, tt.want)
+			require.Equal(t, 5, got[0].ID)
+			require.Equal(t, 6-tt.want, got[len(got)-1].ID)
+		})
+	}
+}
+
 func TestMetricsMonitor_RecordMetadata(t *testing.T) {
 	mm := newTestMetricsMonitor(t, nil, 10, 0)
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"usage":{}}`))

@@ -88,8 +88,10 @@ type Server struct {
 	// locks says which local models may not serve requests.
 	locks *lock.Locks
 
-	local router.LocalRouter
-	peer  router.PeerRouter
+	local        router.LocalRouter
+	localReady   <-chan struct{}
+	localStopped chan struct{}
+	peer         router.PeerRouter
 
 	// tasks are the background tasks keeping their models loaded.
 	tasks *async.Tracker
@@ -342,6 +344,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		activeProfile: cfg.Hooks.OnStartup.Profile,
 		locks:         locks,
 		local:         local,
+		localStopped:  make(chan struct{}),
 		peer:          peer,
 		tasks:         async.NewTracker(logs.ProxyLogs),
 		shutdownCtx:   shutdownCtx,
@@ -417,9 +420,25 @@ func (s *Server) routePassthrough(w http.ResponseWriter, r *http.Request, modelI
 	s.routeVia(w, r, modelID, s.serveLocalPassthrough)
 }
 
+// WaitForLocalModels holds local requests until the previous server
+// has released its model processes. Call before publishing the new server.
+func (s *Server) WaitForLocalModels(previous *Server) {
+	s.localReady = previous.localStopped
+}
+
 // serveLocal dispatches a request to the local router. Only routeVia may lead
 // here: it checks the grant and the lock.
 func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request) {
+	if s.localReady != nil {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.localReady:
+			if r.Context().Err() != nil {
+				return
+			}
+		}
+	}
 	s.local.ServeHTTP(w, r)
 }
 
@@ -801,21 +820,26 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 		errs = append(errs, err)
 	}
 
-	for _, rt := range []router.Router{s.local, s.peer} {
-		if rt == nil {
-			continue
+	stopRouter := func(rt router.Router, stopped chan struct{}) {
+		defer wg.Done()
+		if stopped != nil {
+			defer close(stopped)
 		}
-		wg.Add(1)
-		go func(rt router.Router) {
-			defer wg.Done()
-			if err := rt.Shutdown(timeout); err != nil {
-				mu.Lock()
-				errs = append(errs, err)
-				mu.Unlock()
-			}
-		}(rt)
+		if rt == nil {
+			return
+		}
+		if err := rt.Shutdown(timeout); err != nil {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		}
 	}
 
+	// Peer streams can outlive the old local models. Only the local
+	// shutdown needs to finish before the next server can reuse ports.
+	wg.Add(2)
+	go stopRouter(s.local, s.localStopped)
+	go stopRouter(s.peer, nil)
 	wg.Wait()
 
 	// Stop the capture prune goroutine before the caller closes the store.

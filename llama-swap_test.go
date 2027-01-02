@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/store"
 )
 
 func TestConfigureTailcatListener_RequiresModels(t *testing.T) {
@@ -220,4 +221,133 @@ func TestListenURL(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, listenURL(tt.scheme, tt.addr), "addr %q", tt.addr)
 	}
+}
+
+func TestGuardReload_ShutdownWaitsForCleanup(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	reload, stop := guardReload(func() {
+		close(entered)
+		<-release
+	})
+	go reload()
+	<-entered
+	reload() // shutdown must discard this pending pass
+	done := make(chan struct{})
+	go func() { stop(); close(done) }()
+	select {
+	case <-done:
+		close(release)
+		t.Fatal("shutdown returned before the previous server stopped")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown did not resume")
+	}
+	reload() // a late file change must not replace the final server
+}
+
+func TestGuardReload_CoalescesChangesDuringCleanup(t *testing.T) {
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	calls := 0
+	reload, stop := guardReload(func() {
+		calls++
+		if calls == 1 {
+			close(entered)
+			<-release
+		}
+	})
+	go func() { reload(); close(finished) }()
+	<-entered
+	for range 10 {
+		reload()
+	}
+	close(release)
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reload did not finish")
+	}
+	stop()
+	assert.Equal(t, 2, calls)
+}
+
+func TestStoreHandle_WaitsForLastRequest(t *testing.T) {
+	var stores storePool
+	h, err := stores.open(storePaths{})
+	require.NoError(t, err)
+	ctx := t.Context()
+	// Two requests can belong to different server instances sharing the
+	// same store. Switching paths drops only the owner's reference.
+	h.retain()
+	h.retain()
+	require.NoError(t, h.Close())
+	require.NoError(t, h.Close()) // Shutdown may retire the same handle.
+	require.NoError(t, h.db.KeyValue().Set(ctx, "test", "old"))
+	require.NoError(t, h.release())
+	_, _, err = h.db.Captures().Get(ctx, "missing")
+	require.NoError(t, err)
+	require.NoError(t, h.release())
+	require.Error(t, h.db.KeyValue().Set(ctx, "test", "closed"))
+	_, _, err = h.db.Captures().Get(ctx, "missing")
+	require.Error(t, err)
+}
+
+func TestStorePaths_EquivalentFiles(t *testing.T) {
+	var stores storePool
+	dir := t.TempDir()
+	t.Chdir(dir)
+	a := storePaths{activity: filepath.Join(dir, "rows.db"), captures: filepath.Join(dir, "body.db")}
+	h, err := stores.open(a)
+	require.NoError(t, err)
+	defer h.Close()
+	assert.True(t, a.sameFiles(storePaths{activity: "rows.db", captures: "./body.db"}))
+	assert.False(t, a.sameFiles(storePaths{activity: "rows.db"}))
+	assert.False(t, a.sameFiles(storePaths{activity: "new.db", captures: "body.db"}))
+	assert.True(t, storePaths{}.sameFiles(storePaths{}))
+}
+
+func TestStoreHandle_ReturnToRetiredFiles(t *testing.T) {
+	var stores storePool
+	dir := t.TempDir()
+	a := storePaths{activity: filepath.Join(dir, "a.db"), captures: filepath.Join(dir, "a_captures.db")}
+	first, err := stores.open(a)
+	require.NoError(t, err)
+	first.retain()
+	defer first.release()
+	b, err := stores.open(storePaths{activity: filepath.Join(dir, "b.db")})
+	require.NoError(t, err)
+	require.NoError(t, first.Close())
+
+	t.Chdir(dir)
+	active, err := stores.open(storePaths{activity: "a.db", captures: "a_captures.db"})
+	require.NoError(t, err)
+	defer active.Close()
+	require.NoError(t, b.Close())
+
+	// The last response admitted before the switch still writes through first.
+	c := store.CaptureEntry{ID: "late", Data: []byte("old response")}
+	require.NoError(t, first.db.Captures().Put(t.Context(), c))
+	require.Equal(t, int64(len(c.Data)), active.db.Captures().Size().Compressed)
+	require.NoError(t, active.db.Captures().Prune(t.Context(), 1))
+	_, found, err := first.db.Captures().Get(t.Context(), c.ID)
+	require.NoError(t, err)
+	require.False(t, found)
+}
+
+func TestStoreHandle_ReleasedFilesAreReopened(t *testing.T) {
+	var stores storePool
+	paths := storePaths{activity: filepath.Join(t.TempDir(), "rows.db")}
+	first, err := stores.open(paths)
+	require.NoError(t, err)
+	first.retain()
+	require.NoError(t, first.Close())
+	require.NoError(t, first.release())
+	second, err := stores.open(paths)
+	require.NoError(t, err)
+	defer second.Close()
+	require.NotSame(t, first, second)
+	require.NoError(t, second.db.KeyValue().Set(t.Context(), "fresh", "ok"))
 }

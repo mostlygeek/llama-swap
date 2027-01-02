@@ -766,7 +766,12 @@ func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 				sendProfile()
 				sendModels()
 			}),
-			event.On(func(e ActivityLogEvent) { sendActivity(e.Metrics.ID) }),
+			event.On(func(e ActivityLogEvent) {
+				// A request on a retired server can finish after a reload.
+				if s.store.SharesActivity(e.source) {
+					sendActivity(e.Metrics.ID)
+				}
+			}),
 			event.On(func(e swaputil.InFlightRequestsEvent) { sendInFlight(e) }),
 			event.On(func(e swaputil.InferencePausedEvent) { sendPause() }),
 		}

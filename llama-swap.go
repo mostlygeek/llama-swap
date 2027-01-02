@@ -43,6 +43,50 @@ var (
 
 const shutdownTimeout = 30 * time.Second
 
+// guardReload serializes reloads. Changes that arrive during a reload
+// request one more pass over the latest files. Shutdown discards that
+// pending pass and waits for the current one to finish cleaning up.
+func guardReload(reload func()) (run, stop func()) {
+	var mu sync.Mutex
+	var done chan struct{}
+	var pending, stopped bool
+	run = func() {
+		mu.Lock()
+		if stopped {
+			mu.Unlock()
+			return
+		}
+		if done != nil {
+			pending = true
+			mu.Unlock()
+			return
+		}
+		done = make(chan struct{})
+		for {
+			mu.Unlock()
+			reload()
+			mu.Lock()
+			if stopped || !pending {
+				break
+			}
+			pending = false
+		}
+		close(done)
+		done = nil
+		mu.Unlock()
+	}
+	stop = func() {
+		mu.Lock()
+		stopped = true
+		active := done
+		mu.Unlock()
+		if active != nil {
+			<-active
+		}
+	}
+	return run, stop
+}
+
 // logTimeFormats maps the cfg.LogTimeFormat value to a Go time layout. An
 // unset or unrecognised value yields "" — no timestamp prefix.
 var logTimeFormats = map[string]string{
@@ -80,8 +124,101 @@ func configStorePaths(cfg config.Config) storePaths {
 	}
 }
 
-func openStore(paths storePaths) (*sqlite.Store, error) {
-	return sqlite.New(paths.activity, paths.captures)
+// A spelling change must not reopen a live database and mark its
+// unfinished activity as interrupted.
+func (p storePaths) sameFiles(other storePaths) bool {
+	same := func(a, b string) bool {
+		if a == b {
+			return true
+		}
+		if a == "" || b == "" {
+			return false
+		}
+		left, err := os.Stat(a)
+		if err != nil {
+			return false
+		}
+		right, err := os.Stat(b)
+		return err == nil && os.SameFile(left, right)
+	}
+	return same(p.activity, other.activity) && same(p.captures, other.captures)
+}
+
+// A reload can return to a file while a request on its previous server
+// is still finishing. Keep one handle per live pair so those late writes
+// update the same capture totals and use the current retention limits.
+type storePool struct {
+	mu   sync.Mutex
+	live map[*storeHandle]struct{}
+}
+
+type storeHandle struct {
+	db      *sqlite.Store
+	paths   storePaths
+	last    *server.Server // only accessed by the serialized reload
+	pool    *storePool
+	refs    int
+	retired bool
+}
+
+// Only startup and the serialized reload open stores. Requests release
+// their references concurrently. In-memory databases have no file identity.
+func (p *storePool) open(paths storePaths) (*storeHandle, error) {
+	p.mu.Lock()
+	for h := range p.live {
+		if h.retired && paths.activity != "" && paths.sameFiles(h.paths) {
+			h.retired = false
+			h.refs++
+			p.mu.Unlock()
+			return h, nil
+		}
+	}
+	p.mu.Unlock()
+
+	db, err := sqlite.New(paths.activity, paths.captures)
+	if err != nil {
+		return nil, err
+	}
+	h := &storeHandle{db: db, paths: paths, pool: p, refs: 1}
+	p.mu.Lock()
+	if p.live == nil {
+		p.live = make(map[*storeHandle]struct{})
+	}
+	p.live[h] = struct{}{}
+	p.mu.Unlock()
+	return h, nil
+}
+
+func (h *storeHandle) retain() {
+	h.pool.mu.Lock()
+	h.refs++
+	h.pool.mu.Unlock()
+}
+
+// Close drops the owner's reference once. Each admitted HTTP request
+// holds its own reference through its final activity and capture writes.
+func (h *storeHandle) Close() error   { return h.drop(true) }
+func (h *storeHandle) release() error { return h.drop(false) }
+
+func (h *storeHandle) drop(owner bool) error {
+	h.pool.mu.Lock()
+	if owner {
+		if h.retired {
+			h.pool.mu.Unlock()
+			return nil
+		}
+		h.retired = true
+	}
+	h.refs--
+	closeDB := h.refs == 0
+	if closeDB {
+		delete(h.pool.live, h)
+	}
+	h.pool.mu.Unlock()
+	if closeDB {
+		return h.db.Close()
+	}
+	return nil
 }
 
 func configureTailcatListener(cfg *config.Config, keyPath string) error {
@@ -296,18 +433,20 @@ func main() {
 	})
 
 	initialStorePaths := configStorePaths(cfg)
-	initialStore, err := openStore(initialStorePaths)
+	var stores storePool
+	initialStore, err := stores.open(initialStorePaths)
 	if err != nil {
 		slog.Error("failed to create store", "error", err)
 		os.Exit(1)
 	}
 
-	initialSrv, err := server.New(cfg, logs, perfMon, initialStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
+	initialSrv, err := server.New(cfg, logs, perfMon, initialStore.db, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
 	if err != nil {
 		slog.Error("failed to create server", "error", err)
 		initialStore.Close()
 		os.Exit(1)
 	}
+	initialStore.last = initialSrv
 	initialSrv.StartPreload()
 
 	// activeSrv is swapped atomically during hot reload.
@@ -316,10 +455,23 @@ func main() {
 	activeStore := initialStore
 	activeStorePaths := initialStorePaths
 
-	tailcatHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Take the reference under the same lock that publishes the new
+	// server and store, then run the handler without holding activeMu.
+	acquireServer := func() (*server.Server, *storeHandle) {
 		activeMu.RLock()
-		srv := activeSrv
-		activeMu.RUnlock()
+		defer activeMu.RUnlock()
+		activeStore.retain()
+		return activeSrv, activeStore
+	}
+	releaseStore := func(h *storeHandle) {
+		if err := h.release(); err != nil {
+			proxyLog.Warnf("error closing old store after request: %v", err)
+		}
+	}
+
+	tailcatHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv, st := acquireServer()
+		defer releaseStore(st)
 		srv.ServeTailcatHTTP(w, r)
 	})
 	tailcatLogger := func(cfg config.Config) tailcat.Logger {
@@ -356,32 +508,18 @@ func main() {
 	httpServer := &http.Server{
 		Addr: listenAddr,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			activeMu.RLock()
-			srv := activeSrv
-			activeMu.RUnlock()
+			srv, st := acquireServer()
+			defer releaseStore(st)
 			srv.ServeHTTP(w, r)
 		}),
 	}
 
-	// reload guards against overlapping reloads triggered by concurrent signals
-	// or file-watcher callbacks.
-	var reloading bool
-	var reloadMu sync.Mutex
-
-	reload := func() {
-		reloadMu.Lock()
-		if reloading {
-			reloadMu.Unlock()
+	watcherCtx, watcherCancel := context.WithCancel(context.Background())
+	defer watcherCancel()
+	reload, stopReload := guardReload(func() {
+		if watcherCtx.Err() != nil {
 			return
 		}
-		reloading = true
-		reloadMu.Unlock()
-		defer func() {
-			reloadMu.Lock()
-			reloading = false
-			reloadMu.Unlock()
-		}()
-
 		proxyLog.Info("reloading configuration")
 
 		newCfg, err := config.LoadConfigSources(*flagConfig, *flagConfigDir)
@@ -402,16 +540,16 @@ func main() {
 		activeMu.RUnlock()
 
 		newStore := currentStore
-		storeChanged := newStorePaths != currentStorePaths
+		storeChanged := !newStorePaths.sameFiles(currentStorePaths)
 		if storeChanged {
-			newStore, err = openStore(newStorePaths)
+			newStore, err = stores.open(newStorePaths)
 			if err != nil {
 				proxyLog.Warnf("failed to create new store during reload: %v", err)
 				return
 			}
 		}
 
-		newSrv, err := server.New(newCfg, logs, perfMon, newStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
+		newSrv, err := server.New(newCfg, logs, perfMon, newStore.db, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
 		if err != nil {
 			proxyLog.Warnf("failed to build new server during reload: %v", err)
 			if storeChanged {
@@ -430,7 +568,12 @@ func main() {
 
 		activeMu.Lock()
 		old := activeSrv
+		newSrv.WaitForLocalModels(old)
 		oldStore := activeStore
+		if newStore.last != nil {
+			newSrv.TakeOverRetention(newStore.last)
+		}
+		newStore.last = newSrv
 		activeSrv = newSrv
 		activeStore = newStore
 		activeStorePaths = newStorePaths
@@ -447,6 +590,9 @@ func main() {
 				proxyLog.Warnf("error closing old store during reload: %v", err)
 			}
 		}
+		if watcherCtx.Err() != nil {
+			return
+		}
 		newSrv.StartPreload()
 
 		// Notify UI after a short delay so it can refresh model state.
@@ -455,10 +601,7 @@ func main() {
 		})
 
 		proxyLog.Info("configuration reloaded")
-	}
-
-	watcherCtx, watcherCancel := context.WithCancel(context.Background())
-	defer watcherCancel()
+	})
 
 	if *flagWatchConfig {
 		proxyLog.Info("watching configuration for changes (poll-based, 2s interval)")
@@ -545,22 +688,26 @@ func main() {
 					os.Exit(1)
 				}()
 
+				// Stop accepting HTTP requests immediately, even if an old
+				// model is still being reaped by a reload.
+				deadline := time.Now().Add(shutdownTimeout)
+				shutdownCtx, cancel := context.WithDeadline(context.Background(), deadline)
+				defer cancel()
+				drained := make(chan error, 1)
+				go func() { drained <- httpServer.Shutdown(shutdownCtx) }()
+
+				// A reload publishes its replacement before it finishes stopping
+				// the old models. Join it before choosing the final server and store.
+				stopReload()
 				activeMu.RLock()
 				srv := activeSrv
 				st := activeStore
 				tailcatRuntime := activeTailcat
 				activeMu.RUnlock()
 
-				// Close long-lived SSE streams first so httpServer.Shutdown can
-				// drain without blocking on them for the full timeout.
+				// Release long-lived SSE streams before waiting for the drain.
 				srv.CloseStreams()
-
-				// Both phases share a single deadline so total shutdown is
-				// bounded by shutdownTimeout rather than 2x it.
-				deadline := time.Now().Add(shutdownTimeout)
-				shutdownCtx, cancel := context.WithDeadline(context.Background(), deadline)
-				defer cancel()
-				if err := httpServer.Shutdown(shutdownCtx); err != nil {
+				if err := <-drained; err != nil {
 					proxyLog.Warnf("http server shutdown error: %v", err)
 				}
 				if tailcatRuntime != nil {

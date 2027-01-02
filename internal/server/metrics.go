@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/event"
@@ -31,6 +32,7 @@ type ActivityLogEntry = store.ActivityLogEntry
 // ActivityLogEvent carries a single activity log entry to event subscribers.
 type ActivityLogEvent struct {
 	Metrics ActivityLogEntry
+	source  store.Store
 }
 
 func (e ActivityLogEvent) Type() uint32 {
@@ -52,6 +54,10 @@ type metricsMonitor struct {
 	logger          *logmon.Monitor
 	enableCaptures  bool
 	maxCaptureBytes int64
+
+	// Requests may finish after several reloads. Use the current activity
+	// limit and capture pruner for every monitor sharing this store.
+	retentionOwner *atomic.Pointer[metricsMonitor]
 
 	// pruneCh wakes the prune goroutine. It holds one pending request, so
 	// many captures written while a prune runs cause one more prune, not
@@ -77,6 +83,8 @@ func newMetricsMonitor(logger *logmon.Monitor, maxMetrics int, captureBufferMB i
 		maxMetrics:     maxMetrics,
 		enableCaptures: captureBufferMB > 0,
 	}
+	mm.retentionOwner = new(atomic.Pointer[metricsMonitor])
+	mm.retentionOwner.Store(mm)
 	if captureBufferMB > 0 {
 		mm.maxCaptureBytes = int64(captureBufferMB) * 1024 * 1024
 		mm.startCapturePruner()
@@ -85,6 +93,18 @@ func newMetricsMonitor(logger *logmon.Monitor, maxMetrics int, captureBufferMB i
 		mm.requestCapturePrune()
 	}
 	return mm
+}
+
+// TakeOverRetention applies this server's limits to earlier requests.
+// Call before serving requests when a reload reuses the store.
+func (s *Server) TakeOverRetention(old *Server) {
+	// An in-progress prune still holds the previous limit. Stop it
+	// before publishing the new owner, even when the limit increases.
+	old.metrics.Close()
+	s.metrics.retentionOwner = old.metrics.retentionOwner
+	s.metrics.retentionOwner.Store(s.metrics)
+	// Cover writes between the new monitor's initial prune and the handoff.
+	s.metrics.requestCapturePrune()
 }
 
 // startCapturePruner starts the goroutine that prunes captures. Close stops
@@ -112,7 +132,7 @@ func (mp *metricsMonitor) startCapturePruner() {
 // is folded into it.
 func (mp *metricsMonitor) requestCapturePrune() {
 	select {
-	case mp.pruneCh <- struct{}{}:
+	case mp.retentionOwner.Load().pruneCh <- struct{}{}:
 	default:
 	}
 }
@@ -139,7 +159,7 @@ func (mp *metricsMonitor) queueMetrics(metric ActivityLogEntry) (ActivityLogEntr
 		return ActivityLogEntry{}, false
 	}
 	if mp.store.IsInMemory() {
-		if err := mp.store.Activity().Prune(ctx, mp.maxMetrics); err != nil {
+		if err := mp.store.Activity().Prune(ctx, mp.retentionOwner.Load().maxMetrics); err != nil {
 			mp.warnf("failed to prune activity metrics: %v", err)
 		}
 	}
@@ -159,7 +179,7 @@ func (mp *metricsMonitor) updateMetrics(metric ActivityLogEntry) bool {
 
 // emitMetric publishes an ActivityLogEvent for the given metric.
 func (mp *metricsMonitor) emitMetric(metric ActivityLogEntry) {
-	event.Emit(ActivityLogEvent{Metrics: metric})
+	event.Emit(ActivityLogEvent{Metrics: metric, source: mp.store})
 }
 
 // overlayCaptureState sets HasCapture on entries whose capture is still in
