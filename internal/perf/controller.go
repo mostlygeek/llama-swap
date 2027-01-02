@@ -3,6 +3,7 @@ package perf
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -70,6 +71,7 @@ type runner struct {
 
 	// Guarded by Controller.mu.
 	cancel     context.CancelFunc // nil while the monitor is not running
+	ctx        context.Context    // latest requested run, nil once its worker exits
 	gen        int                // bumped on every start and stop
 	latest     []Metric
 	reportedAt time.Time
@@ -298,11 +300,30 @@ func (c *Controller) startRunner(parent context.Context, r *runner) {
 	ctx, cancel := context.WithCancel(parent)
 	r.cancel = cancel
 	r.gen++
+	// An idle monitor can be resumed before its previous run has finished
+	// cleaning up. Let the existing worker pick up only the latest request.
+	busy := r.ctx != nil
+	r.ctx = ctx
+	if busy {
+		return
+	}
 	gen := r.gen
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
-		c.run(ctx, r, gen)
+		for {
+			if ctx.Err() == nil {
+				c.run(ctx, r, gen)
+			}
+			c.mu.Lock()
+			if r.cancel == nil || r.gen == gen {
+				r.ctx = nil
+				c.mu.Unlock()
+				return
+			}
+			ctx, gen = r.ctx, r.gen
+			c.mu.Unlock()
+		}
 	}()
 }
 
@@ -406,11 +427,25 @@ func (c *Controller) runStreamer(ctx context.Context, r *runner, gen int, m Stre
 	delay := streamRestartDelay
 	var lastErr string
 	for {
+		// A tool can stay alive after it stops producing readings. Cancel
+		// just this attempt once it is stale, including before its first
+		// reading, and let the usual retry loop handle the failure.
+		streamCtx, cancel := context.WithCancel(ctx)
+		timeout := staleAfter * r.every
+		timer := time.AfterFunc(timeout, cancel)
 		received := false
-		err := m.Stream(ctx, r.every, func(metrics []Metric) {
+		err := m.Stream(streamCtx, r.every, func(metrics []Metric) {
+			if streamCtx.Err() != nil {
+				return
+			}
+			timer.Reset(timeout)
 			received = true
 			c.report(r, gen, metrics)
 		})
+		if !timer.Stop() {
+			err = fmt.Errorf("no readings for %s", timeout)
+		}
+		cancel()
 		if ctx.Err() != nil {
 			return
 		}

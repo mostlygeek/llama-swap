@@ -8,13 +8,19 @@
 package monitor
 
 import (
+	"bufio"
+	"context"
 	"fmt"
+	"io"
 	"math"
+	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/perf"
+	"github.com/mostlygeek/llama-swap/internal/ring"
 )
 
 const mib = 1024 * 1024
@@ -111,4 +117,114 @@ func (g *gpuMetrics) add(name string, value float64, ok bool, unit perf.Unit) {
 
 func (g *gpuMetrics) addPowerLimit(watts float64) {
 	g.add(perf.MetricGPUPowerLimit, watts, watts > 0 && !math.IsInf(watts, 1), perf.UnitWatts)
+}
+
+// A wrapper can leave output descriptors open in a descendant. Let os/exec
+// own both copies so WaitDelay can release them on exit or cancellation.
+const monitorWaitDelay = 500 * time.Millisecond
+
+// A stalled query blocks later samples, including stream startup when
+// nvidia-smi is reading PCI bus IDs. Keep the timeout off the stream itself.
+func queryCommand(parent context.Context, name, bin string, args ...string) ([]byte, error) {
+	const timeout = 5 * time.Second
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = monitorWaitDelay
+	out, err := cmd.Output()
+	if parent.Err() != nil {
+		return nil, parent.Err()
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		return nil, fmt.Errorf("%s timed out after %s", name, timeout)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return out, nil
+}
+
+func streamCommand(ctx context.Context, name string, cmd *exec.Cmd, maxLine int, onLine func(string)) error {
+	reader, writer := io.Pipe()
+	var stderr streamStderr
+	cmd.Stdout, cmd.Stderr = writer, &stderr
+	cmd.WaitDelay = monitorWaitDelay
+	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		writer.Close()
+		done <- err
+	}()
+
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(nil, maxLine)
+	for scanner.Scan() {
+		onLine(scanner.Text())
+	}
+	reader.Close()
+	if scanner.Err() != nil {
+		// The tool may keep producing samples forever after a failed read.
+		_ = cmd.Process.Kill()
+	}
+	err := <-done
+	if ctx.Err() != nil {
+		return nil
+	}
+	if scanner.Err() != nil {
+		err = scanner.Err()
+	}
+	msg := strings.TrimSpace(stderr.String())
+	if err != nil && msg != "" {
+		return fmt.Errorf("%s exited: %w: %s", name, err, msg)
+	}
+	if err != nil {
+		return fmt.Errorf("%s exited: %w", name, err)
+	}
+	if msg != "" {
+		return fmt.Errorf("%s exited: %s", name, msg)
+	}
+	return fmt.Errorf("%s exited", name)
+}
+
+// A stream can run for days. Keep the startup message and most recent
+// diagnostics without retaining every warning until the process exits.
+const stderrHalf = 2 * 1024
+
+type streamStderr struct {
+	head  [stderrHalf]byte
+	tail  ring.Buffer[byte]
+	total int64
+}
+
+func (s *streamStderr) Write(p []byte) (int, error) {
+	n := len(p)
+	if s.total < stderrHalf {
+		p = p[copy(s.head[s.total:], p):]
+	}
+	if len(p) > 0 && s.total <= stderrHalf {
+		s.tail = ring.NewBuffer[byte](stderrHalf)
+	}
+	// Earlier bytes in a large write would immediately be overwritten.
+	for _, b := range p[max(0, len(p)-stderrHalf):] {
+		s.tail.Push(b)
+	}
+	s.total += int64(n)
+	return n, nil
+}
+
+func (s *streamStderr) String() string {
+	head := string(s.head[:min(s.total, stderrHalf)])
+	tail := string(s.tail.Slice())
+	if omitted := s.total - 2*stderrHalf; omitted > 0 {
+		// The cut may fall in the middle of a UTF-8 character.
+		msg := fmt.Sprintf("%s ... [%d bytes omitted] ... %s", head, omitted, tail)
+		return strings.ToValidUTF8(msg, "?")
+	}
+	return head + tail
 }

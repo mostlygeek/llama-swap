@@ -3,8 +3,6 @@ package monitor
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os/exec"
 	"regexp"
 	"strconv"
 
@@ -25,9 +23,9 @@ func NewIoreg() *Ioreg { return &Ioreg{} }
 func (i *Ioreg) Name() string { return config.MonitorIoreg }
 
 func (i *Ioreg) Collect(ctx context.Context) ([]perf.Metric, error) {
-	out, err := exec.CommandContext(ctx, "ioreg", "-r", "-c", "IOGPU", "-d", "1", "-f").Output()
+	out, err := queryCommand(ctx, i.Name(), "ioreg", "-r", "-c", "IOGPU", "-d", "1", "-f")
 	if err != nil {
-		return nil, fmt.Errorf("ioreg: %w", err)
+		return nil, err
 	}
 	var memTotal uint64
 	if vm, err := mem.VirtualMemoryWithContext(ctx); err == nil {
