@@ -6,6 +6,11 @@
   import { connectionState } from "../stores/theme";
   import { persistentStore } from "../stores/persistent";
   import {
+    normalizeActivityModalities,
+    normalizeActivityTab,
+    type ActivityTab,
+  } from "../lib/activityView";
+  import {
     emptyActivityFilters,
     normalizeActivityFilters,
     type ActivityFilters,
@@ -16,7 +21,7 @@
   import ActivityTaskGraphs from "./ActivityTaskGraphs.svelte";
   import SegmentedControl from "./SegmentedControl.svelte";
   import ActivityModelFilter from "./ActivityModelFilter.svelte";
-  import { activeModality, modalityLabel, modalityTasks, recordedModalities, type Modality } from "../lib/modality";
+  import { activeModality, modalityLabel, modalities, modalityTasks, recordedModalities, type Modality } from "../lib/modality";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Tabs from "$lib/components/ui/tabs/index.js";
 
@@ -35,13 +40,30 @@
   const selectedWindow = $derived(windows.find((window) => window.value === $storedWindow)?.value ?? "7d");
   const windowIndex = $derived(windows.findIndex((window) => window.value === selectedWindow));
   const selectedModels = persistentStore<string[]>("activity-models", []);
-  const storedModality = persistentStore<string>(`${preferencePrefix}-modality`, "all");
+  const storedTab = persistentStore<string>(`${preferencePrefix}-tab`, "graphs");
+  const tab = $derived(normalizeActivityTab($storedTab));
+  // The shared modality choice saved by older builds seeds each tab once;
+  // the per-tab store takes over as soon as it exists.
+  const legacyModality = untrack(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      const saved = localStorage.getItem(`${preferencePrefix}-modality`);
+      const parsed = saved === null ? null : JSON.parse(saved);
+      return typeof parsed === "string" && (parsed === "all" || modalities.some(({ key }) => key === parsed)) ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+  const storedModalities = persistentStore<Partial<Record<ActivityTab, string>>>(
+    `${preferencePrefix}-modalities`,
+    legacyModality ? { graphs: legacyModality, diagnostics: legacyModality, table: legacyModality } : {},
+  );
+  const storedModalityChoice = $derived(normalizeActivityModalities($storedModalities)[tab]);
   const storedGrouped = persistentStore<boolean>(`${preferencePrefix}-grouped`, false);
   const storedFilters = persistentStore<ActivityFilters>(`${preferencePrefix}-filters`, emptyActivityFilters());
 
   const modelScope = $derived(modelId ? [modelId] : $selectedModels);
 
-  let tab = $state("graphs");
   // Data is kept with the modality it was loaded for, which decides its graphs.
   let overview = $state.raw<{ data: ActivityOverview; modality: Modality | null } | null>(null);
   let diagnostics = $state.raw<{ data: ActivityDiagnostics; modality: Modality | null } | null>(null);
@@ -53,7 +75,7 @@
   let filters = $state<ActivityFilters>(normalizeActivityFilters($storedFilters));
 
   const available = $derived(recordedModalities(recordedTasks ?? []));
-  const modality = $derived(activeModality($storedModality, recordedTasks));
+  const modality = $derived(activeModality(storedModalityChoice, recordedTasks));
   const choices = $derived<(Modality | null)[]>([null, ...available]);
   const grouped = $derived($storedGrouped && modality === null && available.length > 1);
 
@@ -72,6 +94,7 @@
     const id = ++requestID;
 
     const shown = modality;
+    const shownTab = tab;
     const tasks = modalityTasks(shown, recordedTasks ?? []);
     graphPending = true;
     try {
@@ -81,7 +104,9 @@
         : await getActivityOverview(selectedWindow, modelScope, tasks);
       if (id !== requestID) return;
       if ("prompt_sizes" in data) diagnostics = { data, modality: shown };
-      else overview = { data, modality: shown };
+      // The table fetch only supplies recorded_models/tasks; caching its
+      // overview would show the table's modality under the graphs' choice.
+      else if (shownTab === "graphs") overview = { data, modality: shown };
       recordedModels = data.recorded_models;
       recordedTasks = data.recorded_tasks;
       graphError = false;
@@ -152,7 +177,7 @@
   />
 {/snippet}
 
-<Tabs.Root bind:value={tab} class="gap-4 pb-6">
+<Tabs.Root value={tab} onValueChange={(value) => value && storedTab.set(value)} class="gap-4 pb-6">
   <div class="border-border flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b pb-3">
     <Tabs.List aria-label="Activity views">
       <Tabs.Trigger value="graphs"><ChartNoAxesCombined class="size-4" /> Graphs</Tabs.Trigger>
@@ -181,7 +206,7 @@
         <SegmentedControl
           items={choices.map((key) => ({ label: key ? modalityLabel(key) : "All" }))}
           selected={choices.indexOf(modality)}
-          onSelect={(index) => storedModality.set(choices[index] ?? "all")}
+          onSelect={(index) => storedModalities.update((current) => ({ ...current, [tab]: choices[index] ?? "all" }))}
         />
       </div>
       {#if tab === "table" && modality === null}

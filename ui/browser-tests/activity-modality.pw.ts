@@ -48,6 +48,8 @@ async function mockAPI(page: Page, recorded = rows): Promise<URL[]> {
 }
 
 const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
+const modalityButton = (page: Page, name: string) =>
+  page.getByRole("group", { name: "Modality" }).getByRole("button", { name, exact: true });
 
 test("graphs suit the chosen modality", async ({ page }) => {
   const requests = await mockAPI(page);
@@ -80,6 +82,46 @@ test("a model with one modality shows it without choosing", async ({ page }) => 
   await mockAPI(page, rows.filter((entry) => entry.task === "image_generation"));
   await expect(heading(page, "Time per image")).toBeVisible();
   await expect(page.getByRole("group", { name: "Modality" })).toHaveCount(0);
+});
+
+test("each view remembers its own modality and tab", async ({ page }) => {
+  const requests = await mockAPI(page);
+
+  await modalityButton(page, "Images").click();
+  await expect(heading(page, "Time per image")).toBeVisible();
+  expect(requests.at(-1)!.searchParams.getAll("task")).toEqual(["image_generation", "image_edit"]);
+
+  await page.getByRole("tab", { name: "Table" }).click();
+  await modalityButton(page, "Video").click();
+  await expect(page.getByRole("cell", { name: "1.04s" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "talker" })).toHaveCount(0);
+
+  await page.getByRole("tab", { name: "Graphs" }).click();
+  await expect(heading(page, "Time per image")).toBeVisible();
+  await expect(heading(page, "Time per second of video")).toHaveCount(0);
+
+  await page.getByRole("tab", { name: "Table" }).click();
+  await expect(page.getByRole("cell", { name: "1.04s" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("tab", { name: "Table" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("cell", { name: "1.04s" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "talker" })).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("activity-tab")!))).toBe("table");
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("activity-modalities")!)))
+    .toEqual({ graphs: "image", table: "video" });
+});
+
+test("the old shared modality seeds every view", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("activity-modality", JSON.stringify("video")));
+  await mockAPI(page);
+  await expect(heading(page, "Time per second of video")).toBeVisible();
+
+  await modalityButton(page, "Images").click();
+  await expect(heading(page, "Time per image")).toBeVisible();
+  await page.reload();
+  await expect(heading(page, "Time per image")).toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("activity-modalities")!)))
+    .toEqual({ graphs: "image", diagnostics: "video", table: "video" });
 });
 
 test("the table filters and groups by modality", async ({ page }) => {
