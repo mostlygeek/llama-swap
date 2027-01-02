@@ -3,18 +3,14 @@ package monitor
 import (
 	"bufio"
 	"context"
-	"fmt"
 	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/perf"
 )
-
-const rocmSmiTimeout = 5 * time.Second
 
 // RocmSmi reads AMD GPU stats by running rocm-smi once per interval.
 type RocmSmi struct {
@@ -40,18 +36,13 @@ func (r *RocmSmi) Collect(ctx context.Context) ([]perf.Metric, error) {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, rocmSmiTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, bin,
+	out, err := queryCommand(ctx, r.Name(), bin,
 		"-i", "-P", "--showmaxpower", "-t", "-f", "-u", "--showmemuse",
 		"--showmeminfo", "vram",
 		"--showproductname", "--showbus", "--csv",
-	).Output()
-	if ctx.Err() == context.DeadlineExceeded {
-		return nil, fmt.Errorf("rocm-smi timed out after %s", rocmSmiTimeout)
-	}
+	)
 	if err != nil {
-		return nil, fmt.Errorf("rocm-smi: %w", err)
+		return nil, err
 	}
 	return ParseRocmSmiCSV(string(out)), nil
 }

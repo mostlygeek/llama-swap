@@ -3,8 +3,6 @@ package monitor
 import (
 	"bufio"
 	"context"
-	"errors"
-	"fmt"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -63,6 +61,9 @@ func (n *NvidiaSmi) Stream(ctx context.Context, every time.Duration, emit func([
 	}
 
 	busIDs, err := readNvidiaBusIDs(ctx, bin)
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -73,23 +74,12 @@ func (n *NvidiaSmi) Stream(ctx context.Context, every time.Duration, emit func([
 		"--format=csv,noheader,nounits",
 		"--loop", strconv.Itoa(loop),
 	)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		return err
-	}
 
 	// nvidia-smi prints one line per GPU per interval. Each line updates
 	// that GPU, and every GPU read recently is emitted, because a report
 	// replaces the monitor's previous one.
 	gpus := newNvidiaGPUs(time.Duration(loop) * time.Second)
-	scanner := bufio.NewScanner(stdout)
-	for scanner.Scan() {
-		line := scanner.Text()
+	return streamCommand(ctx, n.Name(), cmd, bufio.MaxScanTokenSize, func(line string) {
 		if uuid, ok := nvidiaLineUUID(line); ok {
 			if _, known := busIDs[uuid]; !known {
 				// a GPU appeared after startup
@@ -99,34 +89,21 @@ func (n *NvidiaSmi) Stream(ctx context.Context, every time.Duration, emit func([
 			}
 		}
 		index, metrics, ok := ParseNvidiaSmiLine(line, busIDs)
-		if !ok {
-			continue
+		if ok {
+			emit(gpus.update(index, metrics, time.Now()))
 		}
-		emit(gpus.update(index, metrics, time.Now()))
-	}
-
-	err = cmd.Wait()
-	if ctx.Err() != nil {
-		return nil
-	}
-	if msg := strings.TrimSpace(stderr.String()); msg != "" {
-		return fmt.Errorf("nvidia-smi exited: %v: %s", err, msg)
-	}
-	if err != nil {
-		return fmt.Errorf("nvidia-smi exited: %w", err)
-	}
-	return errors.New("nvidia-smi exited")
+	})
 }
 
 // readNvidiaBusIDs returns the PCI bus ID of every GPU keyed by UUID. A GPU
 // without one maps to "".
 func readNvidiaBusIDs(ctx context.Context, bin string) (map[string]string, error) {
-	out, err := exec.CommandContext(ctx, bin,
+	out, err := queryCommand(ctx, "nvidia-smi: reading PCI bus IDs", bin,
 		"--query-gpu=uuid,pci.bus_id",
 		"--format=csv,noheader,nounits",
-	).Output()
+	)
 	if err != nil {
-		return nil, fmt.Errorf("nvidia-smi: reading PCI bus IDs: %w", err)
+		return nil, err
 	}
 	return ParseNvidiaBusIDs(string(out)), nil
 }

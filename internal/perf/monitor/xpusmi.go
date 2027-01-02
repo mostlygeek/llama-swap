@@ -18,13 +18,9 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/perf"
 )
 
-const (
-	xpuSmiTimeout = 5 * time.Second
-
-	// xpuSmiRediscover is how long to wait before running discovery again
-	// after it failed or found a GPU without a PCI address.
-	xpuSmiRediscover = 5 * time.Minute
-)
+// xpuSmiRediscover is how long to wait before running discovery again
+// after it failed or found a GPU without a PCI address.
+const xpuSmiRediscover = 5 * time.Minute
 
 // xpuSmiFields is the --query-gpu list. ParseXpuSmiCSV reads columns by
 // header name, so the order does not matter.
@@ -108,16 +104,7 @@ func (x *XpuSmi) Collect(ctx context.Context) ([]perf.Metric, error) {
 }
 
 func runXpuSmi(ctx context.Context, bin string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, xpuSmiTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, args...).Output()
-	if ctx.Err() == context.DeadlineExceeded {
-		return nil, fmt.Errorf("xpu-smi %s timed out after %s", args[0], xpuSmiTimeout)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("xpu-smi %s: %w", args[0], err)
-	}
-	return out, nil
+	return queryCommand(ctx, "xpu-smi "+args[0], bin, args...)
 }
 
 // xpuSmiPCI maps xpu-smi device IDs and UUIDs to PCI addresses.

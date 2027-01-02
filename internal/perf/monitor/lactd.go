@@ -46,10 +46,17 @@ func (l *Lactd) Collect(ctx context.Context) ([]perf.Metric, error) {
 		return nil, fmt.Errorf("cannot connect to LACT socket: %w", err)
 	}
 	defer conn.Close()
+	// DialContext stops watching ctx once connected. Interrupt a pending
+	// read on idle pause, reload or shutdown without waiting for the deadline.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	conn.SetDeadline(time.Now().Add(5 * time.Second))
 
 	client := lactClient{conn: conn, reader: bufio.NewReader(conn)}
 	devices, err := client.listDevices()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("LACT list_devices: %w", err)
 	}
@@ -63,6 +70,9 @@ func (l *Lactd) Collect(ctx context.Context) ([]perf.Metric, error) {
 	var lastErr error
 	for i, d := range devices {
 		stats, err := client.deviceStats(d.ID)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			lastErr = err
 			continue

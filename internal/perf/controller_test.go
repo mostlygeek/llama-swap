@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -237,6 +238,34 @@ func TestController_StreamerRestarts(t *testing.T) {
 	require.Eventually(t, func() bool { return s.starts.Load() >= 3 }, 2*time.Second, 5*time.Millisecond)
 }
 
+func TestController_StreamerRestartsWhenSilent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// This stream reports only once and then waits for cancellation.
+		s := &fakeStreamer{name: config.MonitorMactop, metrics: []Metric{gpuMetric(MetricGPUTemp, 50)}}
+		c := newTestController(t, alwaysOn, s)
+		c.wait = waitOrDone
+		defer c.log.Close()
+		defer c.Stop()
+		c.Start()
+		synctest.Wait()
+		require.Equal(t, int32(1), s.starts.Load())
+
+		time.Sleep(staleAfter*s.Every() + streamRestartDelay - time.Second)
+		synctest.Wait()
+		assert.Equal(t, int32(1), s.starts.Load())
+		readings, err := c.Snapshot(t.Context())
+		require.NoError(t, err)
+		assert.Empty(t, readings)
+
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, int32(2), s.starts.Load())
+		readings, err = c.Snapshot(t.Context())
+		require.NoError(t, err)
+		assert.Len(t, readings, 1)
+	})
+}
+
 func TestController_StreamerStopsWithController(t *testing.T) {
 	s := &fakeStreamer{name: config.MonitorMactop, metrics: []Metric{gpuMetric(MetricGPUTemp, 50)}}
 	c := newTestController(t, alwaysOn, s)
@@ -379,4 +408,50 @@ func TestController_Backfill(t *testing.T) {
 	b.from = time.Time{}
 	c.Start()
 	assert.True(t, b.from.IsZero())
+}
+
+type drainingStreamer struct {
+	fakeStreamer
+	release chan struct{}
+}
+
+func (m *drainingStreamer) Stream(ctx context.Context, _ time.Duration, emit func([]Metric)) error {
+	n := m.starts.Add(1)
+	emit([]Metric{gpuMetric(MetricGPUTemp, float64(n))})
+	<-ctx.Done()
+	if n == 1 {
+		<-m.release
+		emit([]Metric{gpuMetric(MetricGPUTemp, 99)})
+	}
+	return nil
+}
+
+func TestController_ResumeDuringCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &drainingStreamer{
+			fakeStreamer: fakeStreamer{name: config.MonitorNvidiaSmi},
+			release:      make(chan struct{}),
+		}
+		c := newTestController(t, config.PerformanceConfig{}, m)
+		defer c.log.Close()
+		defer c.Stop()
+		c.SetActive(true)
+		c.Start()
+		synctest.Wait()
+		assert.Equal(t, int32(1), m.starts.Load())
+
+		// A model returns while the previous monitor is still cleaning up.
+		for range 4 {
+			c.SetActive(false)
+			c.SetActive(true)
+		}
+		synctest.Wait()
+		assert.Equal(t, int32(1), m.starts.Load(), "restarted before cleanup finished")
+		assert.Empty(t, snapshotValues(t, c))
+
+		close(m.release)
+		synctest.Wait()
+		assert.Equal(t, int32(2), m.starts.Load())
+		assert.Equal(t, "2/nvidia-smi", snapshotValues(t, c)[MetricGPUTemp])
+	})
 }

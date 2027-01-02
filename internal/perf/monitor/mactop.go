@@ -1,10 +1,8 @@
 package monitor
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -51,36 +49,12 @@ func (m *Mactop) Stream(ctx context.Context, every time.Duration, emit func([]pe
 	// mactop samples power over the interval, so give it at least a second.
 	intervalMs := max(1000, int(every.Milliseconds()))
 	cmd := exec.CommandContext(ctx, bin, "--headless", "--format", "json", "--interval", strconv.Itoa(intervalMs))
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-
-	scanner := bufio.NewScanner(stdout)
-	// mactop's JSON objects can be large
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		if metrics := ParseMactopLine(scanner.Text()); metrics != nil {
+	// mactop's JSON objects can be large.
+	return streamCommand(ctx, m.Name(), cmd, 1024*1024, func(line string) {
+		if metrics := ParseMactopLine(line); metrics != nil {
 			emit(metrics)
 		}
-	}
-
-	err = cmd.Wait()
-	if ctx.Err() != nil {
-		return nil
-	}
-	if msg := strings.TrimSpace(stderr.String()); msg != "" {
-		return fmt.Errorf("mactop exited: %v: %s", err, msg)
-	}
-	if err != nil {
-		return fmt.Errorf("mactop exited: %w", err)
-	}
-	return errors.New("mactop exited")
+	})
 }
 
 // mactopOutput is the subset of mactop's headless JSON output that is used.
