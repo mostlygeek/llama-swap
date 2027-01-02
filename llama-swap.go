@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -160,6 +161,20 @@ func runValidate(configPath, configDir string, out io.Writer) int {
 	}
 	fmt.Fprintf(out, "config is valid: %d model(s), %d peer(s)\n", len(cfg.Models), len(cfg.Peers))
 	return 0
+}
+
+// reloadConfig advances the watcher baseline only after the replacement
+// server is installed. SIGHUP forces a rebuild even for identical input.
+func reloadConfig(path, dir string, active *[sha256.Size]byte, force bool, install func(config.Config) error) (bool, error) {
+	cfg, version, err := config.LoadConfigSnapshot(path, dir)
+	if err != nil || (!force && version == *active) {
+		return false, err
+	}
+	if err := install(cfg); err != nil {
+		return false, err
+	}
+	*active = version
+	return true, nil
 }
 
 func main() {
@@ -386,6 +401,73 @@ func main() {
 		}),
 	}
 
+	installConfig := func(newCfg config.Config) error {
+		if err := configureTailcatListener(&newCfg, *flagListenTailcat); err != nil {
+			return err
+		}
+
+		newStorePaths := configStorePaths(newCfg)
+		activeMu.RLock()
+		currentStore := activeStore
+		currentStorePaths := activeStorePaths
+		currentTailcat := activeTailcat
+		activeMu.RUnlock()
+
+		var err error
+		newStore := currentStore
+		storeChanged := newStorePaths != currentStorePaths
+		if storeChanged {
+			newStore, err = openStore(newStorePaths)
+			if err != nil {
+				return fmt.Errorf("create new store: %w", err)
+			}
+		}
+
+		newSrv, err := server.New(newCfg, logs, perfMon, newStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
+		if err != nil {
+			if storeChanged {
+				newStore.Close()
+			}
+			return fmt.Errorf("build new server: %w", err)
+		}
+
+		if currentTailcat != nil {
+			newSrv.SetTailcatAddress(currentTailcat.Address())
+			// The listener is never restarted: connected Tailcat clients do not
+			// reconnect to a restarted server. tailcat.allow is enforced by
+			// newSrv per request; only the debug logger needs updating here.
+			currentTailcat.SetLogger(tailcatLogger(newCfg))
+		}
+
+		activeMu.Lock()
+		old := activeSrv
+		oldStore := activeStore
+		activeSrv = newSrv
+		activeStore = newStore
+		activeStorePaths = newStorePaths
+		activeMu.Unlock()
+
+		applyLogSettings(newCfg)
+		perfMon.UpdateConfig(newCfg.Performance)
+
+		if err := old.Shutdown(shutdownTimeout); err != nil {
+			proxyLog.Warnf("error shutting down old server during reload: %v", err)
+		}
+		if storeChanged {
+			if err := oldStore.Close(); err != nil {
+				proxyLog.Warnf("error closing old store during reload: %v", err)
+			}
+		}
+		newSrv.StartPreload()
+
+		// Notify UI after a short delay so it can refresh model state.
+		time.AfterFunc(3*time.Second, func() {
+			event.Emit(swaputil.ConfigFileChangedEvent{State: swaputil.ReloadingStateEnd})
+		})
+
+		return nil
+	}
+
 	// reload guards against overlapping reloads triggered by concurrent signals
 	// or file-watcher callbacks.
 	var reloading bool
@@ -407,84 +489,15 @@ func main() {
 
 		proxyLog.Info("reloading configuration")
 
-		newCfg, version, err := config.LoadConfigSnapshot(*flagConfig, *flagConfigDir)
-		if err != nil {
+		installed, err := reloadConfig(*flagConfig, *flagConfigDir, &activeVersion, force, installConfig)
+		switch {
+		case err != nil:
 			proxyLog.Warnf("failed to reload config: %v", err)
-			return
-		}
-		// A watcher can report an identical rewrite or two changes to the
-		// same merged inputs. Keep SIGHUP available as an explicit reload.
-		if !force && version == activeVersion {
+		case installed:
+			proxyLog.Info("configuration reloaded")
+		default:
 			proxyLog.Info("configuration unchanged")
-			return
 		}
-		if err := configureTailcatListener(&newCfg, *flagListenTailcat); err != nil {
-			proxyLog.Warnf("failed to reload config: %v", err)
-			return
-		}
-
-		newStorePaths := configStorePaths(newCfg)
-		activeMu.RLock()
-		currentStore := activeStore
-		currentStorePaths := activeStorePaths
-		currentTailcat := activeTailcat
-		activeMu.RUnlock()
-
-		newStore := currentStore
-		storeChanged := newStorePaths != currentStorePaths
-		if storeChanged {
-			newStore, err = openStore(newStorePaths)
-			if err != nil {
-				proxyLog.Warnf("failed to create new store during reload: %v", err)
-				return
-			}
-		}
-
-		newSrv, err := server.New(newCfg, logs, perfMon, newStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
-		if err != nil {
-			proxyLog.Warnf("failed to build new server during reload: %v", err)
-			if storeChanged {
-				newStore.Close()
-			}
-			return
-		}
-
-		if currentTailcat != nil {
-			newSrv.SetTailcatAddress(currentTailcat.Address())
-			// The listener is never restarted: connected Tailcat clients do not
-			// reconnect to a restarted server. tailcat.allow is enforced by
-			// newSrv per request; only the debug logger needs updating here.
-			currentTailcat.SetLogger(tailcatLogger(newCfg))
-		}
-
-		activeMu.Lock()
-		old := activeSrv
-		oldStore := activeStore
-		activeSrv = newSrv
-		activeStore = newStore
-		activeStorePaths = newStorePaths
-		activeVersion = version
-		activeMu.Unlock()
-
-		applyLogSettings(newCfg)
-		perfMon.UpdateConfig(newCfg.Performance)
-
-		if err := old.Shutdown(shutdownTimeout); err != nil {
-			proxyLog.Warnf("error shutting down old server during reload: %v", err)
-		}
-		if storeChanged {
-			if err := oldStore.Close(); err != nil {
-				proxyLog.Warnf("error closing old store during reload: %v", err)
-			}
-		}
-		newSrv.StartPreload()
-
-		// Notify UI after a short delay so it can refresh model state.
-		time.AfterFunc(3*time.Second, func() {
-			event.Emit(swaputil.ConfigFileChangedEvent{State: swaputil.ReloadingStateEnd})
-		})
-
-		proxyLog.Info("configuration reloaded")
 	}
 
 	watcherCtx, watcherCancel := context.WithCancel(context.Background())

@@ -265,7 +265,7 @@ func TestWatcher_TruncateDuringSave(t *testing.T) {
 }
 
 func TestWatcher_MergedSources(t *testing.T) {
-	for _, first := range []string{"base", "fragment", "both"} {
+	for _, first := range []string{"base", "fragment", "both", "remove-fragment", "remove-base"} {
 		t.Run(first, func(t *testing.T) {
 			dir := t.TempDir()
 			base := filepath.Join(t.TempDir(), "base.yaml")
@@ -294,6 +294,18 @@ func TestWatcher_MergedSources(t *testing.T) {
 					write(base, "")
 					write(fragment, "models: {alpha: {}}")
 					poll(0)
+				case "remove-fragment", "remove-base":
+					keep, remove := base, fragment
+					if first == "remove-base" {
+						keep, remove = fragment, base
+					}
+					write(keep, "healthCheckTimeout: 12")
+					write(remove, "")
+					poll(0)
+					require.NoError(t, os.Remove(remove))
+					poll(1)
+					poll(1)
+					return
 				case "fragment":
 					write(base, "healthCheckTimeout: 12")
 					write(fragment, "")

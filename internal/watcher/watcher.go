@@ -71,12 +71,17 @@ func Prepare(path, dir string, interval time.Duration) Prepared {
 				// A disappearing source stays quiet. If a file was just
 				// truncated, wait one poll for the write to finish. A stable
 				// empty file is a valid edit, even with no further changes.
-				notifyFile := fileChanged || (pendingFile && cur.file != nil)
-				notifyDir := dirChanged || (pendingDir && len(cur.dir.names) > 0)
-				pendingFile = fileChanged && cur.file.Size() == 0
-				pendingDir = dirChanged && cur.dir.hasNewEmptyFile(prev.dir)
+				// Keep each edited source pending until both are ready. If a
+				// truncated fragment disappears, the base edit still matters.
+				pendingFile = fileChanged || (pendingFile && cur.file != nil)
+				pendingDir = dirChanged || (pendingDir && len(cur.dir.names) > 0)
+				prevDir := prev.dir
 				prev = cur
-				if (notifyFile || notifyDir) && !pendingFile && !pendingDir && onChange != nil {
+				if (fileChanged && cur.file.Size() == 0) || (dirChanged && cur.dir.hasNewEmptyFile(prevDir)) {
+					continue
+				}
+				if (pendingFile || pendingDir) && onChange != nil {
+					pendingFile, pendingDir = false, false
 					onChange()
 				}
 			}
