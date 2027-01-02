@@ -26,6 +26,8 @@ func TestUsage_Auto_ReadsEachServer(t *testing.T) {
 		{hint.LlamaServer, "/infill", "llama-server/infill.json"},
 		{hint.VLLM, "/v1/chat/completions", "vllm/chat_completion.json"},
 		{hint.VLLM, "/v1/chat/completions", "vllm/chat_completion_spec_decode_stream.sse"},
+		{hint.VLLM, "/v1/chat/completions", "vllm/chat_completion_1cat.json"},
+		{hint.VLLM, "/v1/chat/completions", "vllm/chat_completion_1cat_stream.sse"},
 		{hint.TabbyAPI, "/v1/chat/completions", "tabbyapi/chat_completion_stream.sse"},
 		{hint.OMLX, "/v1/chat/completions", "omlx/chat_completion.json"},
 		{hint.TensorFold, "/v1/chat/completions", "tensorfold/chat_completion.json"},

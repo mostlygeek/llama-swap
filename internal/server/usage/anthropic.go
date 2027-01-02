@@ -20,6 +20,11 @@ func readAnthropicUsage(ev gjson.Result, u *apiUsage) {
 		found = setCount(&u.output, b.Get("output_tokens")) || found
 		found = setReported(&u.cached, b.Get("cache_read_input_tokens")) || found
 		found = setCount(&u.cacheWrite, b.Get("cache_creation_input_tokens")) || found
+		if b.Get("input_tokens").Exists() {
+			// input is filled from the cache counts when input_tokens is
+			// missing, so presence has to be tracked separately.
+			u.inputReported = true
+		}
 		u.inputExcludesCache = true
 		if found {
 			u.found = true

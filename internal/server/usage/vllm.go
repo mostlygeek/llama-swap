@@ -53,7 +53,13 @@ func applySecondsTimings(u *Usage, timings gjson.Result) {
 		return
 	}
 	u.Found = true
-	if secs := timings.Get("prefill_s").Float(); u.Tokens.PromptPerSecond < 0 && secs > 0 {
+	// The prompt rate needs the prompt count to have been reported: a
+	// missing count is filled from cache counts during normalization, and
+	// dividing would report a real 0 (or negative) rate instead of
+	// leaving it unknown (0 is a real answer, -1 means not reported).
+	// A reported zero count yields a real 0 rate, and a fully cached
+	// prompt (InputTokens == CachedTokens > 0) also stays a real 0.
+	if secs := timings.Get("prefill_s").Float(); u.inputReported && u.Tokens.PromptPerSecond < 0 && secs > 0 {
 		// Uncached prompt tokens over the prefill time; 0 when the prompt
 		// is fully cached, matching applyVLLMMetrics.
 		uncached := u.Tokens.InputTokens - max(u.Tokens.CachedTokens, 0)

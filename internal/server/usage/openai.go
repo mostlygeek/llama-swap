@@ -20,10 +20,15 @@ func readOpenAIUsage(ev gjson.Result, u *apiUsage) {
 			continue
 		}
 		found := false
-		if v := b.Get("prompt_tokens"); v.Exists() {
-			found = setCount(&u.input, v) || found
-		} else {
-			found = setCount(&u.input, b.Get("input_tokens")) || found
+		v := b.Get("prompt_tokens")
+		if !v.Exists() {
+			v = b.Get("input_tokens")
+		}
+		found = setCount(&u.input, v) || found
+		if v.Exists() {
+			// Presence is tracked separately from the value: a reported
+			// zero prompt count is a real 0, a missing one stays unknown.
+			u.inputReported = true
 		}
 		if v := b.Get("completion_tokens"); v.Exists() {
 			found = setCount(&u.output, v) || found
