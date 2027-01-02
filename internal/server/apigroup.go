@@ -190,9 +190,7 @@ func (s *Server) modelStatus() []apiModel {
 			if record, ok := s.cfg.PeerModelRecord(peerID, modelID); ok {
 				m.Name, _ = record["name"].(string)
 				m.Description, _ = record["description"].(string)
-				if n, ok := record["context_length"].(float64); ok {
-					m.ContextLength = int(n)
-				}
+				m.ContextLength = peerContextLength(record)
 			}
 			models = append(models, m)
 		}

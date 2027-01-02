@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +45,19 @@ type Info struct {
 	DetectedAt time.Time `json:"detected_at"`
 }
 
+// tokenCount treats placeholders such as "auto" as missing. One optional
+// limit must not prevent discovery of every model in the same listing.
+type tokenCount int
+
+func (n *tokenCount) UnmarshalJSON(data []byte) error {
+	value, err := strconv.Atoi(string(data))
+	if err != nil || value < 0 {
+		value = 0
+	}
+	*n = tokenCount(value)
+	return nil
+}
+
 // ModelEntry is one record of an OpenAI-compatible /v1/models listing. It
 // carries the union of the fields the supported servers add to the standard
 // shape; a server that omits one leaves it at its zero value.
@@ -54,11 +68,13 @@ type ModelEntry struct {
 
 	// MaxModelLen is vLLM's context length for this entry. Halogen reports
 	// it too.
-	MaxModelLen int `json:"max_model_len"`
+	MaxModelLen tokenCount `json:"max_model_len"`
 	// ContextLength is the same number under the name Halogen also publishes.
-	ContextLength int `json:"context_length"`
+	ContextLength tokenCount `json:"context_length"`
 	// MaxContext is the name yamz publishes.
-	MaxContext int `json:"max_context"`
+	MaxContext tokenCount `json:"max_context"`
+	// ContextWindow is a fallback used by gateways.
+	ContextWindow tokenCount `json:"context_window"`
 	// Root and Parent are vLLM's adapter lineage. A LoRA adapter has a
 	// non-empty Parent naming the base model it is served on top of.
 	Root   string `json:"root"`
@@ -75,10 +91,14 @@ type ModelEntry struct {
 	Capabilities json.RawMessage `json:"capabilities"`
 	// SupportedParameters is the OpenAI-style parameter list. Servers name
 	// reasoning support here when they have no capability object.
-	SupportedParameters []string `json:"supported_parameters"`
+	SupportedParameters listingNames `json:"supported_parameters"`
 	// ReasoningEfforts is a top-level spelling used by some servers; the
 	// listing readers consult it alongside Capabilities.
-	ReasoningEfforts []string `json:"reasoning_efforts"`
+	ReasoningEfforts listingNames `json:"reasoning_efforts"`
+	// Gateways can expose the same levels in multiple client formats.
+	// Keep both raw because other servers use different types here.
+	Reasoning        json.RawMessage `json:"reasoning"`
+	ReasoningOptions json.RawMessage `json:"reasoning_options"`
 	// Metadata is a provider-specific model metadata object (Neuralwatt).
 	Metadata json.RawMessage `json:"metadata"`
 
@@ -86,9 +106,9 @@ type ModelEntry struct {
 	Meta struct {
 		// NCtx is the context actually loaded. NCtxTrain is the model's
 		// training limit, which is usually larger and is never a capability.
-		NCtx      int `json:"n_ctx"`
-		NCtxTrain int `json:"n_ctx_train"`
-		NParams   int `json:"n_params"`
+		NCtx      tokenCount `json:"n_ctx"`
+		NCtxTrain tokenCount `json:"n_ctx_train"`
+		NParams   int        `json:"n_params"`
 	} `json:"meta"`
 }
 
@@ -97,20 +117,15 @@ type ModelEntry struct {
 //
 // Servers spell it differently, so the names are tried in order of how
 // specific they are: max_model_len, then context_length, then max_context,
-// then meta.n_ctx. meta.n_ctx_train is deliberately excluded. It is what the model was trained
-// for, not what the server loaded, and advertising it would promise a window
-// the server will refuse to fill.
+// then meta.n_ctx. Use context_window only when none of those is set.
+// meta.n_ctx_train is the training limit and can exceed the loaded window.
 func (e ModelEntry) ContextTokens() int {
-	switch {
-	case e.MaxModelLen > 0:
-		return e.MaxModelLen
-	case e.ContextLength > 0:
-		return e.ContextLength
-	case e.MaxContext > 0:
-		return e.MaxContext
-	default:
-		return e.Meta.NCtx
+	for _, limit := range [...]tokenCount{e.MaxModelLen, e.ContextLength, e.MaxContext, e.Meta.NCtx, e.ContextWindow} {
+		if limit > 0 {
+			return int(limit)
+		}
 	}
+	return 0
 }
 
 // listingOnlyCaps builds capabilities for a server whose model listing is the
@@ -148,6 +163,7 @@ func applyEntryReasoning(entry ModelEntry, caps *config.ModelCapConfig) {
 func entryReasoning(entry ModelEntry) (bool, []string) {
 	supported := false
 	var efforts []string
+	var effort map[string]any
 
 	if raw := strings.TrimSpace(string(entry.Capabilities)); raw != "" {
 		switch raw[0] {
@@ -158,6 +174,11 @@ func entryReasoning(entry ModelEntry) (bool, []string) {
 					if b, ok := obj[key].(bool); ok && b {
 						supported = true
 					}
+				}
+				thinking, _ := obj["thinking"].(map[string]any)
+				effort, _ = obj["effort"].(map[string]any)
+				if thinking["supported"] == true || effort["supported"] == true {
+					supported = true
 				}
 				if nested, ok := obj["reasoning"].(map[string]any); ok {
 					if b, ok := nested["supported"].(bool); ok && b {
@@ -210,10 +231,64 @@ func entryReasoning(entry ModelEntry) (bool, []string) {
 	}
 	efforts = append(efforts, entry.ReasoningEfforts...)
 	efforts = cleanReasoningEfforts(efforts)
+	if len(efforts) == 0 {
+		efforts = gatewayEfforts(entry)
+	}
+	// Prefer an explicit list. Otherwise use the same order as peer catalogs
+	// for the per-level flags in Anthropic-style listings.
+	if len(efforts) == 0 && effort != nil {
+		for _, level := range []string{"low", "medium", "high", "max", "xhigh"} {
+			if flag, ok := effort[level].(map[string]any); ok && flag["supported"] == true {
+				efforts = append(efforts, level)
+			}
+		}
+	}
 	if len(efforts) > 0 {
 		supported = true
 	}
 	return supported, efforts
+}
+
+// gatewayEfforts reads the OpenRouter and Vercel shapes also emitted by
+// llama-swap. Prefer one ordered list so a second format cannot add levels.
+func gatewayEfforts(entry ModelEntry) []string {
+	var reasoning struct {
+		Efforts []any `json:"supported_efforts"`
+	}
+	if len(entry.Reasoning) > 0 && json.Unmarshal(entry.Reasoning, &reasoning) == nil {
+		if levels := cleanReasoningEfforts(anyStringList(reasoning.Efforts)); len(levels) > 0 {
+			return levels
+		}
+	}
+
+	var options []any
+	if len(entry.ReasoningOptions) > 0 && json.Unmarshal(entry.ReasoningOptions, &options) == nil {
+		for _, raw := range options {
+			option, _ := raw.(map[string]any)
+			if option["type"] == "effort" {
+				if levels := cleanReasoningEfforts(anyStringList(option["values"])); len(levels) > 0 {
+					return levels
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// listingNames ignores non-string elements so an optional parameter or
+// effort list cannot prevent discovery of other models in the response.
+type listingNames []string
+
+func (names *listingNames) UnmarshalJSON(data []byte) error {
+	var values []any
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	*names = nil
+	if values != nil {
+		*names = anyStringList(values)
+	}
+	return nil
 }
 
 func anyStringList(value any) []string {
