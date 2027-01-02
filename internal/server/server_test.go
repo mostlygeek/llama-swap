@@ -467,6 +467,46 @@ func TestServer_Unload(t *testing.T) {
 	}
 }
 
+func TestServer_RunningLoadingProgress(t *testing.T) {
+	local := newStubRouter([]string{"m1"}, "")
+	s := newTestServer(local, newStubRouter(nil, ""))
+	defer s.store.Close()
+	zero := 0.0
+	report := &process.LoadingProgress{Progress: &zero, Message: "reading tensors"}
+	for _, tc := range []struct {
+		name              string
+		state             process.ProcessState
+		loading           *process.LoadingProgress
+		progress, message any
+	}{
+		{"no report", process.StateStarting, nil, nil, nil},
+		{"zero", process.StateStarting, report, 0.0, "reading tensors"},
+		{"message only", process.StateStarting, &process.LoadingProgress{Message: "warming up"}, nil, "warming up"},
+		{"ready", process.StateReady, report, nil, nil},
+		{"stopping", process.StateStopping, report, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local.running = map[string]process.ProcessState{"m1": tc.state}
+			local.loading = map[string]*process.LoadingProgress{"m1": tc.loading}
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/running", nil))
+			var resp struct{ Running []map[string]any }
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || len(resp.Running) != 1 {
+				t.Fatalf("invalid /running response: %s", w.Body)
+			}
+			row := resp.Running[0]
+			assert.Equal(t, string(tc.state), row["state"])
+			for k, want := range map[string]any{"loadingProgress": tc.progress, "loadingMessage": tc.message} {
+				if want == nil {
+					assert.NotContains(t, row, k)
+				} else {
+					assert.Equal(t, want, row[k])
+				}
+			}
+		})
+	}
+}
+
 func TestServer_Running(t *testing.T) {
 	local := newStubRouter([]string{"m1"}, "")
 	local.running = map[string]process.ProcessState{"m1": process.StateReady}

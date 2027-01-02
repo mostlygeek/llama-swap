@@ -4,7 +4,7 @@ summary: Minimal model config using cmd and ${PORT}, plus proxy, checkEndpoint l
 category: guides
 tags: [cmd, port, proxy, model-id, check-endpoint, health-check, loading-progress, tools, tool-calling, jinja, llama-server, minimal, configuration, getting-started, docker, container]
 config_keys: [models.*.cmd, models.*.proxy, models.*.checkEndpoint, models.*.env, startPort, healthCheckTimeout]
-updated: 2026-11-04
+updated: 2026-12-30
 ---
 
 # Writing the `cmd` for a model
@@ -110,6 +110,11 @@ the health check with a non-200 status and a JSON body like this:
 
 The Models page and the model's detail page show the percentage, a progress
 bar and the message while the model starts.
+
+Clients that poll `GET /running` can read `loadingProgress` and
+`loadingMessage` on a model whose `state` is `starting`. Each field appears
+only when the backend reports it. A reported fraction of zero appears as
+`"loadingProgress": 0`. Both fields disappear when startup ends.
 
 Each time the reported `progress` value changes, llama-swap restarts the
 `healthCheckTimeout` countdown. The timeout then limits how long a load may go

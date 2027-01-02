@@ -455,13 +455,15 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 
 // runningModel is one entry in the /running listing.
 type runningModel struct {
-	Model       string `json:"model"`
-	State       string `json:"state"`
-	Cmd         string `json:"cmd"`
-	Proxy       string `json:"proxy"`
-	TTL         int    `json:"ttl"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Model           string   `json:"model"`
+	State           string   `json:"state"`
+	Cmd             string   `json:"cmd"`
+	Proxy           string   `json:"proxy"`
+	TTL             int      `json:"ttl"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description"`
+	LoadingProgress *float64 `json:"loadingProgress,omitempty"`
+	LoadingMessage  string   `json:"loadingMessage,omitempty"`
 }
 
 // handleUnload stops every running local process. Peer models are remote and
@@ -475,19 +477,24 @@ func (s *Server) handleUnload(w http.ResponseWriter, r *http.Request) {
 // handleRunning lists local processes that are not stopped, joining each model
 // ID against its config for the cmd/proxy/ttl/name/description metadata.
 func (s *Server) handleRunning(w http.ResponseWriter, r *http.Request) {
-	states := s.local.RunningModels()
+	states := s.local.RunningStatus()
 	list := make([]runningModel, 0, len(states))
-	for id, state := range states {
+	for id, st := range states {
 		mc := s.cfg.Models[id]
-		list = append(list, runningModel{
+		model := runningModel{
 			Model:       id,
-			State:       string(state),
+			State:       string(st.State),
 			Cmd:         mc.Cmd,
 			Proxy:       mc.Proxy,
 			TTL:         mc.UnloadAfter,
 			Name:        mc.Name,
 			Description: mc.Description,
-		})
+		}
+		if st.State == process.StateStarting && st.Loading != nil {
+			model.LoadingProgress = st.Loading.Progress
+			model.LoadingMessage = st.Loading.Message
+		}
+		list = append(list, model)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Model < list[j].Model })
 
