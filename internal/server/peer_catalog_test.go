@@ -2,15 +2,71 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// Finish the first discovery between reading the catalog and building the
+// API response, when a peer only has its literal models in the first read.
+type refreshingPeer struct {
+	router.PeerRouter
+	refresh func()
+}
+
+func (p refreshingPeer) CatalogStatus() []router.PeerCatalogStatus {
+	statuses := p.PeerRouter.CatalogStatus()
+	p.refresh()
+	return statuses
+}
+
+func TestServer_PeerCountsDuringRefresh(t *testing.T) {
+	release := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+			io.WriteString(w, `{"data":[{"id":"new"}]}`)
+		case <-r.Context().Done():
+		}
+	}))
+	defer up.Close()
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+peers:
+  kitchen:
+    proxy: ` + up.URL + `
+    models: ["fixed", "add .*"]
+`))
+	require.NoError(t, err)
+	peer, err := router.NewPeer(cfg, logmon.NewGroup(io.Discard, true, true, true).ProxyLogs)
+	require.NoError(t, err)
+	defer peer.Shutdown(time.Second)
+	done := make(chan struct{})
+	peer.StartCatalog(nil, func(string) { close(done) })
+	s := &Server{cfg: cfg, peer: refreshingPeer{peer, func() {
+		close(release)
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("catalog did not refresh")
+		}
+	}}}
+	before := s.peerStatus()[0]
+	assert.Equal(t, 0, before.Catalog.Models)
+	assert.Equal(t, 1, before.Models)
+	s.peer = peer
+	after := s.peerStatus()[0]
+	assert.Equal(t, 1, after.Catalog.Models)
+	assert.Equal(t, 2, after.Models)
+}
 
 func TestServer_PeerCatalogModelsInListings(t *testing.T) {
 	cfg, err := config.LoadConfigFromReader(strings.NewReader(`

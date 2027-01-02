@@ -1231,3 +1231,50 @@ func anySliceStrEqual(v any, want []string) bool {
 	}
 	return true
 }
+
+// refreshPeerName publishes the next catalog while the first record is encoded.
+type refreshPeerName func()
+
+func (refresh refreshPeerName) MarshalJSON() ([]byte, error) {
+	refresh()
+	return []byte(`"First"`), nil
+}
+
+func TestServer_HandleListModels_PeerSnapshot(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+peers:
+  p: {proxy: "http://localhost:9876", models: ["add .*"]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServerWithConfig(cfg, newStubRouter(nil, ""), newStubRouter(nil, ""))
+	defer s.store.Close()
+	defer s.CloseStreams()
+	refresh := refreshPeerName(func() {
+		cfg.SetDiscoveredPeerModels("p", []config.DiscoveredPeerModel{{ID: "new"}})
+	})
+	cfg.SetDiscoveredPeerModels("p", []config.DiscoveredPeerModel{
+		{ID: "a", Record: map[string]any{"name": refresh}},
+		{ID: "b", Record: map[string]any{"name": "Second"}},
+	})
+	list := func() map[string]string {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+		var resp struct{ Data []modelRecord }
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		names := make(map[string]string)
+		for _, m := range resp.Data {
+			names[m.ID] = m.Name
+		}
+		return names
+	}
+	if got := list(); got["p/a"] != "p: First" || got["p/b"] != "p: Second" {
+		t.Errorf("inconsistent peer listing: %v", got)
+	}
+	if got := list(); len(got) != 1 || got["p/new"] != "p: new" {
+		t.Errorf("refresh not visible to next request: %v", got)
+	}
+}

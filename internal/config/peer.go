@@ -69,7 +69,12 @@ func PeerModelFQN(peerID, modelID string) string {
 // take precedence over unqualified names that happen to contain the same text.
 // It covers literal models and models discovered from peer catalogs.
 func (c *Config) ResolvePeerModel(search string) (peerID, modelID string, found bool) {
-	target, found := c.currentPeerIndex().routes[search]
+	return c.PeerSnapshot().Resolve(search)
+}
+
+// Resolve looks up a bare or fully qualified name in the snapshot.
+func (idx *PeerIndex) Resolve(search string) (peerID, modelID string, found bool) {
+	target, found := idx.routes[search]
 	return target.PeerID, target.ModelID, found
 }
 

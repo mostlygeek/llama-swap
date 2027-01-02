@@ -42,11 +42,15 @@ type selectorSpilloverState struct {
 }
 
 type selectorSpilloverTracker struct {
-	states map[string]*selectorSpilloverState
+	peerSnapshot func() *config.PeerIndex
+	states       map[string]*selectorSpilloverState
 }
 
 func newSelectorSpilloverTracker(cfg config.Config) *selectorSpilloverTracker {
-	tracker := &selectorSpilloverTracker{states: make(map[string]*selectorSpilloverState)}
+	tracker := &selectorSpilloverTracker{
+		peerSnapshot: cfg.PeerSnapshot,
+		states:       make(map[string]*selectorSpilloverState),
+	}
 	for selectorID, selector := range cfg.Selectors {
 		if selector.Strategy != config.SelectorStrategySpillover {
 			continue
@@ -217,10 +221,16 @@ func strategySpillover(selectorID string, tracker *selectorSpilloverTracker, run
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
+	peers := tracker.peerSnapshot()
 	active := make([]spilloverTarget, 0, len(state.targets))
 	cold := make([]spilloverTarget, 0, len(state.targets))
 	for _, target := range state.targets {
 		if !target.local {
+			// Discovery can add or remove a route while this selector is in
+			// use. An older reservation may outlive the catalog entry.
+			if _, _, ok := peers.Resolve(target.target); !ok {
+				continue
+			}
 			if state.inflight[target.modelID] > 0 {
 				active = append(active, target)
 			} else {

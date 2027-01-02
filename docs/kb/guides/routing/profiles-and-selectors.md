@@ -4,7 +4,7 @@ summary: Switch model sets at runtime with profiles, or resolve a virtual model 
 category: guides
 tags: [profiles, selectors, aliases, routing, virtual-models, fit, eviction, capacity]
 config_keys: [profiles, profiles.*.pins, selectors, selectors.*.strategy, selectors.*.targets, selectors.*.settings.no_evict]
-updated: 2026-11-15
+updated: 2026-12-30
 ---
 
 # Profiles and selectors
@@ -86,6 +86,11 @@ selectors:
     settings:
       spillover: 4     # requests per active target before spilling over
 ```
+
+A peer target discovered from a catalog is eligible only while the current
+catalog lists it. If it disappears, new requests can use the remaining
+targets. Requests already sent continue on the original peer. If no target
+is available, the selector returns **503**.
 
 **`fit`** — pick the target that is cheapest to run right now, based on what
 the capacity router would have to unload. Needs `routing.router.use: capacity`.
