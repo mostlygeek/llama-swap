@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   activeProfile,
   activityRevision,
+  checkPerformanceEnabled,
+  performanceEnabled,
   fetchPlaygroundModels,
   fetchProfiles,
   fetchTailcatStatus,
@@ -29,6 +31,7 @@ import {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  performanceEnabled.set(false);
   models.set([]);
   playgroundModels.set([]);
   profiles.set([]);
@@ -36,6 +39,23 @@ afterEach(() => {
   inferencePaused.set(false);
   pausedModels.set({});
   tailcatStatus.set({ enabled: false, address: "", models: [] });
+});
+
+describe("performance availability", () => {
+  it("checks the status without downloading the history", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+
+    await checkPerformanceEnabled();
+    expect(fetch).toHaveBeenCalledWith("/api/performance", expect.objectContaining({ method: "HEAD" }));
+    expect(get(performanceEnabled)).toBe(true);
+
+    await checkPerformanceEnabled();
+    expect(get(performanceEnabled)).toBe(false);
+  });
 });
 
 describe("tailcat api", () => {

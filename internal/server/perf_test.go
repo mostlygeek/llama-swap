@@ -17,10 +17,12 @@ import (
 
 // fakePerf is a perfSource with fixed metrics.
 type fakePerf struct {
-	enabled  bool
-	snapshot []perf.Metric
-	history  []perf.Metric
-	monitors []perf.MonitorStatus
+	since        time.Time
+	historyReads int
+	enabled      bool
+	snapshot     []perf.Metric
+	history      []perf.Metric
+	monitors     []perf.MonitorStatus
 }
 
 func (f *fakePerf) Monitors() ([]perf.MonitorStatus, bool) { return f.monitors, false }
@@ -29,7 +31,9 @@ func (f *fakePerf) Enabled() bool { return f.enabled }
 func (f *fakePerf) Snapshot(context.Context) ([]perf.Metric, error) {
 	return f.snapshot, nil
 }
-func (f *fakePerf) History(context.Context) ([]perf.Metric, error) {
+func (f *fakePerf) History(_ context.Context, since time.Time) ([]perf.Metric, error) {
+	f.since = since
+	f.historyReads++
 	return f.history, nil
 }
 
@@ -152,12 +156,49 @@ func TestServer_PerfSeriesResponse(t *testing.T) {
 	assert.Equal(t, []float64{70}, resp.Series[1].V)
 }
 
+func TestServer_PerfSeriesAfterMillis(t *testing.T) {
+	history := []perf.Metric{
+		tm(perf.MetricCPUUtil, core0, 10, perfT0.Add(time.Millisecond-time.Nanosecond)),
+		tm(perf.MetricCPUUtil, core0, 20, perfT0.Add(time.Millisecond)),
+	}
+	page := perfSeriesResponse(history, time.Time{})
+	require.Len(t, page.Series, 1)
+	require.Len(t, page.Series[0].T, 2)
+
+	// Poll with the timestamp the client actually received.
+	after := time.UnixMilli(page.Series[0].T[0])
+	next := perfSeriesResponse(history, after)
+	require.Len(t, next.Series, 1)
+	assert.Equal(t, []int64{after.UnixMilli() + 1}, next.Series[0].T)
+	assert.Equal(t, []float64{20}, next.Series[0].V)
+}
+
+func TestServer_APIPerformance_Head(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	source := &fakePerf{enabled: true}
+	s.perf = source
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodHead, "/api/performance", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
+	assert.Zero(t, source.historyReads)
+	assert.Empty(t, w.Body.String())
+
+	source.enabled = false
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodHead, "/api/performance", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Zero(t, source.historyReads)
+}
+
 func TestServer_APIPerformance(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
-	s.perf = &fakePerf{enabled: true, history: []perf.Metric{
+	source := &fakePerf{enabled: true, history: []perf.Metric{
 		tm(perf.MetricMemUsed, sysDevice, 2*mib, perfT0),
 		tm(perf.MetricGPUTemp, nvidiaGPU, 65, secondTime),
 	}}
+	s.perf = source
 
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/performance", nil))
@@ -173,6 +214,7 @@ func TestServer_APIPerformance(t *testing.T) {
 
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/performance?after="+strconv.FormatInt(perfT0.UnixMilli(), 10), nil))
+	assert.True(t, source.since.Equal(perfT0))
 	body = apiPerformance{}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	require.Len(t, body.Series, 1)

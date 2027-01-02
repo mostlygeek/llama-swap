@@ -543,13 +543,8 @@ export async function deleteCapture(captureId: string): Promise<void> {
 
 export async function checkPerformanceEnabled(): Promise<void> {
   try {
-    const response = await apiFetch("/api/performance");
-    if (!response.ok) {
-      performanceEnabled.set(false);
-      return;
-    }
-    const data = await response.json();
-    performanceEnabled.set(data.enabled);
+    const response = await apiFetch("/api/performance", { method: "HEAD" });
+    performanceEnabled.set(response.ok);
   } catch {
     performanceEnabled.set(false);
   }

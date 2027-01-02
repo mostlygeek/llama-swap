@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -166,7 +167,7 @@ func TestController_DisabledReturnsErr(t *testing.T) {
 	assert.False(t, c.Enabled())
 	_, err := c.Snapshot(context.Background())
 	assert.ErrorIs(t, err, ErrDisabled)
-	_, err = c.History(context.Background())
+	_, err = c.History(context.Background(), time.Time{})
 	assert.ErrorIs(t, err, ErrDisabled)
 }
 
@@ -258,18 +259,71 @@ func TestController_HistoryStoresEachReadingOnce(t *testing.T) {
 	// two ticks without a new reading store it once
 	c.tick(time.Now())
 	c.tick(time.Now())
-	history, err := c.History(context.Background())
+	history, err := c.History(context.Background(), time.Time{})
 	require.NoError(t, err)
 	require.Len(t, history, 1)
 
 	value.Store(7)
 	c.runCollectorOnce(t, c.runners[0])
 	c.tick(time.Now())
-	history, _ = c.History(context.Background())
+	history, _ = c.History(context.Background(), time.Time{})
 	require.Len(t, history, 2)
 	assert.Equal(t, 7.0, history[1].Value())
 	assert.Equal(t, config.MonitorRocmSmi, history[1].Source())
 	assert.False(t, history[1].Time().IsZero())
+}
+
+func TestController_HistoryWithinCursorMillisecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestController(t, alwaysOn)
+		defer c.log.Close()
+		a := &runner{name: config.MonitorRocmSmi, every: c.conf.Every}
+		b := &runner{name: config.MonitorNvidiaSmi, every: c.conf.Every}
+		c.runners = []*runner{a, b}
+
+		time.Sleep(100 * time.Microsecond)
+		c.report(a, a.gen, []Metric{gpuMetric(MetricGPUTemp, 42)})
+		c.tick(time.Now())
+		first, err := c.History(t.Context(), time.Time{})
+		require.NoError(t, err)
+		require.Len(t, first, 1)
+		cursor := first[0].Time().UnixMilli()
+
+		// The page has already advanced to this millisecond. Its next
+		// request must still be able to see the other monitor's reading.
+		time.Sleep(200 * time.Microsecond)
+		c.report(b, b.gen, []Metric{gpuMetric(MetricGPUFan, 30)})
+		c.tick(time.Now())
+		c.tick(time.Now())
+		next, err := c.History(t.Context(), time.UnixMilli(cursor+1))
+		require.NoError(t, err)
+		require.Len(t, next, 1)
+		assert.Equal(t, config.MonitorNvidiaSmi, next[0].Source())
+		assert.Equal(t, cursor+1, next[0].Time().UnixMilli())
+	})
+}
+
+func TestController_HistoryDelayedTicks(t *testing.T) {
+	c := newTestController(t, alwaysOn)
+	defer c.log.Close()
+	r := &runner{name: config.MonitorRocmSmi, every: c.conf.Every}
+	c.runners = []*runner{r}
+	c.report(r, r.gen, []Metric{gpuMetric(MetricGPUTemp, 42)})
+	at := r.reportedAt
+
+	// Both pending ticks predate the reading. The first stores it, and
+	// the second must not make it eligible for the next tick again.
+	c.tick(at.Add(-2 * r.every))
+	c.tick(at.Add(-r.every))
+	c.tick(at)
+
+	c.report(r, r.gen, []Metric{gpuMetric(MetricGPUTemp, 43)})
+	c.tick(at.Add(r.every))
+	history, err := c.History(context.Background(), time.Time{})
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	assert.Equal(t, 42.0, history[0].Value())
+	assert.Equal(t, 43.0, history[1].Value())
 }
 
 func TestController_StaleReadingsAreDropped(t *testing.T) {
@@ -356,10 +410,29 @@ func TestController_HistoryDropsOldReadings(t *testing.T) {
 	c.history.Push([]Metric{old})
 	c.history.Push([]Metric{recent})
 
-	history, err := c.History(context.Background())
+	history, err := c.History(context.Background(), time.Time{})
 	require.NoError(t, err)
 	require.Len(t, history, 1)
 	assert.Equal(t, 50.0, history[0].Value())
+}
+
+func TestController_HistorySince(t *testing.T) {
+	c := newTestController(t, alwaysOn)
+	defer c.log.Close()
+	since := time.Now().Add(-time.Minute)
+	before := NewMetricAt(MetricGPUTemp, gpu0, 40, UnitCelsius, since.Add(-time.Second))
+	at := NewMetricAt(MetricGPUTemp, gpu0, 42, UnitCelsius, since)
+	newer := NewMetricAt(MetricGPUTemp, gpu0, 45, UnitCelsius, since.Add(time.Second))
+	c.history.Push([]Metric{at, before})
+	c.history.Push([]Metric{newer})
+
+	got, err := c.History(t.Context(), since)
+	require.NoError(t, err)
+	assert.Equal(t, []Metric{at, newer}, got)
+
+	got, err = c.History(t.Context(), since.Add(time.Minute))
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }
 
 func TestController_Backfill(t *testing.T) {
@@ -367,7 +440,7 @@ func TestController_Backfill(t *testing.T) {
 	c := newTestController(t, alwaysOn, b)
 	c.Start()
 
-	history, err := c.History(context.Background())
+	history, err := c.History(context.Background(), time.Time{})
 	require.NoError(t, err)
 	require.Len(t, history, historyCapacity(config.MinPerformanceEvery))
 	assert.Equal(t, historyWindow, b.to.Sub(b.from))
