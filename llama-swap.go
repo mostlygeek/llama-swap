@@ -162,6 +162,15 @@ func runValidate(configPath, configDir string, out io.Writer) int {
 	return 0
 }
 
+// A disconnected log collector can send SIGPIPE on writes to stdout or
+// stderr. Notify lets the writer receive the error instead. Keep this
+// separate from the shutdown channel so log bursts cannot fill it.
+func watchBrokenPipes() func() {
+	broken := make(chan os.Signal, 1)
+	signal.Notify(broken, syscall.SIGPIPE)
+	return func() { signal.Stop(broken) }
+}
+
 func main() {
 	flagConfig := flag.String("config", "", "path to config file")
 	flagConfigDir := flag.String("config-dir", "", "directory of *.yml/*.yaml config files (additive to -config)")
@@ -218,6 +227,9 @@ func main() {
 		slog.Error("failed to load -listen-tailcat key", "error", err)
 		os.Exit(1)
 	}
+
+	stopWatchingPipes := watchBrokenPipes()
+	defer stopWatchingPipes()
 
 	// Loggers are wired per cfg.LogToStdout: the selected streams feed
 	// logs.MuxLogs, which owns the combined history served by /logs. They
@@ -593,4 +605,5 @@ func main() {
 
 	<-exitChan
 	proxyLog.Info("shutdown complete")
+	logs.FlushStdout(time.Second)
 }

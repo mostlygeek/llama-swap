@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -220,4 +221,31 @@ func TestListenURL(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, listenURL(tt.scheme, tt.addr), "addr %q", tt.addr)
 	}
+}
+
+func TestLogOutput_ClosedPipe(t *testing.T) {
+	const child = "LLAMA_SWAP_TEST_CLOSED_PIPE"
+	if os.Getenv(child) == "1" {
+		stop := watchBrokenPipes()
+		defer stop()
+		defer os.Stdout.Close()
+		if _, err := os.Stdout.Write([]byte("collector disconnected\n")); err == nil {
+			t.Fatal("expected a write error")
+		}
+		return
+	}
+
+	// A write to file descriptor 1 can terminate the process before Write
+	// returns an error. Exercise it in a child with no reader.
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	defer w.Close()
+	require.NoError(t, r.Close())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLogOutput_ClosedPipe$")
+	cmd.Env = append(os.Environ(), child+"=1")
+	cmd.Stdout = w
+	cmd.Stderr = os.Stderr
+	require.NoError(t, cmd.Run())
 }

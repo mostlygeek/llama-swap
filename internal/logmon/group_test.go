@@ -2,8 +2,11 @@ package logmon
 
 import (
 	"bytes"
+	"io"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGroup_RoutesSelectedStreamsToStdout(t *testing.T) {
@@ -78,5 +81,107 @@ func TestGroup_SetLogLevel(t *testing.T) {
 		if strings.Contains(h, "hidden") || !strings.Contains(h, "shown") {
 			t.Errorf("history = %q", h)
 		}
+	}
+}
+
+type recoveringOutput struct {
+	bytes.Buffer
+	failed bool
+}
+
+func (w *recoveringOutput) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		n, _ := w.Buffer.Write(p[:1])
+		return n, io.ErrShortWrite
+	}
+	return w.Buffer.Write(p)
+}
+
+func TestGroup_StdoutFailureKeepsDraining(t *testing.T) {
+	out := &recoveringOutput{}
+	g := NewGroup(out, false, true, false)
+	defer g.MuxLogs.Close()
+	defer g.HttpLogs.Close()
+	defer g.ProxyLogs.Close()
+	defer g.UpstreamLogs.Close()
+
+	for _, line := range []string{"first\n", "second\n"} {
+		if n, err := g.UpstreamLogs.Write([]byte(line)); err != nil || n != len(line) {
+			t.Fatalf("upstream write = %d, %v", n, err)
+		}
+	}
+	if got := out.String(); got != "fsecond\n" {
+		t.Errorf("stdout = %q, want later writes to resume without repeating bytes", got)
+	}
+	for _, m := range []*Monitor{g.UpstreamLogs, g.MuxLogs} {
+		if got := string(m.GetHistory()); got != "first\nsecond\n" {
+			t.Errorf("history = %q", got)
+		}
+	}
+}
+
+func TestGroup_PausedStdout(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	defer reader.Close()
+	g := NewGroup(writer, true, true, false)
+	defer g.MuxLogs.Close()
+	defer g.ProxyLogs.Close()
+	defer g.UpstreamLogs.Close()
+	defer g.HttpLogs.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		chunk := bytes.Repeat([]byte("x"), 32<<10)
+		for range 128 {
+			g.UpstreamLogs.Write(chunk)
+		}
+		g.ProxyLogs.Write([]byte("finished"))
+	}()
+	select {
+	case <-done:
+		if !bytes.HasSuffix(g.MuxLogs.GetHistory(), []byte("finished")) {
+			t.Fatal("combined history missed the last log line")
+		}
+	case <-time.After(time.Second):
+		reader.Close()
+		<-done
+		t.Fatal("paused stdout held up log writers")
+	}
+}
+
+func TestGroup_PipeRecovery(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	m := &pipeMirror{out: writer, pending: newCircularBuffer(8)}
+	g := &Group{pipe: m}
+	m.Write([]byte("first"))
+	var buf [1]byte
+	if _, err := io.ReadFull(reader, buf[:]); err != nil {
+		t.Fatal(err)
+	}
+	// The drain cannot finish "first" until we read the rest.
+	p := []byte("0123456789")
+	m.Write(p)
+	copy(p, "xxxxxxxxxx")
+	m.Write([]byte("AB"))
+	g.FlushStdout(time.Millisecond)
+	got := make(chan string, 1)
+	go func() {
+		out, _ := io.ReadAll(reader)
+		got <- string(buf[:]) + string(out)
+	}()
+	g.FlushStdout(time.Second)
+	m.Write([]byte("again"))
+	g.FlushStdout(time.Second)
+	writer.Close()
+	if s := <-got; s != "first\n[WARN] slow stdout pipe dropped 4 log bytes\n456789ABagain" {
+		t.Fatalf("pipe output = %q", s)
 	}
 }
