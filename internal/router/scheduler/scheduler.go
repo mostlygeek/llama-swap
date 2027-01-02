@@ -134,6 +134,8 @@ type HandlerReq struct {
 	Admit      chan error
 	Respond    chan HandlerResp
 	PositionCh chan int
+
+	lastPosition int // last queue position sent to the loading stream
 }
 
 // HandlerResp is the routing decision returned to a HandlerReq's caller: either

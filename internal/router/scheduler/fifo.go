@@ -449,17 +449,13 @@ func (s *FIFO) startSwap(initial HandlerReq, evict, running []string) {
 // order. Priorities come from the FifoConfig; unlisted models default to 0.
 func (s *FIFO) enqueue(req HandlerReq) {
 	p := s.cfg.Priority[req.Model]
-	i := len(s.queued)
-	for j, q := range s.queued {
-		if s.cfg.Priority[q.Model] < p {
-			i = j
-			break
-		}
-	}
+	i := sort.Search(len(s.queued), func(i int) bool {
+		return s.cfg.Priority[s.queued[i].Model] < p
+	})
 	s.queued = append(s.queued, HandlerReq{})
 	copy(s.queued[i+1:], s.queued[i:])
 	s.queued[i] = req
-	broadcastQueuePositions(s.queued)
+	sendQueuePositionsFrom(s.queued, i)
 }
 
 // drainQueue walks the queued requests in order, re-running the OnRequest
@@ -602,23 +598,28 @@ func containsString(xs []string, s string) bool {
 	return false
 }
 
-// broadcastQueuePositions sends each queued request its current 1-indexed
-// position. Sends are non-blocking: if the channel is full, the old value is
-// drained first so the consumer always sees the latest position.
 func broadcastQueuePositions(queued []HandlerReq) {
-	for i, req := range queued {
+	sendQueuePositionsFrom(queued, 0)
+}
+
+// Only the new request and the ones it displaced need an update on insertion.
+// On removal, skip clients whose position hasn't changed since the last send.
+func sendQueuePositionsFrom(queued []HandlerReq, start int) {
+	for i := start; i < len(queued); i++ {
+		req := &queued[i]
 		pos := i + 1
+		if req.PositionCh == nil || req.lastPosition == pos {
+			continue
+		}
+		// Replace any unread position without blocking the scheduler.
+		select {
+		case <-req.PositionCh:
+		default:
+		}
 		select {
 		case req.PositionCh <- pos:
+			req.lastPosition = pos
 		default:
-			select {
-			case <-req.PositionCh:
-			default:
-			}
-			select {
-			case req.PositionCh <- pos:
-			default:
-			}
 		}
 	}
 }
