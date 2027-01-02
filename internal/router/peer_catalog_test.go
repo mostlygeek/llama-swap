@@ -322,6 +322,36 @@ peers:
 	assert.Empty(t, pr.CatalogStatus()[0].LastError)
 }
 
+// A successful refresh publishes its status before notifying observers.
+func TestPeer_CatalogRecoveryStatus(t *testing.T) {
+	peer := newCatalogPeer(t, testCatalog)
+	cfg := loadPeerConfig(t, `
+peers:
+  kitchen:
+    proxy: `+peer.URL+`
+`)
+	pr, err := NewPeer(cfg, testLogger)
+	require.NoError(t, err)
+	t.Cleanup(func() { pr.Shutdown(time.Second) })
+	pr.catalogStatus = map[string]*PeerCatalogStatus{"kitchen": {PeerID: "kitchen"}}
+	member := pr.byID["kitchen"]
+	peer.status.Store(http.StatusServiceUnavailable)
+	require.Error(t, pr.refreshCatalog(nil, member, cfg.Peers["kitchen"], nil))
+	failed := pr.CatalogStatus()[0]
+	require.Contains(t, failed.LastError, "503")
+	require.False(t, failed.LastAttempt.IsZero())
+
+	peer.status.Store(0)
+	var seen PeerCatalogStatus
+	require.NoError(t, pr.refreshCatalog(nil, member, cfg.Peers["kitchen"], func(string) {
+		seen = pr.CatalogStatus()[0]
+	}))
+	require.Equal(t, "live", seen.Source)
+	assert.Empty(t, seen.LastError)
+	assert.Equal(t, seen.FetchedAt, seen.LastAttempt)
+	assert.Equal(t, pr.CatalogStatus()[0], seen)
+}
+
 func TestPeer_CatalogInvalidResponse(t *testing.T) {
 	peer := newCatalogPeer(t, `{"not":"a model list"}`)
 	cfg := loadPeerConfig(t, `
@@ -554,4 +584,42 @@ func TestPeer_CatalogCacheKeyIncludesCredentials(t *testing.T) {
 	assert.NotContains(t, keyA, "account-a", "the key holds a hash, not the secret")
 	peer.ApiKey = "account-a"
 	assert.Equal(t, keyA, peerCatalogCacheKey("kitchen", peer), "stable for the same settings")
+}
+
+func TestPeer_CatalogCollisionMovesBetweenPeers(t *testing.T) {
+	var collide atomic.Bool
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if collide.Load() {
+			io.WriteString(w, `{"data":[{"id":"org/x"}]}`)
+			return
+		}
+		io.WriteString(w, `{"data":[{"id":"other"}]}`)
+	}))
+	defer parent.Close()
+	child := newCatalogPeer(t, `{"data":[{"id":"x"},{"id":"y"}]}`)
+	cfg := loadPeerConfig(t, `
+peers:
+  p: {proxy: `+parent.URL+`, models: ['add .*']}
+  p/org: {proxy: `+child.URL+`, models: ['add .*']}
+`)
+	pr := startPeerWith(t, cfg, func(p *Peer) { p.minManualRefresh = 0 }, nil)
+	require.Eventually(t, func() bool {
+		s := pr.CatalogStatus()
+		return len(s) == 2 && !s[0].LastAttempt.IsZero() && !s[1].LastAttempt.IsZero()
+	}, 5*time.Second, 10*time.Millisecond)
+	before := pr.CatalogStatus()[1]
+	for _, conflict := range []bool{true, false} {
+		collide.Store(conflict)
+		_, err := pr.RefreshCatalog(context.Background(), "p")
+		require.NoError(t, err)
+		status := pr.CatalogStatus()[1]
+		assert.Equal(t, before.FetchedAt, status.FetchedAt)
+		assert.Equal(t, len(cfg.PeerModelIDs("p/org")), status.Models)
+		if conflict {
+			assert.Equal(t, []string{"p/org/x"}, status.Dropped)
+		} else {
+			assert.Empty(t, status.Dropped)
+		}
+	}
+	assert.EqualValues(t, 1, child.fetches.Load())
 }

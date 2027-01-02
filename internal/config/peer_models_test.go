@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -191,7 +192,7 @@ peers:
 		{ID: "alias-clash"},
 	})
 	assert.True(t, changed)
-	assert.Equal(t, []string{"kitchen/alias-clash"}, dropped)
+	assert.Equal(t, []string{"kitchen/alias-clash"}, dropped["kitchen"])
 
 	assert.Equal(t, []string{"static", "fresh", "shared"}, copied.PeerModelIDs("kitchen"))
 
@@ -275,6 +276,53 @@ profiles:
 	})
 }
 
+func TestConfig_UnchangedPeerCatalog(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  local:
+    cmd: echo ${PORT}
+    aliases: [west/hidden]
+peers:
+  west:
+    proxy: http://west.invalid
+  east:
+    proxy: http://east.invalid
+`))
+	require.NoError(t, err)
+	catalog := func(tools bool) []DiscoveredPeerModel {
+		return []DiscoveredPeerModel{
+			{ID: "hidden"},
+			{ID: "chat", Record: map[string]any{"meta": map[string]any{"tools": tools}}},
+		}
+	}
+	dropped, changed := cfg.SetDiscoveredPeerModels("west", catalog(false))
+	require.True(t, changed)
+	require.NotEmpty(t, dropped)
+	cfg.SetDiscoveredPeerModels("east", []DiscoveredPeerModel{{ID: "other"}})
+	before := cfg.peerModels.cur.Load()
+
+	// A new response with identical content keeps the current index, including
+	// the other peer's models and the collision reported for this peer.
+	again, changed := cfg.SetDiscoveredPeerModels("west", catalog(false))
+	assert.False(t, changed)
+	assert.Equal(t, dropped, again)
+	assert.Same(t, before, cfg.peerModels.cur.Load())
+	assert.Equal(t, []string{"other"}, cfg.PeerModelIDs("east"))
+
+	// A metadata-only change still replaces the published record.
+	_, changed = cfg.SetDiscoveredPeerModels("west", catalog(true))
+	require.True(t, changed)
+	record, ok := cfg.PeerModelRecord("west", "chat")
+	require.True(t, ok)
+	assert.Equal(t, map[string]any{"tools": true}, record["meta"])
+
+	cfg.SetDiscoveredPeerModels("west", []DiscoveredPeerModel{{ID: "chat"}})
+	_, changed = cfg.SetDiscoveredPeerModels("west", []DiscoveredPeerModel{{ID: "chat", Record: map[string]any{}}})
+	require.True(t, changed)
+	_, ok = cfg.PeerModelRecord("west", "chat")
+	assert.True(t, ok, "an empty record is still present")
+}
+
 func TestConfig_SetDiscoveredPeerModelsKeepsOtherPeers(t *testing.T) {
 	cfg, err := LoadConfigFromReader(strings.NewReader(`
 peers:
@@ -303,4 +351,36 @@ peers:
 	require.True(t, ok)
 	assert.Equal(t, "Fresh", record["name"])
 	assert.Equal(t, []string{"static", "fresh"}, cfg.PeerModelIDs("kitchen"))
+}
+
+func TestPeerIndex_ReservedCatalogNames(t *testing.T) {
+	cfg := Config{
+		Models:    map[string]ModelConfig{"p/local": {Aliases: []string{"p/alias"}}},
+		aliases:   map[string]string{"p/extra": "p/local"},
+		Selectors: map[string]SelectorConfig{"p/select": {}},
+		Profiles:  map[string]ProfileConfig{"work": {Pins: map[string]string{"p/pin": "p/local"}}},
+		Peers:     map[string]PeerConfig{"p": {Models: []string{"add .*"}}},
+	}
+	cfg.peerModels = newPeerModels(cfg)
+	list := []DiscoveredPeerModel{{ID: "local"}, {ID: "alias"}, {ID: "extra"}, {ID: "select"}, {ID: "pin"}, {ID: "available"}}
+	for i := 0; i < 2; i++ {
+		dropped, changed := cfg.SetDiscoveredPeerModels("p", list)
+		assert.Equal(t, i == 0, changed)
+		assert.Equal(t, []string{"p/local", "p/alias", "p/extra", "p/select", "p/pin"}, dropped["p"])
+		assert.Equal(t, []string{"available"}, cfg.PeerModelIDs("p"))
+	}
+}
+
+func BenchmarkPeerIndexCatalog(b *testing.B) {
+	cfg := Config{Models: make(map[string]ModelConfig), Peers: map[string]PeerConfig{"p": {Models: []string{"add .*"}}}}
+	var list []DiscoveredPeerModel
+	for i := range 512 {
+		id := strconv.Itoa(i)
+		cfg.Models["local"+id] = ModelConfig{Aliases: []string{"alias" + id}}
+		list = append(list, DiscoveredPeerModel{ID: "remote" + id})
+	}
+	catalogs := map[string][]DiscoveredPeerModel{"p": list}
+	for b.Loop() {
+		buildPeerIndex(&cfg, catalogs)
+	}
 }

@@ -340,18 +340,19 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	peers := s.cfg.PeerSnapshot()
 	for peerID := range s.cfg.Peers {
-		for _, modelID := range s.cfg.PeerModelIDs(peerID) {
+		for _, modelID := range peers.ModelIDs(peerID) {
 			fqn := config.PeerModelFQN(peerID, modelID)
 			modelIDs[fqn] = struct{}{}
-			if resolvedPeer, resolvedModel, found := s.cfg.ResolvePeerModel(modelID); found &&
+			if resolvedPeer, resolvedModel, found := peers.Resolve(modelID); found &&
 				resolvedPeer == peerID && resolvedModel == modelID {
 				modelIDs[modelID] = struct{}{}
 			}
 			if !s.modelNameGranted(r, fqn) {
 				continue
 			}
-			if record, ok := s.cfg.PeerModelRecord(peerID, modelID); ok {
+			if record, ok := peers.Record(peerID, modelID); ok {
 				if rec, ok := peerCatalogRecord(fqn, peerID, modelID, record, created); ok {
 					data = append(data, rec)
 					continue

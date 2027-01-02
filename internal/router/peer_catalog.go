@@ -51,6 +51,9 @@ type PeerCatalogStatus struct {
 	Available int `json:"available"`
 	// Models is how many discovered models are routable.
 	Models int `json:"models"`
+	// TotalModels includes literal models. The API reports it on the peer,
+	// outside the nested catalog object.
+	TotalModels int `json:"-"`
 	// Truncated is how many selected models were dropped by catalog.limit.
 	Truncated int `json:"truncated,omitempty"`
 	// Dropped lists names that collided with another model name.
@@ -98,6 +101,7 @@ func (r *Peer) CatalogStatus() []PeerCatalogStatus {
 	out := make([]PeerCatalogStatus, 0, len(r.catalogStatus))
 	for _, status := range r.catalogStatus {
 		s := *status
+		s.TotalModels = len(r.cfg.PeerModelIDs(s.PeerID))
 		s.Dropped = append([]string(nil), status.Dropped...)
 		out = append(out, s)
 	}
@@ -244,16 +248,13 @@ func (r *Peer) refreshCatalog(cache store.CacheRepository, member *peerMember, p
 		}
 	}
 
-	r.catalogMu.Lock()
-	status := r.catalogStatus[member.peerID]
-	status.LastAttempt = fetchedAt
-	status.LastError = ""
 	if err != nil {
+		r.catalogMu.Lock()
+		status := r.catalogStatus[member.peerID]
+		status.LastAttempt = fetchedAt
 		status.LastError = err.Error()
-	}
-	r.catalogMu.Unlock()
+		r.catalogMu.Unlock()
 
-	if err != nil {
 		r.logger.Warnf("peer %s: catalog fetch failed, keeping the last model list: %v", member.peerID, err)
 	}
 	return err
@@ -328,16 +329,27 @@ func (r *Peer) applyCatalog(peerID string, peer config.PeerConfig, body []byte, 
 		}
 	}
 
-	dropped, changed := r.cfg.SetDiscoveredPeerModels(peerID, models)
-
+	// A refresh can claim or free names in other catalogs. Publish their
+	// collision counts in the same order as the routing index rebuilds.
 	r.catalogMu.Lock()
+	collisions, changed := r.cfg.SetDiscoveredPeerModels(peerID, models)
+	for id, other := range r.catalogStatus {
+		other.Models += len(other.Dropped) - len(collisions[id])
+		other.Dropped = collisions[id]
+	}
+	dropped := collisions[peerID]
 	status := r.catalogStatus[peerID]
 	status.Source = source
 	status.FetchedAt = fetchedAt
+	// Publish the successful attempt with the models, before a cache
+	// write can block or a change callback reads the status.
+	if source == peerCatalogSourceLive {
+		status.LastAttempt = fetchedAt
+		status.LastError = ""
+	}
 	status.Available = len(records)
 	status.Models = len(selected) - len(dropped)
 	status.Truncated = truncated
-	status.Dropped = dropped
 	r.catalogMu.Unlock()
 
 	if truncated > 0 {

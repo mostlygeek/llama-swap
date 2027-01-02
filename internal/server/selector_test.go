@@ -199,6 +199,55 @@ func TestServer_SelectorStrategySpillover_RemoteModels(t *testing.T) {
 	assert.Equal(t, "remote/a", target)
 }
 
+func TestServer_SelectorStrategySpillover_PeerCatalog(t *testing.T) {
+	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
+peers:
+  west:
+    proxy: http://west.invalid
+  east:
+    proxy: http://east.invalid
+    models: [backup]
+selectors:
+  pool:
+    strategy: spillover
+    targets: [west/chat, east/backup]
+    settings: {spillover: 2}
+  dynamic:
+    strategy: spillover
+    targets: [west/chat]
+    settings: {spillover: 1}
+`))
+	require.NoError(t, err)
+	tracker := newSelectorSpilloverTracker(cfg)
+	choose := func(want string) {
+		t.Helper()
+		target, err := strategySpillover("pool", tracker, nil)
+		require.NoError(t, err)
+		assert.Equal(t, want, target)
+		tracker.release("pool", target)
+	}
+
+	// Discovery has not yet reported the preferred model.
+	choose("east/backup")
+	_, err = strategySpillover("dynamic", tracker, nil)
+	assert.ErrorContains(t, err, "no available spillover targets")
+
+	models := []config.DiscoveredPeerModel{{ID: "chat"}}
+	cfg.SetDiscoveredPeerModels("west", models)
+	first, err := strategySpillover("pool", tracker, nil)
+	require.NoError(t, err)
+	require.Equal(t, "west/chat", first)
+
+	// One reservation can outlive the model's catalog entry.
+	cfg.SetDiscoveredPeerModels("west", nil)
+	choose("east/backup")
+	tracker.release("pool", first)
+	choose("east/backup")
+
+	cfg.SetDiscoveredPeerModels("west", models)
+	choose("west/chat")
+}
+
 func TestServer_SelectorMiddleware_RewritesBeforeFiltersAndRecordsActivity(t *testing.T) {
 	cfg := selectorTestConfig(t)
 	local := newStubRouter([]string{"a", "b", "c"}, "")

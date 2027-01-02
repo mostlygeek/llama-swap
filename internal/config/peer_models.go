@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -221,8 +223,8 @@ type PeerTarget struct {
 	ModelID string
 }
 
-// peerIndex is an immutable view of every routable peer model.
-type peerIndex struct {
+// PeerIndex is an immutable view of every routable peer model.
+type PeerIndex struct {
 	// catalogs is each peer's complete catalog input, as last given to
 	// SetDiscoveredPeerModels: literal models with their records and names
 	// that collided included. Rebuilds start from it, so one peer's refresh
@@ -239,7 +241,10 @@ type peerIndex struct {
 type peerModels struct {
 	mu  sync.Mutex
 	cfg Config
-	cur atomic.Pointer[peerIndex]
+	cur atomic.Pointer[PeerIndex]
+	// Collisions from the most recent rebuild, including changes caused
+	// by other peers claiming or releasing a name. Guarded by mu.
+	dropped map[string][]string
 }
 
 func newPeerModels(cfg Config) *peerModels {
@@ -249,7 +254,9 @@ func newPeerModels(cfg Config) *peerModels {
 	return pm
 }
 
-func (c *Config) currentPeerIndex() *peerIndex {
+// PeerSnapshot pins the current routing index for a multi-model read.
+// Treat its model slices and records as read-only.
+func (c *Config) PeerSnapshot() *PeerIndex {
 	if c.peerModels != nil {
 		return c.peerModels.cur.Load()
 	}
@@ -261,8 +268,8 @@ func (c *Config) currentPeerIndex() *peerIndex {
 // buildPeerIndex indexes literal peer models plus discovered ones. Discovered
 // models whose fully qualified name collides with a local model, alias,
 // selector, profile pin or another peer model are dropped and returned.
-func buildPeerIndex(c *Config, discovered map[string][]DiscoveredPeerModel) (*peerIndex, []PeerTarget) {
-	idx := &peerIndex{
+func buildPeerIndex(c *Config, discovered map[string][]DiscoveredPeerModel) (*PeerIndex, map[string][]string) {
+	idx := &PeerIndex{
 		catalogs: make(map[string][]DiscoveredPeerModel, len(discovered)),
 		models:   make(map[string][]string),
 		records:  make(map[string]map[string]any),
@@ -278,29 +285,28 @@ func buildPeerIndex(c *Config, discovered map[string][]DiscoveredPeerModel) (*pe
 	}
 	sort.Strings(peerIDs)
 
-	reserved := func(fqn string) bool {
-		if _, ok := c.Models[fqn]; ok {
-			return true
-		}
-		if _, ok := c.aliases[fqn]; ok {
-			return true
-		}
+	// Index pins and any aliases missing from hand-built configs once per
+	// refresh, instead of scanning all local models for each catalog entry.
+	extra := make(map[string]bool)
+	if len(discovered) > 0 {
 		for _, model := range c.Models {
 			for _, alias := range model.Aliases {
-				if alias == fqn {
-					return true
+				if _, indexed := c.aliases[alias]; !indexed {
+					extra[alias] = true
 				}
 			}
 		}
-		if _, ok := c.Selectors[fqn]; ok {
-			return true
-		}
 		for _, profile := range c.Profiles {
-			if _, ok := profile.Pins[fqn]; ok {
-				return true
+			for pin := range profile.Pins {
+				extra[pin] = true
 			}
 		}
-		return false
+	}
+	reserved := func(fqn string) bool {
+		_, local := c.Models[fqn]
+		_, alias := c.aliases[fqn]
+		_, selector := c.Selectors[fqn]
+		return local || alias || selector || extra[fqn]
 	}
 
 	seen := make(map[string]map[string]struct{}, len(peerIDs))
@@ -320,7 +326,7 @@ func buildPeerIndex(c *Config, discovered map[string][]DiscoveredPeerModel) (*pe
 		}
 	}
 
-	var dropped []PeerTarget
+	dropped := make(map[string][]string)
 	for _, peerID := range peerIDs {
 		for _, model := range discovered[peerID] {
 			fqn := PeerModelFQN(peerID, model.ID)
@@ -331,7 +337,7 @@ func buildPeerIndex(c *Config, discovered map[string][]DiscoveredPeerModel) (*pe
 				continue
 			}
 			if _, taken := idx.routes[fqn]; taken || reserved(fqn) {
-				dropped = append(dropped, PeerTarget{PeerID: peerID, ModelID: model.ID})
+				dropped[peerID] = append(dropped[peerID], fqn)
 				continue
 			}
 			add(peerID, model.ID)
@@ -365,20 +371,37 @@ func buildPeerIndex(c *Config, discovered map[string][]DiscoveredPeerModel) (*pe
 // PeerModelIDs returns every model the peer currently provides: its literal
 // models followed by discovered models.
 func (c *Config) PeerModelIDs(peerID string) []string {
-	return c.currentPeerIndex().models[peerID]
+	return c.PeerSnapshot().ModelIDs(peerID)
+}
+
+// ModelIDs returns the peer's models at the time of the snapshot.
+func (idx *PeerIndex) ModelIDs(peerID string) []string {
+	return idx.models[peerID]
 }
 
 // PeerModelRecord returns the peer's /v1/models entry for one of its models,
 // when the model was seen in the peer's catalog.
 func (c *Config) PeerModelRecord(peerID, modelID string) (map[string]any, bool) {
-	record, ok := c.currentPeerIndex().records[PeerModelFQN(peerID, modelID)]
+	return c.PeerSnapshot().Record(peerID, modelID)
+}
+
+// Record looks up the catalog entry in the same snapshot as ModelIDs.
+func (idx *PeerIndex) Record(peerID, modelID string) (map[string]any, bool) {
+	record, ok := idx.records[PeerModelFQN(peerID, modelID)]
 	return record, ok
 }
 
+func samePeerModel(a, b DiscoveredPeerModel) bool {
+	// A missing record and a present but empty object differ for PeerModelRecord.
+	return a.ID == b.ID && (a.Record == nil) == (b.Record == nil) &&
+		maps.EqualFunc(a.Record, b.Record, reflect.DeepEqual)
+}
+
 // SetDiscoveredPeerModels replaces the models discovered for a peer. It
-// reports the fully qualified names dropped because they collide with another
-// name, and whether the set of models or their records changed.
-func (c *Config) SetDiscoveredPeerModels(peerID string, models []DiscoveredPeerModel) (dropped []string, changed bool) {
+// reports the fully qualified names dropped by each peer due to collisions,
+// and whether the set of models or their records changed.
+// The returned map and its slices are read-only.
+func (c *Config) SetDiscoveredPeerModels(peerID string, models []DiscoveredPeerModel) (dropped map[string][]string, changed bool) {
 	pm := c.peerModels
 	if pm == nil {
 		return nil, false
@@ -387,22 +410,22 @@ func (c *Config) SetDiscoveredPeerModels(peerID string, models []DiscoveredPeerM
 	defer pm.mu.Unlock()
 
 	cur := pm.cur.Load()
-	discovered := make(map[string][]DiscoveredPeerModel, len(cur.catalogs)+1)
-	for id, list := range cur.catalogs {
-		discovered[id] = list
-	}
-	discovered[peerID] = models
-
-	next, all := buildPeerIndex(&pm.cfg, discovered)
-	changed = !reflect.DeepEqual(cur.models, next.models) || !reflect.DeepEqual(cur.records, next.records)
-	pm.cur.Store(next)
-
-	for _, target := range all {
-		if target.PeerID == peerID {
-			dropped = append(dropped, PeerModelFQN(target.PeerID, target.ModelID))
+	// A refresh normally returns the same models and metadata. Avoid
+	// rebuilding and comparing every peer's routes when one input is unchanged.
+	if previous, ok := cur.catalogs[peerID]; !ok || !slices.EqualFunc(previous, models, samePeerModel) {
+		discovered := make(map[string][]DiscoveredPeerModel, len(cur.catalogs)+1)
+		for id, list := range cur.catalogs {
+			discovered[id] = list
 		}
+		discovered[peerID] = models
+
+		next, all := buildPeerIndex(&pm.cfg, discovered)
+		changed = !reflect.DeepEqual(cur.models, next.models) || !reflect.DeepEqual(cur.records, next.records)
+		pm.dropped = all
+		pm.cur.Store(next)
 	}
-	return dropped, changed
+
+	return pm.dropped, changed
 }
 
 // DiscoveryPeerFor reports whether name has the form <peerID>/<model> for a

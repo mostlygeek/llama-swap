@@ -184,10 +184,11 @@ func (s *Server) modelStatus() []apiModel {
 		})
 	}
 
+	peers := s.cfg.PeerSnapshot()
 	for peerID := range s.cfg.Peers {
-		for _, modelID := range s.cfg.PeerModelIDs(peerID) {
+		for _, modelID := range peers.ModelIDs(peerID) {
 			m := apiModel{Id: config.PeerModelFQN(peerID, modelID), PeerID: peerID}
-			if record, ok := s.cfg.PeerModelRecord(peerID, modelID); ok {
+			if record, ok := peers.Record(peerID, modelID); ok {
 				m.Name, _ = record["name"].(string)
 				m.Description, _ = record["description"].(string)
 				if n, ok := record["context_length"].(float64); ok {
@@ -852,9 +853,12 @@ func (s *Server) peerStatus() []apiPeer {
 
 	peers := make([]apiPeer, 0, len(s.cfg.Peers))
 	for peerID := range s.cfg.Peers {
-		p := apiPeer{ID: peerID, Models: len(s.cfg.PeerModelIDs(peerID))}
+		p := apiPeer{ID: peerID}
 		if status, ok := statuses[peerID]; ok {
 			p.Catalog = &status
+			p.Models = status.TotalModels
+		} else {
+			p.Models = len(s.cfg.PeerModelIDs(peerID))
 		}
 		peers = append(peers, p)
 	}
