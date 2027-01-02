@@ -66,6 +66,40 @@ models:
 	})
 }
 
+func TestPeerConfig_CatalogDisabled(t *testing.T) {
+	t.Run("static models still route, rules and discovery do not", func(t *testing.T) {
+		var peer PeerConfig
+		require.NoError(t, yaml.Unmarshal([]byte(`
+proxy: http://h
+catalog:
+  disabled: true
+models:
+  - static
+  - add qwen
+`), &peer))
+		assert.True(t, peer.CatalogDisabled())
+		assert.False(t, peer.Discovery())
+		assert.Equal(t, []string{"static"}, peer.LiteralModels())
+		selected, truncated := peer.SelectCatalogModels([]string{"qwen-8b", "static"})
+		assert.Empty(t, selected)
+		assert.Zero(t, truncated)
+	})
+
+	t.Run("omitted models stay empty instead of discovering everything", func(t *testing.T) {
+		var peer PeerConfig
+		require.NoError(t, yaml.Unmarshal([]byte("proxy: http://h\ncatalog:\n  disabled: true\n"), &peer))
+		assert.Empty(t, peer.Models)
+		assert.False(t, peer.Discovery())
+	})
+
+	t.Run("explicitly enabled catalog still discovers", func(t *testing.T) {
+		var peer PeerConfig
+		require.NoError(t, yaml.Unmarshal([]byte("proxy: http://h\ncatalog:\n  disabled: false\n"), &peer))
+		assert.False(t, peer.CatalogDisabled())
+		assert.True(t, peer.Discovery())
+	})
+}
+
 func TestPeerConfig_SelectCatalogModels(t *testing.T) {
 	load := func(t *testing.T, rules string) PeerConfig {
 		t.Helper()
