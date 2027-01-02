@@ -184,10 +184,19 @@ func (sr *statusRecorder) Flush() {
 // Hijack forwards to the underlying ResponseWriter so httputil.ReverseProxy can
 // take over the connection for websocket upgrades.
 func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	if hj, ok := sr.ResponseWriter.(http.Hijacker); ok {
-		return hj.Hijack()
+	hj, ok := sr.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("underlying ResponseWriter does not support hijacking")
 	}
-	return nil, nil, fmt.Errorf("underlying ResponseWriter does not support hijacking")
+	conn, brw, err := hj.Hijack()
+	if err != nil {
+		return conn, brw, err
+	}
+	if !sr.wroteHeader {
+		sr.status = http.StatusSwitchingProtocols
+		sr.wroteHeader = true
+	}
+	return conn, brw, nil
 }
 
 // forwardedIP reads the client address from the X-Forwarded-For or
