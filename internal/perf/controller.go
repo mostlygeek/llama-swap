@@ -263,9 +263,10 @@ func (c *Controller) Snapshot(ctx context.Context) ([]Metric, error) {
 	return c.mergeLocked(time.Now()), nil
 }
 
-// History returns the stored metrics from the last hour, oldest first. A
-// reading is stored once, by the first snapshot taken after it arrived.
-func (c *Controller) History(ctx context.Context) ([]Metric, error) {
+// History returns metrics from the last hour at or after since, oldest
+// first. A zero time selects the entire window. Each reading is stored
+// once, by the first snapshot taken after it arrived.
+func (c *Controller) History(ctx context.Context, since time.Time) ([]Metric, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.conf.Disabled {
@@ -275,6 +276,11 @@ func (c *Controller) History(ctx context.Context) ([]Metric, error) {
 	// so it can hold more than historyWindow when monitors run less often
 	// than every tick or stop while no model is loaded. Leave out the rest.
 	cutoff := time.Now().Add(-historyWindow - c.conf.Every)
+	// Incremental polls only need a few readings. Apply their lower bound
+	// before copying metrics out of the ring.
+	if since.After(cutoff) {
+		cutoff = since
+	}
 	var out []Metric
 	for _, tick := range c.history.Slice() {
 		for _, m := range tick {
@@ -504,7 +510,11 @@ func (c *Controller) tick(now time.Time) {
 	if len(fresh) > 0 {
 		c.history.Push(fresh)
 	}
-	c.lastTick = mark
+	// Another delayed tick may also predate a reading we just stored.
+	// With no new readings, its scheduled time must not move us back.
+	if mark.After(c.lastTick) {
+		c.lastTick = mark
+	}
 
 	if c.prune.auto {
 		c.pruneTickLocked(now)

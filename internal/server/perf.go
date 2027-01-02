@@ -20,7 +20,7 @@ import (
 type perfSource interface {
 	Enabled() bool
 	Snapshot(ctx context.Context) ([]perf.Metric, error)
-	History(ctx context.Context) ([]perf.Metric, error)
+	History(ctx context.Context, since time.Time) ([]perf.Metric, error)
 	Monitors() (monitors []perf.MonitorStatus, learning bool)
 }
 
@@ -68,7 +68,15 @@ func (s *Server) handleAPIPerformance(w http.ResponseWriter, r *http.Request) {
 		after = time.UnixMilli(ms)
 	}
 
-	history, err := s.perf.History(r.Context())
+	// The UI checks availability at startup, before anyone opens the
+	// Performance page. Avoid reading and encoding an hour of history.
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	history, err := s.perf.History(r.Context(), after)
 	if err != nil {
 		swaputil.SendResponse(w, r, http.StatusServiceUnavailable, err.Error())
 		return
@@ -133,8 +141,11 @@ func perfSeriesResponse(history []perf.Metric, after time.Time) apiPerformance {
 	devices := make(map[string]*apiPerfDev)
 	devAt := make(map[string]time.Time) // newest reading per device
 	lines := make(map[key]*apiPerfLine)
+	// Compare at the same precision as the timestamps clients send back.
+	afterMS := after.UnixMilli()
 	for _, m := range history {
-		if !m.Time().After(after) {
+		ms := m.Time().UnixMilli()
+		if ms <= afterMS {
 			continue
 		}
 		d := m.Device()
@@ -157,7 +168,7 @@ func perfSeriesResponse(history []perf.Metric, after time.Time) apiPerformance {
 			lines[k] = line
 		}
 		line.Unit, line.Source = string(m.Unit()), m.Source()
-		line.T = append(line.T, m.Time().UnixMilli())
+		line.T = append(line.T, ms)
 		line.V = append(line.V, m.Value())
 	}
 
