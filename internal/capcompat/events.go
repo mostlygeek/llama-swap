@@ -8,6 +8,9 @@ import "github.com/mostlygeek/llama-swap/internal/swaputil"
 // capability surface. Service.Record stores the result.
 type DetectedEvent struct {
 	ModelID string
+	// IdentifyOnly results are for the serving process. A server created
+	// by a reload may share the same key but have discovery enabled.
+	IdentifyOnly bool
 	// Key is LocalKey for the model, so the receiver does not need the
 	// model config to store the result.
 	Key  string

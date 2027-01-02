@@ -21,7 +21,7 @@ import (
 // its own goroutine and this returns immediately.
 func (s *Server) onUpstreamDetected(e capcompat.DetectedEvent) {
 	mc, ok := s.cfg.Models[e.ModelID]
-	if !ok || mc.Capabilities.DisableAuto {
+	if !ok || e.IdentifyOnly || mc.Capabilities.DisableAuto {
 		return
 	}
 	// A process started under an older config reports under its old key; the
