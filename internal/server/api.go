@@ -518,14 +518,9 @@ func (d *discardResponseWriter) WriteHeader(status int) {
 	d.status = status
 }
 
-// StartPreload fires a background GET / at every model named in
-// Hooks.OnStartup.Preload so they are warm before the first real request.
-// Preload names are already resolved to real model IDs by config loading.
-//
-// The GET / only triggers the swap. Success is judged by whether the model's
-// process reached StateReady, not by the upstream's response: many upstreams
-// (llama-server built without its web UI, kokoro-fastapi, ...) answer "/"
-// with 404 even though they are up and serving.
+// StartPreload routes an internal request for each configured model. The
+// scheduler starts the process as usual, but there is no upstream request
+// to wait for once the process is ready.
 func (s *Server) StartPreload() {
 	models := s.cfg.Hooks.OnStartup.Preload
 	if len(models) == 0 {
@@ -547,7 +542,9 @@ func (s *Server) StartPreload() {
 			if err != nil {
 				continue
 			}
-			req = req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: modelID, ModelID: modelID, Metadata: make(map[string]string)}))
+			req = req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{
+				Model: modelID, ModelID: modelID, Preload: true, Metadata: make(map[string]string),
+			}))
 
 			// Not through route: preload is internal and carries no
 			// auth.Identity, so the grant check would refuse it.
