@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -62,7 +63,7 @@ type PeerCatalogStatus struct {
 // nothing is fetched, so only their literal models route. Cached
 // catalogs are applied before it returns, so their models route right away;
 // live fetches then run in the background until the router shuts down.
-// Shutdown does not wait for them: cancelling shutdownCtx aborts a fetch in
+// Shutdown does not wait for them: cancelling catalogCtx aborts a fetch in
 // progress and any result that arrives later is discarded.
 // onChange is called with the peer ID whenever its routable models change.
 // cache may be nil.
@@ -114,7 +115,7 @@ func peerCatalogCacheKey(peerID string, peer config.PeerConfig) string {
 }
 
 func (r *Peer) loadCachedCatalog(cache store.CacheRepository, member *peerMember, peer config.PeerConfig) {
-	entry, found, err := cache.Get(r.shutdownCtx, peerCatalogCacheKey(member.peerID, peer))
+	entry, found, err := cache.Get(r.catalogCtx, peerCatalogCacheKey(member.peerID, peer))
 	if err != nil {
 		r.logger.Warnf("peer %s: reading cached catalog: %v", member.peerID, err)
 		return
@@ -153,8 +154,8 @@ func (r *Peer) runCatalog(cache store.CacheRepository, member *peerMember, peer 
 	defer timer.Stop()
 	for {
 		select {
-		case <-r.shutdownCtx.Done():
-			// Waiting callers return through shutdownCtx too.
+		case <-r.catalogCtx.Done():
+			// Waiting callers return through catalogCtx too.
 			return
 		case <-timer.C:
 			fetch()
@@ -210,8 +211,8 @@ func (r *Peer) RefreshCatalog(ctx context.Context, peerID string) (bool, error) 
 		return true, call.err
 	case <-ctx.Done():
 		return false, ctx.Err()
-	case <-r.shutdownCtx.Done():
-		return false, r.shutdownCtx.Err()
+	case <-r.catalogCtx.Done():
+		return false, r.catalogCtx.Err()
 	}
 }
 
@@ -219,9 +220,9 @@ func (r *Peer) RefreshCatalog(ctx context.Context, peerID string) (bool, error) 
 // fetch or parse error, which is also recorded in the peer's status.
 func (r *Peer) refreshCatalog(cache store.CacheRepository, member *peerMember, peer config.PeerConfig, onChange func(string)) error {
 	body, err := r.fetchCatalog(member, peer)
-	if r.shutdownCtx.Err() != nil {
+	if r.catalogCtx.Err() != nil {
 		// Shutting down: drop the result rather than update a retired router.
-		return r.shutdownCtx.Err()
+		return r.catalogCtx.Err()
 	}
 	fetchedAt := time.Now()
 	if err == nil {
@@ -229,7 +230,7 @@ func (r *Peer) refreshCatalog(cache store.CacheRepository, member *peerMember, p
 		changed, err = r.applyCatalog(member.peerID, peer, body, peerCatalogSourceLive, fetchedAt)
 		if err == nil {
 			if cache != nil {
-				if setErr := cache.Set(r.shutdownCtx, store.CacheEntry{
+				if setErr := cache.Set(r.catalogCtx, store.CacheEntry{
 					Key:       peerCatalogCacheKey(member.peerID, peer),
 					Data:      body,
 					TTL:       peerCatalogCacheTTL,
@@ -263,7 +264,7 @@ func (r *Peer) refreshCatalog(cache store.CacheRepository, member *peerMember, p
 // that proxies its requests, so Tailcat, timeouts and the API key apply.
 func (r *Peer) fetchCatalog(member *peerMember, peer config.PeerConfig) ([]byte, error) {
 	timeout := min(time.Duration(peer.Catalog.Refresh)*time.Second, time.Minute)
-	ctx, cancel := context.WithTimeout(r.shutdownCtx, timeout)
+	ctx, cancel := context.WithTimeout(r.catalogCtx, timeout)
 	defer cancel()
 
 	u := peer.ProxyURL.JoinPath(peer.Catalog.Path)
@@ -368,11 +369,15 @@ func parsePeerCatalog(body []byte, transitive bool) (map[string]map[string]any, 
 	}
 
 	records := make(map[string]map[string]any, len(list.Data))
+	// An empty list legitimately withdraws all models. A nonempty
+	// response without a single model ID is not a usable catalog.
+	hasID := false
 	for _, record := range list.Data {
 		id, _ := record["id"].(string)
-		if id == "" {
+		if strings.TrimSpace(id) == "" {
 			continue
 		}
+		hasID = true
 		if !transitive {
 			switch llamaSwapEntryType(record) {
 			case "peer", "alias":
@@ -382,6 +387,9 @@ func parsePeerCatalog(body []byte, transitive bool) (map[string]map[string]any, 
 		if _, dup := records[id]; !dup {
 			records[id] = record
 		}
+	}
+	if len(list.Data) > 0 && !hasID {
+		return nil, errors.New("parsing model list: no model IDs in nonempty data array")
 	}
 	return records, nil
 }
