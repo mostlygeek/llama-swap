@@ -347,11 +347,10 @@ func (r *Peer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// disconnect apart from a server-side cancel. AfterFunc links the unrelated
 	// shutdown context in without a goroutine leak.
 	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
 	stopShutdown := context.AfterFunc(r.shutdownCtx, cancel)
+	defer stopShutdown()
 	req = req.WithContext(ctx)
 
 	pp.reverseProxy.ServeHTTP(w, req)
-
-	stopShutdown()
-	cancel()
 }
