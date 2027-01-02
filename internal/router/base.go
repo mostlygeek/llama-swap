@@ -713,8 +713,8 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if loading != nil {
 			if streamErr != nil || req.Context().Err() != nil {
 				prefix.end()
-			} else if resp.Exited != nil {
-				defer prefix.watchExit(resp.Exited)()
+			} else {
+				defer prefix.watchExit(req.Context().Done(), resp.Exited)()
 			}
 			lw := <-loading
 			lw.waitForCompletion(1 * time.Second)

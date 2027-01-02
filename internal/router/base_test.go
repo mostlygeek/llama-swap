@@ -1050,8 +1050,15 @@ func (w *stalledLoadingClient) SetWriteDeadline(deadline time.Time) error {
 }
 
 func TestBaseRouter_ExitDuringLoadingFlush(t *testing.T) {
-	for _, ready := range []bool{false, true} {
-		t.Run(fmt.Sprintf("ready=%t", ready), func(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		ready, cancel bool
+	}{
+		{"loading", false, false},
+		{"ready", true, false},
+		{"operator cancel after grant", true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			show := true
 			conf := config.Config{Models: map[string]config.ModelConfig{"a": {SendLoadingState: &show, ConcurrencyLimit: 1}}}
 			a := newFakeProcess("a")
@@ -1061,14 +1068,17 @@ func TestBaseRouter_ExitDuringLoadingFlush(t *testing.T) {
 			defer resume()
 			w := &stalledLoadingClient{slow, resume}
 			done := make(chan struct{})
+			req := newStreamRequest("a")
+			ctx, cancel := context.WithCancel(req.Context())
+			defer cancel()
 			go func() {
-				b.ServeHTTP(w, newStreamRequest("a"))
+				b.ServeHTTP(w, req.WithContext(ctx))
 				close(done)
 			}()
 			waitSignal(t, slow.flushing, "first loading flush")
 			waitSignal(t, a.ensureAsked, "start a")
 			waitProcessed(t, b.testProcessed, 1)
-			if ready {
+			if tt.ready {
 				a.markReady()
 				waitProcessed(t, b.testProcessed, 1)
 			}
@@ -1077,14 +1087,25 @@ func TestBaseRouter_ExitDuringLoadingFlush(t *testing.T) {
 				t.Fatal("interrupted a live model's loading stream")
 			default:
 			}
-			b.Unload(time.Second, "a")
+			if tt.cancel {
+				cancel()
+			} else {
+				b.Unload(time.Second, "a")
+			}
 			select {
 			case <-done:
 			case <-time.After(2 * time.Second):
-				t.Fatal("stopped model still held by a stalled loading flush")
+				t.Fatal("stalled loading flush kept the grant")
 			}
 			if a.holds.Load() != 0 {
-				t.Fatal("hold leaked after unload")
+				t.Fatal("hold leaked after interrupted loading")
+			}
+			if tt.cancel {
+				next := httptest.NewRecorder()
+				b.ServeHTTP(next, newRequest("a"))
+				if next.Body.String() != "ok:a" {
+					t.Fatalf("next request could not use the slot: %s", next.Body.String())
+				}
 			}
 		})
 	}

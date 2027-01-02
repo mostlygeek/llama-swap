@@ -59,7 +59,7 @@ type loadingWriter struct {
 }
 
 // A reader can stall even on the first flush, before newLoadingWriter
-// returns. Limit idle writes once the load fails or its command exits.
+// returns. Limit idle writes if the request ends, loading fails or the command exits.
 // Keep sending the error frame to clients still reading a long prefix.
 type loadingResponse struct {
 	http.ResponseWriter
@@ -82,11 +82,13 @@ func (w *loadingResponse) Flush() {
 }
 
 // Join the watcher before returning the writer to the HTTP server.
-func (w *loadingResponse) watchExit(exited <-chan struct{}) func() {
+func (w *loadingResponse) watchExit(canceled, exited <-chan struct{}) func() {
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
 		select {
+		case <-canceled:
+			w.end()
 		case <-exited:
 			w.end()
 		case <-stop:
