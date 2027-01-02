@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/assert"
@@ -204,4 +205,24 @@ func TestExchange_Hijack(t *testing.T) {
 		assert.Error(t, err)
 		assert.Equal(t, http.StatusOK, w.Status())
 	})
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error {
+	d.deadline = t
+	return nil
+}
+
+func TestExchange_WriteDeadline(t *testing.T) {
+	dst := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	w := Wrap(dst)
+	deadline := time.Now().Add(time.Second)
+	require.NoError(t, http.NewResponseController(w).SetWriteDeadline(deadline))
+	assert.Equal(t, deadline, dst.deadline)
+	err := http.NewResponseController(Wrap(httptest.NewRecorder())).SetWriteDeadline(deadline)
+	assert.ErrorIs(t, err, http.ErrNotSupported)
 }

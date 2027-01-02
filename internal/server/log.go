@@ -134,6 +134,8 @@ type statusRecorder struct {
 	wroteHeader bool
 }
 
+func (sr *statusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWriter }
+
 func (sr *statusRecorder) WriteHeader(code int) {
 	// 1xx interim responses (100 Continue when the client sent Expect:
 	// 100-continue) precede the real status. Forward them without recording.

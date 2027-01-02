@@ -1,6 +1,7 @@
 package swaputil
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -9,10 +10,12 @@ import (
 	"html"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -47,6 +50,65 @@ var (
 	ErrModelPaused       = fmt.Errorf("model inference is paused")
 	ErrLocksUnreadable   = fmt.Errorf("inference locks could not be read")
 )
+
+// BoundCanceledWrite interrupts a blocked client write after cancellation,
+// allowing a final flush first. Call the returned function before the handler
+// returns so that the callback cannot outlive the ResponseWriter.
+func BoundCanceledWrite(ctx context.Context, w http.ResponseWriter, tlsHTTP1 bool) func() {
+	const grace = 250 * time.Millisecond
+	done := make(chan struct{})
+	var finished chan struct{}
+	if tlsHTTP1 {
+		finished = make(chan struct{})
+	}
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		ctrl := http.NewResponseController(w)
+		if err := ctrl.SetWriteDeadline(time.Now().Add(grace)); err != nil || !tlsHTTP1 {
+			return
+		}
+		// After a failed chunk write, net/http closes the TLS connection.
+		// Its close_notify alert sets a fresh five-second write deadline.
+		select {
+		case <-finished:
+		case <-time.After(2 * grace):
+			_ = ctrl.SetWriteDeadline(time.Now())
+		}
+	})
+	return func() {
+		if !stop() {
+			if finished != nil {
+				close(finished)
+			}
+			<-done
+		}
+	}
+}
+
+// UpgradeWriter closes the downstream connection on cancellation. Closing
+// only the upstream can leave both proxy copy loops waiting for the client.
+type UpgradeWriter struct {
+	http.ResponseWriter
+	Context context.Context
+	stop    func() bool
+}
+
+func (w *UpgradeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *UpgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.stop = context.AfterFunc(w.Context, func() { conn.Close() })
+	}
+	return conn, rw, err
+}
+
+// StopWatching detaches the cancellation callback after proxying.
+func (w *UpgradeWriter) StopWatching() {
+	if w.stop != nil {
+		w.stop()
+	}
+}
 
 // IsWebSocketUpgrade reports whether r contains a valid websocket protocol
 // upgrade request. Header token comparisons are case-insensitive and support

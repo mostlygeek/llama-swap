@@ -1,7 +1,10 @@
 package router
 
 import (
+	"bufio"
 	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -679,13 +682,27 @@ func TestPeer_ServeHTTP_ShutdownTimeoutCancelsInflight(t *testing.T) {
 	wg.Wait()
 }
 
+func TestPeer_IdleShutdown(t *testing.T) {
+	// A drained local server can pass the peer router a nearly spent
+	// budget. No waiter needs scheduling when there are no requests.
+	pr, err := NewPeer(config.Config{}, testLogger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pr.Shutdown(time.Nanosecond); err != nil {
+		t.Fatalf("no inflight requests: %v", err)
+	}
+}
+
 func TestPeer_ShutdownTimeoutBoundsInflightWait(t *testing.T) {
 	pr, err := NewPeer(config.Config{}, testLogger)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	pr.inflight.Add(1)
+	if !pr.beginRequest() {
+		t.Fatal("expected request admission")
+	}
 	shutdownDone := make(chan error, 1)
 	go func() {
 		shutdownDone <- pr.Shutdown(50 * time.Millisecond)
@@ -697,12 +714,69 @@ func TestPeer_ShutdownTimeoutBoundsInflightWait(t *testing.T) {
 			t.Fatalf("Shutdown error = %v, want timeout", err)
 		}
 	case <-time.After(time.Second):
-		pr.inflight.Done()
+		pr.endRequest()
 		t.Fatal("Shutdown remained blocked on an inflight request after its deadline")
 	}
-	pr.inflight.Done()
+	pr.endRequest()
 }
 
+type blockedPeerUpgrade struct {
+	*httptest.ResponseRecorder
+	conn    net.Conn
+	started chan struct{}
+}
+
+func (w *blockedPeerUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	close(w.started)
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
+}
+
+func TestPeer_ShutdownReleasesUpgrade(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		io.Copy(io.Discard, conn)
+	}))
+	defer up.Close()
+	cfg := loadPeerConfig(t, "peers:\n  worker: {proxy: '"+up.URL+"', models: ['rt']}\n")
+	peer, err := NewPeer(cfg, testLogger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/realtime?model=worker%2Frt", nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req = req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: "worker/rt", ModelID: "worker/rt"}))
+	out, client := net.Pipe()
+	defer out.Close()
+	defer client.Close()
+	w := &blockedPeerUpgrade{httptest.NewRecorder(), out, make(chan struct{})}
+	go peer.ServeHTTP(w, req)
+	select {
+	case <-w.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upgrade not started")
+	}
+	// The client leaves the handshake unread. Closing only the upstream
+	// cannot release a blocked write to this end of the tunnel.
+	stopped := make(chan error, 1)
+	go func() { stopped <- peer.Shutdown(0) }()
+	select {
+	case err = <-stopped:
+	case <-time.After(time.Second):
+		t.Error("shutdown still waiting on the upgraded connection")
+		client.Close()
+		err = <-stopped
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 func TestPeer_ShutdownMultiple(t *testing.T) {
 	pr, err := NewPeer(config.Config{}, testLogger)
 	if err != nil {
