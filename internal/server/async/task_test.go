@@ -241,6 +241,70 @@ func TestAsync_PollErrors(t *testing.T) {
 	})
 }
 
+func TestAsync_RetentionReleasesWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := NewTracker(nopLogger{})
+		defer tr.Close()
+		task := tr.Track(&fakeBackend{id: "a"}, Status{State: Failed}, nil, nil)
+		<-task.Done()
+		returned := make(chan struct{})
+		go func() { tr.wg.Wait(); close(returned) }()
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Error("finished task still occupies a tracking goroutine")
+		}
+		got, ok := tr.Lookup("a")
+		assert.True(t, ok)
+		assert.Same(t, task, got)
+		pass(retention)
+		_, ok = tr.Lookup("a")
+		assert.False(t, ok)
+	})
+}
+
+func TestAsync_RetainedReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := NewTracker(nopLogger{})
+		first := tr.Track(&fakeBackend{id: "a"}, Status{State: Failed}, nil, nil)
+		<-first.Done()
+		pass(time.Hour)
+		next := tr.Track(&fakeBackend{id: "a"}, Status{State: Failed}, nil, nil)
+		<-next.Done()
+		pass(retention - time.Hour)
+		got, ok := tr.Lookup("a")
+		assert.True(t, ok)
+		assert.Same(t, next, got)
+		tr.Close()
+		_, ok = tr.Lookup("a")
+		assert.False(t, ok)
+	})
+}
+
+func TestAsync_DrainWaitsForGeneration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := NewTracker(nopLogger{})
+		defer tr.Close()
+		before, after := &fakeBackend{id: "before"}, &fakeBackend{id: "after"}
+		before.set(Running)
+		after.set(Running)
+		a := tr.Track(before, Status{State: Running}, nil, nil)
+		tr.Drain()
+		b := tr.Track(after, Status{State: Running}, nil, nil)
+		pass(pollInterval)
+		assert.False(t, isDone(a))
+		assert.False(t, isDone(b))
+		before.set(Completed)
+		after.set(Completed)
+		pass(pollInterval)
+		assert.True(t, isDone(a))
+		assert.True(t, isDone(b))
+		assert.Zero(t, before.cancels.Load())
+		assert.Zero(t, after.cancels.Load())
+	})
+}
+
 func TestAsync_SameIDReplaces(t *testing.T) {
 	first := &fakeBackend{id: "a"}
 	testTracker(t, first, func(tr *Tracker, j Task) {
@@ -266,12 +330,12 @@ func TestAsync_TrackAfterClose(t *testing.T) {
 func TestAsync_Cancel(t *testing.T) {
 	backend := &fakeBackend{id: "a", wait: time.Hour, cancelErr: errors.New("refused")}
 	testTracker(t, backend, func(tr *Tracker, j Task) {
-		assert.Error(t, j.Cancel(t.Context()))
+		assert.Error(t, j.Cancel(context.Background()))
 		synctest.Wait()
 		assert.False(t, isDone(j), "a task that could not be cancelled is still running")
 
 		backend.cancelErr = nil
-		assert.NoError(t, j.Cancel(t.Context()))
+		assert.NoError(t, j.Cancel(context.Background()))
 		synctest.Wait()
 		assert.True(t, isDone(j))
 		_, ok := tr.Lookup("a")
@@ -283,7 +347,7 @@ func TestAsync_CancelFollowsUntilStopped(t *testing.T) {
 	b := &fakeBackend{id: "a", slowCancel: true}
 	b.set(Running)
 	testTracker(t, b, func(tr *Tracker, j Task) {
-		assert.NoError(t, j.Cancel(t.Context()))
+		assert.NoError(t, j.Cancel(context.Background()))
 		pass(10 * time.Second)
 		assert.False(t, isDone(j), "the model is busy until the work stopped")
 		b.set(Failed)
@@ -300,7 +364,7 @@ func TestAsync_CancelledTaskThatCompletes(t *testing.T) {
 	testTracker(t, b, func(tr *Tracker, j Task) {
 		pass(pollInterval)
 		b.set(Completed) // before the tracker noticed
-		assert.NoError(t, j.Cancel(t.Context()))
+		assert.NoError(t, j.Cancel(context.Background()))
 		pass(pollInterval)
 		assert.True(t, isDone(j), "nobody waits for the result of a cancelled task")
 	})
@@ -312,7 +376,7 @@ func TestAsync_CancelCompletedKeepsResult(t *testing.T) {
 		backend.set(Completed)
 		pass(pollInterval)
 		assert.False(t, isDone(j))
-		assert.NoError(t, j.Cancel(t.Context()))
+		assert.NoError(t, j.Cancel(context.Background()))
 		synctest.Wait()
 		assert.True(t, isDone(j))
 		assert.Zero(t, backend.cancels.Load())
@@ -334,5 +398,57 @@ func TestAsync_ChangedReportsNewStatusOnly(t *testing.T) {
 		pass(pollInterval)
 		assert.Equal(t, []State{Running, Completed}, got)
 		tr.Close()
+	})
+}
+
+type stalledCancelBackend struct{ *fakeBackend }
+
+func (b stalledCancelBackend) Cancel(ctx context.Context) (bool, error) {
+	b.cancels.Add(1)
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+func TestAsync_CancelStopsWhenJobEnds(t *testing.T) {
+	for _, state := range []State{Gone, Failed} {
+		t.Run(state.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tr := NewTracker(nopLogger{})
+				defer tr.Close()
+				b := stalledCancelBackend{&fakeBackend{id: "a"}}
+				j := tr.Track(b, Status{}, nil, nil)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				result := make(chan error, 1)
+				go func() { result <- j.Cancel(ctx) }()
+				synctest.Wait()
+				assert.EqualValues(t, 1, b.cancels.Load())
+				b.set(state)
+				pass(pollInterval)
+				assert.True(t, isDone(j))
+				select {
+				case err := <-result:
+					assert.NoError(t, err)
+				default:
+					t.Error("backend cancellation still running after task ended")
+				}
+			})
+		})
+	}
+}
+
+func TestAsync_CancelCallerLeavesTaskRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := NewTracker(nopLogger{})
+		defer tr.Close()
+		b := stalledCancelBackend{&fakeBackend{id: "a"}}
+		j := tr.Track(b, Status{}, nil, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		result := make(chan error, 1)
+		go func() { result <- j.Cancel(ctx) }()
+		synctest.Wait()
+		cancel()
+		assert.ErrorIs(t, <-result, context.Canceled)
+		assert.False(t, isDone(j))
 	})
 }

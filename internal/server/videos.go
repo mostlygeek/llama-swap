@@ -302,9 +302,16 @@ func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.
 	row = s.inflight.AddJob(r, inflightJob(backend.ID(), status))
 	close(listed)
 	go func() {
-		<-task.Done()
-		s.inflight.Remove(row)
+		select {
+		case <-task.Done():
+		case <-lease.Exited():
+			// A lost job cannot be collected. Stop its poll without
+			// touching a replacement that may have reused the ID.
+			task.Remove()
+			<-task.Done()
+		}
 		lease.Release()
+		s.inflight.Remove(row)
 	}()
 }
 

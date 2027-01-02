@@ -71,6 +71,8 @@ type Task interface {
 	// its result was collected or given up on, or it was cancelled. Status
 	// can say Completed well before that.
 	Done() <-chan struct{}
+	// Remove forgets this task without cancelling its work on the backend.
+	Remove()
 	// Cancel stops the task and forgets it. When the backend needs time to
 	// stop, the task is followed until it did. A task that has already ended
 	// only stops needing its model; the backend is not asked to delete its
@@ -119,17 +121,18 @@ type task struct {
 	backend Backend
 	tracker *Tracker
 	changed func(Status)
-	stop    context.CancelFunc
+	// Under tracker.mu, stop cancels polling or stops the retention timer.
+	stop func()
 
 	done      chan struct{}
 	closeDone func()
 	// collected is done when the result was delivered or the task is no longer
-	// followed. Polls use it, so that a slow one does not hold the model.
+	// followed. Polls and cancellation requests must not outlive that wait.
 	collected      context.Context
 	closeCollected func()
 
-	// cancelled is set when the work was asked to stop but goes on for a while.
-	cancelled atomic.Bool
+	// Keep following an unfinished task, but skip waiting for a download.
+	skipCollection atomic.Bool
 
 	mu     sync.Mutex
 	status Status
@@ -139,6 +142,8 @@ func (tk *task) ID() string            { return tk.backend.ID() }
 func (tk *task) Model() string         { return tk.backend.Model() }
 func (tk *task) Backend() Backend      { return tk.backend }
 func (tk *task) Done() <-chan struct{} { return tk.done }
+
+func (tk *task) Remove() { tk.tracker.forget(tk) }
 
 func (tk *task) Status() Status {
 	tk.mu.Lock()
@@ -157,28 +162,34 @@ func (tk *task) setStatus(status Status) {
 }
 
 func (tk *task) Cancel(ctx context.Context) error {
-	if tk.Status().State.Ended() {
+	if tk.Status().State.Ended() || tk.collected.Err() != nil {
 		tk.closeCollected()
 		return nil
 	}
-	stopped, err := tk.backend.Cancel(ctx)
+	// The backend request also holds the model. A poll may find the job
+	// gone while the cancellation is still waiting for a response.
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(tk.collected, cancel)
+	defer stop()
+	stopped, err := tk.backend.Cancel(request)
+	if tk.collected.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}
 	if stopped {
-		tk.tracker.forget(tk)
+		tk.Remove()
 	} else {
-		tk.setCancelled()
+		tk.stopWaiting()
 	}
 	return nil
 }
 
-// setCancelled keeps the task from waiting for its result to be collected: the
-// work can complete before it gets to stop, and nobody wants that result.
-func (tk *task) setCancelled() {
-	// Check the status after setting cancelled, as follow does it the other
-	// way around.
-	tk.cancelled.Store(true)
+// Set the flag before checking the status. follow checks them in reverse.
+func (tk *task) stopWaiting() {
+	tk.skipCollection.Store(true)
 	if tk.Status().State.Ended() {
 		tk.closeCollected()
 	}
@@ -187,18 +198,16 @@ func (tk *task) setCancelled() {
 // Tracker follows tasks from creation until they are forgotten.
 type Tracker struct {
 	logger Logger
-	ctx    context.Context
-	stop   context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu     sync.Mutex
-	closed bool
-	tasks  map[string]*task
+	mu       sync.Mutex
+	closed   bool
+	draining bool
+	tasks    map[string]*task
 }
 
 func NewTracker(logger Logger) *Tracker {
-	ctx, stop := context.WithCancel(context.Background())
-	return &Tracker{logger: logger, ctx: ctx, stop: stop, tasks: make(map[string]*task)}
+	return &Tracker{logger: logger, tasks: make(map[string]*task)}
 }
 
 // Track follows a task that starts out as status. changed, if not nil, is
@@ -206,7 +215,7 @@ func NewTracker(logger Logger) *Tracker {
 // ended, if not nil, is called once, right before Done is closed. Close waits for
 // it. A task with the ID of one already tracked replaces it.
 func (t *Tracker) Track(backend Backend, status Status, changed func(Status), ended func()) Task {
-	ctx, stop := context.WithCancel(t.ctx)
+	ctx, stop := context.WithCancel(context.Background())
 	tk := &task{
 		backend: backend,
 		tracker: t,
@@ -215,13 +224,14 @@ func (t *Tracker) Track(backend Backend, status Status, changed func(Status), en
 		done:    make(chan struct{}),
 		status:  status,
 	}
+	tk.collected, tk.closeCollected = context.WithCancel(ctx)
 	tk.closeDone = sync.OnceFunc(func() {
+		tk.closeCollected()
 		if ended != nil {
 			ended()
 		}
 		close(tk.done)
 	})
-	tk.collected, tk.closeCollected = context.WithCancel(ctx)
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -229,6 +239,9 @@ func (t *Tracker) Track(backend Backend, status Status, changed func(Status), en
 		stop()
 		tk.closeDone()
 		return tk
+	}
+	if t.draining {
+		tk.stopWaiting()
 	}
 	if old, ok := t.tasks[tk.ID()]; ok {
 		old.stop()
@@ -267,7 +280,7 @@ func (t *Tracker) Cancelled(id string) {
 	tk, ok := t.tasks[id]
 	t.mu.Unlock()
 	if ok {
-		tk.setCancelled()
+		tk.stopWaiting()
 	}
 }
 
@@ -281,33 +294,55 @@ func (t *Tracker) Remove(id string) {
 	}
 }
 
+// Drain keeps following active jobs but stops waiting for future downloads.
+// A create request already in progress can register its job after Drain.
+func (t *Tracker) Drain() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.draining {
+		return
+	}
+	t.draining = true
+	for _, tk := range t.tasks {
+		tk.stopWaiting()
+	}
+}
+
 // Close forgets every task and returns once all of them are done.
 func (t *Tracker) Close() {
 	t.mu.Lock()
 	t.closed = true
+	for _, tk := range t.tasks {
+		tk.stop()
+	}
+	clear(t.tasks)
 	t.mu.Unlock()
-	t.stop()
 	t.wg.Wait()
 }
 
 func (t *Tracker) follow(ctx context.Context, tk *task) {
-	defer t.forget(tk)
 	defer tk.closeDone()
 
 	state := t.pollUntilEnded(ctx, tk)
-	if state == Completed && !tk.cancelled.Load() {
+	if state == Completed && !tk.skipCollection.Load() {
 		state = t.waitForCollection(tk)
 	}
 	if ctx.Err() != nil || state == Gone {
+		t.forget(tk)
 		t.logger.Infof("async task %s: removed, done with model %s", tk.ID(), tk.Model())
 		return
 	}
 	tk.closeDone()
 	t.logger.Infof("async task %s: %s, done with model %s", tk.ID(), state, tk.Model())
 
-	select {
-	case <-time.After(retention):
-	case <-ctx.Done():
+	// Retain the result without parking a goroutine for each finished
+	// task. Removal or replacement may have already ended this task.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.tasks[tk.ID()] == tk {
+		tk.stop()
+		timer := time.AfterFunc(retention, func() { t.forget(tk) })
+		tk.stop = func() { timer.Stop() }
 	}
 }
 
@@ -380,10 +415,10 @@ func (t *Tracker) pollUntilEnded(ctx context.Context, tk *task) State {
 
 // forget stops following tk and drops it, unless another task has taken its ID.
 func (t *Tracker) forget(tk *task) {
-	tk.stop()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.tasks[tk.ID()] == tk {
+		tk.stop()
 		delete(t.tasks, tk.ID())
 	}
 }

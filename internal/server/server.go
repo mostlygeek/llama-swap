@@ -763,11 +763,15 @@ func tailcatModelAllowed(models []string, id string) bool {
 	return false
 }
 
-// CloseStreams cancels long-lived response streams (Server-Sent Events) so a
-// graceful httpServer.Shutdown can drain without blocking on them. It does not
-// tear down routers; call Shutdown for that. Safe to call repeatedly.
+// CloseStreams ends long-lived streams and stops waiting for new downloads
+// so graceful HTTP shutdown can drain queued requests. Active jobs and
+// transfers keep their model. It is safe to call repeatedly. Call Shutdown
+// to stop the routers.
 func (s *Server) CloseStreams() {
 	s.shutdownFn()
+	if s.tasks != nil {
+		s.tasks.Drain()
+	}
 }
 
 // Shutdown stops the local and peer routers in parallel. It is idempotent;

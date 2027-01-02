@@ -111,6 +111,10 @@ held until the video is downloaded, the job is cancelled, or the server no longe
 has the video. With no other model waiting, the video stays available until the
 model is unloaded or the server discards it.
 
+During graceful shutdown, llama-swap stops waiting for new downloads, even
+with `async.wait: 0`. It continues to follow running jobs and lets downloads
+already in progress finish within the shutdown timeout.
+
 ## How many jobs at once
 
 A job uses one slot of the model's `concurrencyLimit` (default 10) until it

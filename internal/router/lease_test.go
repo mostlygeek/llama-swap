@@ -234,3 +234,51 @@ func (l *lateRequests) isClosed() bool {
 	defer l.mu.Unlock()
 	return l.closed
 }
+
+func TestBaseRouter_UnloadReleasesLateDownload(t *testing.T) {
+	testLateDownloadAfterStop(t, func(b *baseRouter, _ *fakeProcess) { b.Unload(time.Second, "a") })
+}
+
+func TestBaseRouter_ExitReleasesLateDownload(t *testing.T) {
+	testLateDownloadAfterStop(t, func(_ *baseRouter, a *fakeProcess) { a.setState(process.StateStopped) })
+}
+
+func testLateDownloadAfterStop(t *testing.T, stop func(*baseRouter, *fakeProcess)) {
+	t.Helper()
+	for _, name := range []string{"waiting swap", "replacement process"} {
+		t.Run(name, func(t *testing.T) {
+			a, other := newFakeProcess("a"), newFakeProcess("b")
+			a.markReady()
+			other.autoReady = true
+			b := newTestBase(t, map[string]process.Process{"a": a, "b": other},
+				&stubPlanner{evict: map[string][]string{"b": {"a"}}})
+			_, served, finish := lateRequest(t, b, a)
+			defer finish()
+			if name == "replacement process" {
+				stop(b, a)
+				a.markReady()
+			}
+			swapped := serveAsync(t, b, "b")
+			if name == "waiting swap" {
+				for deadline := time.Now().Add(time.Second); !b.lateRequests("a").isClosed(); time.Sleep(time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("swap did not start draining")
+					}
+				}
+				stop(b, a)
+			}
+			select {
+			case code := <-swapped:
+				if code != http.StatusOK {
+					t.Fatalf("status=%d", code)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("swap still waiting for a stopped process's client")
+			}
+			finish()
+			if !<-served {
+				t.Error("original request was not served")
+			}
+		})
+	}
+}
