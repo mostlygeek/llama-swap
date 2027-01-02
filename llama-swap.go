@@ -125,6 +125,26 @@ func configStorePaths(cfg config.Config) storePaths {
 	}
 }
 
+// A spelling change must not reopen a live database and mark its
+// unfinished activity as interrupted.
+func (p storePaths) sameFiles(other storePaths) bool {
+	same := func(a, b string) bool {
+		if a == b {
+			return true
+		}
+		if a == "" || b == "" {
+			return false
+		}
+		left, err := os.Stat(a)
+		if err != nil {
+			return false
+		}
+		right, err := os.Stat(b)
+		return err == nil && os.SameFile(left, right)
+	}
+	return same(p.activity, other.activity) && same(p.captures, other.captures)
+}
+
 // A store can span several server reloads. Its owner holds one reference
 // until the paths change or the service stops. Each admitted HTTP request
 // keeps its store alive through the activity and capture writes that follow
@@ -480,7 +500,7 @@ func main() {
 		activeMu.RUnlock()
 
 		newStore := currentStore
-		storeChanged := newStorePaths != currentStorePaths
+		storeChanged := !newStorePaths.sameFiles(currentStorePaths)
 		if storeChanged {
 			newStore, err = openStore(newStorePaths)
 			if err != nil {

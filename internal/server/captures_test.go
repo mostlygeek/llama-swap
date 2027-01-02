@@ -205,6 +205,27 @@ func TestServer_CaptureDisabledAfterReload(t *testing.T) {
 	}
 }
 
+func TestServer_CapturePrunerHandoff(t *testing.T) {
+	log := logmon.NewWriter(io.Discard)
+	defer log.Close()
+	old := newTestMetricsMonitor(t, log, 100, 1)
+	next := newMetricsMonitor(log, 100, 8, old.store)
+	defer next.Close()
+	old.requestCapturePrune()
+	current := &Server{metrics: next}
+	current.TakeOverRetention(&Server{metrics: old})
+	select {
+	case <-old.pruneDone:
+	default:
+		t.Fatal("old pruner still applying the smaller limit after handoff")
+	}
+	select {
+	case <-next.pruneDone:
+		t.Fatal("stopped the current pruner")
+	default:
+	}
+}
+
 func TestServer_CapturePrunerClose(t *testing.T) {
 	mm := newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 100, 1)
 	if err := mm.Close(); err != nil {

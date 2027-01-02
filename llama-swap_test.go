@@ -292,3 +292,16 @@ func TestStoreHandle_WaitsForLastRequest(t *testing.T) {
 	_, _, err = h.db.Captures().Get(ctx, "missing")
 	require.Error(t, err)
 }
+
+func TestStorePaths_EquivalentFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	a := storePaths{activity: filepath.Join(dir, "rows.db"), captures: filepath.Join(dir, "body.db")}
+	h, err := openStore(a)
+	require.NoError(t, err)
+	defer h.Close()
+	assert.True(t, a.sameFiles(storePaths{activity: "rows.db", captures: "./body.db"}))
+	assert.False(t, a.sameFiles(storePaths{activity: "rows.db"}))
+	assert.False(t, a.sameFiles(storePaths{activity: "new.db", captures: "body.db"}))
+	assert.True(t, storePaths{}.sameFiles(storePaths{}))
+}

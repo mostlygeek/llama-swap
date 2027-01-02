@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 
 	"github.com/pressly/goose/v3"
@@ -29,14 +30,14 @@ var captureMigrationFS embed.FS
 // cache rows, and a separate one for request/response captures, so large
 // capture blobs never share a file with the activity log.
 type Store struct {
-	db         pools
-	capturesDB pools
-	inMemory   bool
-	dbPath     string
-	activity   *activityRepository
-	cache      *cacheRepository
-	keyValue   *keyValueRepository
-	captures   *captureRepository
+	db           pools
+	capturesDB   pools
+	inMemory     bool
+	activityFile os.FileInfo
+	activity     *activityRepository
+	cache        *cacheRepository
+	keyValue     *keyValueRepository
+	captures     *captureRepository
 }
 
 var _ store.Store = (*Store)(nil)
@@ -74,11 +75,18 @@ func New(path, capturesPath string) (*Store, error) {
 		db:         db,
 		capturesDB: capturesDB,
 		inMemory:   db.read == db.write,
-		dbPath:     strings.TrimSpace(path),
 		activity:   &activityRepository{db: db.write, read: db.read},
 		cache:      &cacheRepository{db: db.write, read: db.read},
 		keyValue:   &keyValueRepository{db: db.write, read: db.read},
 		captures:   captures,
+	}
+	if !s.inMemory {
+		// Cache the file identity once. Activity events can arrive long after
+		// a reload changed the spelling of the path or retired the connection.
+		s.activityFile, err = os.Stat(strings.TrimSpace(path))
+		if err != nil {
+			return fail(fmt.Errorf("stat activity database: %w", err))
+		}
 	}
 	if err := s.activity.interruptUnfinished(ctx); err != nil {
 		return fail(err)
@@ -184,7 +192,7 @@ func runMigrations(ctx context.Context, db *sql.DB, migrationsFS fs.FS, dir stri
 // stores never share row IDs, even though both have an empty path.
 func (s *Store) SharesActivity(other store.Store) bool {
 	o, ok := other.(*Store)
-	return ok && o != nil && (s == o || (s.dbPath != "" && s.dbPath == o.dbPath))
+	return ok && o != nil && (s == o || os.SameFile(s.activityFile, o.activityFile))
 }
 
 // Activity implements store.Store.

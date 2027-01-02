@@ -98,6 +98,9 @@ func newMetricsMonitor(logger *logmon.Monitor, maxMetrics int, captureBufferMB i
 // TakeOverRetention applies this server's limits to earlier requests.
 // Call before serving requests when a reload reuses the store.
 func (s *Server) TakeOverRetention(old *Server) {
+	// An in-progress prune still holds the previous limit. Stop it
+	// before publishing the new owner, even when the limit increases.
+	old.metrics.Close()
 	s.metrics.retentionOwner = old.metrics.retentionOwner
 	s.metrics.retentionOwner.Store(s.metrics)
 	// Cover writes between the new monitor's initial prune and the handoff.

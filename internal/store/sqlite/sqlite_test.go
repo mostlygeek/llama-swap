@@ -31,6 +31,13 @@ func TestStore_SharesActivity(t *testing.T) {
 	if !disk.SharesActivity(open(path, filepath.Join(dir, "captures.db"))) || disk.SharesActivity(open(filepath.Join(dir, "other.db"), "")) {
 		t.Fatal("only the activity file should determine row identity")
 	}
+	t.Chdir(dir)
+	for _, alias := range []string{"activity.db", "./activity.db"} {
+		if !disk.SharesActivity(open(alias, "")) {
+			t.Fatalf("missed activity on the same file through %q", alias)
+		}
+	}
+
 }
 
 func TestStore_ActivityOverview(t *testing.T) {
