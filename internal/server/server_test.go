@@ -714,3 +714,38 @@ func TestServer_MeteredTask(t *testing.T) {
 		assert.Equal(t, tt.want, task, "task %s", tt.path)
 	}
 }
+
+func TestServer_PreloadDoesNotRequestUpstreamRoot(t *testing.T) {
+	root := make(chan struct{}, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+		case "/":
+			root <- struct{}{}
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	// The video fixture has a single concurrency slot.
+	s := newVideoServerFor(t, 60, upstream.URL)
+	s.cfg.Hooks.OnStartup.Preload = []string{"video"}
+	events := make(chan bool, 1)
+	unsubscribe := event.On(func(e swaputil.ModelPreloadedEvent) {
+		if e.ModelName == "video" {
+			events <- e.Success
+		}
+	})
+	defer unsubscribe()
+	s.StartPreload()
+	select {
+	case <-root:
+		t.Fatal("preload would block on the upstream root")
+	case success := <-events:
+		assert.True(t, success)
+	case <-time.After(5 * time.Second):
+		t.Fatal("preload did not finish")
+	}
+}

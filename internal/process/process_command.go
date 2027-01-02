@@ -522,6 +522,11 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	// streaming termination is treated as a normal client/upstream disconnect.
 	// see: https://github.com/golang/go/issues/23643
 	handlerFn := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Preload only needs a ready process. An upstream may stream its
+		// root indefinitely, keeping the slot and delaying later preloads.
+		if data, ok := swaputil.ReadContext(r.Context()); ok && data.Preload {
+			return
+		}
 		defer func() {
 			if rec := recover(); rec != nil {
 				if rec == http.ErrAbortHandler {
