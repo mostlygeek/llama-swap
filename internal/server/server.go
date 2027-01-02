@@ -499,14 +499,12 @@ func stripAudioAPIPrefix(r *http.Request) {
 // global CORS middleware.
 func (s *Server) routes() {
 
-	modelMWs := []chain.Middleware{createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes())}
-	// globalConcurrencyLimit guards the top of the inference chain; a limit of
-	// 0 (the default) means no limit, so the handler is left out of the chain
-	// entirely rather than wrapping every request in a no-op semaphore.
+	prepare := s.createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes())
 	if s.cfg.GlobalConcurrencyLimit > 0 {
-		modelMWs = append(modelMWs, CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit))
+		prepare = CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit, prepare)
 	}
-	modelMWs = append(modelMWs,
+	modelChain := chain.New(
+		prepare,
 		CreateProfileMiddleware(s),
 		CreateSelectorMiddleware(s),
 		CreateRequestContextMiddleware(s.cfg),
@@ -515,7 +513,6 @@ func (s *Server) routes() {
 		CreateFormFilterMiddleware(s.cfg),
 		CreateMetricsMiddleware(s.metrics, s.cfg),
 	)
-	modelChain := chain.New(modelMWs...)
 
 	mux := http.NewServeMux()
 	rt := newRouteTable(mux, CreateAuthMiddleware(s.authHooks, s.grantHooks, s.uiSessions, s.logs.ProxyLogs), s.logs.ProxyLogs)
@@ -674,31 +671,26 @@ func (s *Server) ServeTailcatHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Requests about a generation job do not name a model; see handleGenerationJob.
-	if (inference || isGenerationCreate(r)) && r.Method != http.MethodOptions {
-		// Normalize first so the model lookup sees the same body format the
-		// model chain will. A body over the size cap gets a 413 so the client
-		// knows to send less; other body errors look like an unknown model.
-		if bodyErr := prepareModelBody(w, r, s.cfg.MaxRequestBodyBytes()); bodyErr != nil {
-			if bodyErr.status == http.StatusRequestEntityTooLarge {
-				swaputil.SendResponse(w, r, bodyErr.status, bodyErr.message)
-				return
-			}
-			http.NotFound(w, r)
-			return
-		}
-		model, err := swaputil.ExtractModel(r)
-		if bodyErr := bodyTooLargeFrom(err); bodyErr != nil {
-			swaputil.SendResponse(w, r, bodyErr.status, bodyErr.message)
-			return
-		}
-		if err != nil || !tailcatModelAllowed(tc.Models, model) {
-			http.NotFound(w, r)
-			return
-		}
+	// Check query models before a realtime upgrade. POST requests check
+	// their original model in the authenticated chain, before rewriting.
+	if inference && r.Method == http.MethodGet && !s.allowTailcatModel(w, r) {
+		return
 	}
 	r = r.WithContext(context.WithValue(r.Context(), tailcatRequestContextKey{}, true))
 	s.handler.ServeHTTP(w, r)
+}
+
+func (s *Server) allowTailcatModel(w http.ResponseWriter, r *http.Request) bool {
+	model, err := swaputil.ExtractModel(r)
+	if bodyErr := bodyTooLargeFrom(err); bodyErr != nil {
+		swaputil.SendResponse(w, r, bodyErr.status, bodyErr.message)
+		return false
+	}
+	if err != nil || !tailcatModelAllowed(s.cfg.Tailcat.Models, model) {
+		http.NotFound(w, r)
+		return false
+	}
+	return true
 }
 
 // tailcatClientAllowed reports whether the request's authenticated Tailcat
