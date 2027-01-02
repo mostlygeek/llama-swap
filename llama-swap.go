@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -162,6 +163,20 @@ func runValidate(configPath, configDir string, out io.Writer) int {
 	return 0
 }
 
+// reloadConfig advances the watcher baseline only after the replacement
+// server is installed. SIGHUP forces a rebuild even for identical input.
+func reloadConfig(path, dir string, active *[sha256.Size]byte, force bool, install func(config.Config) error) (bool, error) {
+	cfg, version, err := config.LoadConfigSnapshot(path, dir)
+	if err != nil || (!force && version == *active) {
+		return false, err
+	}
+	if err := install(cfg); err != nil {
+		return false, err
+	}
+	*active = version
+	return true, nil
+}
+
 func main() {
 	flagConfig := flag.String("config", "", "path to config file")
 	flagConfigDir := flag.String("config-dir", "", "directory of *.yml/*.yaml config files (additive to -config)")
@@ -170,7 +185,7 @@ func main() {
 	flagKeyFile := flag.String("tls-key-file", "", "TLS key file")
 	flagListenTailcat := flag.String("listen-tailcat", "", "path to Tailcat server PrivateKey JSON file")
 	flagVersion := flag.Bool("version", false, "show version and exit")
-	flagWatchConfig := flag.Bool("watch-config", false, "reload config on file change")
+	flagWatchConfig := flag.Bool("watch-config", false, "reload when the merged configuration changes")
 	flagValidate := flag.Bool("validate", false, "validate the config file and exit (without starting the server)")
 	flag.Parse()
 
@@ -204,7 +219,30 @@ func main() {
 		}
 	}
 
-	cfg, err := config.LoadConfigSources(*flagConfig, *flagConfigDir)
+	// An edit during startup must not become the first polling baseline.
+	var watch configwatcher.Prepared
+	if *flagWatchConfig {
+		var absConfigPath, absConfigDir string
+		var err error
+		if *flagConfig != "" {
+			absConfigPath, err = filepath.Abs(*flagConfig)
+			if err != nil {
+				slog.Error("watch-config: failed to resolve config path", "error", err)
+				os.Exit(1)
+			}
+		}
+
+		if *flagConfigDir != "" {
+			absConfigDir, err = filepath.Abs(*flagConfigDir)
+			if err != nil {
+				slog.Error("watch-config: failed to resolve config-dir path", "error", err)
+				os.Exit(1)
+			}
+		}
+		watch = configwatcher.Prepare(absConfigPath, absConfigDir, configwatcher.DefaultInterval)
+	}
+
+	cfg, activeVersion, err := config.LoadConfigSnapshot(*flagConfig, *flagConfigDir)
 	if err != nil {
 		slog.Error("failed to load config", "config", *flagConfig, "config-dir", *flagConfigDir, "error", err)
 		os.Exit(1)
@@ -363,35 +401,9 @@ func main() {
 		}),
 	}
 
-	// reload guards against overlapping reloads triggered by concurrent signals
-	// or file-watcher callbacks.
-	var reloading bool
-	var reloadMu sync.Mutex
-
-	reload := func() {
-		reloadMu.Lock()
-		if reloading {
-			reloadMu.Unlock()
-			return
-		}
-		reloading = true
-		reloadMu.Unlock()
-		defer func() {
-			reloadMu.Lock()
-			reloading = false
-			reloadMu.Unlock()
-		}()
-
-		proxyLog.Info("reloading configuration")
-
-		newCfg, err := config.LoadConfigSources(*flagConfig, *flagConfigDir)
-		if err != nil {
-			proxyLog.Warnf("failed to reload config: %v", err)
-			return
-		}
+	installConfig := func(newCfg config.Config) error {
 		if err := configureTailcatListener(&newCfg, *flagListenTailcat); err != nil {
-			proxyLog.Warnf("failed to reload config: %v", err)
-			return
+			return err
 		}
 
 		newStorePaths := configStorePaths(newCfg)
@@ -401,23 +413,22 @@ func main() {
 		currentTailcat := activeTailcat
 		activeMu.RUnlock()
 
+		var err error
 		newStore := currentStore
 		storeChanged := newStorePaths != currentStorePaths
 		if storeChanged {
 			newStore, err = openStore(newStorePaths)
 			if err != nil {
-				proxyLog.Warnf("failed to create new store during reload: %v", err)
-				return
+				return fmt.Errorf("create new store: %w", err)
 			}
 		}
 
 		newSrv, err := server.New(newCfg, logs, perfMon, newStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
 		if err != nil {
-			proxyLog.Warnf("failed to build new server during reload: %v", err)
 			if storeChanged {
 				newStore.Close()
 			}
-			return
+			return fmt.Errorf("build new server: %w", err)
 		}
 
 		if currentTailcat != nil {
@@ -454,44 +465,47 @@ func main() {
 			event.Emit(swaputil.ConfigFileChangedEvent{State: swaputil.ReloadingStateEnd})
 		})
 
-		proxyLog.Info("configuration reloaded")
+		return nil
+	}
+
+	// reload guards against overlapping reloads triggered by concurrent signals
+	// or file-watcher callbacks.
+	var reloading bool
+	var reloadMu sync.Mutex
+
+	reload := func(force bool) {
+		reloadMu.Lock()
+		if reloading {
+			reloadMu.Unlock()
+			return
+		}
+		reloading = true
+		reloadMu.Unlock()
+		defer func() {
+			reloadMu.Lock()
+			reloading = false
+			reloadMu.Unlock()
+		}()
+
+		proxyLog.Info("reloading configuration")
+
+		installed, err := reloadConfig(*flagConfig, *flagConfigDir, &activeVersion, force, installConfig)
+		switch {
+		case err != nil:
+			proxyLog.Warnf("failed to reload config: %v", err)
+		case installed:
+			proxyLog.Info("configuration reloaded")
+		default:
+			proxyLog.Info("configuration unchanged")
+		}
 	}
 
 	watcherCtx, watcherCancel := context.WithCancel(context.Background())
 	defer watcherCancel()
 
-	if *flagWatchConfig {
+	if watch != nil {
 		proxyLog.Info("watching configuration for changes (poll-based, 2s interval)")
-
-		if *flagConfig != "" {
-			absConfigPath, err := filepath.Abs(*flagConfig)
-			if err != nil {
-				slog.Error("watch-config: failed to resolve config path", "error", err)
-				os.Exit(1)
-			}
-			go func() {
-				(&configwatcher.Watcher{
-					Path:     absConfigPath,
-					Interval: configwatcher.DefaultInterval,
-					OnChange: reload,
-				}).Run(watcherCtx)
-			}()
-		}
-
-		if *flagConfigDir != "" {
-			absConfigDir, err := filepath.Abs(*flagConfigDir)
-			if err != nil {
-				slog.Error("watch-config: failed to resolve config-dir path", "error", err)
-				os.Exit(1)
-			}
-			go func() {
-				(&configwatcher.DirWatcher{
-					Path:     absConfigDir,
-					Interval: configwatcher.DefaultInterval,
-					OnChange: reload,
-				}).Run(watcherCtx)
-			}()
-		}
+		go watch(watcherCtx, func() { reload(false) })
 	}
 
 	sigChan := make(chan os.Signal, 1)
@@ -530,7 +544,7 @@ func main() {
 			switch sig {
 			case syscall.SIGHUP:
 				proxyLog.Info("received SIGHUP, reloading config")
-				go reload()
+				go reload(true)
 			case syscall.SIGINT, syscall.SIGTERM:
 				proxyLog.Infof("received signal %v, shutting down", sig)
 				watcherCancel()

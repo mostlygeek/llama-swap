@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -220,4 +221,49 @@ func TestListenURL(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, listenURL(tt.scheme, tt.addr), "addr %q", tt.addr)
 	}
+}
+
+func TestReloadConfig_RebuildOnlyAfterChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	write := func(yaml string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(yaml), 0600))
+	}
+	const initial = "healthCheckTimeout: 30\nmodels: {m: {cmd: serve, proxy: http://127.0.0.1:8080}}\n"
+	write(initial)
+	_, active, err := config.LoadConfigSnapshot(path, "")
+	require.NoError(t, err)
+	builds := 0
+	reload := func(force bool) (bool, error) {
+		return reloadConfig(path, "", &active, force, func(cfg config.Config) error {
+			builds++
+			if cfg.HealthCheckTimeout == 31 {
+				return errors.New("cannot install server")
+			}
+			return nil
+		})
+	}
+	check := func(force bool, want bool, calls int) {
+		t.Helper()
+		installed, err := reload(force)
+		require.NoError(t, err)
+		require.Equal(t, want, installed)
+		require.Equal(t, calls, builds)
+	}
+	write(initial)
+	check(false, false, 0)
+	write("models: [")
+	_, err = reload(false)
+	require.Error(t, err)
+	write(initial)
+	check(false, false, 0)
+	write(strings.Replace(initial, "30", "31", 1))
+	_, err = reload(false)
+	require.ErrorContains(t, err, "cannot install")
+	write(initial)
+	check(false, false, 1)
+	check(true, true, 2)
+	write(strings.Replace(initial, "30", "32", 1))
+	check(false, true, 3)
+	check(false, false, 3)
 }

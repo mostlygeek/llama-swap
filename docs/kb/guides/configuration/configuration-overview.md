@@ -4,7 +4,7 @@ summary: Start with one small config.yaml, get the Docs agent running, then grow
 category: guides
 tags: [getting-started, configuration, minimal, docs-agent, cmd]
 config_keys: [models.*.cmd, models.*.capabilities]
-updated: 2026-12-12
+updated: 2026-12-30
 ---
 
 # Configuration overview
@@ -99,6 +99,14 @@ same real settings instead of guessing.
 llama-swap has, each with its own comment. It's long and covers advanced
 cases most configs never touch — treat it as a reference to search, not
 something to read top to bottom.
+
+## Reloading a watched configuration
+
+With `-watch-config`, rewriting the same merged YAML leaves running models
+alone. This also applies when you restore the last working configuration
+after a failed edit. A change to the merged YAML still reloads the whole
+configuration and can unload models. On Unix, send `SIGHUP` to force a
+reload even if the YAML has not changed.
 
 ## Related
 

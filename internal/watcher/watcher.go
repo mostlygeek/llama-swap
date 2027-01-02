@@ -22,64 +22,96 @@ type Watcher struct {
 	OnChange func()
 }
 
-type snapshot struct {
-	exists  bool
-	modTime time.Time
-	size    int64
-}
-
 // Run blocks until ctx is canceled. It polls Path on Interval and invokes
-// OnChange whenever the file's modification time or size changes, or when
+// OnChange when the file is replaced, its modification time or size changes, or when
 // the file reappears after being missing. The baseline poll establishes
 // initial state and does not fire OnChange.
 func (w *Watcher) Run(ctx context.Context) {
-	interval := w.Interval
+	Prepare(w.Path, "", w.Interval)(ctx, w.OnChange)
+}
+
+// Prepared starts polling a previously sampled set of config sources.
+type Prepared func(ctx context.Context, onChange func())
+
+type sources struct {
+	file os.FileInfo
+	dir  dirSnapshot
+}
+
+// Prepare samples both sources before the initial load. A single ticker
+// checks them together because every reload reads the whole configuration.
+func Prepare(path, dir string, interval time.Duration) Prepared {
 	if interval <= 0 {
 		interval = DefaultInterval
 	}
-
-	prev := stat(w.Path)
-
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			cur := stat(w.Path)
-			if changed(prev, cur) && w.OnChange != nil {
-				w.OnChange()
+	scan := func() sources {
+		var s sources
+		if path != "" {
+			s.file = stat(path)
+		}
+		if dir != "" {
+			s.dir = scanDir(dir)
+		}
+		return s
+	}
+	initial := scan()
+	return func(ctx context.Context, onChange func()) {
+		prev := initial
+		var pendingFile, pendingDir bool
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				cur := scan()
+				fileChanged := changed(prev.file, cur.file)
+				dirChanged := len(cur.dir.names) > 0 && !prev.dir.equal(cur.dir)
+				// A disappearing source stays quiet. If a file was just
+				// truncated, wait one poll for the write to finish. A stable
+				// empty file is a valid edit, even with no further changes.
+				// Keep each edited source pending until both are ready. If a
+				// truncated fragment disappears, the base edit still matters.
+				pendingFile = fileChanged || (pendingFile && cur.file != nil)
+				pendingDir = dirChanged || (pendingDir && len(cur.dir.names) > 0)
+				prevDir := prev.dir
+				prev = cur
+				if (fileChanged && cur.file.Size() == 0) || (dirChanged && cur.dir.hasNewEmptyFile(prevDir)) {
+					continue
+				}
+				if (pendingFile || pendingDir) && onChange != nil {
+					pendingFile, pendingDir = false, false
+					onChange()
+				}
 			}
-			prev = cur
 		}
 	}
 }
 
-func stat(path string) snapshot {
+func stat(path string) os.FileInfo {
 	fi, err := os.Stat(path)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("configwatcher: stat %s: %v", path, err)
 		}
-		return snapshot{}
+		return nil
 	}
-	return snapshot{
-		exists:  true,
-		modTime: fi.ModTime(),
-		size:    fi.Size(),
-	}
+	// On Windows, os.Stat defers reading the file ID until SameFile.
+	// Cache it now, while the path still points to the sampled file.
+	os.SameFile(fi, fi)
+	return fi
 }
 
-func changed(prev, cur snapshot) bool {
+func changed(prev, cur os.FileInfo) bool {
 	// Present → missing: stay quiet (likely a transient rename-style write).
 	// Missing → present: fire so we reload as soon as the file comes back.
-	if !cur.exists {
+	if cur == nil {
 		return false
 	}
-	if !prev.exists {
+	if prev == nil {
 		return true
 	}
-	return !prev.modTime.Equal(cur.modTime) || prev.size != cur.size
+	// Atomic replacements can preserve both size and modification time.
+	return prev.Size() != cur.Size() || !prev.ModTime().Equal(cur.ModTime()) || !os.SameFile(prev, cur)
 }

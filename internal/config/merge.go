@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,8 +34,25 @@ var identityMapPaths = map[string]bool{
 // merged in sorted filename order. The merged document is passed through the
 // existing LoadConfigFromReader pipeline unchanged.
 func LoadConfigSources(configPath, configDir string) (Config, error) {
+	cfg, _, err := LoadConfigSnapshot(configPath, configDir)
+	return cfg, err
+}
+
+// LoadConfigSnapshot also identifies the merged YAML that produced cfg.
+// The watcher can compare it with the last successful load without reading
+// the files again or comparing runtime state attached to a live Config.
+func LoadConfigSnapshot(configPath, configDir string) (Config, [sha256.Size]byte, error) {
+	data, err := mergedConfigYAML(configPath, configDir)
+	if err != nil {
+		return Config{}, [sha256.Size]byte{}, err
+	}
+	cfg, err := LoadConfigFromReader(bytes.NewReader(data))
+	return cfg, sha256.Sum256(data), err
+}
+
+func mergedConfigYAML(configPath, configDir string) ([]byte, error) {
 	if configPath == "" && configDir == "" {
-		return Config{}, fmt.Errorf("at least one of -config or -config-dir must be provided")
+		return nil, fmt.Errorf("at least one of -config or -config-dir must be provided")
 	}
 
 	var sourcePaths []string
@@ -45,21 +64,21 @@ func LoadConfigSources(configPath, configDir string) (Config, error) {
 	if configDir != "" {
 		dirFiles, err := listYAMLFiles(configDir)
 		if err != nil {
-			return Config{}, fmt.Errorf("-config-dir %s: %w", configDir, err)
+			return nil, fmt.Errorf("-config-dir %s: %w", configDir, err)
 		}
 
 		if configPath != "" {
 			absConfig, err := filepath.Abs(configPath)
 			if err != nil {
-				return Config{}, fmt.Errorf("failed to resolve -config path: %w", err)
+				return nil, fmt.Errorf("failed to resolve -config path: %w", err)
 			}
 			for _, f := range dirFiles {
 				absF, err := filepath.Abs(f)
 				if err != nil {
-					return Config{}, fmt.Errorf("failed to resolve config dir file %s: %w", f, err)
+					return nil, fmt.Errorf("failed to resolve config dir file %s: %w", f, err)
 				}
 				if absConfig == absF {
-					return Config{}, fmt.Errorf("-config path %s is also present in -config-dir %s; remove it from one", configPath, configDir)
+					return nil, fmt.Errorf("-config path %s is also present in -config-dir %s; remove it from one", configPath, configDir)
 				}
 			}
 		}
@@ -68,14 +87,14 @@ func LoadConfigSources(configPath, configDir string) (Config, error) {
 	}
 
 	if len(sourcePaths) == 0 {
-		return Config{}, fmt.Errorf("no configuration sources found")
+		return nil, fmt.Errorf("no configuration sources found")
 	}
 
 	var merged *yaml.Node
 	for _, p := range sourcePaths {
 		node, err := parseSource(p)
 		if err != nil {
-			return Config{}, err
+			return nil, err
 		}
 		if node == nil {
 			continue // empty file
@@ -85,21 +104,19 @@ func LoadConfigSources(configPath, configDir string) (Config, error) {
 			continue
 		}
 		if err := mergeNodes(merged, node, "", p); err != nil {
-			return Config{}, err
+			return nil, err
 		}
 	}
 
 	if merged == nil {
-		// All sources were empty; run the pipeline on empty input so defaults
-		// and validation still apply (e.g. startPort, performance defaults).
-		return LoadConfigFromReader(strings.NewReader(""))
+		// Empty input still goes through defaults and validation.
+		return nil, nil
 	}
-
 	out, err := yaml.Marshal(merged)
 	if err != nil {
-		return Config{}, fmt.Errorf("failed to marshal merged config: %w", err)
+		return nil, fmt.Errorf("failed to marshal merged config: %w", err)
 	}
-	return LoadConfigFromReader(strings.NewReader(string(out)))
+	return out, nil
 }
 
 // listYAMLFiles returns the top-level *.yml and *.yaml files in dir, sorted by

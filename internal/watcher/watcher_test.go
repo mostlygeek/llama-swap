@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -188,4 +189,158 @@ func TestWatcher_ContextCancelStopsRun(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return within 2s of cancel")
 	}
+}
+
+func TestWatcher_ChangeBeforeFirstPoll(t *testing.T) {
+	for _, directory := range []bool{false, true} {
+		name := "file"
+		if directory {
+			name = "directory"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("models: {}"), 0600))
+			var poll Prepared
+			if directory {
+				poll = Prepare("", dir, testInterval)
+			} else {
+				poll = Prepare(path, "", testInterval)
+			}
+			require.NoError(t, os.WriteFile(path, []byte("models: {}\nglobalTTL: 3"), 0600))
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			changes := 0
+			poll(ctx, func() {
+				changes++
+				cancel()
+			})
+			require.Equal(t, 1, changes)
+		})
+	}
+}
+
+func TestWatcher_TruncateDuringSave(t *testing.T) {
+	for _, mode := range []string{"file", "directory"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "models.yaml")
+			write := func(data string) {
+				t.Helper()
+				require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+			}
+			write("models: {}")
+			// An unrelated empty fragment must not delay ordinary directory edits.
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "empty.yml"), nil, 0600))
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var calls atomic.Int32
+				onChange := func() { calls.Add(1) }
+				if mode == "file" {
+					go (&Watcher{Path: path, Interval: time.Second, OnChange: onChange}).Run(ctx)
+				} else {
+					go (&DirWatcher{Path: dir, Interval: time.Second, OnChange: onChange}).Run(ctx)
+				}
+				synctest.Wait()
+				poll := func(want int32) {
+					t.Helper()
+					time.Sleep(time.Second)
+					synctest.Wait()
+					require.Equal(t, want, calls.Load())
+				}
+				write("")
+				poll(0)
+				write("models: {new: {}}")
+				poll(1)
+				write("")
+				poll(1)
+				poll(2) // A deliberate empty file still takes effect.
+				poll(2)
+				write("models: {}")
+				poll(3)
+			})
+		})
+	}
+}
+
+func TestWatcher_MergedSources(t *testing.T) {
+	for _, first := range []string{"base", "fragment", "both", "remove-fragment", "remove-base"} {
+		t.Run(first, func(t *testing.T) {
+			dir := t.TempDir()
+			base := filepath.Join(t.TempDir(), "base.yaml")
+			fragment := filepath.Join(dir, "models.yaml")
+			synctest.Test(t, func(t *testing.T) {
+				write := func(path, data string) {
+					t.Helper()
+					require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+				}
+				write(base, "startPort: 1234")
+				write(fragment, "models: {}")
+				var count atomic.Int32
+				notify := func() { count.Add(1) }
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go Prepare(base, dir, time.Second)(ctx, notify)
+				synctest.Wait()
+				poll := func(want int32) {
+					t.Helper()
+					time.Sleep(time.Second)
+					synctest.Wait()
+					require.Equal(t, want, count.Load())
+				}
+				switch first {
+				case "base":
+					write(base, "")
+					write(fragment, "models: {alpha: {}}")
+					poll(0)
+				case "remove-fragment", "remove-base":
+					keep, remove := base, fragment
+					if first == "remove-base" {
+						keep, remove = fragment, base
+					}
+					write(keep, "healthCheckTimeout: 12")
+					write(remove, "")
+					poll(0)
+					require.NoError(t, os.Remove(remove))
+					poll(1)
+					poll(1)
+					return
+				case "fragment":
+					write(base, "healthCheckTimeout: 12")
+					write(fragment, "")
+					poll(0)
+				}
+				write(base, "healthCheckTimeout: 120")
+				write(fragment, "models: {bravo2: {}}")
+				poll(1)
+				poll(1)
+				write(base, "globalTTL: 5")
+				poll(2)
+				write(fragment, "models: {}")
+				poll(3)
+			})
+		})
+	}
+}
+
+func TestWatcher_ReplacementPreservingSizeAndTime(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	stamp := time.Unix(1700000000, 0)
+	replace := func(body string) {
+		t.Helper()
+		tmp := filepath.Join(dir, "new")
+		require.NoError(t, os.WriteFile(tmp, []byte(body), 0644))
+		require.NoError(t, os.Chtimes(tmp, stamp, stamp))
+		require.NoError(t, os.Rename(tmp, path))
+	}
+	replace("model: alpha")
+	require.False(t, changed(stat(path), stat(path)))
+	require.True(t, scanDir(dir).equal(scanDir(dir)))
+	// Replace before either snapshot has been compared even once.
+	before, files := stat(path), scanDir(dir)
+	replace("model: bravo")
+	require.True(t, changed(before, stat(path)))
+	require.False(t, files.equal(scanDir(dir)))
 }
