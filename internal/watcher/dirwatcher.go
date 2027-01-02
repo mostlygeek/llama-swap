@@ -10,7 +10,7 @@ import (
 )
 
 // DirWatcher polls a directory for changes to its set of *.yml / *.yaml files.
-// It fires OnChange when a file is added, removed, or has its mod time/size
+// It fires OnChange when a file is added, removed, replaced, or has its mod time/size
 // change. Like Watcher it is poll-based so it works in Docker bind-mounts and
 // k8s ConfigMap projections where inotify is unreliable.
 //
@@ -28,11 +28,11 @@ type DirWatcher struct {
 type dirSnapshot struct {
 	exists bool
 	names  []string
-	states map[string]snapshot
+	states map[string]os.FileInfo
 }
 
 func newDirSnapshot() dirSnapshot {
-	return dirSnapshot{states: make(map[string]snapshot)}
+	return dirSnapshot{states: make(map[string]os.FileInfo)}
 }
 
 // equal reports whether two snapshots describe the same file set and per-file
@@ -55,11 +55,22 @@ func (s dirSnapshot) equal(other dirSnapshot) bool {
 	}
 	for _, n := range s.names {
 		a, b := s.states[n], other.states[n]
-		if a.exists != b.exists || a.size != b.size || !a.modTime.Equal(b.modTime) {
+		if changed(a, b) {
 			return false
 		}
 	}
 	return true
+}
+
+// hasNewEmptyFile ignores unchanged empty fragments, which are valid
+// alongside the other YAML files in a directory.
+func (s dirSnapshot) hasNewEmptyFile(prev dirSnapshot) bool {
+	for name, state := range s.states {
+		if state != nil && state.Size() == 0 && changed(prev.states[name], state) {
+			return true
+		}
+	}
+	return false
 }
 
 // Run blocks until ctx is canceled. It polls Path on Interval and invokes
@@ -69,35 +80,7 @@ func (s dirSnapshot) equal(other dirSnapshot) bool {
 // empty) is treated as a transient rename-style write and stays quiet; the
 // transition back to present-with-content fires OnChange.
 func (w *DirWatcher) Run(ctx context.Context) {
-	interval := w.Interval
-	if interval <= 0 {
-		interval = DefaultInterval
-	}
-
-	prev := scanDir(w.Path)
-
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			cur := scanDir(w.Path)
-			// Suppress transitions involving an empty or missing directory —
-			// these are treated as transient rename-style writes, mirroring
-			// the single-file Watcher. Only present-with-content →
-			// present-with-content (changed) or no-content →
-			// present-with-content fires OnChange.
-			prevHasContent := prev.exists && len(prev.names) > 0
-			curHasContent := cur.exists && len(cur.names) > 0
-			if curHasContent && (!prevHasContent || !prev.equal(cur)) && w.OnChange != nil {
-				w.OnChange()
-			}
-			prev = cur
-		}
-	}
+	Prepare("", w.Path, w.Interval)(ctx, w.OnChange)
 }
 
 // scanDir returns a snapshot of the *.yml/*.yaml files in dir. If the
@@ -126,11 +109,7 @@ func scanDir(dir string) dirSnapshot {
 			continue
 		}
 		snap.names = append(snap.names, name)
-		snap.states[name] = snapshot{
-			exists:  true,
-			modTime: fi.ModTime(),
-			size:    fi.Size(),
-		}
+		snap.states[name] = fi
 	}
 	sort.Strings(snap.names)
 	return snap

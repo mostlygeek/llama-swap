@@ -170,7 +170,7 @@ func main() {
 	flagKeyFile := flag.String("tls-key-file", "", "TLS key file")
 	flagListenTailcat := flag.String("listen-tailcat", "", "path to Tailcat server PrivateKey JSON file")
 	flagVersion := flag.Bool("version", false, "show version and exit")
-	flagWatchConfig := flag.Bool("watch-config", false, "reload config on file change")
+	flagWatchConfig := flag.Bool("watch-config", false, "reload when the merged configuration changes")
 	flagValidate := flag.Bool("validate", false, "validate the config file and exit (without starting the server)")
 	flag.Parse()
 
@@ -204,7 +204,30 @@ func main() {
 		}
 	}
 
-	cfg, err := config.LoadConfigSources(*flagConfig, *flagConfigDir)
+	// An edit during startup must not become the first polling baseline.
+	var watch configwatcher.Prepared
+	if *flagWatchConfig {
+		var absConfigPath, absConfigDir string
+		var err error
+		if *flagConfig != "" {
+			absConfigPath, err = filepath.Abs(*flagConfig)
+			if err != nil {
+				slog.Error("watch-config: failed to resolve config path", "error", err)
+				os.Exit(1)
+			}
+		}
+
+		if *flagConfigDir != "" {
+			absConfigDir, err = filepath.Abs(*flagConfigDir)
+			if err != nil {
+				slog.Error("watch-config: failed to resolve config-dir path", "error", err)
+				os.Exit(1)
+			}
+		}
+		watch = configwatcher.Prepare(absConfigPath, absConfigDir, configwatcher.DefaultInterval)
+	}
+
+	cfg, activeVersion, err := config.LoadConfigSnapshot(*flagConfig, *flagConfigDir)
 	if err != nil {
 		slog.Error("failed to load config", "config", *flagConfig, "config-dir", *flagConfigDir, "error", err)
 		os.Exit(1)
@@ -368,7 +391,7 @@ func main() {
 	var reloading bool
 	var reloadMu sync.Mutex
 
-	reload := func() {
+	reload := func(force bool) {
 		reloadMu.Lock()
 		if reloading {
 			reloadMu.Unlock()
@@ -384,9 +407,15 @@ func main() {
 
 		proxyLog.Info("reloading configuration")
 
-		newCfg, err := config.LoadConfigSources(*flagConfig, *flagConfigDir)
+		newCfg, version, err := config.LoadConfigSnapshot(*flagConfig, *flagConfigDir)
 		if err != nil {
 			proxyLog.Warnf("failed to reload config: %v", err)
+			return
+		}
+		// A watcher can report an identical rewrite or two changes to the
+		// same merged inputs. Keep SIGHUP available as an explicit reload.
+		if !force && version == activeVersion {
+			proxyLog.Info("configuration unchanged")
 			return
 		}
 		if err := configureTailcatListener(&newCfg, *flagListenTailcat); err != nil {
@@ -434,6 +463,7 @@ func main() {
 		activeSrv = newSrv
 		activeStore = newStore
 		activeStorePaths = newStorePaths
+		activeVersion = version
 		activeMu.Unlock()
 
 		applyLogSettings(newCfg)
@@ -460,38 +490,9 @@ func main() {
 	watcherCtx, watcherCancel := context.WithCancel(context.Background())
 	defer watcherCancel()
 
-	if *flagWatchConfig {
+	if watch != nil {
 		proxyLog.Info("watching configuration for changes (poll-based, 2s interval)")
-
-		if *flagConfig != "" {
-			absConfigPath, err := filepath.Abs(*flagConfig)
-			if err != nil {
-				slog.Error("watch-config: failed to resolve config path", "error", err)
-				os.Exit(1)
-			}
-			go func() {
-				(&configwatcher.Watcher{
-					Path:     absConfigPath,
-					Interval: configwatcher.DefaultInterval,
-					OnChange: reload,
-				}).Run(watcherCtx)
-			}()
-		}
-
-		if *flagConfigDir != "" {
-			absConfigDir, err := filepath.Abs(*flagConfigDir)
-			if err != nil {
-				slog.Error("watch-config: failed to resolve config-dir path", "error", err)
-				os.Exit(1)
-			}
-			go func() {
-				(&configwatcher.DirWatcher{
-					Path:     absConfigDir,
-					Interval: configwatcher.DefaultInterval,
-					OnChange: reload,
-				}).Run(watcherCtx)
-			}()
-		}
+		go watch(watcherCtx, func() { reload(false) })
 	}
 
 	sigChan := make(chan os.Signal, 1)
@@ -530,7 +531,7 @@ func main() {
 			switch sig {
 			case syscall.SIGHUP:
 				proxyLog.Info("received SIGHUP, reloading config")
-				go reload()
+				go reload(true)
 			case syscall.SIGINT, syscall.SIGTERM:
 				proxyLog.Infof("received signal %v, shutting down", sig)
 				watcherCancel()
