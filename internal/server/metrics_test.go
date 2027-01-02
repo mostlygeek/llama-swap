@@ -768,3 +768,77 @@ func TestMetricsMonitor_NoCaptureHeaderFlag(t *testing.T) {
 		t.Error("full access must not include skipCapture")
 	}
 }
+
+func TestMetricsMonitor_SuccessfulStatusCodes(t *testing.T) {
+	for _, code := range []int{http.StatusCreated, http.StatusAccepted, http.StatusNoContent} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			mm := newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 10, 5)
+			r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			copier, obs := newObservedWriter(httptest.NewRecorder(), r)
+			copier.Header().Set("Content-Type", "application/json")
+			copier.WriteHeader(code)
+			var body string
+			if code != http.StatusNoContent {
+				body = `{"usage":{"prompt_tokens":12,"completion_tokens":7}}`
+				_, err := io.WriteString(copier, body)
+				require.NoError(t, err)
+			}
+			mm.record("m", hint.TaskChat, r, obs, captureAll, []byte("req"), nil)
+			entries := metricsEntries(t, mm)
+			require.Len(t, entries, 1)
+			entry := entries[0]
+			assert.Equal(t, code, entry.RespStatusCode)
+			assert.Equal(t, string(hint.StatusCompleted), entry.TaskStatus)
+			assert.Empty(t, entry.ErrorMsg)
+			if body != "" {
+				assert.EqualValues(t, 7, entry.Tokens.OutputTokens)
+			}
+			got := mm.getCaptureByID(entry.CaptureID)
+			require.NotNil(t, got)
+			assert.Equal(t, "req", string(got.ReqBody))
+			assert.Equal(t, body, string(got.RespBody))
+		})
+	}
+}
+
+func TestMetricsMonitor_SSEErrorFrame(t *testing.T) {
+	const usage = "data: " + `{"usage":{"prompt_tokens":9,"completion_tokens":6}}` + "\n\n"
+	const failure = "data: " + `{"error":{"message":"model stopped"}}` + "\n\n"
+	for _, tc := range []struct {
+		name, data, message string
+		output              int
+	}{
+		{"loading", ": loading\n\n" + failure, "model stopped", 0},
+		{"after usage", usage + failure, "model stopped", 6},
+		{"recovered", failure + usage, "", 6},
+		{"long error", "data: " + `{"error":"` + strings.Repeat("界", 168) + `"}` + "\n\n", strings.Repeat("界", 166) + "...", 0},
+		{"ordinary content", "data: " + `{"choices":[{"delta":{"content":"error"}}]}` + "\n\n" + usage, "", 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{Models: map[string]config.ModelConfig{"m": {}}}
+			mm := newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 10, 0)
+			body := tc.data + "data: [DONE]\n\n"
+			h := CreateMetricsMiddleware(mm, cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hint.From(r.Context()).Route = hint.RouteLocal
+				w.Header().Set("Content-Type", "text/event-stream")
+				for i := range len(body) {
+					_, err := io.WriteString(w, body[i:i+1])
+					require.NoError(t, err)
+				}
+			}))
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, chatRequest("m"))
+			assert.Equal(t, body, w.Body.String())
+			entries := metricsEntries(t, mm)
+			require.Len(t, entries, 1)
+			assert.Equal(t, http.StatusOK, entries[0].RespStatusCode)
+			assert.Equal(t, tc.message, entries[0].ErrorMsg)
+			status := hint.StatusCompleted
+			if tc.message != "" {
+				status = hint.StatusFailed
+			}
+			assert.Equal(t, string(status), entries[0].TaskStatus)
+			assert.Equal(t, tc.output, entries[0].Tokens.OutputTokens)
+		})
+	}
+}

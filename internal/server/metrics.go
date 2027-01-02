@@ -293,12 +293,16 @@ func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Reque
 	return tm, upstream
 }
 
+func successfulResponse(code int) bool {
+	return code >= http.StatusOK && code < http.StatusMultipleChoices
+}
+
 // responseTaskStatus is the status of a task that ended with its response.
 func responseTaskStatus(code int) hint.TaskStatus {
-	switch code {
-	case http.StatusOK, http.StatusSwitchingProtocols:
+	switch {
+	case successfulResponse(code) || code == http.StatusSwitchingProtocols:
 		return hint.StatusCompleted
-	case swaputil.StatusClientClosedRequest:
+	case code == swaputil.StatusClientClosedRequest:
 		return hint.StatusCancelled
 	}
 	return hint.StatusFailed
@@ -333,7 +337,7 @@ func (mp *metricsMonitor) recordRealtime(modelID string, task hint.Task, r *http
 
 // record stores and emits the activity entry for a finished response.
 // Successful requests store a zstd+CBOR capture (when enabled) with cf
-// controlling which parts are retained. Failed (non-200) requests capture the
+// controlling which parts are retained. Failed (non-2xx) requests capture the
 // request only and set ErrorMsg to a description of the failure, so the error
 // can be inspected without storing unreadable raw response bytes. reqBody and
 // reqHeaders are the request data buffered before dispatch. task is the kind
@@ -363,27 +367,34 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 		return
 	}
 
-	if ex.Status() != http.StatusOK {
-		mp.logger.Warnf("non-200 response, recording partial metrics: status=%d, path=%s", ex.Status(), r.URL.Path)
-		decoded, decErr := resp.decodedBody()
-		if decErr != nil {
-			mp.logger.Warnf("metrics: response decompression failed: %v, path=%s", decErr, r.URL.Path)
-		}
-		tm.ErrorMsg = failedErrorMessage(ex.Status(), decoded, decErr)
+	captureAndEmit := func(fields captureFields, body []byte) {
 		tm.CaptureID = mp.newCaptureID(tm.Timestamp)
 		stored, ok := mp.queueMetrics(tm)
 		if !ok {
 			return
 		}
 		tm = stored
-		// Capture the request only; the failure is surfaced via ErrorMsg
-		// rather than storing the (possibly undisplayable) response body.
-		tm.HasCapture = mp.storeCapture(tm, r, ex, cf&^captureRespBody, reqBody, reqHeaders, nil)
+		tm.HasCapture = mp.storeCapture(tm, r, ex, fields, reqBody, reqHeaders, body)
 		mp.emitMetric(tm)
+	}
+	if !successfulResponse(ex.Status()) {
+		mp.logger.Warnf("non-2xx response, recording partial metrics: status=%d, path=%s", ex.Status(), r.URL.Path)
+		decoded, decErr := resp.decodedBody()
+		if decErr != nil {
+			mp.logger.Warnf("metrics: response decompression failed: %v, path=%s", decErr, r.URL.Path)
+		}
+		tm.ErrorMsg = failedErrorMessage(ex.Status(), decoded, decErr)
+		// Surface the failure via ErrorMsg instead of storing the body.
+		captureAndEmit(cf&^captureRespBody, nil)
 		return
 	}
 
 	if resp.size == 0 {
+		if ex.Status() != http.StatusOK {
+			// A 204 or another bodyless success can still have a request capture.
+			captureAndEmit(cf, nil)
+			return
+		}
 		mp.logger.Warn("metrics: empty body, recording minimal metrics")
 		queueAndEmit()
 		return
@@ -413,14 +424,12 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 		tm.TaskResults = usage.ReadResults(task, body)
 	}
 
-	tm.CaptureID = mp.newCaptureID(tm.Timestamp)
-	stored, ok := mp.queueMetrics(tm)
-	if !ok {
-		return
+	if u.StreamError != "" && tm.TaskStatus == string(hint.StatusCompleted) {
+		// A loading frame may already have committed a successful status.
+		tm.TaskStatus = string(hint.StatusFailed)
+		tm.ErrorMsg = limitErrorMessage(u.StreamError)
 	}
-	tm = stored
-	tm.HasCapture = mp.storeCapture(tm, r, ex, cf, reqBody, reqHeaders, body)
-	mp.emitMetric(tm)
+	captureAndEmit(cf, body)
 }
 
 // storeCapture assembles a ReqRespCapture for the stored activity row tm,
@@ -477,20 +486,24 @@ func extractErrorMessage(body []byte) string {
 	return ""
 }
 
-// failedErrorMessage builds a human-readable description for a non-200 response.
+func limitErrorMessage(msg string) string {
+	const maxLen = 500
+	if len(msg) > maxLen {
+		return strings.ToValidUTF8(msg[:maxLen], "") + "..."
+	}
+	return msg
+}
+
+// failedErrorMessage builds a human-readable description for a non-2xx response.
 // It prefers an error message parsed from the (decompressed) body and falls back
 // to the HTTP status text. A non-nil decErr indicates the body could not be
 // decoded, in which case the decode error is described instead.
 func failedErrorMessage(status int, body []byte, decErr error) string {
-	const maxLen = 500
 	if decErr != nil {
 		return fmt.Sprintf("response decode failed: %v", decErr)
 	}
 	if msg := extractErrorMessage(body); msg != "" {
-		if len(msg) > maxLen {
-			msg = msg[:maxLen] + "..."
-		}
-		return msg
+		return limitErrorMessage(msg)
 	}
 	if text := http.StatusText(status); text != "" {
 		return fmt.Sprintf("%d %s", status, text)

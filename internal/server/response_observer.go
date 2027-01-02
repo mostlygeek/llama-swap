@@ -34,7 +34,7 @@ func newResponseObserver(ex *exchange.Writer, path string, h *hint.Request, capt
 
 // Header implements exchange.Observer.
 func (o *responseObserver) Header(status int, h http.Header) {
-	if status != http.StatusOK || h.Get("Content-Encoding") != "" {
+	if !successfulResponse(status) || h.Get("Content-Encoding") != "" {
 		o.keep = true
 		return
 	}

@@ -23,6 +23,8 @@ type Usage struct {
 	Found      bool
 	Tokens     store.TokenMetrics
 	DurationMs int
+	// StreamError is the explicit error from the last JSON event.
+	StreamError string
 }
 
 // usageExtractor knows how one kind of upstream reports usage. Each
