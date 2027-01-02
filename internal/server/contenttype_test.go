@@ -192,3 +192,31 @@ func TestServer_ContentType_StreamedBodyTooLargeWithSelectors(t *testing.T) {
 type zeroReader struct{}
 
 func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+func TestServer_ContentType_MixedMediaCase(t *testing.T) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	require.NoError(t, mw.SetBoundary("AbC-123"))
+	require.NoError(t, mw.WriteField("model", "m"))
+	require.NoError(t, mw.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", &buf)
+	req.Header.Set("Content-Type", "Multipart/Form-Data; Boundary=AbC-123")
+	s := newTestServer(newStubRouter([]string{"m"}, "ok"), newStubRouter(nil, ""))
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	json := strings.NewReader(`{"model":"m"}`)
+	req = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", json)
+	req.Header.Set("Content-Type", "Application/JSON; profile=MyProfile")
+	require.Nil(t, normalizeBodyContentType(req, bodyJSON))
+	assert.Equal(t, "application/json; profile=MyProfile", req.Header.Get("Content-Type"))
+	assert.EqualValues(t, json.Size(), json.Len())
+
+	req = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("model=m"))
+	req.Header.Set("Content-Type", "Application/X-Www-Form-Urlencoded; charset=UTF-8")
+	require.Nil(t, normalizeBodyContentType(req, bodyJSON))
+	assert.Equal(t, "application/x-www-form-urlencoded; charset=UTF-8", req.Header.Get("Content-Type"))
+	assert.Equal(t, "m", req.FormValue("model"))
+}

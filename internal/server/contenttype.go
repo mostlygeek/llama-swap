@@ -94,6 +94,16 @@ func normalizeBodyContentType(r *http.Request, kind bodyKind) *requestBodyError 
 	}
 
 	contentType := r.Header.Get("Content-Type")
+	// Downstream model lookup and filters match lowercase media types.
+	// Preserve parameters verbatim: a multipart boundary is case-sensitive.
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	switch lower := strings.ToLower(mediaType); strings.TrimSpace(lower) {
+	case "multipart/form-data", "application/json", "application/x-www-form-urlencoded":
+		if lower != mediaType {
+			contentType = lower + contentType[len(mediaType):]
+			r.Header.Set("Content-Type", contentType)
+		}
+	}
 	if strings.Contains(contentType, "multipart/form-data") {
 		return nil
 	}

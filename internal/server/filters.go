@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -47,6 +46,18 @@ func CreateFilterMiddleware(cfg config.Config) chain.Middleware {
 				return
 			}
 
+			// Model resolution already buffered the upload. Keep that reader
+			// when there is nothing to rewrite. Chunked requests still need
+			// the length normalization below.
+			if r.ContentLength > 0 && len(r.TransferEncoding) == 0 &&
+				useModelName == "" && filters.StripParams == "" &&
+				len(filters.SetParams) == 0 && len(filters.SetParamsByID[data.Model]) == 0 {
+				r.Header.Del("Transfer-Encoding")
+				r.Header.Set("Content-Length", strconv.FormatInt(r.ContentLength, 10))
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
 				swaputil.SendResponse(w, r, http.StatusBadRequest, "could not read request body")
@@ -59,10 +70,7 @@ func CreateFilterMiddleware(cfg config.Config) chain.Middleware {
 				return
 			}
 
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			r.Header.Del("Transfer-Encoding")
-			r.Header.Set("Content-Length", strconv.Itoa(len(body)))
-			r.ContentLength = int64(len(body))
+			swaputil.ReplaceRequestBody(r, body)
 
 			next.ServeHTTP(w, r)
 		})

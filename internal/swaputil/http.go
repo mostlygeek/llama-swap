@@ -295,9 +295,31 @@ func FetchContext(r *http.Request, cfg config.Config) (ReqContextData, error) {
 	return ReqContextData{}, ErrNoModelInContext
 }
 
+// A multipart model belongs to the exact body parsed for routing. Keep it
+// with the restored reader, not the request context, which can outlive a
+// change of body or query.
+type parsedMultipartBody struct {
+	reader                            *bytes.Reader
+	model, method, query, contentType string
+}
+
+func (b *parsedMultipartBody) Read(p []byte) (int, error)         { return b.reader.Read(p) }
+func (b *parsedMultipartBody) WriteTo(w io.Writer) (int64, error) { return b.reader.WriteTo(w) }
+func (b *parsedMultipartBody) Close() error                       { return nil }
+
+func (b *parsedMultipartBody) matches(r *http.Request) bool {
+	return int64(b.reader.Len()) == b.reader.Size() &&
+		r.Method == b.method && r.URL.RawQuery == b.query &&
+		r.Header.Get("Content-Type") == b.contentType &&
+		r.MultipartForm == nil && r.Form == nil && r.PostForm == nil
+}
+
 // ExtractModel returns the model name encoded in a request without caching
 // request data in its context.
 func ExtractModel(r *http.Request) (string, error) {
+	if b, ok := r.Body.(*parsedMultipartBody); ok && b.matches(r) {
+		return b.model, nil
+	}
 	data, err := extractContext(r)
 	return data.Model, err
 }
@@ -349,37 +371,42 @@ func ReplaceRequestModel(r *http.Request, model, replacement string) (*http.Requ
 	contentType := r.Header.Get("Content-Type")
 	switch {
 	case strings.Contains(contentType, "application/json"):
-		body, err := io.ReadAll(r.Body)
+		body, err := readModelBody(r.Body)
 		if err != nil {
 			return r, fmt.Errorf("could not read request body")
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.Body = modelBody{bytes.NewBuffer(body)}
 		body, err = sjson.SetBytes(body, "model", replacement)
 		if err != nil {
 			return r, fmt.Errorf("could not rewrite model in JSON body: %w", err)
 		}
-		replaceRequestBody(r, body)
+		ReplaceRequestBody(r, body)
 	case strings.Contains(contentType, "multipart/form-data"):
-		if err := r.ParseMultipartForm(MaxMultiPartSize); err != nil {
-			return r, fmt.Errorf("could not parse multipart form: %w", err)
-		}
-		form := r.MultipartForm
-		defer form.RemoveAll()
-		body, rewrittenContentType, err := replaceMultipartModel(form, replacement)
+		reader, err := r.MultipartReader()
 		if err != nil {
-			return r, err
+			return r, fmt.Errorf("could not read multipart form: %w", err)
 		}
+		var size int
+		if b, ok := r.Body.(*parsedMultipartBody); ok {
+			size = b.reader.Len()
+		}
+		body, rewrittenContentType, err := replaceMultipartModel(reader, replacement, size)
+		// MultipartReader marks the request as already read. Let the
+		// downstream handler parse the rewritten body normally.
 		r.MultipartForm = nil
 		r.Form = nil
 		r.PostForm = nil
+		if err != nil {
+			return r, err
+		}
 		r.Header.Set("Content-Type", rewrittenContentType)
-		replaceRequestBody(r, body)
+		ReplaceRequestBody(r, body)
 	case strings.Contains(contentType, "application/x-www-form-urlencoded"):
 		if err := r.ParseForm(); err != nil {
 			return r, fmt.Errorf("could not parse form: %w", err)
 		}
 		r.PostForm.Set("model", replacement)
-		replaceRequestBody(r, []byte(r.PostForm.Encode()))
+		ReplaceRequestBody(r, []byte(r.PostForm.Encode()))
 		// ParseForm leaves r.Form holding the old model and does nothing on a
 		// second call, so clear the parsed fields as the multipart case does:
 		// later handlers then read the model from the rewritten body.
@@ -390,7 +417,7 @@ func ReplaceRequestModel(r *http.Request, model, replacement string) (*http.Requ
 			return r, fmt.Errorf("could not parse form: %w", err)
 		}
 		r.PostForm.Set("model", replacement)
-		replaceRequestBody(r, []byte(r.PostForm.Encode()))
+		ReplaceRequestBody(r, []byte(r.PostForm.Encode()))
 	}
 
 	return invalidateRequestContext(r), nil
@@ -403,50 +430,69 @@ func invalidateRequestContext(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), ReqContextKey, struct{}{}))
 }
 
-func replaceRequestBody(r *http.Request, body []byte) {
-	r.Body = io.NopCloser(bytes.NewReader(body))
+// modelBody lets successive routing steps inspect the same buffered upload
+// without copying it again. Only reuse bodies we restored ourselves.
+type modelBody struct{ buf *bytes.Buffer }
+
+func (b modelBody) Read(p []byte) (int, error)         { return b.buf.Read(p) }
+func (b modelBody) WriteTo(w io.Writer) (int64, error) { return b.buf.WriteTo(w) }
+func (modelBody) Close() error                         { return nil }
+
+func readModelBody(body io.ReadCloser) ([]byte, error) {
+	if b, ok := body.(modelBody); ok {
+		return b.buf.Next(b.buf.Len()), nil
+	}
+	return io.ReadAll(body)
+}
+
+// ReplaceRequestBody updates the body and framing after a buffered rewrite.
+func ReplaceRequestBody(r *http.Request, body []byte) {
+	r.Body = modelBody{bytes.NewBuffer(body)}
+	// net/http stores chunked framing separately from Header. Keep it
+	// only when HTTP/1.1 needs it to deliver request trailers.
+	if len(r.Trailer) == 0 {
+		r.TransferEncoding = nil
+	}
 	r.Header.Del("Transfer-Encoding")
 	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	r.ContentLength = int64(len(body))
 }
 
-func replaceMultipartModel(form *multipart.Form, replacement string) ([]byte, string, error) {
+// Copy parts in wire order. A parsed Form separates files from values,
+// drops value headers and spools large files a second time.
+func replaceMultipartModel(reader *multipart.Reader, replacement string, size int) ([]byte, string, error) {
 	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-
-	for key, values := range form.Value {
-		for _, value := range values {
-			if key == "model" {
-				value = replacement
-			}
-			field, err := mw.CreateFormField(key)
-			if err != nil {
-				return nil, "", fmt.Errorf("error recreating form field %s: %w", key, err)
-			}
-			if _, err := field.Write([]byte(value)); err != nil {
-				return nil, "", fmt.Errorf("error writing form field %s: %w", key, err)
-			}
-		}
+	// Reserve the measured size of the buffered upload.
+	if size > 0 {
+		buf.Grow(size + len(replacement))
 	}
-
-	for key, headers := range form.File {
-		for _, fh := range headers {
-			// Reuse the part's original headers: CreateFormFile would replace
-			// the client's Content-Type (e.g. image/png) with
-			// application/octet-stream, which some upstreams reject.
-			part, err := mw.CreatePart(fh.Header)
-			if err != nil {
-				return nil, "", fmt.Errorf("error recreating form file %s: %w", key, err)
-			}
-			file, err := fh.Open()
-			if err != nil {
-				return nil, "", fmt.Errorf("error opening uploaded file %s: %w", key, err)
-			}
-			if _, err := io.Copy(part, file); err != nil {
-				file.Close()
-				return nil, "", fmt.Errorf("error copying file data %s: %w", key, err)
-			}
-			file.Close()
+	mw := multipart.NewWriter(&buf)
+	scratch := make([]byte, 32*1024)
+	for {
+		part, err := reader.NextRawPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, "", fmt.Errorf("reading multipart part: %w", err)
+		}
+		replace := part.FormName() == "model" && part.FileName() == ""
+		if replace {
+			// The replacement is plain text with a potentially different length.
+			part.Header.Del("Content-Length")
+			part.Header.Del("Content-Transfer-Encoding")
+		}
+		dst, err := mw.CreatePart(part.Header)
+		if err != nil {
+			return nil, "", fmt.Errorf("creating multipart part: %w", err)
+		}
+		if replace {
+			_, err = io.WriteString(dst, replacement)
+		} else {
+			_, err = io.CopyBuffer(dst, part, scratch)
+		}
+		if err != nil {
+			return nil, "", fmt.Errorf("writing multipart part %s: %w", part.FormName(), err)
 		}
 	}
 
@@ -588,12 +634,17 @@ func extractContext(r *http.Request) (ReqContextData, error) {
 		}, nil
 	}
 
-	bodyBytes, err := io.ReadAll(r.Body)
+	bodyBytes, err := readModelBody(r.Body)
 	if err != nil {
 		return ReqContextData{}, fmt.Errorf("error reading request body: %w", err)
 	}
+	var parsed *parsedMultipartBody
 	defer func() {
-		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		if parsed != nil {
+			r.Body = parsed
+		} else {
+			r.Body = modelBody{bytes.NewBuffer(bodyBytes)}
+		}
 	}()
 
 	contentType := r.Header.Get("Content-Type")
@@ -610,7 +661,7 @@ func extractContext(r *http.Request) (ReqContextData, error) {
 	// Form parsers read from r.Body, so feed them a fresh reader over the
 	// buffered bytes. The deferred restore above will reset r.Body again
 	// after parsing.
-	r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	r.Body = modelBody{bytes.NewBuffer(bodyBytes)}
 	if strings.Contains(contentType, "multipart/form-data") {
 		// Uploads larger than MaxMultiPartSize are spooled to temp files.
 		// ParseMultipartForm can set MultipartForm and still fail (a URL
@@ -628,8 +679,18 @@ func extractContext(r *http.Request) (ReqContextData, error) {
 				r.PostForm = nil
 			}
 		}()
+		fresh := r.MultipartForm == nil && r.Form == nil && r.PostForm == nil
 		if err := r.ParseMultipartForm(MaxMultiPartSize); err != nil {
 			return ReqContextData{}, fmt.Errorf("error parsing multipart form: %w", err)
+		}
+		if fresh {
+			parsed = &parsedMultipartBody{
+				reader:      bytes.NewReader(bodyBytes),
+				model:       r.FormValue("model"),
+				method:      r.Method,
+				query:       r.URL.RawQuery,
+				contentType: contentType,
+			}
 		}
 	} else {
 		if err := r.ParseForm(); err != nil {

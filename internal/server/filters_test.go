@@ -6,6 +6,9 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strconv"
 	"testing"
 
 	"github.com/mostlygeek/llama-swap/internal/chain"
@@ -409,5 +412,101 @@ func TestServer_FilterMiddleware_RewritesPostJSON(t *testing.T) {
 
 	if got := gjson.GetBytes([]byte(gotBody), "model").String(); got != "whisper-large-v3" {
 		t.Errorf("model = %q, want whisper-large-v3 (body %q)", got, gotBody)
+	}
+}
+
+func TestServer_RewrittenUploadLength(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || gjson.GetBytes(body, "model").String() != "real" {
+			t.Errorf("unexpected upload %q, err=%v", body, err)
+		}
+		if r.URL.Query().Has("trailer") {
+			if r.Trailer.Get("X-Trace") != "complete" {
+				t.Error("lost request trailer")
+			}
+		} else if len(r.TransferEncoding) != 0 || r.ContentLength != int64(len(body)) {
+			t.Errorf("transfer=%v length=%d, want %d", r.TransferEncoding, r.ContentLength, len(body))
+			w.WriteHeader(http.StatusLengthRequired)
+		}
+	}))
+	defer backend.Close()
+	target, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Models: map[string]config.ModelConfig{"m": {UseModelName: "real"}}}
+	proxy := httptest.NewServer(CreateFilterMiddleware(cfg)(httputil.NewSingleHostReverseProxy(target)))
+	defer proxy.Close()
+	for _, suffix := range []string{"", "?trailer"} {
+		body := io.NopCloser(bytes.NewBufferString(`{"model":"m"}`))
+		req, err := http.NewRequest(http.MethodPost, proxy.URL+"/v1/completions"+suffix, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if suffix != "" {
+			req.Trailer = http.Header{"X-Trace": {"complete"}}
+		}
+		resp, err := proxy.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("status=%d", resp.StatusCode)
+		}
+	}
+}
+
+func TestServer_FilterMiddleware_ReusesUnchangedJSON(t *testing.T) {
+	model := config.ModelConfig{}
+	model.Filters.SetParamsByID = map[string]map[string]any{"override": {"temperature": 0.3}}
+	cfg := config.Config{Models: map[string]config.ModelConfig{"plain": model, "override": model}}
+	for _, test := range []struct {
+		name, model string
+		chunked     bool
+	}{
+		{"unchanged", "plain", false},
+		{"chunked", "plain", true},
+		{"matching override", "override", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := []byte(`{"model":"` + test.model + `","prompt":"hello"}`)
+			r := httptest.NewRequest(http.MethodPost, "/v1/completions", bytes.NewReader(input))
+			r.Header.Set("Content-Type", "application/json")
+			if test.chunked {
+				r.ContentLength = -1
+				r.TransferEncoding = []string{"chunked"}
+				r.Header.Set("Transfer-Encoding", "chunked")
+			}
+			if _, err := swaputil.FetchContext(r, cfg); err != nil {
+				t.Fatal(err)
+			}
+			buffered := r.Body
+			var called bool
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				if test.model == "plain" && !test.chunked && r.Body != buffered {
+					t.Error("copied a body with no applicable filter")
+				}
+				b, err := io.ReadAll(r.Body)
+				if err != nil || r.ContentLength != int64(len(b)) || r.Header.Get("Transfer-Encoding") != "" ||
+					r.Header.Get("Content-Length") != strconv.Itoa(len(b)) {
+					t.Fatalf("length=%d, bytes=%d, err=%v", r.ContentLength, len(b), err)
+				}
+				if test.model == "override" {
+					if gjson.GetBytes(b, "temperature").Float() != 0.3 {
+						t.Errorf("missing override: %s", b)
+					}
+				} else if !bytes.Equal(input, b) {
+					t.Errorf("unexpected body: %s", b)
+				}
+			})
+			CreateFilterMiddleware(cfg)(next).ServeHTTP(httptest.NewRecorder(), r)
+			if !called {
+				t.Fatal("request not forwarded")
+			}
+		})
 	}
 }

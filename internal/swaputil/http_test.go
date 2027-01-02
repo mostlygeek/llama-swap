@@ -1180,3 +1180,164 @@ func TestReplaceRequestModel_MultipartKeepsFilePartHeaders(t *testing.T) {
 		t.Fatalf("file Content-Type = %q, want image/png", got)
 	}
 }
+
+func BenchmarkRequestModelRewrite(b *testing.B) {
+	for _, size := range []int{256, 8 << 20} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			body := []byte(`{"model":"public","prompt":"` + strings.Repeat("a", size) + `"}`)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(body)))
+			for b.Loop() {
+				r := httptest.NewRequest(http.MethodPost, "/v1/completions", bytes.NewReader(body))
+				r.Header.Set("Content-Type", "application/json")
+				id, err := ExtractModel(r)
+				if err != nil {
+					b.Fatal(err)
+				}
+				updated, err := ReplaceRequestModel(r, id, "target")
+				if err != nil {
+					b.Fatal(err)
+				}
+				if got, err := ExtractModel(updated); err != nil || got != "target" {
+					b.Fatalf("model=%s err=%v", got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestExtractModel_ReusesUnreadBody(t *testing.T) {
+	const body = `{"model":"public"}`
+	r := httptest.NewRequest(http.MethodPost, "/v1/completions", strings.NewReader(" "+body))
+	r.Header.Set("Content-Type", "application/json")
+	if model, err := ExtractModel(r); err != nil || model != "public" {
+		t.Fatalf("initial model=%q err=%v", model, err)
+	}
+	if _, err := io.CopyN(io.Discard, r.Body, 1); err != nil {
+		t.Fatal(err)
+	}
+	previous := r.Body
+	if model, err := ExtractModel(r); err != nil || model != "public" {
+		t.Fatalf("second model=%q err=%v", model, err)
+	}
+	if rest, err := io.ReadAll(previous); err != nil || len(rest) != 0 {
+		t.Fatalf("previous reader has %d bytes, err=%v", len(rest), err)
+	}
+	if rest, err := io.ReadAll(r.Body); err != nil || string(rest) != body {
+		t.Fatalf("restored body=%q err=%v", rest, err)
+	}
+}
+
+func TestExtractModel_RespectsWrappedBody(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/v1/completions", strings.NewReader(`{"model":"public"}`))
+	r.Header.Set("Content-Type", "application/json")
+	if _, err := ExtractModel(r); err != nil {
+		t.Fatal(err)
+	}
+	r.Body = http.MaxBytesReader(nil, r.Body, 5)
+	var limit *http.MaxBytesError
+	if _, err := ExtractModel(r); !errors.As(err, &limit) {
+		t.Fatalf("expected size error, got %v", err)
+	}
+}
+
+func TestReplaceRequestModel_MultipartPartOrder(t *testing.T) {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	file, err := w.CreateFormFile("file", "audio.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(file, "audio"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteField("model", "public"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"left", "right"} {
+		part, err := w.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {`form-data; name="metadata"`},
+			"Content-Type":        {"application/json"},
+			"Content-Id":          {id},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(part, `{"id":"`+id+`"}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", &body)
+	r.Header.Set("Content-Type", w.FormDataContentType())
+	updated, err := ReplaceRequestModel(r, "public", "internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mr, err := updated.MultipartReader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ name, body, id string }{
+		{"file", "audio", ""},
+		{"model", "internal", ""},
+		{"metadata", `{"id":"left"}`, "left"},
+		{"metadata", `{"id":"right"}`, "right"},
+	} {
+		p, err := mr.NextPart()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.FormName() != want.name || string(data) != want.body || p.Header.Get("Content-Id") != want.id {
+			t.Errorf("got %q %q id %q, want %+v", p.FormName(), data, p.Header.Get("Content-Id"), want)
+		}
+		if want.id != "" && p.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("lost metadata type: %v", p.Header)
+		}
+	}
+	if _, err := mr.NextPart(); err != io.EOF {
+		t.Fatalf("expected end of form, got %v", err)
+	}
+}
+
+func TestExtractModel_MultipartReusesUnreadBody(t *testing.T) {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	if err := w.WriteField("model", "public"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", &body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	if _, err := FetchContext(req, config.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	original := req.Body
+	if model, err := ExtractModel(req); err != nil || model != "public" {
+		t.Fatalf("model = %q, err = %v", model, err)
+	}
+	if req.Body != original {
+		t.Error("unmodified multipart body was read and buffered again")
+	}
+
+	// A query parameter takes precedence over multipart form values.
+	req.URL.RawQuery = "model=alias"
+	if model, err := ExtractModel(req); err != nil || model != "alias" {
+		t.Fatalf("changed query: model = %q, err = %v", model, err)
+	}
+	req.URL.RawQuery = ""
+	req.Body = http.MaxBytesReader(nil, req.Body, 1)
+	var limit *http.MaxBytesError
+	if _, err := ExtractModel(req); !errors.As(err, &limit) {
+		t.Fatalf("new body limit ignored: %v", err)
+	}
+}

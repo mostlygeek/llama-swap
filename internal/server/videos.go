@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/router"
@@ -271,10 +270,7 @@ func dropModelParam(r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.Header.Del("Transfer-Encoding")
-	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
-	r.ContentLength = int64(len(body))
+	swaputil.ReplaceRequestBody(r, body)
 	return nil
 }
 
