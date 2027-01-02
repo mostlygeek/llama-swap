@@ -91,6 +91,29 @@ func (r *Peer) StartCatalog(cache store.CacheRepository, onChange func(peerID st
 	}
 }
 
+// StopCatalog cancels discovery before a replacement reads the same cache.
+// A write already inside Set can finish even after cancellation. Wait for
+// those writes only, without waiting for inference or network responses.
+func (r *Peer) StopCatalog() {
+	r.catalogMu.Lock()
+	r.cancelCatalog()
+	r.catalogMu.Unlock()
+	r.catalogWrites.Wait()
+}
+
+func (r *Peer) cacheCatalog(cache store.CacheRepository, entry store.CacheEntry) error {
+	// Serialize admission with StopCatalog, never the write itself.
+	r.catalogMu.Lock()
+	if err := r.catalogCtx.Err(); err != nil {
+		r.catalogMu.Unlock()
+		return err
+	}
+	r.catalogWrites.Add(1)
+	r.catalogMu.Unlock()
+	defer r.catalogWrites.Done()
+	return cache.Set(r.catalogCtx, entry)
+}
+
 // CatalogStatus returns the discovery status of each peer with a catalog,
 // sorted by peer ID.
 func (r *Peer) CatalogStatus() []PeerCatalogStatus {
@@ -230,12 +253,16 @@ func (r *Peer) refreshCatalog(cache store.CacheRepository, member *peerMember, p
 		changed, err = r.applyCatalog(member.peerID, peer, body, peerCatalogSourceLive, fetchedAt)
 		if err == nil {
 			if cache != nil {
-				if setErr := cache.Set(r.catalogCtx, store.CacheEntry{
+				setErr := r.cacheCatalog(cache, store.CacheEntry{
 					Key:       peerCatalogCacheKey(member.peerID, peer),
 					Data:      body,
 					TTL:       peerCatalogCacheTTL,
 					Timestamp: fetchedAt,
-				}); setErr != nil {
+				})
+				if r.catalogCtx.Err() != nil {
+					return r.catalogCtx.Err()
+				}
+				if setErr != nil {
 					r.logger.Warnf("peer %s: caching catalog: %v", member.peerID, setErr)
 				}
 			}

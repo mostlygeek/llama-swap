@@ -396,6 +396,7 @@ func main() {
 
 		newStorePaths := configStorePaths(newCfg)
 		activeMu.RLock()
+		currentServer := activeSrv
 		currentStore := activeStore
 		currentStorePaths := activeStorePaths
 		currentTailcat := activeTailcat
@@ -411,7 +412,7 @@ func main() {
 			}
 		}
 
-		newSrv, err := server.New(newCfg, logs, perfMon, newStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
+		newSrv, err := server.NewReplacement(currentServer, newCfg, logs, perfMon, newStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
 		if err != nil {
 			proxyLog.Warnf("failed to build new server during reload: %v", err)
 			if storeChanged {

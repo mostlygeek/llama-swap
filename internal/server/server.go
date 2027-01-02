@@ -285,6 +285,12 @@ type BuildInfo struct {
 // New starts no models. Call StartPreload once this server is the only one
 // running, so a reload never has two servers loading models.
 func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs, code *sourcecode.Provider) (*Server, error) {
+	return NewReplacement(nil, cfg, logs, perfCtl, st, build, hardware, refs, code)
+}
+
+// NewReplacement starts the new server's peer discovery only after
+// retiring the previous one. A failed reload leaves discovery running.
+func NewReplacement(previous *Server, cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st store.Store, build BuildInfo, hardware *hw.HardwareSnapshot, refs *docagent.Docs, code *sourcecode.Provider) (*Server, error) {
 	authHooks, err := auth.NewHooks(cfg.EffectiveAuth(), logs.ProxyLogs)
 	if err != nil {
 		return nil, fmt.Errorf("building auth hooks: %w", err)
@@ -352,9 +358,6 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		s.perf = perfCtl
 	}
 	s.capcompat = capcompat.New(st.Cache(), logs.ProxyLogs)
-	peer.StartCatalog(st.Cache(), func(peerID string) {
-		event.Emit(swaputil.PeerCatalogChangedEvent{PeerID: peerID})
-	})
 	s.capcompatCancel = event.On(s.onUpstreamDetected)
 
 	// SysProvider is constructed here because this is where perf and hardware
@@ -374,6 +377,14 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 	s.tools = tools
 
 	s.routes()
+	// Both servers can use the same cache. Do not start the next fetch
+	// until the old peer can no longer overwrite its result.
+	if previous != nil {
+		previous.peer.StopCatalog()
+	}
+	peer.StartCatalog(st.Cache(), func(peerID string) {
+		event.Emit(swaputil.PeerCatalogChangedEvent{PeerID: peerID})
+	})
 	return s, nil
 }
 

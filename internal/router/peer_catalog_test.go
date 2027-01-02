@@ -644,3 +644,45 @@ func TestPeer_CatalogWithoutIDsKeepsModels(t *testing.T) {
 		require.False(t, pr.Handles("qwen-8b"))
 	}
 }
+
+type pendingCatalogWrite struct {
+	*memCache
+	started, resume chan struct{}
+}
+
+func (c *pendingCatalogWrite) Set(ctx context.Context, entry store.CacheEntry) error {
+	// An in-progress write can reach the store despite cancellation.
+	close(c.started)
+	<-c.resume
+	return c.memCache.Set(ctx, entry)
+}
+
+func TestPeer_CatalogWriteHandoff(t *testing.T) {
+	cache := &pendingCatalogWrite{newMemCache(), make(chan struct{}), make(chan struct{})}
+	p := &Peer{}
+	p.catalogCtx, p.cancelCatalog = context.WithCancel(t.Context())
+	entry := store.CacheEntry{Key: "kitchen", Data: []byte("old")}
+	written := make(chan error, 1)
+	go func() { written <- p.cacheCatalog(cache, entry) }()
+	<-cache.started
+	done := make(chan struct{})
+	go func() {
+		p.StopCatalog()
+		close(done)
+	}()
+	<-p.catalogCtx.Done()
+	select {
+	case <-done:
+		t.Error("replacement raced an outstanding cache write")
+	default:
+	}
+	close(cache.resume)
+	<-done
+	require.NoError(t, <-written)
+	require.NoError(t, cache.memCache.Set(t.Context(), store.CacheEntry{Key: entry.Key, Data: []byte("new")}))
+	require.ErrorIs(t, p.cacheCatalog(cache, entry), context.Canceled)
+	got, found, err := cache.Get(t.Context(), entry.Key)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "new", string(got.Data))
+}

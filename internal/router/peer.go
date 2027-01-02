@@ -57,6 +57,7 @@ type Peer struct {
 	// may fetch again. Sooner requests get the last fetch's result.
 	minManualRefresh time.Duration
 
+	catalogWrites sync.WaitGroup
 	catalogCtx    context.Context
 	cancelCatalog context.CancelFunc
 
@@ -228,8 +229,7 @@ func (r *Peer) Shutdown(timeout time.Duration) error {
 		return fmt.Errorf("shutdown already in progress")
 	}
 
-	// Old inference streams may still finish after a reload. Stop discovery
-	// now so a late response cannot replace the new server's cached catalog.
+	// Also retire discovery on a final shutdown without a replacement.
 	r.cancelCatalog()
 
 	if timeout == 0 {
