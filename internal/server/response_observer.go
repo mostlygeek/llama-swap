@@ -2,8 +2,12 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/hint"
@@ -54,6 +58,14 @@ func (o *responseObserver) Data(p []byte) {
 		o.stream.Write(p)
 	}
 	if o.keep {
+		// Only reserve ahead when the copy already needs to grow.
+		// Ignore oversized hints and short or interrupted replies.
+		const maxHint = 4 << 20
+		if n := o.body.Len(); n > 0 && len(p) > o.body.Available() && o.body.Cap() < maxHint {
+			if size, err := strconv.Atoi(o.ex.Header().Get("Content-Length")); err == nil && size > o.body.Cap() && size <= min(maxHint, 4*n) {
+				o.body.Grow(size - n)
+			}
+		}
 		o.body.Write(p)
 	}
 }
@@ -80,4 +92,37 @@ func (o *responseObserver) decodedBody() ([]byte, error) {
 		return nil, nil
 	}
 	return decompressBody(o.body.Bytes(), encoding)
+}
+
+// bodyForUsage avoids materializing an entire decoded event stream just
+// to feed the parser. A capture still needs the original decoded bytes.
+func (o *responseObserver) bodyForUsage(upstream hint.Upstream) ([]byte, error) {
+	h := o.ex.Header()
+	if o.capture || o.stream != nil || !strings.EqualFold(strings.TrimSpace(h.Get("Content-Encoding")), "gzip") ||
+		usage.FormatOf(h.Get("Content-Type")) != usage.FormatStream {
+		return o.decodedBody()
+	}
+
+	r, err := gzip.NewReader(bytes.NewReader(o.body.Bytes()))
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	// Dispatch is complete, even if the route was unknown at the first write.
+	stream := usage.NewStream(o.path, o.start, func() (hint.Upstream, bool) { return upstream, true })
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			stream.Write(buf[:n])
+		}
+		if err == io.EOF {
+			// Only publish the usage after checking the gzip trailer.
+			o.stream = stream
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }

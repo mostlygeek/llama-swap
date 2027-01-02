@@ -14,6 +14,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // Usage is the normalized usage record every extractor produces. Token
@@ -35,7 +36,8 @@ type usageExtractor interface {
 }
 
 // usageParser is fed every JSON event of one response: each SSE data: line,
-// or the whole body once for a non-streaming response.
+// or one JSON document for a non-streaming response. Embedding vectors
+// may be omitted from that document.
 type usageParser interface {
 	event(ev gjson.Result)
 	// usage is called after the last event.
@@ -119,6 +121,13 @@ func Extract(u hint.Upstream, path, contentType string, body []byte, start time.
 
 	if !gjson.ValidBytes(body) {
 		return Usage{}, fmt.Errorf("invalid JSON in response body")
+	}
+	// Embedding vectors can dwarf the usage and timing fields. Skip them
+	// before ParseBytes copies the JSON and each extractor scans it.
+	if strings.HasSuffix(path, "/embeddings") && gjson.GetBytes(body, "data.#").Int() > 0 {
+		if metadata, err := sjson.DeleteBytes(body, "data"); err == nil {
+			body = metadata
+		}
 	}
 	p := extractorFor(u).newParser(path, start)
 	parsed := gjson.ParseBytes(body)

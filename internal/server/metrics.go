@@ -389,7 +389,7 @@ func (mp *metricsMonitor) record(modelID string, task hint.Task, r *http.Request
 		return
 	}
 
-	body, err := resp.decodedBody()
+	body, err := resp.bodyForUsage(upstream)
 	if err != nil {
 		mp.logger.Warnf("metrics: decompression failed: %v, path=%s, recording minimal metrics", err, r.URL.Path)
 		tm.ErrorMsg = fmt.Sprintf("response decompression failed: %v", err)

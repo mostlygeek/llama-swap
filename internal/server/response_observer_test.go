@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -172,4 +173,97 @@ func TestServer_MetricsMiddleware_CompressedStream(t *testing.T) {
 	capture := mm.getCaptureByID(entries[0].CaptureID)
 	require.NotNil(t, capture)
 	assert.Equal(t, body, string(capture.RespBody))
+}
+
+func TestResponseObserver_UsesResponseLength(t *testing.T) {
+	const size = 768 << 10
+	rec := httptest.NewRecorder()
+	bc, obs := newObservedWriter(rec, chatRequest("m"))
+	bc.Header().Set("Content-Length", strconv.Itoa(size))
+	chunk := bytes.Repeat([]byte("a"), 32<<10)
+	for sent := 0; sent < size; sent += len(chunk) {
+		if n, err := bc.Write(chunk); err != nil || n != len(chunk) {
+			t.Fatalf("write = %d, %v", n, err)
+		}
+		if sent == 0 && obs.body.Cap() >= size {
+			t.Fatal("reserved the entire response on the first write")
+		}
+		if sent == 256<<10 && obs.body.Cap() < size {
+			t.Fatalf("capacity %d still needs another allocation for %d bytes", obs.body.Cap(), size)
+		}
+	}
+	if rec.Body.Len() != size || !bytes.Equal(rec.Body.Bytes(), obs.body.Bytes()) {
+		t.Fatal("recorded body differs from response")
+	}
+}
+
+func TestResponseObserver_ResponseLengthIsOnlyAHint(t *testing.T) {
+	chunk := bytes.Repeat([]byte("x"), 32<<10)
+	for _, length := range []string{"", "invalid", "-1", "16", "99999999999999999999", "4194304"} {
+		rec := httptest.NewRecorder()
+		bc, obs := newObservedWriter(rec, chatRequest("m"))
+		if length != "" {
+			bc.Header().Set("Content-Length", length)
+		}
+		for range 3 {
+			if _, err := bc.Write(chunk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if obs.body.Cap() > 256<<10 {
+			t.Errorf("Content-Length %q grew a short response to %d bytes", length, obs.body.Cap())
+		}
+		if rec.Body.Len() != 3*len(chunk) || !bytes.Equal(rec.Body.Bytes(), obs.body.Bytes()) {
+			t.Errorf("Content-Length %q changed the response", length)
+		}
+	}
+}
+
+func TestMetricsMonitor_GzipStreamUsage(t *testing.T) {
+	// The usage event straddles a decompression buffer boundary and
+	// ends without a newline. Ignore it if the gzip trailer is missing.
+	body := strings.Repeat(": padding\n", 3275) + "data: {\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":29}}"
+	compressed := gzipped(t, body)
+	for _, tc := range []struct {
+		name      string
+		capture   int
+		truncated bool
+	}{
+		{"usage only", 0, false}, {"capture", 1, false}, {"incomplete", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := logmon.NewWriter(io.Discard)
+			defer log.Close()
+			mm := newTestMetricsMonitor(t, log, 10, tc.capture)
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			w := exchange.Wrap(httptest.NewRecorder())
+			obs := newResponseObserver(w, req.URL.Path, &hint.Request{}, tc.capture > 0)
+			w.Attach(obs)
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			data := compressed
+			if tc.truncated {
+				data = data[:len(data)-4]
+			}
+			_, err := w.Write(data)
+			require.NoError(t, err)
+			mm.record("m", hint.TaskChat, req, obs, captureAll, nil, nil)
+			rows := metricsEntries(t, mm)
+			require.Len(t, rows, 1)
+			row := rows[0]
+			require.Equal(t, tc.capture == 0 && !tc.truncated, obs.stream != nil)
+			if tc.truncated {
+				require.Contains(t, row.ErrorMsg, "decompression failed")
+				require.Zero(t, row.Tokens.OutputTokens)
+				return
+			}
+			require.Empty(t, row.ErrorMsg)
+			require.Equal(t, 13, row.Tokens.InputTokens)
+			require.Equal(t, 29, row.Tokens.OutputTokens)
+			require.Equal(t, tc.capture > 0, row.HasCapture)
+			if row.HasCapture {
+				require.Equal(t, body, string(mm.getCaptureByID(row.CaptureID).RespBody))
+			}
+		})
+	}
 }

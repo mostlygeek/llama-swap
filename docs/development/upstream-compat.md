@@ -104,8 +104,13 @@ extra endpoints) and add `TestCapcompat_Detect<Server>` in
 
 Each upstream has an extractor in `<upstream>.go` implementing
 `usageExtractor`. A parser receives every JSON event (each SSE `data:` line,
-or the whole body once) and returns a `Usage` at the end. Stream events arrive
+or one non-streaming JSON document) and returns a `Usage` at the end. Stream events arrive
 while the client is being served, so keep `event` cheap.
+
+For non-streaming embeddings, `Extract` validates the complete JSON response
+before dropping the nonempty top-level `data` array from the parser input.
+Read token counts and timings from the remaining metadata. Captures still
+include the original vectors.
 
 Building blocks in `usage.go`:
 

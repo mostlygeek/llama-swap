@@ -141,6 +141,36 @@ func TestUsage_SSESkipsNonDataLines(t *testing.T) {
 	assert.Equal(t, 4, u.Tokens.OutputTokens)
 }
 
+func TestUsage_EmbeddingMetadata(t *testing.T) {
+	const raw = `{"usage":{"prompt_tokens":37},"data":[{"embedding":[0.1,0.2]}],"timings":{"prompt_ms":12}}`
+	for _, path := range []string{"/v1/embeddings", "/v/embeddings", "/embeddings"} {
+		body := []byte(raw)
+		u, err := Extract(hint.Unknown, path, "application/json", body, time.Now())
+		require.NoError(t, err)
+		assert.True(t, u.Found)
+		assert.Equal(t, 37, u.Tokens.InputTokens)
+		assert.Equal(t, 12, u.Tokens.PromptMs)
+		assert.Equal(t, raw, string(body), "captures still need the complete response")
+	}
+
+	// The vector itself must still be valid JSON.
+	_, err := Extract(hint.OpenAI, "/v1/embeddings", "application/json",
+		[]byte(`{"data":[{"embedding":[1,]}],"usage":{"prompt_tokens":37}}`), time.Now())
+	require.Error(t, err)
+}
+
+func BenchmarkUsage_EmbeddingBatch(b *testing.B) {
+	vector := `{"embedding":[` + strings.Repeat("0.12345,", 4095) + "0.12345]}"
+	body := []byte(`{"data":[` + strings.Repeat(vector+",", 127) + vector + `],"usage":{"prompt_tokens":37}}`)
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := Extract(hint.Unknown, "/v1/embeddings", "application/json", body, time.Now()); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestUsage_ContentTypes(t *testing.T) {
 	for _, contentType := range []string{"audio/mpeg", "audio/wav", "application/octet-stream", "text/plain", "text/html", "audio/pcm; rate=24000"} {
 		t.Run(contentType, func(t *testing.T) {
