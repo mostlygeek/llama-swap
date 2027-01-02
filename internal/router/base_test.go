@@ -939,6 +939,52 @@ func TestBaseRouter_LoadingStreamMarksAborted(t *testing.T) {
 	}
 }
 
+// A stop already waiting for its grace period owns the process loop.
+// A second Stop cannot interrupt that wait.
+type lingeringProcess struct {
+	*fakeProcess
+	endGrace func()
+}
+
+func (p *lingeringProcess) EndStopGrace() { p.endGrace() }
+
+func TestBaseRouter_ShutdownDuringUnload(t *testing.T) {
+	a := newFakeProcess("a")
+	a.markReady()
+	a.stopBlock = make(chan struct{})
+	release := sync.OnceFunc(func() { close(a.stopBlock) })
+	defer release()
+	p := &lingeringProcess{a, release}
+	b := newTestBase(t, map[string]process.Process{"a": p}, &stubPlanner{})
+	unloaded := make(chan struct{})
+	go func() { defer close(unloaded); b.Unload(time.Minute, "a") }()
+	select {
+	case <-a.stopStarted:
+	case <-time.After(time.Second):
+		t.Fatal("unload did not reach Stop")
+	}
+	const budget = 50 * time.Millisecond
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- b.Shutdown(budget) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+		if time.Since(start) < budget || a.State() != process.StateStopped {
+			t.Fatal("shutdown did not honor the remaining grace and join the stop")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("shutdown left the earlier unload waiting for its own timeout")
+	}
+	select {
+	case <-unloaded:
+	case <-time.After(time.Second):
+		t.Fatal("unload caller did not return")
+	}
+}
+
 func TestBaseRouter_Shutdown_StopsAllProcesses(t *testing.T) {
 	a := newFakeProcess("a")
 	a.markReady()
