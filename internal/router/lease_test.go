@@ -9,6 +9,7 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/process"
+	"github.com/mostlygeek/llama-swap/internal/router/scheduler"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
@@ -233,4 +234,27 @@ func (l *lateRequests) isClosed() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.closed
+}
+
+func TestBaseRouter_GrantDoesNotFollowRestart(t *testing.T) {
+	a := newFakeProcess("a")
+	a.markReady()
+	b := &baseRouter{shutdownCtx: t.Context(), serveDoneCh: make(chan scheduler.ServeDoneEvent, 1)}
+	// A loading stream can still be flushing after the grant was accepted.
+	serve := b.trackedServe("a", a, a.Hold()).HandleFunc
+	a.setState(process.StateStopped)
+	a.markReady()
+	r, lease := WithLease(leaseRequest(t, "a"))
+	w := httptest.NewRecorder()
+	serve(w, r)
+	if lease.Active() || a.holds.Load() != 0 {
+		t.Error("old lease attached to the replacement process")
+	}
+	lease.Release()
+	if w.Code != http.StatusServiceUnavailable || a.serveCalls.Load() != 0 {
+		t.Errorf("stale grant: response %d, forwarded %d", w.Code, a.serveCalls.Load())
+	}
+	if len(b.serveDoneCh) != 1 || a.holds.Load() != 0 {
+		t.Error("grant was not released")
+	}
 }

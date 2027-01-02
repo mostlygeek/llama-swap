@@ -113,14 +113,14 @@ func (f *fakeEffects) GrantError(req HandlerReq, err error) {
 	f.grants = append(f.grants, grantRec{model: req.Model, err: err})
 }
 
-func (f *fakeEffects) GrantServe(req HandlerReq, modelID string) bool {
+func (f *fakeEffects) GrantServe(req HandlerReq, modelID string) (bool, error) {
 	ok := true
 	if v, set := f.serveResult[modelID]; set {
 		ok = v
 	}
 	f.lastServeReq = req
 	f.grants = append(f.grants, grantRec{model: modelID, serve: ok})
-	return ok
+	return ok, nil
 }
 
 func (f *fakeEffects) StopProcesses(timeout time.Duration, ids []string) {
@@ -1129,5 +1129,36 @@ func TestFIFO_Evictions(t *testing.T) {
 	}
 	if len(eff.starts) != startsBefore || len(eff.stops) != 0 {
 		t.Errorf("Evictions must not start or stop anything")
+	}
+}
+
+type stoppedBeforeGrant struct{ *fakeEffects }
+
+func (f stoppedBeforeGrant) GrantServe(r HandlerReq, id string) (bool, error) {
+	if id == "a" {
+		return false, errors.New("model exited")
+	}
+	return f.fakeEffects.GrantServe(r, id)
+}
+
+func TestFIFO_QueuedReadyProcessStopped(t *testing.T) {
+	eff := stoppedBeforeGrant{newFakeEffects()}
+	eff.states["a"], eff.states["b"] = process.StateReady, process.StateReady
+	planner := &stubPlanner{evict: map[string][]string{"a": {"b"}}}
+	s := newFIFO(planner, eff)
+	s.OnRequest(req("b"))
+	s.OnRequest(req("a"))
+	if len(s.queued) != 1 {
+		t.Fatal("expected a to wait for b")
+	}
+	delete(planner.evict, "a")
+	s.OnServeDone(ServeDoneEvent{ModelID: "b"})
+	if eff.startsFor("a") != 1 || s.reserved["a"] != 1 || s.inFlight["a"] != 0 {
+		t.Fatal("stale grant did not return to normal swap handling")
+	}
+	// If it exits again immediately after startup, fail the request once.
+	s.OnSwapDone(eff.swapDone("a", nil))
+	if eff.startsFor("a") != 1 || s.reserved["a"] != 0 || s.inFlight["a"] != 0 || len(eff.grants) != 2 || eff.grants[1].err == nil {
+		t.Fatal("failed startup leaked a reservation or retried")
 	}
 }

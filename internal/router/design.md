@@ -229,7 +229,7 @@ type Effects interface {
     RunningModels() map[string]process.ProcessState
     StartSwap(modelID string, generation uint64, evict []string) func()
     GrantError(req HandlerReq, err error)
-    GrantServe(req HandlerReq, modelID string) bool
+    GrantServe(req HandlerReq, modelID string) (delivered bool, err error)
     StopProcesses(timeout time.Duration, ids []string)
 }
 ```
@@ -324,11 +324,14 @@ Method by method, as implemented in `base.go`:
 - **`GrantError(req, err)`** — hand a caller an error response. Used for unknown
   models, failed swaps, unloads, and shutdown.
 
-- **`GrantServe(req, modelID) bool`** — hand a caller the tracked handler for a
+- **`GrantServe(req, modelID) (bool, error)`** — hand a caller the tracked handler for a
   ready model, returning whether the caller was still there to receive it. The
   scheduler increments the in-flight count **only on a true return** (see the
   in-flight contract above). This is the one `Effects` method whose return value
-  carries state-machine significance.
+  carries state-machine significance. A non-nil error means the process
+  stopped before dispatch. A fast-path request keeps its reservation and
+  follows the normal swap rules. A failed handoff immediately after startup
+  ends the request so a crashing model cannot cause an endless restart loop.
 
 - **`StopProcesses(timeout, ids)`** — stop processes in parallel and **block**
   until all have stopped. Used by `OnUnload` so an admin `Unload` call can
@@ -389,7 +392,7 @@ The rules you must honour:
 
 - **Never block the run loop.** `OnRequest`, `OnSwapDone`, and `OnServeDone` must make a decision and return. The one method allowed to block is `OnUnload`, and only because it must wait on the synchronous `StopProcesses` so the admin caller's guarantee holds.
 
-- **Respect the `GrantServe` boolean.** Only count a request as in-flight when `GrantServe` returns true (see the in-flight contract above). A false return means the caller is gone; no `ServeDoneEvent` will ever arrive, so incrementing on false permanently strands the counter.
+- **Respect the `GrantServe` boolean.** Only count a request as in-flight when `GrantServe` returns true (see the in-flight contract above). A false return with a nil error means the caller is gone; no `ServeDoneEvent` will ever arrive, so incrementing on false permanently strands the counter.
 
 - **Account for in-flight swaps in your running set.** When you call `Swapper.EvictionFor`, the running set you pass must include not just live processes (`Effects.RunningModels`) but also the targets of swaps you've already started that aren't yet visible in process state — otherwise the swapper contradicts decisions already in motion.
 

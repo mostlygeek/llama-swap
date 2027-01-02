@@ -28,6 +28,9 @@ type Status struct {
 	// ReadySince is when the process last entered StateReady. It is the zero
 	// time unless State is StateReady.
 	ReadySince time.Time
+	// Exited closes when the ready command exits, including an unexpected
+	// exit. It is nil when the process is not ready.
+	Exited <-chan struct{} `json:"-"`
 	// Loading is the latest loading progress the upstream reported through
 	// its health check. Only set while State is StateStarting.
 	Loading *LoadingProgress
@@ -87,6 +90,10 @@ type Process interface {
 	// Calling it when the process is not ready will result in a
 	// 503 response with an error body identifying llama-swap as the source
 	ServeHTTP(http.ResponseWriter, *http.Request)
+
+	// ServeIfCurrent forwards only to the process identified by ReadySince.
+	// It returns false without writing if that process is no longer ready.
+	ServeIfCurrent(http.ResponseWriter, *http.Request, time.Time) bool
 
 	// Hold counts as a request in flight until the returned function is
 	// called, so an idle TTL does not stop a process doing background work.

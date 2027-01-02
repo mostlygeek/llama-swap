@@ -104,8 +104,9 @@ type Effects interface {
 	GrantError(req HandlerReq, err error)
 	// GrantServe hands a caller the wrapped handler for modelID and reports
 	// whether the caller was still there to receive it. The scheduler bumps
-	// its in-flight count only when this returns true.
-	GrantServe(req HandlerReq, modelID string) bool
+	// its in-flight count only after delivery. If the process stopped
+	// before dispatch, the caller is still waiting and can join a swap.
+	GrantServe(req HandlerReq, modelID string) (delivered bool, err error)
 	// StopProcesses stops the named processes in parallel and blocks until all
 	// have stopped. Unknown IDs are skipped.
 	StopProcesses(timeout time.Duration, ids []string)
@@ -139,6 +140,9 @@ type HandlerReq struct {
 // HandlerResp is the routing decision returned to a HandlerReq's caller: either
 // a handler to serve with, or an error.
 type HandlerResp struct {
+	// Exited identifies the command that received the grant. It can exit
+	// while the loading stream still owns the caller's response writer.
+	Exited     <-chan struct{}
 	HandleFunc http.HandlerFunc
 	Err        error
 }

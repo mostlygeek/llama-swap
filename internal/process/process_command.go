@@ -130,12 +130,9 @@ type ProcessCommand struct {
 
 	// stores the active reverse-proxy handler when the process is running.
 	// Written only by run(); read by ServeHTTP via atomic load.
-	handler atomic.Pointer[http.HandlerFunc]
-
-	// lastUse is the unix-nano timestamp of the most recent activity baseline.
-	// It is initialized when the process becomes Ready and updated after ServeHTTP completes.
-	lastUse  atomic.Int64
-	inflight atomic.Int64 // current in-flight ServeHTTP calls and holds
+	handler atomic.Pointer[activeHandler]
+	// Serialize admission with the final idle check and removal.
+	activityMu sync.Mutex
 
 	// detected is what capcompat.Detect found when the process last became
 	// ready. Cleared at the start of each doStart; nil until detection
@@ -187,12 +184,14 @@ func (p *ProcessCommand) run() {
 	// p.handler concurrently, which is why handler is an atomic.Pointer.
 	// p.status mirrors `state` so State() can observe transitions; setState
 	// writes both.
+	var cmdDone <-chan struct{}
 	state := StateStopped
 	setState := func(s ProcessState) {
 		old := state
 		state = s
 		next := &Status{State: s}
 		if s == StateReady {
+			next.Exited = cmdDone
 			if old == StateReady {
 				next.ReadySince = p.status.Load().ReadySince
 			} else {
@@ -210,7 +209,7 @@ func (p *ProcessCommand) run() {
 	}
 	var (
 		cmd          *exec.Cmd
-		cmdDone      <-chan struct{}
+		expired      chan struct{}
 		cmdCancel    context.CancelFunc
 		readyWaiters []waitReadyReq
 		// runResp parks the in-flight Run caller's response channel. The
@@ -242,6 +241,32 @@ func (p *ProcessCommand) run() {
 		}
 	}
 
+	stop := func(timeout time.Duration) {
+		expired = nil
+		toreDown := cmd != nil
+		if cmd != nil {
+			setState(StateStopping)
+			p.killProcess(cmd, cmdCancel, cmdDone, timeout)
+			cmd = nil
+			cmdDone = nil
+			cmdCancel = nil
+			p.handler.Store(nil)
+		}
+		// Stop is a no-op (and not an error) when already Stopped — this
+		// is what makes it idempotent for callers that don't track state.
+		setState(StateStopped)
+		if toreDown {
+			// A process we just killed is not going to become ready, so
+			// release anyone parked on that question rather than leaving
+			// them stranded (issue #946). Guarded on having actually torn
+			// something down: an idempotent no-op Stop must not cancel a
+			// subscriber waiting on a start that hasn't happened yet, which
+			// is the legitimate `go Run(); WaitReady()` ordering.
+			notifyWaiters(fmt.Errorf("[%s] stopped", p.id))
+		}
+		respondRun(nil)
+	}
+
 	for {
 		select {
 		// Shutdown: parent context cancelled. Tear down any running process,
@@ -269,6 +294,7 @@ func (p *ProcessCommand) run() {
 		// cmdDone is nil while no process is running, so this case is
 		// dormant outside of StateReady.
 		case <-cmdDone:
+			expired = nil
 			if cmdCancel != nil {
 				cmdCancel()
 			}
@@ -348,12 +374,9 @@ func (p *ProcessCommand) run() {
 					cmd = res.cmd
 					cmdDone = res.cmdDone
 					cmdCancel = res.cancel
-					fn := res.handlerFn
-					p.handler.Store(&fn)
-					// A newly ready process starts a fresh idle window. Without this,
-					// lastUse is zero on first start or stale after a restart, so TTL
-					// can unload it on the first one-second ticker tick.
-					p.lastUse.Store(time.Now().UnixNano())
+					h := &activeHandler{serve: res.handlerFn}
+					h.lastUse.Store(time.Now().UnixNano())
+					p.handler.Store(h)
 					setState(StateReady)
 					notifyWaiters(nil)
 					if req.block {
@@ -366,27 +389,10 @@ func (p *ProcessCommand) run() {
 						req.respond <- nil
 					}
 
-					// Start TTL goroutine if configured — self-terminates
-					// when state leaves StateReady.
 					if p.config.UnloadAfter > 0 {
-						ttlDuration := time.Duration(p.config.UnloadAfter) * time.Second
-						go func() {
-							ticker := time.NewTicker(time.Second)
-							defer ticker.Stop()
-							for range ticker.C {
-								if p.State() != StateReady {
-									return
-								}
-								if p.inflight.Load() != 0 {
-									continue
-								}
-								if time.Since(time.Unix(0, p.lastUse.Load())) > ttlDuration {
-									p.proxyLogger.Infof("<%s> Unloading model, TTL of %ds reached", p.id, p.config.UnloadAfter)
-									p.Stop(time.Duration(p.config.UnloadTimeout) * time.Second)
-									return
-								}
-							}
-						}()
+						// An old timer must never stop a new process with the same ID.
+						expired = make(chan struct{})
+						go p.watchTTL(h, cmdDone, expired)
 					}
 				} else {
 					setState(StateStopped)
@@ -437,31 +443,56 @@ func (p *ProcessCommand) run() {
 				pendingStop.respond <- nil
 			}
 
-		// Stop: tear down a running process.
-		case stop := <-p.stopCh:
-			toreDown := cmd != nil
-			if cmd != nil {
-				setState(StateStopping)
-				p.killProcess(cmd, cmdCancel, cmdDone, stop.timeout)
-				cmd = nil
-				cmdDone = nil
-				cmdCancel = nil
+		case <-expired:
+			// A request or a hold may have arrived since the timer fired.
+			// Retire the handler before admitting another request.
+			p.activityMu.Lock()
+			idle := p.handler.Load().idle(p.config.UnloadAfter)
+			if idle {
 				p.handler.Store(nil)
 			}
-			// Stop is a no-op (and not an error) when already Stopped — this
-			// is what makes it idempotent for callers that don't track state.
-			setState(StateStopped)
-			if toreDown {
-				// A process we just killed is not going to become ready, so
-				// release anyone parked on that question rather than leaving
-				// them stranded (issue #946). Guarded on having actually torn
-				// something down: an idempotent no-op Stop must not cancel a
-				// subscriber waiting on a start that hasn't happened yet, which
-				// is the legitimate `go Run(); WaitReady()` ordering.
-				notifyWaiters(fmt.Errorf("[%s] stopped", p.id))
+			p.activityMu.Unlock()
+			if idle {
+				stop(time.Duration(p.config.UnloadTimeout) * time.Second)
 			}
-			respondRun(nil)
-			stop.respond <- nil
+
+		case req := <-p.stopCh:
+			stop(req.timeout)
+			req.respond <- nil
+		}
+	}
+}
+
+// A hold can outlive an explicit stop. Count activity per command so
+// neither that hold nor its eventual release affects a replacement.
+type activeHandler struct {
+	serve    http.HandlerFunc
+	inflight atomic.Int64
+	lastUse  atomic.Int64
+}
+
+func (h *activeHandler) idle(seconds int) bool {
+	return h.inflight.Load() == 0 &&
+		time.Since(time.Unix(0, h.lastUse.Load())) > time.Duration(seconds)*time.Second
+}
+
+func (p *ProcessCommand) watchTTL(h *activeHandler, done <-chan struct{}, expired chan<- struct{}) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if !h.idle(p.config.UnloadAfter) {
+				continue
+			}
+			p.proxyLogger.Infof("<%s> Unloading model, TTL of %ds reached", p.id, p.config.UnloadAfter)
+			select {
+			case <-done:
+				return
+			case expired <- struct{}{}:
+			}
 		}
 	}
 }
@@ -932,23 +963,49 @@ func (p *ProcessCommand) detectUpstream(ctx context.Context, retry bool) {
 }
 
 func (p *ProcessCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	fn := p.handler.Load()
-	if fn == nil {
+	if !p.ServeIfCurrent(w, r, p.Status().ReadySince) {
 		swaputil.SendResponse(w, r, http.StatusServiceUnavailable, fmt.Sprintf("[%s] process is not ready", p.id))
-		return
 	}
-	if p.config.Compat.IgnoreWebsockets && swaputil.IsWebSocketUpgrade(r) {
-		(*fn)(w, r)
-		return
+}
+
+func (p *ProcessCommand) ServeIfCurrent(w http.ResponseWriter, r *http.Request, since time.Time) bool {
+	ignore := p.config.Compat.IgnoreWebsockets && swaputil.IsWebSocketUpgrade(r)
+	h := p.acquire(since, !ignore)
+	if h == nil {
+		return false
 	}
-	defer p.Hold()()
-	(*fn)(w, r)
+	if !ignore {
+		defer h.release()
+	}
+	h.serve(w, r)
+	return true
 }
 
 func (p *ProcessCommand) Hold() func() {
-	p.inflight.Add(1)
-	return sync.OnceFunc(func() {
-		p.lastUse.Store(time.Now().UnixNano())
-		p.inflight.Add(-1)
-	})
+	if h := p.acquire(p.Status().ReadySince, true); h != nil {
+		return sync.OnceFunc(h.release)
+	}
+	return func() {}
+}
+
+func (p *ProcessCommand) acquire(since time.Time, track bool) *activeHandler {
+	if track {
+		p.activityMu.Lock()
+		defer p.activityMu.Unlock()
+	}
+	// Pin the handler before checking its generation. A late request for
+	// an old process must neither reach its replacement nor reset its TTL.
+	h := p.handler.Load()
+	if h == nil || since.IsZero() || !p.Status().ReadySince.Equal(since) {
+		return nil
+	}
+	if track {
+		h.inflight.Add(1)
+	}
+	return h
+}
+
+func (h *activeHandler) release() {
+	h.lastUse.Store(time.Now().UnixNano())
+	h.inflight.Add(-1)
 }

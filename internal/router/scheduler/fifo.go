@@ -126,8 +126,9 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 	// (3) Fast path: ready, nothing to evict, and nobody is evicting us.
 	if state == process.StateReady && len(evict) == 0 && !collidesWith(req.Model, evict, s.active) {
 		s.logger.Debugf("%s: fast-path serving model %s (already ready)", s.name, req.Model)
-		s.grantHandler(req, req.Model)
-		return
+		if s.grantHandler(req, req.Model) == nil {
+			return
+		}
 	}
 
 	// (4) Collision with an in-flight swap — queue.
@@ -206,8 +207,9 @@ func (s *FIFO) OnSwapDone(ev SwapDone) {
 	for _, w := range sw.waiters {
 		if ev.Err != nil {
 			s.grantError(w, ev.Err)
-		} else {
-			s.grantHandler(w, ev.ModelID)
+		} else if err := s.grantHandler(w, ev.ModelID); err != nil {
+			// A process that failed just after startup must not restart in a loop.
+			s.grantError(w, err)
 		}
 	}
 
@@ -321,16 +323,22 @@ func (s *FIFO) OnShutdown(err error) {
 // when the grant failed would strand the counter and block future evictions.
 // Concurrency-limit rejection happens earlier in admit, before a request can
 // start the loading stream.
-func (s *FIFO) grantHandler(req HandlerReq, modelID string) {
+// A stale ready snapshot leaves the admission reserved for the normal swap path.
+func (s *FIFO) grantHandler(req HandlerReq, modelID string) error {
 	if err := swaputil.SetReqData(req.Ctx, "fifo_priority", strconv.Itoa(s.cfg.Priority[req.Model])); err != nil {
 		s.logger.Debugf("failed to set fifo_priority metadata: %v", err)
 	}
 
-	if s.effects.GrantServe(req, modelID) {
+	delivered, err := s.effects.GrantServe(req, modelID)
+	if err != nil {
+		return err
+	}
+	if delivered {
 		s.inFlight[modelID]++
 	} else {
 		s.release(modelID)
 	}
+	return nil
 }
 
 // grantError reports a post-admission error to the caller and releases the
@@ -490,8 +498,9 @@ func (s *FIFO) drainQueue() {
 		evict := s.planner.EvictionFor(req.Model, running, s.inFlight)
 		if state == process.StateReady && len(evict) == 0 && !collidesWith(req.Model, evict, s.active) {
 			s.logger.Debugf("%s: queued request for model %s now served fast-path", s.name, req.Model)
-			s.grantHandler(req, req.Model)
-			continue
+			if s.grantHandler(req, req.Model) == nil {
+				continue
+			}
 		}
 		if collidesWith(req.Model, evict, s.active) {
 			remaining = append(remaining, req)

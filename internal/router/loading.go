@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/logmon"
@@ -55,6 +56,48 @@ type loadingWriter struct {
 	tickDuration time.Duration
 	// test-only: override character streaming speed (0 = no delay)
 	charPerSecond float64
+}
+
+// A reader can stall even on the first flush, before newLoadingWriter
+// returns. Limit idle writes if the request ends, loading fails or the command exits.
+// Keep sending the error frame to clients still reading a long prefix.
+type loadingResponse struct {
+	http.ResponseWriter
+	ending atomic.Bool
+}
+
+func (w *loadingResponse) end() {
+	w.ending.Store(true)
+	w.limitIdleWrite()
+}
+
+func (w *loadingResponse) limitIdleWrite() {
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(time.Second))
+}
+
+func (w *loadingResponse) Flush() {
+	if err := http.NewResponseController(w.ResponseWriter).Flush(); err == nil && w.ending.Load() {
+		w.limitIdleWrite()
+	}
+}
+
+// Join the watcher before returning the writer to the HTTP server.
+func (w *loadingResponse) watchExit(canceled, exited <-chan struct{}) func() {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-canceled:
+			w.end()
+		case <-exited:
+			w.end()
+		case <-stop:
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+	}
 }
 
 func newLoadingWriter(logger *logmon.Monitor, modelName string, w http.ResponseWriter, req *http.Request) *loadingWriter {
