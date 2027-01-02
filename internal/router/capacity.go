@@ -55,6 +55,16 @@ type capacitySwapper struct {
 	lastValid    bool
 }
 
+// SharesPool reports whether starting a would use any capacity held by b.
+func (s *capacitySwapper) SharesPool(a, b string) bool {
+	for pool, amount := range s.models[a].Capacities {
+		if amount > 0 && s.models[b].Capacities[pool] > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // EvictionFor plans evictions for a resident snapshot, caching the decision for
 // the scheduler's subsequent OnSwapStart call on the same event-loop goroutine.
 func (s *capacitySwapper) EvictionFor(target string, running []string, inFlight map[string]int) []string {

@@ -202,6 +202,62 @@ func TestCapacity_PendingStartsAndBusyEviction(t *testing.T) {
 	require.False(t, a.stoppedWhileServing.Load())
 }
 
+func TestCapacity_PartialRelease(t *testing.T) {
+	for _, cheapSize := range []int64{1, 2} {
+		t.Run(fmt.Sprintf("cheap=%d", cheapSize), func(t *testing.T) {
+			procs := map[string]process.Process{}
+			for _, id := range []string{"a", "helper", "cheap", "b", "c"} {
+				p := newFakeProcess(id)
+				p.autoReady = true
+				procs[id] = p
+			}
+			a := procs["a"].(*fakeProcess)
+			a.markReady()
+			a.stopBlock = make(chan struct{})
+			release := sync.OnceFunc(func() { close(a.stopBlock) })
+			planner := newCapacityPlanner(10,
+				map[string]int64{"a": 4, "helper": 6 - cheapSize, "cheap": cheapSize, "b": 3, "c": 2},
+				map[string]int64{"a": 50, "b": 50, "helper": 10, "cheap": 1})
+			r := newTestBase(t, procs, planner)
+			defer release()
+
+			// Both smaller models are busy when b selects a for eviction.
+			var leases []*Lease
+			for _, id := range []string{"helper", "cheap"} {
+				procs[id].(*fakeProcess).markReady()
+				req, held := WithLease(leaseRequest(t, id))
+				r.ServeHTTP(httptest.NewRecorder(), req)
+				defer held.Release()
+				leases = append(leases, held)
+			}
+			incoming := serveAsync(t, r, "b")
+			waitSignal(t, a.stopStarted, "evicting a")
+			for _, held := range leases {
+				held.Release()
+			}
+
+			// After b replaces a, c only needs one more unit. Counting
+			// both a and b would stop helper alone or alongside cheap.
+			plan, err := r.Evictions(t.Context(), "c")
+			require.NoError(t, err)
+			require.Equal(t, []string{"cheap"}, plan["c"].Models)
+			extra := serveAsync(t, r, "c")
+			waitProcessed(t, r.testProcessed, 4) // helper, cheap, b, c
+			release()
+			for _, result := range []<-chan int{incoming, extra} {
+				select {
+				case code := <-result:
+					require.Equal(t, 200, code)
+				case <-time.After(time.Second):
+					t.Fatal("request still waiting after the stop")
+				}
+			}
+			require.Equal(t, process.StateReady, procs["helper"].State())
+			require.Equal(t, process.StateStopped, procs["cheap"].State())
+		})
+	}
+}
+
 func TestCapacity_PrefersIdleEviction(t *testing.T) {
 	a, b, c := newFakeProcess("a"), newFakeProcess("b"), newFakeProcess("c")
 	a.markReady()
@@ -420,6 +476,54 @@ func TestCapacity_EvictionsJoinInFlightSwap(t *testing.T) {
 	require.Equal(t, map[string]Eviction{"b": {State: process.StateStarting}}, got)
 }
 
+func TestCapacity_EvictionsDuringSwap(t *testing.T) {
+	a, b := newFakeProcess("a"), newFakeProcess("b")
+	a.markReady()
+	a.stopBlock = make(chan struct{})
+	planner := newCapacityPlanner(10, map[string]int64{"a": 9, "b": 8, "small": 2, "large": 3}, map[string]int64{"a": 5, "b": 0})
+	conf := config.Config{HealthCheckTimeout: 5, Models: planner.models}
+	r := newTestBaseWithConfig(t, conf, map[string]process.Process{
+		"a": a, "b": b, "small": newFakeProcess("small"), "large": newFakeProcess("large"),
+	}, planner)
+	defer close(a.stopBlock)
+	go r.ServeHTTP(httptest.NewRecorder(), newRequest("b"))
+	waitSignal(t, a.stopStarted, "a stopping")
+
+	// Removing a is already part of loading b. Only the remaining two
+	// units are free, and replacing b still counts even at zero cost.
+	got, err := r.Evictions(t.Context(), "a", "b", "small", "large")
+	require.NoError(t, err)
+	require.Equal(t, map[string]Eviction{
+		"a":     {Models: []string{"b"}, State: process.StateStopping},
+		"b":     {State: process.StateStarting},
+		"small": {State: process.StateStopped},
+		"large": {Models: []string{"b"}, State: process.StateStopped},
+	}, got)
+}
+
+func TestCapacity_ReadyFitDuringUnload(t *testing.T) {
+	a, b := newFakeProcess("a"), newFakeProcess("b")
+	a.markReady()
+	b.markReady()
+	a.stopBlock = make(chan struct{})
+	planner := newCapacityPlanner(10, map[string]int64{"a": 6, "b": 4, "c": 5}, nil)
+	r := newTestBase(t, map[string]process.Process{"a": a, "b": b, "c": newFakeProcess("c")}, planner)
+	release := sync.OnceFunc(func() { close(a.stopBlock) })
+	defer release()
+	go r.Unload(time.Second, "a")
+	waitSignal(t, a.stopStarted, "a stopping")
+
+	// A cold candidate needs a stable plan, but it must not hold up a
+	// selector that can use b immediately.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	plan, err := r.Evictions(ctx, "a", "c", "b")
+	require.NoError(t, err)
+	require.Equal(t, Eviction{State: process.StateReady}, plan["b"])
+	require.NotEqual(t, process.StateReady, plan["a"].State)
+	require.Zero(t, b.stopCalls.Load())
+}
+
 // TestCapacity_EvictionsHonorsContext checks that a caller is not stuck while
 // the run loop is busy stopping processes for an unload.
 func TestCapacity_EvictionsHonorsContext(t *testing.T) {
@@ -442,4 +546,135 @@ func TestCapacity_EvictionsHonorsContext(t *testing.T) {
 
 	release.Do(func() { close(a.stopBlock) })
 	waitProcessed(t, r.testProcessed, 1)
+}
+
+// The cheaper model is still loading for a request. Its swap cannot be
+// interrupted, so choose the idle alternative as we would during inference.
+func TestRouter_PreferIdleDuringLoad(t *testing.T) {
+	for _, engine := range []string{"capacity", "matrix"} {
+		t.Run(engine, func(t *testing.T) {
+			a, b, c := newFakeProcess("a"), newFakeProcess("b"), newFakeProcess("c")
+			a.markReady()
+			c.autoReady = true
+			procs := map[string]process.Process{"a": a, "b": b, "c": c}
+			var r *baseRouter
+			if engine == "capacity" {
+				r = newTestBase(t, procs, newCapacityPlanner(10, map[string]int64{"a": 6, "b": 4, "c": 3}, map[string]int64{"a": 5, "b": 1}))
+			} else {
+				sets := config.OrderedSets{{Name: "gpu", DSL: "(a | b | c)"}, {Name: "two", DSL: "+gpu & +gpu"}}
+				r = newTestBase(t, procs, &matrixSwapper{solver: newTestMatrixSolver(t, sets, map[string]int{"a": 5, "b": 1}, "a", "b", "c"), logger: logmon.NewWriter(io.Discard)})
+			}
+			request := func(id string) <-chan int {
+				done := make(chan int, 1)
+				go func() { w := httptest.NewRecorder(); r.ServeHTTP(w, newRequest(id)); done <- w.Code }()
+				return done
+			}
+			loading := request("b")
+			waitSignal(t, b.runStarted, "b loading")
+			ready := sync.OnceFunc(b.markReady)
+			defer ready()
+			plan, err := r.Evictions(t.Context(), "c")
+			require.NoError(t, err)
+			require.Equal(t, []string{"a"}, plan["c"].Models, "choose the idle model during a pending start")
+			select {
+			case code := <-request("c"):
+				require.Equal(t, 200, code)
+			case <-time.After(2 * time.Second):
+				t.Fatal("c waited for b to finish loading")
+			}
+			require.Equal(t, process.StateStopped, a.State())
+			require.Zero(t, b.stopCalls.Load())
+			ready()
+			require.Equal(t, 200, <-loading)
+		})
+	}
+}
+
+// The command leaving frees enough space for both b and c. Keep the
+// helper, and admit c as soon as a stops, before b finishes loading.
+func TestCapacity_RetryAfterPendingStop(t *testing.T) {
+	a, b, c, h := newFakeProcess("a"), newFakeProcess("b"), newFakeProcess("c"), newFakeProcess("helper")
+	a.markReady()
+	h.markReady()
+	c.autoReady = true
+	a.stopBlock = make(chan struct{})
+	release := sync.OnceFunc(func() { close(a.stopBlock) })
+	plan := newCapacityPlanner(12, map[string]int64{"a": 6, "helper": 4, "b": 3, "c": 1}, map[string]int64{"a": 20, "helper": 5, "b": 1})
+	r := newTestBase(t, map[string]process.Process{"a": a, "helper": h, "b": b, "c": c}, plan)
+	defer release()
+	req, keep := WithLease(leaseRequest(t, "helper"))
+	defer keep.Release()
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	require.True(t, keep.Active())
+	incoming := serveAsync(t, r, "b")
+	waitSignal(t, a.stopStarted, "a stopping")
+	waitProcessed(t, r.testProcessed, 2)
+	keep.Release()
+	ev, err := r.Evictions(t.Context(), "c")
+	require.NoError(t, err)
+	require.Empty(t, ev["c"].Models)
+	small := serveAsync(t, r, "c")
+	waitProcessed(t, r.testProcessed, 1)
+	release()
+	waitSignal(t, b.runStarted, "b loading")
+	ready := sync.OnceFunc(b.markReady)
+	defer ready()
+	select {
+	case code := <-small:
+		require.Equal(t, 200, code)
+	case <-time.After(2 * time.Second):
+		t.Fatal("c still queued after a stopped")
+	}
+	require.Zero(t, h.stopCalls.Load())
+	ready()
+	require.Equal(t, 200, <-incoming)
+}
+
+func TestCapacity_DisjointPoolDuringEviction(t *testing.T) {
+	planner := newCapacityPlanner(10, map[string]int64{"a": 9, "b": 8, "c": 0, "d": 2, "free": 0}, nil)
+	planner.capacity.Pools["gpu"] = 10
+	planner.models["b"].Capacities["gpu"] = 4
+	planner.models["c"].Capacities["gpu"] = 6
+	procs := make(map[string]process.Process)
+	for id := range planner.models {
+		p := newFakeProcess(id)
+		p.autoReady = true
+		procs[id] = p
+	}
+	a := procs["a"].(*fakeProcess)
+	a.markReady()
+	a.stopBlock = make(chan struct{})
+	release := sync.OnceFunc(func() { close(a.stopBlock) })
+	r := newTestBase(t, procs, planner)
+	defer release()
+	request := func(id string) <-chan int {
+		result := make(chan int, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, newRequest(id))
+			result <- w.Code
+		}()
+		return result
+	}
+	swapping := request("b")
+	waitSignal(t, a.stopStarted, "evicting a for b")
+	shared := request("d")
+	for _, id := range []string{"c", "free"} {
+		select {
+		case status := <-request(id):
+			require.Equal(t, 200, status)
+		case <-time.After(time.Second):
+			t.Fatalf("%s waited on an unrelated pool", id)
+		}
+	}
+	require.Equal(t, process.StateStopped, procs["d"].State())
+	release()
+	for _, result := range []<-chan int{swapping, shared} {
+		select {
+		case status := <-result:
+			require.Equal(t, 200, status)
+		case <-time.After(time.Second):
+			t.Fatal("shared pool did not resume")
+		}
+	}
 }

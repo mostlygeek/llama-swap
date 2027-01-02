@@ -332,3 +332,52 @@ func newTestMatrixSolver(t *testing.T, sets config.OrderedSets, evictCosts map[s
 	}
 	return newMatrixSolver(matrix.Program(), matrix.ResolvedEvictCosts())
 }
+
+// TestMatrix_WaitForPendingStop checks that a slow stop does not
+// make the solver discard a resident needed by the next combination.
+func TestMatrix_WaitForPendingStop(t *testing.T) {
+	a, b := newFakeProcess("a"), newFakeProcess("b")
+	helper, c := newFakeProcess("helper"), newFakeProcess("c")
+	a.markReady()
+	helper.markReady()
+	b.autoReady, c.autoReady = true, true
+	a.stopBlock = make(chan struct{})
+	release := sync.OnceFunc(func() { close(a.stopBlock) })
+	sets := config.OrderedSets{
+		{Name: "current", DSL: "a & helper"},
+		{Name: "switch", DSL: "b & helper"},
+		{Name: "temporary", DSL: "a & b & c"},
+		{Name: "preferred", DSL: "b & helper & c"},
+	}
+	r := newTestMatrix(t, baseMatrixConfig(), sets, map[string]int{"a": 50, "helper": 10},
+		map[string]process.Process{"a": a, "b": b, "helper": helper, "c": c})
+	defer release()
+	req, held := WithLease(leaseRequest(t, "helper"))
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	defer held.Release()
+	incoming := serveAsync(t, r.baseRouter, "b")
+	waitSignal(t, a.stopStarted, "evicting a")
+	held.Release()
+
+	// Keeping a would cost helper. The pending stop already makes room for c.
+	plan, err := r.Evictions(t.Context(), "c")
+	if err != nil || len(plan["c"].Models) != 0 {
+		t.Fatalf("unexpected evictions for c: %v, %v", plan, err)
+	}
+	extra := serveAsync(t, r.baseRouter, "c")
+	waitProcessed(t, r.testProcessed, 3)
+	release()
+	for _, result := range []<-chan int{incoming, extra} {
+		select {
+		case code := <-result:
+			if code != http.StatusOK {
+				t.Fatalf("unexpected status %d", code)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("request did not resume")
+		}
+	}
+	if helper.stopCalls.Load() != 0 {
+		t.Fatal("helper stopped while a was being evicted")
+	}
+}

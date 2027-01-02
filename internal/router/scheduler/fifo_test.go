@@ -94,9 +94,14 @@ func (f *fakeEffects) RunningModels() map[string]process.ProcessState {
 	return out
 }
 
-func (f *fakeEffects) StartSwap(modelID string, generation uint64, evict []string) func() {
+func (f *fakeEffects) StartSwap(modelID string, generation uint64, evict []string) func() <-chan struct{} {
 	f.starts = append(f.starts, startRec{model: modelID, generation: generation, evict: evict})
-	return func() { f.cancelled[generation] = true }
+	return func() <-chan struct{} {
+		f.cancelled[generation] = true
+		done := make(chan struct{})
+		close(done)
+		return done
+	}
 }
 
 // swapDone returns a completion for the most recently started swap of modelID.
@@ -123,8 +128,11 @@ func (f *fakeEffects) GrantServe(req HandlerReq, modelID string) bool {
 	return ok
 }
 
-func (f *fakeEffects) StopProcesses(timeout time.Duration, ids []string) {
+func (f *fakeEffects) StartUnload(timeout time.Duration, ids []string, swaps []<-chan struct{}) <-chan struct{} {
 	f.stops = append(f.stops, stopRec{timeout: timeout, ids: ids})
+	done := make(chan struct{})
+	close(done)
+	return done
 }
 
 // served counts grants that handed modelID a handler and were received.
@@ -594,7 +602,8 @@ func TestFIFO_OnUnload_ReleasesActiveWaiters(t *testing.T) {
 	s.OnRequest(req("a")) // active swap a with one waiter
 	s.OnRequest(req("a")) // join
 
-	s.OnUnload([]string{"a"}, time.Second)
+	<-s.OnUnload([]string{"a"}, time.Second)
+	s.OnUnloadDone()
 
 	if !eff.cancelled[eff.starts[0].generation] {
 		t.Error("unload did not cancel the active swap")
@@ -603,10 +612,10 @@ func TestFIFO_OnUnload_ReleasesActiveWaiters(t *testing.T) {
 		t.Errorf("errored(a)=%d want 2 (active swap waiters released)", got)
 	}
 	if len(eff.stops) != 1 || len(eff.stops[0].ids) != 1 || eff.stops[0].ids[0] != "a" {
-		t.Errorf("StopProcesses=%+v want one call stopping [a]", eff.stops)
+		t.Errorf("StartUnload=%+v want one call stopping [a]", eff.stops)
 	}
 	if eff.stops[0].timeout != time.Second {
-		t.Errorf("StopProcesses timeout=%v want 1s", eff.stops[0].timeout)
+		t.Errorf("StartUnload timeout=%v want 1s", eff.stops[0].timeout)
 	}
 }
 
@@ -627,7 +636,8 @@ func TestFIFO_OnUnload_IgnoresStaleSwapCompletion(t *testing.T) {
 
 			s.OnRequest(reqCh("a"))
 			oldCompletion := eff.swapDone("a", tc.err)
-			s.OnUnload([]string{"a"}, time.Second)
+			<-s.OnUnload([]string{"a"}, time.Second)
+			s.OnUnloadDone()
 			if got := eff.errored("a"); got != 1 {
 				t.Fatalf("errored(a)=%d want 1 (unloaded request released)", got)
 			}
@@ -658,6 +668,87 @@ func TestFIFO_OnUnload_IgnoresStaleSwapCompletion(t *testing.T) {
 	}
 }
 
+func TestFIFO_UnloadDefersAdmissionUntilTargetsStop(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	eff.states["b"] = process.StateStopped
+	eff.states["c"] = process.StateReady
+	s := newFIFO(&stubPlanner{}, eff)
+
+	// The old instance may still be ready when its stop is scheduled.
+	done := s.OnUnload([]string{"a"}, time.Second)
+	plan := s.Evictions([]string{"a", "c"})
+	if plan["a"].State != process.StateStopping || plan["c"].State != process.StateReady {
+		t.Fatalf("unload target must not win over the other ready model: %v", plan)
+	}
+	retry, cold := reqCh("a"), reqCh("b")
+	ctx, cancel := context.WithCancel(cold.Ctx)
+	defer cancel()
+	cold.Ctx = ctx
+	s.OnRequest(retry)
+	s.OnRequest(cold)
+	s.OnRequest(reqCh("c"))
+	if eff.served("c") != 1 || eff.served("a") != 0 || len(eff.starts) != 0 {
+		t.Fatal("only the unaffected ready model should serve during unload")
+	}
+	s.OnServeDone(ServeDoneEvent{ModelID: "c"})
+
+	// The connection is gone, but OnCancel may arrive after the stop.
+	cancel()
+	eff.states["a"] = process.StateStopped
+	<-done
+	s.OnUnloadDone()
+	s.OnCancel(cold)
+	if eff.startsFor("b") != 0 || s.reserved["b"] != 0 {
+		t.Fatal("started or reserved a model for a disconnected caller")
+	}
+	if eff.startsFor("a") != 1 {
+		t.Fatal("live request did not start a after the unload")
+	}
+}
+
+func TestFIFO_UnloadWaitsForPendingEvictions(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	eff.states["b"] = process.StateStopped
+	s := newFIFO(&stubPlanner{evict: map[string][]string{"b": {"a"}}}, eff)
+	s.OnRequest(reqCh("b"))
+	s.OnRequest(reqCh("a"))
+
+	// The cancelled swap may still stop a, which can still look ready.
+	done := s.OnUnload([]string{"b"}, time.Second)
+	s.OnRequest(reqCh("a"))
+	if eff.served("a") != 0 || s.reserved["a"] != 1 {
+		t.Fatal("keep the queued caller but defer new admissions for a")
+	}
+	eff.states["a"] = process.StateStopped
+	<-done
+	s.OnUnloadDone()
+	if eff.startsFor("a") != 1 {
+		t.Fatal("both callers should share one restart")
+	}
+	eff.states["a"] = process.StateReady
+	s.OnSwapDone(eff.swapDone("a", nil))
+	if eff.served("a") != 2 {
+		t.Fatal("lost a caller for the evicted model")
+	}
+}
+
+func TestFIFO_ShutdownReleasesDeferredRequest(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	s := newFIFO(&stubPlanner{}, eff)
+	done := s.OnUnload([]string{"a"}, time.Second)
+	retry := reqCh("a")
+	s.OnRequest(retry)
+	<-done
+	err := errors.New("shutting down")
+	s.OnShutdown(err)
+	if got := admitErr(t, retry); got != err || len(s.reserved) != 0 {
+		t.Fatalf("admission error %v, reservations %v", got, s.reserved)
+	}
+}
+
 func TestFIFO_OnUnload_DropsQueuedRequests(t *testing.T) {
 	eff := newFakeEffects()
 	eff.states["a"] = process.StateStopped
@@ -668,7 +759,8 @@ func TestFIFO_OnUnload_DropsQueuedRequests(t *testing.T) {
 	s.OnRequest(req("a")) // StartSwap(a)
 	s.OnRequest(req("b")) // queued
 
-	s.OnUnload([]string{"b"}, time.Second)
+	<-s.OnUnload([]string{"b"}, time.Second)
+	s.OnUnloadDone()
 
 	if got := eff.errored("b"); got != 1 {
 		t.Errorf("errored(b)=%d want 1 (queued request dropped)", got)
@@ -1129,5 +1221,108 @@ func TestFIFO_Evictions(t *testing.T) {
 	}
 	if len(eff.starts) != startsBefore || len(eff.stops) != 0 {
 		t.Errorf("Evictions must not start or stop anything")
+	}
+}
+
+func TestFIFO_EvictionsExcludePendingStops(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	eff.states["b"] = process.StateReady
+	eff.states["c"] = process.StateStopped
+	eff.states["d"] = process.StateStopped
+	planner := &recordingPlanner{evict: map[string][]string{"c": {"a"}, "d": {"b"}}}
+	s := newFIFO(planner, eff)
+	s.OnRequest(req("c"))
+	s.OnRequest(req("d"))
+
+	// Both swaps are committed, but their victims still report ready.
+	got := s.Evictions([]string{"a", "b"})
+	for _, id := range []string{"a", "b"} {
+		if got[id].State != process.StateStopping {
+			t.Errorf("%s still reported ready after its eviction was committed", id)
+		}
+		if in := planner.running[id]; len(in) != 2 || in[0] != "c" || in[1] != "d" {
+			t.Errorf("planning %s with %v, want only c and d", id, in)
+		}
+	}
+	// A real request must still wait for the stop.
+	s.OnRequest(req("a"))
+	if eff.served("a") != 0 || len(s.queued) != 1 {
+		t.Fatal("a should wait for the swap to c")
+	}
+}
+
+// Record both decisions. OnSwapStart must report the same plan as EvictionFor.
+type pendingPlanner struct {
+	planned, started int
+}
+
+func (p *pendingPlanner) EvictionFor(target string, _ []string, busy map[string]int) []string {
+	if target == "small" {
+		p.planned = busy["loading"]
+	}
+	return nil
+}
+
+func (p *pendingPlanner) OnSwapStart(target string, _ []string, busy map[string]int) {
+	if target == "small" {
+		p.started = busy["loading"]
+	}
+}
+
+func TestFIFO_PendingVictim(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["loading"] = process.StateStopped
+	eff.states["small"] = process.StateStopped
+	planner := &pendingPlanner{}
+	s := newFIFO(planner, eff)
+	first, second := reqCh("loading"), reqCh("loading")
+	s.OnRequest(first)
+	s.OnRequest(second)
+	s.Evictions([]string{"small"})
+	if planner.planned != 2 {
+		t.Errorf("pending requests in eviction query = %d, want 2", planner.planned)
+	}
+	s.OnCancel(second)
+	s.OnRequest(reqCh("small"))
+	if planner.planned != 1 || planner.started != 1 {
+		t.Errorf("pending requests in plan and start = %d and %d, want 1 and 1", planner.planned, planner.started)
+	}
+	if len(s.inFlight) != 0 {
+		t.Errorf("no handler has started, got inFlight = %v", s.inFlight)
+	}
+}
+
+// The canceled request may still be finishing a loading response. Its
+// cancellation notice can arrive after another request asks for a plan.
+func TestFIFO_LivePendingRequests(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["loading"] = process.StateStopped
+	eff.states["small"] = process.StateStopped
+	planner := &pendingPlanner{}
+	s := newFIFO(planner, eff)
+	first, second := reqCh("loading"), reqCh("loading")
+	var cancelFirst, cancelSecond context.CancelFunc
+	first.Ctx, cancelFirst = context.WithCancel(t.Context())
+	second.Ctx, cancelSecond = context.WithCancel(t.Context())
+	defer cancelFirst()
+	defer cancelSecond()
+	s.OnRequest(first)
+	s.OnRequest(second)
+
+	cancelFirst()
+	s.Evictions([]string{"small"})
+	if planner.planned != 1 {
+		t.Errorf("live pending requests in eviction query = %d, want 1", planner.planned)
+	}
+	cancelSecond()
+	s.OnRequest(reqCh("small"))
+	if planner.planned != 0 || planner.started != 0 {
+		t.Errorf("canceled requests counted during planning: plan=%d start=%d", planner.planned, planner.started)
+	}
+	s.OnCancel(first)
+	s.OnCancel(second)
+	if got := s.reserved["loading"]; got != 0 {
+		t.Errorf("late cancellation left %d reservations", got)
 	}
 }
