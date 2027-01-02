@@ -18,14 +18,15 @@ import (
 // upstream does not have to be known: servers that answer the same endpoint add
 // different fields, and only those found are set.
 func ReadResults(task hint.Task, body []byte) store.TaskResults {
-	doc := gjson.ParseBytes(body)
+	// Query the count and first vector directly. Parsing the full document
+	// as a string would copy every vector in a batch a second time.
 	switch task {
 	case hint.TaskEmbedding:
-		return nilIfZero(readEmbeddingResults(doc))
+		return nilIfZero(readEmbeddingResults(body))
 	case hint.TaskImageGeneration, hint.TaskImageEdit:
-		return nilIfZero(readImageResults(doc))
+		return nilIfZero(readImageResults(gjson.ParseBytes(body)))
 	case hint.TaskVideoGeneration:
-		return nilIfZero(readVideoResults(doc))
+		return nilIfZero(readVideoResults(gjson.ParseBytes(body)))
 	}
 	return nil
 }
@@ -41,9 +42,9 @@ func nilIfZero[T interface {
 	return r
 }
 
-func readEmbeddingResults(doc gjson.Result) store.EmbeddingResults {
-	r := store.EmbeddingResults{Count: positiveInt(doc.Get("data.#"))}
-	switch first := doc.Get("data.0.embedding"); {
+func readEmbeddingResults(body []byte) store.EmbeddingResults {
+	r := store.EmbeddingResults{Count: positiveInt(gjson.GetBytes(body, "data.#"))}
+	switch first := gjson.GetBytes(body, "data.0.embedding"); {
 	case first.IsArray():
 		r.Dimensions = positiveInt(first.Get("#"))
 	case first.Type == gjson.String: // base64 of 32 bit floats
