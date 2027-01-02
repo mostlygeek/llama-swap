@@ -13,6 +13,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/server/exchange"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
@@ -42,10 +43,16 @@ func inflightStart(r *http.Request) time.Time {
 	return time.Now()
 }
 
+// A reload replaces the tracker while clients may still hold IDs from
+// the previous server. Never reuse one for another request in this process.
+var nextInflightID atomic.Uint64
+
 // inflightTracker tracks in-flight model-dispatched requests and their
 // cancellable contexts.
 type inflightTracker struct {
-	nextID atomic.Uint64
+	// A server can still publish updates while its replacement is serving.
+	// Keep the deltas on the same tracker that provides the initial snapshot.
+	events *event.Dispatcher
 
 	// mu serializes state mutations and their corresponding outbox writes so
 	// request updates keep the same order in which they were applied.
@@ -61,14 +68,18 @@ type inflightTracker struct {
 type inflightRequest struct {
 	entry       swaputil.InflightRequestEntry
 	cancel      context.CancelFunc
+	task        async.Task
 	lastEmitted time.Time
 	timer       *time.Timer
 }
 
 func newInflightTracker() *inflightTracker {
-	return newInflightTrackerWithPublisher(inflightOutboxSize, func(update swaputil.InFlightRequestsEvent) {
-		event.Emit(update)
+	events := event.NewDispatcherConfig(25000)
+	t := newInflightTrackerWithPublisher(inflightOutboxSize, func(update swaputil.InFlightRequestsEvent) {
+		event.Publish(events, update)
 	})
+	t.events = events
+	return t
 }
 
 func newInflightTrackerWithPublisher(size int, publish func(swaputil.InFlightRequestsEvent)) *inflightTracker {
@@ -81,13 +92,13 @@ func newInflightTrackerWithPublisher(size int, publish func(swaputil.InFlightReq
 }
 
 func (t *inflightTracker) Add(r *http.Request, cancel context.CancelFunc) string {
-	return t.add(r, cancel, nil)
+	return t.add(r, cancel, nil, nil)
 }
 
 // AddJob lists a background job that r created. Cancel does not apply to it;
 // its caller must Remove it when the job ends.
-func (t *inflightTracker) AddJob(r *http.Request, job swaputil.InflightJob) string {
-	return t.add(r, nil, &job)
+func (t *inflightTracker) AddJob(r *http.Request, job swaputil.InflightJob, task async.Task) string {
+	return t.add(r, nil, &job, task)
 }
 
 // SetJob replaces what an entry added by AddJob says about its job.
@@ -101,19 +112,19 @@ func (t *inflightTracker) SetJob(id string, job swaputil.InflightJob) {
 	}
 }
 
-// JobID returns the job an entry stands for, if it was added by AddJob.
-func (t *inflightTracker) JobID(id string) (string, bool) {
+// Job returns the task that created the row, even if a newer task
+// has since taken its upstream ID.
+func (t *inflightTracker) Job(id string) async.Task {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	req, ok := t.requests[id]
-	if !ok || req.entry.Job == nil {
-		return "", false
+	if req := t.requests[id]; req != nil {
+		return req.task
 	}
-	return req.entry.Job.ID, true
+	return nil
 }
 
-func (t *inflightTracker) add(r *http.Request, cancel context.CancelFunc, job *swaputil.InflightJob) string {
-	id := strconv.FormatUint(t.nextID.Add(1), 10)
+func (t *inflightTracker) add(r *http.Request, cancel context.CancelFunc, job *swaputil.InflightJob, task async.Task) string {
+	id := strconv.FormatUint(nextInflightID.Add(1), 10)
 	entry := swaputil.InflightRequestEntry{
 		ID:          id,
 		Timestamp:   inflightStart(r),
@@ -131,7 +142,7 @@ func (t *inflightTracker) add(r *http.Request, cancel context.CancelFunc, job *s
 	}
 
 	t.mu.Lock()
-	req := &inflightRequest{entry: entry, cancel: cancel, lastEmitted: time.Now()}
+	req := &inflightRequest{entry: entry, cancel: cancel, task: task, lastEmitted: time.Now()}
 	t.requests[id] = req
 	t.enqueueLocked(upsertInflightEvent(req.entry))
 	t.mu.Unlock()

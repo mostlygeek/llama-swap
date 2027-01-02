@@ -59,6 +59,8 @@ type Status struct {
 
 // Task is a task being followed by a Tracker.
 type Task interface {
+	// Current reports whether this is still the task registered for its ID.
+	Current() bool
 	// ID identifies the task to clients.
 	ID() string
 	// Model is the ID of the model doing the work.
@@ -76,6 +78,12 @@ type Task interface {
 	// only stops needing its model; the backend is not asked to delete its
 	// result.
 	Cancel(ctx context.Context) error
+
+	// Report the result of a request about this task. Another task may
+	// already have taken its ID by the time the response arrives.
+	Collected() // the result was delivered
+	Cancelled() // cancellation was requested, but work may still be running
+	Remove()    // the job was deleted or lost
 }
 
 // Backend is what an API implements to have its tasks followed.
@@ -140,6 +148,11 @@ func (tk *task) Model() string         { return tk.backend.Model() }
 func (tk *task) Backend() Backend      { return tk.backend }
 func (tk *task) Done() <-chan struct{} { return tk.done }
 
+func (tk *task) Current() bool {
+	current, _ := tk.tracker.Lookup(tk.ID())
+	return current == tk
+}
+
 func (tk *task) Status() Status {
 	tk.mu.Lock()
 	defer tk.mu.Unlock()
@@ -156,6 +169,9 @@ func (tk *task) setStatus(status Status) {
 	}
 }
 
+func (tk *task) Collected() { tk.closeCollected() }
+func (tk *task) Remove()    { tk.tracker.forget(tk) }
+
 func (tk *task) Cancel(ctx context.Context) error {
 	if tk.Status().State.Ended() {
 		tk.closeCollected()
@@ -166,16 +182,16 @@ func (tk *task) Cancel(ctx context.Context) error {
 		return err
 	}
 	if stopped {
-		tk.tracker.forget(tk)
+		tk.Remove()
 	} else {
-		tk.setCancelled()
+		tk.Cancelled()
 	}
 	return nil
 }
 
-// setCancelled keeps the task from waiting for its result to be collected: the
+// Cancelled keeps the task from waiting for its result to be collected: the
 // work can complete before it gets to stop, and nobody wants that result.
-func (tk *task) setCancelled() {
+func (tk *task) Cancelled() {
 	// Check the status after setting cancelled, as follow does it the other
 	// way around.
 	tk.cancelled.Store(true)
@@ -248,27 +264,6 @@ func (t *Tracker) Lookup(id string) (Task, bool) {
 		return nil, false
 	}
 	return tk, true
-}
-
-// Collected reports that a task's result was delivered.
-func (t *Tracker) Collected(id string) {
-	t.mu.Lock()
-	tk, ok := t.tasks[id]
-	t.mu.Unlock()
-	if ok {
-		tk.closeCollected()
-	}
-}
-
-// Cancelled reports that the server was asked to stop a task by other means
-// than Task.Cancel. The task is followed until it did.
-func (t *Tracker) Cancelled(id string) {
-	t.mu.Lock()
-	tk, ok := t.tasks[id]
-	t.mu.Unlock()
-	if ok {
-		tk.setCancelled()
-	}
 }
 
 // Remove forgets a task, for example because it was deleted.

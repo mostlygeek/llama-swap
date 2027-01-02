@@ -579,12 +579,14 @@ func (s *Server) handleAPIDeleteCapture(w http.ResponseWriter, r *http.Request) 
 // the update.
 func (s *Server) handleAPICancelInflight(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if jobID, ok := s.inflight.JobID(id); ok {
-		if task, ok := s.tasks.Lookup(jobID); ok {
-			if err := task.Cancel(r.Context()); err != nil {
-				swaputil.SendResponse(w, r, http.StatusBadGateway, fmt.Sprintf("cancelling job %s: %v", jobID, err))
-				return
-			}
+	if task := s.inflight.Job(id); task != nil {
+		if !task.Current() {
+			swaputil.SendResponse(w, r, http.StatusNotFound, "inflight request not found")
+			return
+		}
+		if err := task.Cancel(r.Context()); err != nil {
+			swaputil.SendResponse(w, r, http.StatusBadGateway, fmt.Sprintf("cancelling job %s: %v", task.ID(), err))
+			return
 		}
 	} else if !s.inflight.Cancel(id) {
 		swaputil.SendResponse(w, r, http.StatusNotFound, "inflight request not found")
@@ -767,7 +769,7 @@ func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 				sendModels()
 			}),
 			event.On(func(e ActivityLogEvent) { sendActivity(e.Metrics.ID) }),
-			event.On(func(e swaputil.InFlightRequestsEvent) { sendInFlight(e) }),
+			event.Subscribe(s.inflight.events, sendInFlight),
 			event.On(func(e swaputil.InferencePausedEvent) { sendPause() }),
 		}
 

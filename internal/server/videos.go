@@ -57,6 +57,24 @@ var openAIVideos = &generationAPI{
 
 var generationAPIs = []*generationAPI{openAIVideos, sdcppJobs}
 
+// Each status endpoint has its own job IDs. Image and video jobs on
+// sd-server intentionally share the same endpoint and tracker.
+type generationTrackers map[*generationAPI]*async.Tracker
+
+func newGenerationTrackers(logger async.Logger) generationTrackers {
+	trackers := make(generationTrackers, len(generationAPIs))
+	for _, api := range generationAPIs {
+		trackers[api] = async.NewTracker(logger)
+	}
+	return trackers
+}
+
+func (trackers generationTrackers) Close() {
+	for _, tracker := range trackers {
+		tracker.Close()
+	}
+}
+
 func isGenerationCreate(r *http.Request) bool {
 	return r.Method == http.MethodPost && isGenerationCreatePath(r.URL.Path)
 }
@@ -242,7 +260,7 @@ func (s *Server) handleGenerationCreate(api *generationAPI, w http.ResponseWrite
 			if err == nil {
 				row.observe(status, capture.body.Bytes())
 			}
-			s.trackTask(r, &generationJob{
+			s.trackTask(r, api, &generationJob{
 				api:   api,
 				id:    id,
 				model: data.ModelID,
@@ -291,15 +309,15 @@ func authHeaders(h http.Header) http.Header {
 
 // trackTask follows a job created by r. Until it is done it keeps the lease
 // and is listed with the in-flight requests. ended is called when it is.
-func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.Status, lease *router.Lease, ended func()) {
+func (s *Server) trackTask(r *http.Request, api *generationAPI, backend async.Backend, status async.Status, lease *router.Lease, ended func()) {
 	// Cancelling the row looks up the task, so the task must be there first.
 	var row string
 	listed := make(chan struct{})
-	task := s.tasks.Track(backend, status, func(status async.Status) {
+	task := s.tasks[api].Track(backend, status, func(status async.Status) {
 		<-listed
 		s.inflight.SetJob(row, inflightJob(backend.ID(), status))
 	}, ended)
-	row = s.inflight.AddJob(r, inflightJob(backend.ID(), status))
+	row = s.inflight.AddJob(r, inflightJob(backend.ID(), status), task)
 	close(listed)
 	go func() {
 		<-task.Done()
@@ -320,7 +338,7 @@ func inflightJob(id string, status async.Status) swaputil.InflightJob {
 // never starts a model: the job was lost when its model stopped.
 func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	job, ok := s.lookupGenerationJob(api, id)
+	task, job, ok := s.lookupGenerationJob(api, id)
 	if ok && isTailcatRequest(r.Context()) && !job.tailcat && !tailcatModelAllowed(s.cfg.Tailcat.Models, job.model) {
 		ok = false
 	}
@@ -348,14 +366,14 @@ func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, 
 		}
 		if !served {
 			if !job.lease.Active() {
-				s.tasks.Remove(id)
+				task.Remove()
 			}
 			api.sendNotFound(w, r, id)
 			return
 		}
 		if api.slowCancel && cancels && status.code == http.StatusOK {
 			// Even if the client did not stay for the answer.
-			s.tasks.Cancelled(id)
+			task.Cancelled()
 			return
 		}
 		if status.err != nil || r.Context().Err() != nil {
@@ -368,28 +386,28 @@ func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, 
 			}
 			job.row.observe(st, status.outline.buf.Bytes())
 			if api.inlineResult && st.State == async.Completed {
-				s.tasks.Collected(id)
+				task.Collected()
 			}
 			return
 		}
 		switch {
 		case r.Method == http.MethodDelete && status.code >= 200 && status.code <= 299:
-			s.tasks.Remove(id)
+			task.Remove()
 		case isVideoDownload(r) && status.code == http.StatusOK:
 			job.readFinalStatus()
 			job.row.downloaded()
-			s.tasks.Collected(id)
+			task.Collected()
 		}
 	})
 }
 
-func (s *Server) lookupGenerationJob(api *generationAPI, id string) (*generationJob, bool) {
-	task, ok := s.tasks.Lookup(id)
+func (s *Server) lookupGenerationJob(api *generationAPI, id string) (async.Task, *generationJob, bool) {
+	task, ok := s.tasks[api].Lookup(id)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	job, ok := task.Backend().(*generationJob)
-	return job, ok && job.api == api
+	return task, job, ok && job.api == api
 }
 
 // isVideoDownload reports whether r fetches the video itself. OpenAI serves
