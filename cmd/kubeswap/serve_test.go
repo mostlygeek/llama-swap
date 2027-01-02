@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,6 +51,65 @@ func TestKubeswap_StartModel(t *testing.T) {
 	}
 	if err := startModel(client, f, fs); err != nil {
 		t.Errorf("second startModel should adopt, got %v", err)
+	}
+}
+
+// TestKubeswap_ToConfigClampsProbePeriods verifies probe-period conversion
+// honors explicit intervals and clamps sub-second/negative/zero durations to
+// the 1s API minimum instead of silently reading as the 5s default.
+func TestKubeswap_ToConfigClampsProbePeriods(t *testing.T) {
+	base := &serveFlags{model: "m", image: "img", port: 8080, healthPath: "/health", checkPath: "/health",
+		startupProbePeriod: 5 * time.Second, readinessProbePeriod: 5 * time.Second}
+	cfg, err := base.toConfig()
+	if err != nil {
+		t.Fatalf("toConfig: %v", err)
+	}
+	if cfg.StartupProbePeriod != 5 || cfg.ReadinessProbePeriod != 5 {
+		t.Errorf("default periods: startup=%d readiness=%d, want 5/5", cfg.StartupProbePeriod, cfg.ReadinessProbePeriod)
+	}
+	sub := *base
+	sub.startupProbePeriod = 500 * time.Millisecond
+	sub.readinessProbePeriod = 2 * time.Second
+	cfg, err = sub.toConfig()
+	if err != nil {
+		t.Fatalf("toConfig sub-second: %v", err)
+	}
+	if cfg.StartupProbePeriod != 1 {
+		t.Errorf("500ms period clamped to %d, want 1", cfg.StartupProbePeriod)
+	}
+	if cfg.ReadinessProbePeriod != 2 {
+		t.Errorf("2s period: got %d, want 2", cfg.ReadinessProbePeriod)
+	}
+	neg := *base
+	neg.startupProbePeriod = -time.Second
+	neg.readinessProbePeriod = 0
+	cfg, err = neg.toConfig()
+	if err != nil {
+		t.Fatalf("toConfig negative: %v", err)
+	}
+	if cfg.StartupProbePeriod != 1 || cfg.ReadinessProbePeriod != 1 {
+		t.Errorf("negative/zero periods: startup=%d readiness=%d, want 1/1", cfg.StartupProbePeriod, cfg.ReadinessProbePeriod)
+	}
+	huge := *base
+	huge.startupProbePeriod = time.Duration(math.MaxInt32+1) * time.Second
+	if _, err := huge.toConfig(); err == nil || !strings.Contains(err.Error(), "exceeds the supported maximum") {
+		t.Errorf("oversized startup period: err=%v, want a maximum-exceeded error", err)
+	}
+	frac := *base
+	frac.startupTimeout = 11*time.Second + 500*time.Millisecond
+	cfg, err = frac.toConfig()
+	if err != nil {
+		t.Fatalf("toConfig fractional: %v", err)
+	}
+	if cfg.StartupTimeout != 12 {
+		t.Errorf("fractional startup-timeout stored as %d, want 12 (rounded up)", cfg.StartupTimeout)
+	}
+	wrap := &serveConfig{StartupProbePeriod: int64(math.MaxInt32) * 2}
+	if got := wrap.startupProbePeriod(); got != math.MaxInt32 {
+		t.Errorf("helper cap: got %d, want %d", got, int32(math.MaxInt32))
+	}
+	if got := (&serveConfig{StartupTimeout: 600, StartupProbePeriod: int64(math.MaxInt32) * 2}).startupFailureThreshold(); got != 1 {
+		t.Errorf("threshold with oversized period: got %d, want 1 (no division by zero)", got)
 	}
 }
 

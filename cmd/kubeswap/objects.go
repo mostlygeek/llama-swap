@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -31,19 +32,25 @@ type serveConfig struct {
 	// StartupTimeout bounds model loading: the startup probe tolerates this
 	// much time before the pod is restarted, and gates readiness/liveness
 	// until it succeeds.
-	StartupTimeout   int64 // seconds
-	ServicePorts     []servicePortSpec
-	Requests         map[string]string // resource name -> quantity
-	Limits           map[string]string // resource name -> quantity
-	Env              []envVar
-	GPUs             map[string]string   // resource name -> quantity (requests AND limits)
-	ResourceClaims   []resourceClaimSpec // existing DRA ResourceClaims attached to the pod
-	NodeSel          map[string]string
-	Tolerations      []toleration
-	Volumes          []volumeSpec
-	ExtraLabels      map[string]string
-	ExtraAnnotations map[string]string
-	ServiceAccount   string // pod spec serviceAccountName ("" = namespace default)
+	StartupTimeout int64 // seconds
+	// Probe periods in seconds: how often kubelet re-runs the startup and
+	// readiness probes. The 5s default adds up to several seconds of
+	// detection quantization after a backend is actually ready, delaying
+	// first-request routing; fast-loading backends can lower it.
+	StartupProbePeriod   int64
+	ReadinessProbePeriod int64
+	ServicePorts         []servicePortSpec
+	Requests             map[string]string // resource name -> quantity
+	Limits               map[string]string // resource name -> quantity
+	Env                  []envVar
+	GPUs                 map[string]string   // resource name -> quantity (requests AND limits)
+	ResourceClaims       []resourceClaimSpec // existing DRA ResourceClaims attached to the pod
+	NodeSel              map[string]string
+	Tolerations          []toleration
+	Volumes              []volumeSpec
+	ExtraLabels          map[string]string
+	ExtraAnnotations     map[string]string
+	ServiceAccount       string // pod spec serviceAccountName ("" = namespace default)
 
 	PodSecurityContext       *corev1.PodSecurityContext
 	ContainerSecurityContext *corev1.SecurityContext
@@ -89,7 +96,7 @@ func (c *serveConfig) renderDeployment() (*appsv1.Deployment, error) {
 		ReadinessProbe: &corev1.Probe{
 			ProbeHandler:        httpProbe(c.HealthPath, c.Port),
 			InitialDelaySeconds: 2,
-			PeriodSeconds:       5,
+			PeriodSeconds:       c.readinessProbePeriod(),
 			TimeoutSeconds:      c.probeTimeout(),
 			FailureThreshold:    3,
 		},
@@ -105,8 +112,8 @@ func (c *serveConfig) renderDeployment() (*appsv1.Deployment, error) {
 		// trip the liveness probe and restart the pod mid-load.
 		StartupProbe: &corev1.Probe{
 			ProbeHandler:     httpProbe(c.livenessPath(), c.Port),
-			PeriodSeconds:    5,
-			TimeoutSeconds:   c.probeTimeout(),
+			PeriodSeconds:    c.startupProbePeriod(),
+			TimeoutSeconds:   c.startupProbeTimeout(),
 			FailureThreshold: c.startupFailureThreshold(),
 		},
 	}
@@ -202,15 +209,60 @@ func (c *serveConfig) probeTimeout() int32 {
 	return 5
 }
 
+// startupProbePeriod returns the startup probe interval in seconds (minimum 1,
+// capped at the int32 range so an oversized value cannot wrap negative).
+func (c *serveConfig) startupProbePeriod() int32 {
+	if c.StartupProbePeriod > 0 {
+		if c.StartupProbePeriod > math.MaxInt32 {
+			return math.MaxInt32
+		}
+		return int32(c.StartupProbePeriod)
+	}
+	return 5
+}
+
+// readinessProbePeriod returns the readiness probe interval in seconds
+// (minimum 1, capped at the int32 range like startupProbePeriod).
+func (c *serveConfig) readinessProbePeriod() int32 {
+	if c.ReadinessProbePeriod > 0 {
+		if c.ReadinessProbePeriod > math.MaxInt32 {
+			return math.MaxInt32
+		}
+		return int32(c.ReadinessProbePeriod)
+	}
+	return 5
+}
+
+// startupProbeTimeout caps the startup probe's per-request timeout at the
+// probe period. Kubelet runs probes sequentially, so without the cap a
+// request that hangs until --probe-timeout would stretch each attempt and
+// the startup window (attempts x period) could far exceed --startup-timeout
+// wall-clock; with the cap the window stays near attempts x period.
+// Fast-failing probes are unaffected, and at the default 5s period the cap
+// is a no-op (min(5s, 5s)).
+func (c *serveConfig) startupProbeTimeout() int32 {
+	period := c.startupProbePeriod()
+	if t := c.probeTimeout(); t < period {
+		return t
+	}
+	return period
+}
+
 // startupFailureThreshold converts --startup-timeout into the number of
-// failed 5s-interval startup probe attempts the pod may accumulate before
-// being restarted.
+// failed startup probe attempts the pod may accumulate before being
+// restarted, measured in the configured startup probe interval so the
+// tolerated loading window keeps its meaning when the interval changes.
 func (c *serveConfig) startupFailureThreshold() int32 {
 	secs := c.StartupTimeout
 	if secs <= 0 {
 		secs = defaultStartupTimeout
 	}
-	ft := int32((secs + 4) / 5)
+	period := int64(c.startupProbePeriod())
+	q := (secs + period - 1) / period
+	if q > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	ft := int32(q)
 	if ft < 1 {
 		ft = 1
 	}
