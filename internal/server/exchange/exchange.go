@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
@@ -75,6 +76,12 @@ func (w *Writer) Status() int { return w.status }
 
 // WroteHeader reports whether a response status reached the client.
 func (w *Writer) WroteHeader() bool { return w.wroteHeader }
+
+// SetWriteDeadline lets a cancelled request interrupt a blocked write.
+// Forward only the deadline so response bytes still reach every observer.
+func (w *Writer) SetWriteDeadline(t time.Time) error {
+	return http.NewResponseController(w.ResponseWriter).SetWriteDeadline(t)
+}
 
 // MarkStatus records code without writing to the client, and forwards it so
 // every recorder in the chain agrees. See swaputil.StatusMarker.

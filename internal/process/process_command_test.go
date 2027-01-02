@@ -183,6 +183,13 @@ func TestProcessCommand_StartStop(t *testing.T) {
 		t.Errorf("after Run: expected state %s, got %s", StateReady, got)
 	}
 
+	exited := p.Status().Exited
+	select {
+	case <-exited:
+		t.Fatal("ready command signaled its exit")
+	default:
+	}
+
 	rr = httptest.NewRecorder()
 	p.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
@@ -205,6 +212,15 @@ func TestProcessCommand_StartStop(t *testing.T) {
 		}
 	case <-time.After(testReturnTimeout):
 		t.Fatal("Run() did not return after Stop")
+	}
+
+	select {
+	case <-exited:
+	default:
+		t.Error("Stop returned before signaling command exit")
+	}
+	if p.Status().Exited != nil {
+		t.Error("stopped process still advertises the old command")
 	}
 
 	// after stop: handler cleared
@@ -944,7 +960,7 @@ func TestProcessCommand_TTL_WaitsForHold(t *testing.T) {
 
 	release()
 	release()
-	if n := p.inflight.Load(); n != 0 {
+	if n := p.handler.Load().inflight.Load(); n != 0 {
 		t.Fatalf("inflight=%d after release, want 0", n)
 	}
 	select {
@@ -952,4 +968,97 @@ func TestProcessCommand_TTL_WaitsForHold(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("process did not stop after the hold ended")
 	}
+}
+
+// Hold the TTL decision at the log write while a new request starts using the process.
+type ttlLogBarrier struct {
+	reached chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+}
+
+func (b *ttlLogBarrier) Write(buf []byte) (int, error) {
+	if bytes.Contains(buf, []byte("Unloading model, TTL")) {
+		b.once.Do(func() {
+			close(b.reached)
+			<-b.resume
+		})
+	}
+	return len(buf), nil
+}
+
+func TestProcessCommand_TTL_RechecksActivity(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+	cmd, port := simpleResponderCmd(t, "-silent")
+	barrier := &ttlLogBarrier{reached: make(chan struct{}), resume: make(chan struct{})}
+	logger := logmon.NewWriter(barrier)
+	defer logger.Close()
+	p, err := New(t.Context(), t.Name(), config.ModelConfig{
+		Cmd: cmd, Proxy: fmt.Sprintf("http://127.0.0.1:%d", port),
+		CheckEndpoint: "/health", UnloadAfter: 1, UnloadTimeout: 1,
+	}, logmon.NewWriter(io.Discard), logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(testStopTimeout)
+	runErr := runAsync(t, p)
+	select {
+	case <-barrier.reached:
+	case <-time.After(5 * time.Second):
+		close(barrier.resume)
+		t.Fatal("TTL did not expire")
+	}
+
+	release := p.Hold()
+	close(barrier.resume)
+	select {
+	case err := <-runErr:
+		release()
+		t.Fatalf("TTL stopped a held process: %v", err)
+	case <-time.After(1500 * time.Millisecond):
+	}
+	release()
+	waitForState(t, p, StateStopped)
+}
+
+func TestProcessCommand_TTL_RejectsStaleActivity(t *testing.T) {
+	// A late download for the previous process must not keep the new one alive.
+	since := time.Now()
+	p := &ProcessCommand{}
+	h := &activeHandler{serve: func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }}
+	h.lastUse.Store(since.Add(-time.Minute).UnixNano())
+	p.handler.Store(h)
+	p.status.Store(&Status{State: StateReady, ReadySince: since})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	for _, old := range []time.Time{since.Add(-time.Minute), {}} {
+		if p.ServeIfCurrent(httptest.NewRecorder(), req, old) {
+			t.Fatal("accepted a request for a different process")
+		}
+		if !h.idle(1) {
+			t.Fatal("rejected request reset the replacement's idle time")
+		}
+	}
+	w := httptest.NewRecorder()
+	if !p.ServeIfCurrent(w, req, since) || w.Code != http.StatusNoContent || h.idle(1) || h.inflight.Load() != 0 {
+		t.Fatal("current request did not complete and renew the idle time")
+	}
+}
+
+func TestProcessCommand_TTL_HoldDoesNotSurviveRestart(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+	cmd, port := simpleResponderCmd(t, "-silent")
+	p := newProcessCommand(t, config.ModelConfig{
+		Cmd: cmd, Proxy: fmt.Sprintf("http://127.0.0.1:%d", port),
+		CheckEndpoint: "/health", UnloadAfter: 1, UnloadTimeout: 1,
+	})
+	defer p.Stop(testStopTimeout)
+	if err := p.EnsureReady(t.Context(), testStartTimeout); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Hold()()
+	if err := p.Stop(testStopTimeout); err != nil {
+		t.Fatal(err)
+	}
+	runAsync(t, p)
+	waitForState(t, p, StateStopped)
 }

@@ -38,14 +38,14 @@ func leaseFrom(ctx context.Context) *Lease {
 	return l
 }
 
-func (l *Lease) begin(p process.Process, late *lateRequests, serveDone func()) {
+func (l *Lease) begin(p process.Process, since time.Time, late *lateRequests, serveDone func()) {
 	releaseProcess := p.Hold()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holders = 1
 	l.process = p
 	l.late = late
-	l.since = p.Status().ReadySince
+	l.since = since
 	l.end = func() {
 		releaseProcess()
 		serveDone()
@@ -73,7 +73,7 @@ func (l *Lease) Active() bool {
 // or is about to be swapped out.
 func (l *Lease) Serve(w http.ResponseWriter, r *http.Request) bool {
 	l.mu.Lock()
-	p, late := l.process, l.late
+	p, late, since := l.process, l.late, l.since
 	l.mu.Unlock()
 	if p == nil {
 		return false
@@ -85,13 +85,8 @@ func (l *Lease) Serve(w http.ResponseWriter, r *http.Request) bool {
 	} else {
 		return false
 	}
-	// Checked last: from here on only an explicit unload stops the process.
-	if !l.Active() {
-		return false
-	}
 	setLocalHint(r, p)
-	p.ServeHTTP(w, r)
-	return true
+	return p.ServeIfCurrent(w, r, since)
 }
 
 // retain adds a holder, which must call Release too. It reports false when the

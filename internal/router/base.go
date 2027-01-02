@@ -235,9 +235,20 @@ func (b *baseRouter) GrantError(req scheduler.HandlerReq, err error) {
 // caller already walked away and trackedServe will never run, so no matching
 // decrement will ever arrive — incrementing would strand the counter at >0 and
 // the router would never again be willing to evict this model.
-func (b *baseRouter) GrantServe(req scheduler.HandlerReq, modelID string) bool {
+func (b *baseRouter) GrantServe(req scheduler.HandlerReq, modelID string) (bool, error) {
 	p := b.processes[modelID]
-	return b.grant(req, scheduler.HandlerResp{HandleFunc: b.trackedServe(modelID, p)})
+	// TTL may have expired while planning. Hold the process before
+	// rechecking readiness and through the handoff to ServeHTTP.
+	release := p.Hold()
+	if p.State() != process.StateReady {
+		release()
+		return false, fmt.Errorf("[%s] stopped before dispatch", modelID)
+	}
+	if !b.grant(req, b.trackedServe(modelID, p, release)) {
+		release()
+		return false, nil
+	}
+	return true, nil
 }
 
 // StopProcesses implements scheduler.Effects, stopping the named processes in
@@ -272,8 +283,12 @@ func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
 // notification rather than blocking the HTTP goroutine forever.
 //
 // A request with a Lease sends the event when its lease ends instead.
-func (b *baseRouter) trackedServe(modelID string, p process.Process) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+func (b *baseRouter) trackedServe(modelID string, p process.Process, release func()) scheduler.HandlerResp {
+	// Completing a loading stream can delay dispatch past an explicit unload.
+	st := p.Status()
+	since := st.ReadySince
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		defer release()
 		setLocalHint(r, p)
 		done := func() {
 			select {
@@ -281,13 +296,22 @@ func (b *baseRouter) trackedServe(modelID string, p process.Process) http.Handle
 			case <-b.shutdownCtx.Done():
 			}
 		}
-		if l := leaseFrom(r.Context()); l != nil {
-			l.begin(p, b.lateRequests(modelID), done)
+		if l := leaseFrom(r.Context()); l != nil && p.Status().ReadySince.Equal(since) {
+			l.begin(p, since, b.lateRequests(modelID), done)
 		} else {
 			defer done()
 		}
-		p.ServeHTTP(w, r)
+		if !p.ServeIfCurrent(w, r, since) {
+			msg := fmt.Sprintf("[%s] process stopped before dispatch", modelID)
+			if w.Header().Get("Content-Type") == "text/event-stream" {
+				body := swaputil.NewErrorEnvelope(http.StatusServiceUnavailable, msg, "").JSON()
+				fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", body)
+				return
+			}
+			swaputil.SendResponse(w, r, http.StatusServiceUnavailable, msg)
+		}
 	}
+	return scheduler.HandlerResp{HandleFunc: serve, Exited: st.Exited}
 }
 
 // setLocalHint tells the metrics middleware, through the request's hint,
@@ -649,14 +673,20 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	shouldShowLoading := data.Streaming && data.SendLoadingState && isLoadingPath(req.URL.Path) && !isModelReady
 
-	var lw *loadingWriter
+	var loading chan *loadingWriter
+	var prefix *loadingResponse
 	cancelLoad := func() {}
 	if shouldShowLoading {
 		var swapCtx context.Context
 		swapCtx, cancelLoad = context.WithCancel(req.Context())
-		lw = newLoadingWriter(b.logger, data.ModelID, w, req)
-		go lw.start(swapCtx)
+		// Even the first flush can block. Receive the scheduler's grant
+		// independently so one slow reader cannot stall the router loop.
+		loading = make(chan *loadingWriter, 1)
+		prefix = &loadingResponse{ResponseWriter: w}
 		go func() {
+			lw := newLoadingWriter(b.logger, data.ModelID, prefix, req)
+			loading <- lw
+			go lw.start(swapCtx)
 			for {
 				select {
 				case pos := <-hr.PositionCh:
@@ -677,9 +707,16 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// A non-nil streamErr is framed into the stream first, while writes still
 	// reach the client: the 200 is already committed, so this is the only way
 	// the error can be reported at all.
+	var resp scheduler.HandlerResp
 	finishLoading := func(streamErr error) {
 		cancelLoad()
-		if lw != nil {
+		if loading != nil {
+			if streamErr != nil || req.Context().Err() != nil {
+				prefix.end()
+			} else if resp.Exited != nil {
+				defer prefix.watchExit(resp.Exited)()
+			}
+			lw := <-loading
 			lw.waitForCompletion(1 * time.Second)
 			if streamErr != nil {
 				lw.sendError(streamErr)
@@ -694,12 +731,11 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// has already framed it into the stream and a second report would append a
 	// bare JSON line that SSE parsers discard.
 	reportError := func(err error) {
-		if lw == nil {
+		if loading == nil {
 			swaputil.SendError(w, req, err)
 		}
 	}
 
-	var resp scheduler.HandlerResp
 	select {
 	case resp = <-hr.Respond:
 		// Pass the dispatch error in so it is framed into the stream before
@@ -708,7 +744,7 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case <-req.Context().Done():
 		// The client is gone, so there is nobody to report to.
 		finishLoading(nil)
-		if lw != nil {
+		if loading != nil {
 			swaputil.MarkAborted(w)
 		}
 		// Notify the scheduler so it can prune this request from its queue

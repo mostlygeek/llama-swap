@@ -990,3 +990,130 @@ func TestBaseRouter_SetsLocalHint(t *testing.T) {
 		t.Errorf("hint = %+v, want local vllm", *h)
 	}
 }
+
+type slowLoadingClient struct {
+	*httptest.ResponseRecorder
+	flushing, read chan struct{}
+	once           sync.Once
+}
+
+func (w *slowLoadingClient) Flush() {
+	w.once.Do(func() { close(w.flushing); <-w.read })
+	w.ResponseRecorder.Flush()
+}
+
+func TestBaseRouter_SlowLoadingClient(t *testing.T) {
+	show := true
+	conf := config.Config{Models: map[string]config.ModelConfig{"a": {SendLoadingState: &show}, "b": {}}}
+	a, b := newFakeProcess("a"), newFakeProcess("b")
+	b.markReady()
+	router := newTestBaseWithConfig(t, conf, map[string]process.Process{"a": a, "b": b}, &stubPlanner{})
+	w := &slowLoadingClient{ResponseRecorder: httptest.NewRecorder(), flushing: make(chan struct{}), read: make(chan struct{})}
+	resume := sync.OnceFunc(func() { close(w.read) })
+	defer resume()
+	done := make(chan struct{})
+	go func() { defer close(done); router.ServeHTTP(w, newStreamRequest("a")) }()
+	waitSignal(t, w.flushing, "initial flush")
+	waitProcessed(t, router.testProcessed, 1)
+	waitSignal(t, a.ensureAsked, "start a")
+	a.markReady()
+	select {
+	case <-router.testProcessed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dispatch blocked by the loading stream")
+	}
+	other := httptest.NewRecorder()
+	router.ServeHTTP(other, newRequest("b"))
+	if other.Body.String() != "ok:b" {
+		t.Fatalf("independent response %q", other.Body.String())
+	}
+	resume()
+	waitSignal(t, done, "stream response")
+	if a.holds.Load() != 0 {
+		t.Fatal("loading hold leaked after the response")
+	}
+	if !strings.Contains(w.Body.String(), "ok:a") {
+		t.Fatalf("stream response %q", w.Body.String())
+	}
+}
+
+type stalledLoadingClient struct {
+	*slowLoadingClient
+	resume func()
+}
+
+func (w *stalledLoadingClient) SetWriteDeadline(deadline time.Time) error {
+	if !deadline.IsZero() {
+		w.resume()
+	}
+	return nil
+}
+
+func TestBaseRouter_ExitDuringLoadingFlush(t *testing.T) {
+	for _, ready := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ready=%t", ready), func(t *testing.T) {
+			show := true
+			conf := config.Config{Models: map[string]config.ModelConfig{"a": {SendLoadingState: &show, ConcurrencyLimit: 1}}}
+			a := newFakeProcess("a")
+			b := newTestBaseWithConfig(t, conf, map[string]process.Process{"a": a}, &stubPlanner{})
+			slow := &slowLoadingClient{ResponseRecorder: httptest.NewRecorder(), flushing: make(chan struct{}), read: make(chan struct{})}
+			resume := sync.OnceFunc(func() { close(slow.read) })
+			defer resume()
+			w := &stalledLoadingClient{slow, resume}
+			done := make(chan struct{})
+			go func() {
+				b.ServeHTTP(w, newStreamRequest("a"))
+				close(done)
+			}()
+			waitSignal(t, slow.flushing, "first loading flush")
+			waitSignal(t, a.ensureAsked, "start a")
+			waitProcessed(t, b.testProcessed, 1)
+			if ready {
+				a.markReady()
+				waitProcessed(t, b.testProcessed, 1)
+			}
+			select {
+			case <-done:
+				t.Fatal("interrupted a live model's loading stream")
+			default:
+			}
+			b.Unload(time.Second, "a")
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("stopped model still held by a stalled loading flush")
+			}
+			if a.holds.Load() != 0 {
+				t.Fatal("hold leaked after unload")
+			}
+		})
+	}
+}
+
+type stopDuringPlan struct {
+	stubPlanner
+	p *fakeProcess
+}
+
+func (s *stopDuringPlan) EvictionFor(string, []string, map[string]int) []string {
+	// TTL can expire while the planner is still working on a ready snapshot.
+	if s.p.State() == process.StateReady {
+		_ = s.p.Stop(time.Second)
+	}
+	return nil
+}
+
+func TestBaseRouter_TTLExpiresDuringPlanning(t *testing.T) {
+	a := newFakeProcess("a")
+	a.markReady()
+	a.autoReady = true
+	b := newTestBase(t, map[string]process.Process{"a": a}, &stopDuringPlan{p: a})
+	w := httptest.NewRecorder()
+	b.ServeHTTP(w, newRequest("a"))
+	if w.Code != http.StatusOK || a.runCalls.Load() != 1 || a.State() != process.StateReady {
+		t.Fatalf("status %d, starts %d, state %s", w.Code, a.runCalls.Load(), a.State())
+	}
+	if a.holds.Load() != 0 {
+		t.Fatal("dispatch hold leaked")
+	}
+}

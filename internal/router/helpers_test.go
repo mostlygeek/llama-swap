@@ -38,6 +38,7 @@ type fakeProcess struct {
 	mu          sync.Mutex
 	state       process.ProcessState
 	readySince  time.Time
+	exited      chan struct{}
 	readyCh     chan struct{}
 	stopCh      chan struct{}
 	runStarted  chan struct{} // closed on the first Run/EnsureReady call that starts
@@ -114,9 +115,14 @@ func (f *fakeProcess) setState(s process.ProcessState) {
 
 func (f *fakeProcess) setStateLocked(s process.ProcessState) {
 	if s != process.StateReady {
+		if f.exited != nil {
+			close(f.exited)
+			f.exited = nil
+		}
 		f.readySince = time.Time{}
 	} else if f.state != process.StateReady {
 		f.readySince = time.Now()
+		f.exited = make(chan struct{})
 	}
 	f.state = s
 	switch s {
@@ -148,7 +154,7 @@ func (f *fakeProcess) State() process.ProcessState {
 func (f *fakeProcess) Status() process.Status {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return process.Status{State: f.state, ReadySince: f.readySince, Upstream: f.upstream}
+	return process.Status{State: f.state, ReadySince: f.readySince, Exited: f.exited, Upstream: f.upstream}
 }
 
 func (f *fakeProcess) markReady() { f.setState(process.StateReady) }
@@ -384,4 +390,12 @@ func peerRoutes(pr *Peer) map[string]*testPeerRoute {
 		}
 	}
 	return routes
+}
+
+func (f *fakeProcess) ServeIfCurrent(w http.ResponseWriter, r *http.Request, since time.Time) bool {
+	if since.IsZero() || !f.Status().ReadySince.Equal(since) {
+		return false
+	}
+	f.ServeHTTP(w, r)
+	return true
 }
