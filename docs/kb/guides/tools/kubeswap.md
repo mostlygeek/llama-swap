@@ -34,7 +34,8 @@ Kubernetes API.
 ## Model config
 
 A model that runs on Kubernetes needs `cmd`, `cmdStop` and `proxy` pointing
-at the wrapper. Everything after `--` is the engine's own command line:
+at the wrapper. The wrapper connects to the ready pod using its IPv4 or IPv6
+address. Everything after `--` is the engine's own command line:
 
 ```yaml
 models:
@@ -204,6 +205,8 @@ presets.
 
 ## Lifecycle semantics
 
+- A request keeps the ready pod selected when it arrived. If a later poll
+  finds a replacement still starting, new requests receive 503 until it is ready.
 - `kubeswap serve` **adopts**: if a live Deployment for the model already
   exists (left over from a crashed head end), it is reused — no model reload.
 - **Two clean-shutdown behaviors, chosen per model.** With `cmdStop` (the

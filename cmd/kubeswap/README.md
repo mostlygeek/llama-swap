@@ -86,7 +86,8 @@ upstreamable on its own):
 - **Poll, don't watch.** `serve` polls the cluster once per second
   (`--poll`) — deliberately not an informer: fake-clientset-testable, no
   warm-up/resync edge cases, and 1 s latency is irrelevant next to model
-  load times.
+  load times. Each request uses the pod address from the same poll that
+  reported it ready. A pod change only affects later requests.
 - **No in-place spec updates.** Config changes flow through llama-swap's
   normal unload → reload lifecycle (delete → create); `--strict` covers
   manual drift on a live Deployment.
@@ -514,9 +515,9 @@ With `--strict`, changing the medium or size replaces the backend Deployment.
 
 Both work. In-cluster, llama-swap runs as a pod with the `llama-swap`
 ServiceAccount and `kubeswap` uses the pod's token; the proxy targets the
-backend **pod IP** directly, so no extra network exposure is needed. On the
-host, `kubeswap` falls back to the standard kubeconfig loading rules. If your
-CNI does not let the head-end reach pod IPs, point `--upstream` at a
+backend **pod IP** (IPv4 or IPv6) directly, so no extra network exposure is
+needed. On the host, `kubeswap` falls back to the standard kubeconfig loading rules.
+If your CNI does not let the head-end reach pod IPs, point `--upstream` at a
 reachable URL (e.g. a manual port-forward) — the wrapper then uses it
 verbatim instead of discovering the pod IP.
 

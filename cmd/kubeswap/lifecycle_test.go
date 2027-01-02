@@ -837,6 +837,37 @@ func TestKubeswap_FindPod(t *testing.T) {
 	}
 }
 
+// TestKubeswap_PodUpstream checks the proxy target after pod discovery.
+func TestKubeswap_PodUpstream(t *testing.T) {
+	for _, tt := range []struct{ name, ip, override, want string }{
+		{"IPv4", "10.0.0.5", "", "http://10.0.0.5:8080"},
+		{"IPv6", "2001:db8::5", "", "http://[2001:db8::5]:8080"},
+		{"override", "2001:db8::5", "http://localhost:9000", "http://localhost:9000"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig()
+			s := newTestServer(cfg, tt.override)
+			if _, err := ensureResources(s.client, cfg); err != nil {
+				t.Fatal(err)
+			}
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: cfg.Namespace, Labels: podLabels(cfg.Sanitized, cfg.DepName)},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning, PodIP: tt.ip,
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+				},
+			}
+			if _, err := s.client.CoreV1().Pods(cfg.Namespace).Create(t.Context(), pod, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			s.pollOnce(t.Context())
+			if got := s.backend.Load().upstream; got != tt.want {
+				t.Errorf("upstream = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestKubeswap_PollOnceRequestsStopOnDeletion Verifies the poll loop stops the wrapper when its Deployment is deleted.
 // TestKubeswap_PollOnceBoundedByContext verifies a failing API call
 // (what a hung control plane produces once the per-call timeout fires)
@@ -862,10 +893,10 @@ func TestKubeswap_PollOnceBoundedByContext(t *testing.T) {
 	if time.Since(start) > 5*time.Second {
 		t.Error("pollOnce should not block long on an API failure")
 	}
-	if s.ready.Load() {
+	if s.backend.Load().ready {
 		t.Fatal("expected not ready")
 	}
-	reason := s.readyReason.Load().(string)
+	reason := s.backend.Load().reason
 	if !strings.Contains(reason, "error getting deployment") {
 		t.Errorf("reason should report the API failure, got %q", reason)
 	}
@@ -887,10 +918,10 @@ func TestKubeswap_PollOnceRequestsStopOnDeletion(t *testing.T) {
 		t.Fatal("stop requested while deployment exists")
 	default:
 	}
-	if s.ready.Load() {
+	if s.backend.Load().ready {
 		t.Error("should not be ready without a pod")
 	}
-	if reason := s.readyReason.Load().(string); reason == "" {
+	if reason := s.backend.Load().reason; reason == "" {
 		t.Error("expected a not-ready reason")
 	}
 
