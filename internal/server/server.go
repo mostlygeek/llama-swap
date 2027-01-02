@@ -94,9 +94,8 @@ type Server struct {
 	// tasks are the background tasks keeping their models loaded.
 	tasks *async.Tracker
 
-	mux          *http.ServeMux
-	handler      http.Handler
-	tailcatModel http.Handler
+	mux     *http.ServeMux
+	handler http.Handler
 	// routeAccess maps each route pattern to the grant it needs, "" for the
 	// public ones. routes() fills it; tests read it.
 	routeAccess map[string]string
@@ -500,20 +499,12 @@ func stripAudioAPIPrefix(r *http.Request) {
 // global CORS middleware.
 func (s *Server) routes() {
 
-	s.tailcatModel = http.HandlerFunc(s.serveTailcatModel)
-	var modelMWs []chain.Middleware
-	// globalConcurrencyLimit guards the top of the inference chain; a limit of
-	// 0 (the default) means no limit, so the handler is left out of the chain
-	// entirely rather than wrapping every request in a no-op semaphore.
+	prepare := s.createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes())
 	if s.cfg.GlobalConcurrencyLimit > 0 {
-		limit := CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit)
-		modelMWs = append(modelMWs, limit)
-		s.tailcatModel = limit(s.tailcatModel)
+		prepare = CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit, prepare)
 	}
-	modelMWs = append(modelMWs,
-		// Normalizing a missing or incorrect content type may read the
-		// entire upload. Only do that once the request has a slot.
-		createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes()),
+	modelChain := chain.New(
+		prepare,
 		CreateProfileMiddleware(s),
 		CreateSelectorMiddleware(s),
 		CreateRequestContextMiddleware(s.cfg),
@@ -522,7 +513,6 @@ func (s *Server) routes() {
 		CreateFormFilterMiddleware(s.cfg),
 		CreateMetricsMiddleware(s.metrics, s.cfg),
 	)
-	modelChain := chain.New(modelMWs...)
 
 	mux := http.NewServeMux()
 	rt := newRouteTable(mux, CreateAuthMiddleware(s.authHooks, s.grantHooks, s.uiSessions, s.logs.ProxyLogs), s.logs.ProxyLogs)
@@ -681,43 +671,26 @@ func (s *Server) ServeTailcatHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Requests about a generation job do not name a model; see handleGenerationJob.
-	if (inference || isGenerationCreate(r)) && r.Method != http.MethodOptions {
-		s.tailcatModel.ServeHTTP(w, r)
+	// Check query models before a realtime upgrade. POST requests check
+	// their original model in the authenticated chain, before rewriting.
+	if inference && r.Method == http.MethodGet && !s.allowTailcatModel(w, r) {
 		return
 	}
-	s.serveTailcat(w, r)
+	r = r.WithContext(context.WithValue(r.Context(), tailcatRequestContextKey{}, true))
+	s.handler.ServeHTTP(w, r)
 }
 
-// Tailcat checks the original public model ID before the normal handler
-// rewrites the request. This lookup can read the whole upload.
-func (s *Server) serveTailcatModel(w http.ResponseWriter, r *http.Request) {
-	// Normalize first so the model lookup sees the same body format the
-	// model chain will. A body over the size cap gets a 413 so the client
-	// knows to send less; other body errors look like an unknown model.
-	if bodyErr := prepareModelBody(w, r, s.cfg.MaxRequestBodyBytes()); bodyErr != nil {
-		if bodyErr.status == http.StatusRequestEntityTooLarge {
-			swaputil.SendResponse(w, r, bodyErr.status, bodyErr.message)
-			return
-		}
-		http.NotFound(w, r)
-		return
-	}
+func (s *Server) allowTailcatModel(w http.ResponseWriter, r *http.Request) bool {
 	model, err := swaputil.ExtractModel(r)
 	if bodyErr := bodyTooLargeFrom(err); bodyErr != nil {
 		swaputil.SendResponse(w, r, bodyErr.status, bodyErr.message)
-		return
+		return false
 	}
 	if err != nil || !tailcatModelAllowed(s.cfg.Tailcat.Models, model) {
 		http.NotFound(w, r)
-		return
+		return false
 	}
-	s.serveTailcat(w, r)
-}
-
-func (s *Server) serveTailcat(w http.ResponseWriter, r *http.Request) {
-	r = r.WithContext(context.WithValue(r.Context(), tailcatRequestContextKey{}, true))
-	s.handler.ServeHTTP(w, r)
+	return true
 }
 
 // tailcatClientAllowed reports whether the request's authenticated Tailcat

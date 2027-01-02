@@ -1,36 +1,41 @@
 package server
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
-	"golang.org/x/sync/semaphore"
 )
 
-// CreateConcurrencyLimitMiddleware returns middleware that caps the number of
-// inference requests served at once across all models, using a weighted
-// semaphore. A request that cannot acquire a slot is rejected immediately
-// with a 429 rather than queued (see issue #1086). Callers must not add this
-// middleware when limit <= 0; there is no "no limit" mode here.
-func CreateConcurrencyLimitMiddleware(limit int) chain.Middleware {
-	type slotKey struct{}
-	sem := semaphore.NewWeighted(int64(limit))
+// CreateConcurrencyLimitMiddleware caps concurrent inference across all
+// models. A full server rejects a request immediately (see issue #1086).
+// Callers omit this middleware when the limit is zero.
+func CreateConcurrencyLimitMiddleware(limit int, prepare ...chain.Middleware) chain.Middleware {
+	slots := make(chan struct{}, limit)
 	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Tailcat enters this same chain after checking the model. It
-			// already holds one slot for the duration of the request.
-			if r.Context().Value(slotKey{}) == sem {
+		admit := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
 				next.ServeHTTP(w, r)
-				return
+			default:
+				swaputil.SendError(w, r, swaputil.ConcurrencyLimitError{})
 			}
-			if !sem.TryAcquire(1) {
+		})
+		if len(prepare) == 0 {
+			return admit
+		}
+
+		// Check before reading the upload, but don't reserve an inference
+		// slot for a slow upload. Capacity may change during preparation,
+		// so admission above still needs to be atomic.
+		prepared := chain.New(prepare...).Then(admit)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if len(slots) == cap(slots) {
 				swaputil.SendError(w, r, swaputil.ConcurrencyLimitError{})
 				return
 			}
-			defer sem.Release(1)
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), slotKey{}, sem)))
+			prepared.ServeHTTP(w, r)
 		})
 	}
 }

@@ -143,11 +143,19 @@ func normalizeBodyContentType(r *http.Request, kind bodyKind) *requestBodyError 
 // wrong Content-Type on model-dispatched POST requests and caps the body size at
 // maxBytes. A JSON body sent with another type is relabelled application/json;
 // unusable bodies are rejected with an error that names the expected format.
-func createContentTypeMiddleware(maxBytes int64) chain.Middleware {
+func (s *Server) createContentTypeMiddleware(maxBytes int64) chain.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tailcat := r.Method == http.MethodPost && isTailcatRequest(r.Context())
 			if bodyErr := prepareModelBody(w, r, maxBytes); bodyErr != nil {
+				if tailcat && bodyErr.status != http.StatusRequestEntityTooLarge {
+					http.NotFound(w, r)
+					return
+				}
 				swaputil.SendResponse(w, r, bodyErr.status, bodyErr.message)
+				return
+			}
+			if tailcat && !s.allowTailcatModel(w, r) {
 				return
 			}
 			next.ServeHTTP(w, r)

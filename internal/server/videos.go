@@ -57,10 +57,6 @@ var openAIVideos = &generationAPI{
 
 var generationAPIs = []*generationAPI{openAIVideos, sdcppJobs}
 
-func isGenerationCreate(r *http.Request) bool {
-	return r.Method == http.MethodPost && isGenerationCreatePath(r.URL.Path)
-}
-
 func isGenerationCreatePath(path string) bool {
 	return path == sdcppImagesPath || slices.ContainsFunc(generationAPIs, func(api *generationAPI) bool {
 		return path == api.createPath
