@@ -85,6 +85,74 @@ models:
 	assert.Equal(t, "echo value-model-level", config.Models["test"].Cmd)
 }
 
+// Test a model macro that overrides a global can use an earlier model macro
+func TestConfig_ModelMacroOverrideUsesModelMacro(t *testing.T) {
+	content := `
+startPort: 10000
+macros:
+  "tag": "global"
+
+models:
+  test:
+    macros:
+      "base": "model"
+      "tag": "${base}-level"
+    cmd: echo ${tag}
+    proxy: http://localhost:8080
+`
+
+	config, err := LoadConfigFromReader(strings.NewReader(content))
+	assert.NoError(t, err)
+	assert.Equal(t, "echo model-level", config.Models["test"].Cmd)
+}
+
+// Test a model macro that overrides a global can use a global defined after the
+// one it overrides, directly or through an earlier model macro
+func TestConfig_ModelMacroOverrideUsesGlobalMacro(t *testing.T) {
+	for name, modelMacros := range map[string]string{
+		"directly":              `{"tag": "${root}-level"}`,
+		"through a model macro": `{"base": "${root}", "tag": "${base}-level"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			content := `
+startPort: 10000
+macros:
+  "tag": "global"
+  "root": "model"
+
+models:
+  test:
+    macros: ` + modelMacros + `
+    cmd: echo ${tag}
+    proxy: http://localhost:8080
+`
+
+			config, err := LoadConfigFromReader(strings.NewReader(content))
+			assert.NoError(t, err)
+			assert.Equal(t, "echo model-level", config.Models["test"].Cmd)
+		})
+	}
+}
+
+// Test a forward reference between model macros is rejected when the macro that
+// holds it is used by a later model macro
+func TestConfig_ModelMacroForwardReferenceRejected(t *testing.T) {
+	content := `
+startPort: 10000
+models:
+  test:
+    macros:
+      "a": "${b}"
+      "b": "local"
+      "c": "${a}"
+    cmd: echo ${c}
+    proxy: http://localhost:8080
+`
+
+	_, err := LoadConfigFromReader(strings.NewReader(content))
+	assert.ErrorContains(t, err, "unknown macro '${b}'")
+}
+
 // Test self-reference detection error
 func TestConfig_SelfReferenceDetection(t *testing.T) {
 	content := `
