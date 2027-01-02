@@ -10,6 +10,7 @@
 package async
 
 import (
+	"cmp"
 	"context"
 	"sync"
 	"sync/atomic"
@@ -312,7 +313,7 @@ func (t *Tracker) follow(ctx context.Context, tk *task) {
 }
 
 // waitForCollection returns Completed once the result was collected or its time
-// is up, or Gone when there is nothing left to collect. It keeps polling to
+// is up. A failed or missing result ends the wait early. Keep polling to
 // notice that: the wait may have no limit, and the server can stop or discard
 // the result in the meantime.
 func (t *Tracker) waitForCollection(tk *task) State {
@@ -333,8 +334,16 @@ func (t *Tracker) waitForCollection(tk *task) State {
 		pollCtx, cancel := context.WithTimeout(ctx, pollTimeout)
 		status, err := tk.backend.Poll(pollCtx)
 		cancel()
-		if err == nil && status.State == Gone {
+		if err != nil {
+			continue
+		}
+		switch status.State {
+		case Gone:
 			return Gone
+		case Failed:
+			// A completed result may expire or be cancelled before download.
+			tk.setStatus(status)
+			return Failed
 		}
 	}
 }
@@ -348,33 +357,49 @@ func (t *Tracker) pollUntilEnded(ctx context.Context, tk *task) State {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
-	lastAnswer := time.Now()
 	for {
-		select {
-		case <-tk.collected.Done():
-			return Completed
-		case <-ticker.C:
-		}
-
-		pollCtx, cancel := context.WithTimeout(tk.collected, pollTimeout)
-		status, err := tk.backend.Poll(pollCtx)
+		// A slow poll must not extend the time allowed without a status.
+		pollCtx, cancel := context.WithTimeout(tk.collected, maxPollFailure)
+		status, err := t.nextStatus(pollCtx, tk, ticker.C)
 		cancel()
 		if ctx.Err() != nil {
 			return Gone
 		}
-		if err == nil {
-			lastAnswer = time.Now()
-			tk.setStatus(status)
-			if status.State.Ended() {
-				return status.State
-			}
-			continue
+		if tk.collected.Err() != nil {
+			return Completed
 		}
-		t.logger.Debugf("async task %s: reading status: %v", tk.ID(), err)
-		if time.Since(lastAnswer) >= maxPollFailure {
+		if err != nil {
 			t.logger.Warnf("async task %s: status unavailable for %v, no longer waiting for it: %v", tk.ID(), maxPollFailure, err)
 			return Failed
 		}
+		tk.setStatus(status)
+		if status.State.Ended() {
+			return status.State
+		}
+	}
+}
+
+// nextStatus retries until a poll succeeds or the whole wait expires.
+func (t *Tracker) nextStatus(ctx context.Context, tk *task, tick <-chan time.Time) (Status, error) {
+	var lastErr error
+	for {
+		select {
+		case <-ctx.Done():
+		case <-tick:
+		}
+		// A tick may be waiting when a slow poll times out.
+		if err := ctx.Err(); err != nil {
+			return Status{}, cmp.Or(lastErr, err)
+		}
+
+		pollCtx, cancel := context.WithTimeout(ctx, pollTimeout)
+		status, err := tk.backend.Poll(pollCtx)
+		cancel()
+		if err == nil {
+			return status, ctx.Err()
+		}
+		lastErr = err
+		t.logger.Debugf("async task %s: reading status: %v", tk.ID(), err)
 	}
 }
 

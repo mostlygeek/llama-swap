@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -33,6 +35,7 @@ type videoUpstream struct {
 
 	refuseDelete atomic.Bool
 	truncate     atomic.Bool
+	emptyContent atomic.Bool
 	key          atomic.Pointer[string]
 	deletes      atomic.Int32
 	onDelete     func() // called before DELETE is answered
@@ -80,11 +83,20 @@ func newVideoUpstream(t *testing.T) *videoUpstream {
 		send(w, *u.status.Load()+".json")
 	})
 	mux.HandleFunc("GET /v1/videos/{id}/content", func(w http.ResponseWriter, r *http.Request) {
+		if u.emptyContent.Load() {
+			w.Header().Set("Content-Type", "video/mp4")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		if u.truncate.Load() {
 			w.Header().Set("Content-Type", "video/mp4")
 			w.Write(files["video.mp4"][:100])
 			w.(http.Flusher).Flush()
 			panic(http.ErrAbortHandler)
+		}
+		if r.Header.Get("Range") != "" {
+			http.ServeContent(w, r, "video.mp4", time.Time{}, bytes.NewReader(files["video.mp4"]))
+			return
 		}
 		send(w, "video.mp4")
 	})
@@ -428,5 +440,157 @@ func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
 		require.True(t, <-tracked, "listed before it was tracked")
 		s.tasks.Remove(id)
 		require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, time.Millisecond)
+	}
+}
+
+func TestServer_VideoShortStatusPoll(t *testing.T) {
+	create := videoFixture(t, "create.json")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+		case "/v1/videos":
+			w.Write(create)
+		case "/v1/videos/short":
+			w.Header().Set("Content-Length", "120")
+			io.WriteString(w, `{"status":"failed"}`)
+		default:
+			io.WriteString(w, `{"status":"in_progress","preview":"`+strings.Repeat("a", 1024)+`"}`)
+		}
+	}))
+	defer upstream.Close()
+	s := newVideoServerFor(t, 60, upstream.URL)
+	path := createVideo(t, s)
+	active, ok := s.lookupGenerationJob(openAIVideos, strings.TrimPrefix(path, "/v1/videos/"))
+	require.True(t, ok)
+	job := &generationJob{api: openAIVideos, id: "short", lease: active.lease}
+	_, err := job.Poll(t.Context())
+	assert.Error(t, err, "a complete JSON prefix cannot end the job after a short read")
+
+	job.id = "normal"
+	status, err := job.Poll(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, async.Running, status.State)
+}
+
+func TestServer_VideoIncompleteCreation(t *testing.T) {
+	for _, mode := range []string{"chunked", "length", "malformed", "complete-prefix"} {
+		t.Run(mode, func(t *testing.T) {
+			var posts atomic.Int32
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method != http.MethodPost {
+					io.WriteString(w, `{"status":"completed"}`)
+					return
+				}
+				if posts.Add(1) > 1 {
+					io.WriteString(w, `{"id":"retry","status":"queued"}`)
+					return
+				}
+				if mode == "length" || mode == "complete-prefix" {
+					w.Header().Set("Content-Length", "500")
+				}
+				if mode == "complete-prefix" {
+					io.WriteString(w, `{"id":"lost","status":"completed"}`)
+					return
+				}
+				io.WriteString(w, `{"id":"lost","status":"completed","meta":`)
+				if mode == "chunked" {
+					w.(http.Flusher).Flush()
+					panic(http.ErrAbortHandler)
+				}
+			}))
+			defer up.Close()
+			s := newVideoServerFor(t, 0, up.URL)
+			ts := httptest.NewServer(s)
+			defer ts.Close()
+			c := ts.Client()
+			c.Timeout = 3 * time.Second
+			send := func() (int, bool, error) {
+				resp, err := c.Post(ts.URL+"/v1/videos", "application/json", strings.NewReader(`{"model":"video","prompt":"waves"}`))
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				body, err := io.ReadAll(resp.Body)
+				return resp.StatusCode, json.Valid(body), err
+			}
+			code, valid, err := send()
+			lost := videoCall(s, "GET", "/v1/videos/lost", "").Code
+			retry, _, retryErr := send()
+			tracked := videoCall(s, "GET", "/v1/videos/retry", "").Code == http.StatusOK
+			require.Equal(t, http.StatusBadGateway, code)
+			require.NoError(t, err)
+			require.True(t, valid)
+			require.Equal(t, http.StatusNotFound, lost)
+			require.NoError(t, retryErr)
+			require.Equal(t, http.StatusOK, retry)
+			require.True(t, tracked)
+		})
+	}
+}
+
+func TestServer_EmptyVideoKeepsModel(t *testing.T) {
+	s, upstream := newVideoServer(t, 0)
+	path := createVideo(t, s) + "/content"
+	other := requestOther(t, s)
+	upstream.emptyContent.Store(true)
+	w := videoCall(s, http.MethodGet, path, "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Empty(t, w.Body.Bytes())
+	assertBlocked(t, s, other)
+
+	upstream.emptyContent.Store(false)
+	upstream.set("completed")
+	w = videoCall(s, http.MethodGet, path, "")
+	require.Equal(t, videoFixture(t, "video.mp4"), w.Body.Bytes())
+	assertSwapped(t, s, other)
+}
+
+func TestServer_VideoFullRangeReleasesModel(t *testing.T) {
+	s, upstream := newVideoServer(t, 0)
+	path := createVideo(t, s)
+	upstream.set("completed")
+	require.Eventually(t, func() bool { return inflightVideo(s).Job.State == "completed" }, 5*time.Second, 50*time.Millisecond)
+	front := httptest.NewServer(s)
+	defer front.Close()
+
+	download := func(query, span string) []byte {
+		req, err := http.NewRequest(http.MethodGet, front.URL+path+"/content"+query, nil)
+		require.NoError(t, err)
+		req.Header.Set("Range", span)
+		resp, err := front.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusPartialContent, resp.StatusCode)
+		data, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return data
+	}
+
+	video := videoFixture(t, "video.mp4")
+	other := requestOther(t, s)
+	require.Equal(t, video[:100], download("", "bytes=0-99"))
+	require.Equal(t, video[100:], download("", "bytes=100-"))
+	require.Equal(t, video, download("?variant=thumbnail", "bytes=0-"))
+	assertBlocked(t, s, other)
+	require.Equal(t, video, download("", "bytes=0-"))
+	assertSwapped(t, s, other)
+}
+
+func TestServer_VideoIncompleteRange(t *testing.T) {
+	for _, tc := range []struct{ span, media string }{
+		{"", "video/mp4"},
+		{"bytes 0-2/*", "video/mp4"},
+		{"bytes 0-3/4", "video/mp4"},
+		{"bytes 0-2/4", "video/mp4"},
+		{"bytes 1-3/4", "video/mp4"},
+		{"bytes 0-2/3", "multipart/byteranges; boundary=foo"},
+	} {
+		w := &statusWriter{ResponseWriter: httptest.NewRecorder()}
+		w.Header().Set("Content-Range", tc.span)
+		w.Header().Set("Content-Type", tc.media)
+		w.WriteHeader(http.StatusPartialContent)
+		_, err := w.Write([]byte("abc"))
+		require.NoError(t, err)
+		assert.False(t, w.fullDownload(), tc.span)
 	}
 }

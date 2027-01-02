@@ -22,6 +22,14 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
+type headersOnlyKey struct{}
+
+// WithHeadersOnly lets an internal status check stop at the response
+// headers without copying the body through the reverse proxy.
+func WithHeadersOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, headersOnlyKey{}, true)
+}
+
 var ErrStartAborted = fmt.Errorf("aborted")
 
 // healthCheckKey marks requests issued by the health check loop, which polls
@@ -507,6 +515,13 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	}
 	reverseProxy.ErrorHandler = newProxyErrorHandler(p.id, p.proxyLogger)
 	reverseProxy.ModifyResponse = func(resp *http.Response) error {
+		if resp.Request != nil && resp.Request.Context().Value(headersOnlyKey{}) != nil {
+			resp.Body.Close()
+			resp.Body = http.NoBody
+			resp.ContentLength = 0
+			resp.Header.Del("Content-Length")
+		}
+
 		// Upstreams such as llama-server set their own CORS headers, and
 		// ReverseProxy adds rather than replaces them, so both llama-swap's
 		// and the upstream's would be sent. Keep only ours; see issue #85.
