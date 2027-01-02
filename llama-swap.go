@@ -172,10 +172,19 @@ func main() {
 	flagVersion := flag.Bool("version", false, "show version and exit")
 	flagWatchConfig := flag.Bool("watch-config", false, "reload config on file change")
 	flagValidate := flag.Bool("validate", false, "validate the config file and exit (without starting the server)")
+	flagSendCtrlBreak := flag.Uint("send-ctrl-break", 0, "send Ctrl+Break to the console of this process ID and exit (Windows only, for use in cmdStop)")
 	flag.Parse()
 
 	if *flagVersion {
 		fmt.Printf("version: %s (%s), built at %s\n", version, commit, date)
+		os.Exit(0)
+	}
+
+	if *flagSendCtrlBreak != 0 {
+		if err := process.SendCtrlBreak(*flagSendCtrlBreak); err != nil {
+			fmt.Fprintf(os.Stderr, "failed to send Ctrl+Break to process %d: %v\n", *flagSendCtrlBreak, err)
+			os.Exit(1)
+		}
 		os.Exit(0)
 	}
 

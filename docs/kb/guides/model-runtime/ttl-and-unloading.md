@@ -2,9 +2,9 @@
 title: Automatic model unloading with ttl
 summary: How ttl, globalTTL, unloadTimeout and Docker cmdStop interact, plus how to unload on demand or pause inference.
 category: guides
-tags: [ttl, unload, vram, memory, idle, docker, container, cmd-stop, pause, resume, gaming]
+tags: [ttl, unload, vram, memory, idle, docker, container, cmd-stop, windows, pause, resume, gaming]
 config_keys: [globalTTL, unloadTimeout, models.*.ttl, models.*.unloadTimeout, models.*.cmdStop, models.*.compat.ignoreWebsockets]
-updated: 2026-12-22
+updated: 2026-12-28
 ---
 
 # Automatic model unloading with ttl
@@ -80,6 +80,21 @@ models:
     cmdStop: docker stop ${MODEL_ID}
     unloadTimeout: 30
 ```
+
+On Windows the default stop is a forced `taskkill`, which leaves no time to
+shut down. llama-server needs that time to write its `--cache-disk` prompt
+cache, so have llama-swap send it Ctrl+Break instead:
+
+```yaml
+models:
+  llama:
+    cmd: C:/tools/llama-server.exe --cache-disk D:/cache --port ${PORT} -m model.gguf
+    cmdStop: C:/tools/llama-swap.exe -send-ctrl-break ${PID}
+    unloadTimeout: 180    # time to write a large cache
+```
+
+A process that is still running at the timeout is force-killed. Point `cmd` at
+the server itself: a launcher such as a `.bat` file can exit before it.
 
 ## Unloading on demand
 
