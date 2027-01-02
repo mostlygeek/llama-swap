@@ -4,6 +4,7 @@ package process
 
 import (
 	"fmt"
+	"io"
 	"os/exec"
 	"syscall"
 )
@@ -49,5 +50,13 @@ func taskkillProcessTree(cmd *exec.Cmd, force bool) error {
 	args = append(args, "/t", "/pid", fmt.Sprintf("%d", cmd.Process.Pid))
 	kill := exec.Command("taskkill", args...)
 	setProcAttributes(kill)
+	// taskkill prints localized messages in the system code page (e.g.
+	// CP949 on Korean Windows). Discard them instead of letting them leak
+	// into the upstream log stream, where they surface as replacement
+	// characters when decoded as UTF-8. This is the in-code equivalent of
+	// redirecting to nul; users cannot redirect because taskkill is run
+	// internally via exec.Command, not from a shell.
+	kill.Stdout = io.Discard
+	kill.Stderr = io.Discard
 	return kill.Run()
 }
