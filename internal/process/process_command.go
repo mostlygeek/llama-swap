@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os/exec"
@@ -24,11 +24,6 @@ import (
 
 var ErrStartAborted = fmt.Errorf("aborted")
 
-// healthCheckKey marks requests issued by the health check loop, which polls
-// the upstream through the same reverse proxy. Their failures are the expected
-// shape of a model still booting, so they must not be logged as proxy errors.
-type healthCheckKey struct{}
-
 // newProxyErrorHandler builds the ErrorHandler for a model's reverse proxy.
 //
 // httputil.ReverseProxy's default handler answers every failure with 502, so a
@@ -42,12 +37,9 @@ func newProxyErrorHandler(id string, proxyLogger *logmon.Monitor) func(http.Resp
 	return func(w http.ResponseWriter, r *http.Request, err error) {
 		// Pick the log level first: a cancelled request is never an upstream
 		// fault, whether or not the sentinel ends up applying below.
-		switch {
-		case errors.Is(err, context.Canceled) || r.Context().Err() != nil:
+		if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
 			proxyLogger.Debugf("<%s> request cancelled: %v", id, err)
-		case r.Context().Value(healthCheckKey{}) != nil:
-			proxyLogger.Debugf("<%s> health check not ready: %v", id, err)
-		default:
+		} else {
 			proxyLogger.Warnf("<%s> proxy error: %v", id, err)
 		}
 
@@ -558,6 +550,10 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 		return startResult{err: fmt.Errorf("failed to start command '%s': %w", strings.Join(args, " "), err)}
 	}
 
+	// A proxy may keep responding after the command exits. Stop waiting
+	// for its health and detection responses as soon as the command dies.
+	probeCtx, cancelProbes := context.WithCancel(startCtx)
+	defer cancelProbes()
 	go func() {
 		waitErr := cmd.Wait()
 		switch st := p.State(); {
@@ -576,6 +572,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 			}
 		}
 		close(cmdDone)
+		cancelProbes()
 	}()
 
 	abort := func(err error) startResult {
@@ -631,22 +628,19 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 			return abort(fmt.Errorf("health check timed out after %v", healthCheckTimeout))
 		}
 
-		// Tagged so the proxy ErrorHandler logs a not-yet-listening upstream
-		// at debug rather than as a proxy error once per poll.
-		checkCtx := context.WithValue(startCtx, healthCheckKey{}, true)
-		req, _ := http.NewRequestWithContext(checkCtx, "GET", p.config.CheckEndpoint, nil)
-		rr := httptest.NewRecorder()
-		reverseProxy.ServeHTTP(rr, req)
-		resp := rr.Result()
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
+		checkCtx, cancel := context.WithDeadline(probeCtx, deadline)
+		status, body, err := probeHealth(checkCtx, proxyURL, p.config.CheckEndpoint, reverseProxy.Transport)
+		cancel()
+		if probeCtx.Err() != nil || !time.Now().Before(deadline) {
+			continue
+		}
+		if err != nil {
+			// An upstream still booting is expected to refuse connections.
+			p.proxyLogger.Debugf("<%s> health check not ready: %v", p.id, err)
+		} else if status == http.StatusOK {
 			p.proxyLogger.Infof("<%s> Health check passed on %s%s", p.id, p.config.Proxy, p.config.CheckEndpoint)
 			break
-		} else if startCtx.Err() != nil {
-			return abort(ErrStartAborted)
-		}
-
-		if lp, ok := parseLoadingProgress(rr.Body.Bytes()); ok {
+		} else if lp, ok := parseLoadingProgress(body); ok {
 			if lp.Progress != nil && (lastProgress == nil || *lp.Progress != *lastProgress) {
 				lastProgress = lp.Progress
 				deadline = time.Now().Add(healthCheckTimeout)
@@ -662,19 +656,50 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 			return abort(ErrStartAborted)
 		case <-cmdDone:
 			return prematureExit()
-		case <-time.After(time.Second):
+		case <-time.After(min(time.Second, time.Until(deadline))):
 		}
 	}
 
 	// The health check has passed, so the upstream is listening: detect it
 	// now, before the process is reported ready, so the first request
 	// already knows which server it is talking to.
-	p.detectUpstream(startCtx, false)
-	if startCtx.Err() != nil {
+	p.detectUpstream(probeCtx, false)
+	select {
+	case <-cmdDone:
+		return prematureExit()
+	case <-startCtx.Done():
 		return abort(ErrStartAborted)
+	default:
 	}
 
 	return startResult{cmd: cmd, cmdDone: cmdDone, cancel: cmdCancel, handlerFn: handlerFn}
+}
+
+// Use the proxy's URL rewriting and transport, but read the reply directly.
+// A ResponseRecorder keeps the 200 even when copying the body failed.
+func probeHealth(ctx context.Context, target *url.URL, endpoint string, transport http.RoundTripper) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	// Match NewSingleHostReverseProxy, which preserves the original Host.
+	host := req.Host
+	route := httputil.ProxyRequest{Out: req}
+	route.SetURL(target)
+	req.Host = host
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		_, err = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, nil, err
+	}
+	// An oversized error cannot report progress. Read one byte beyond
+	// the limit so a valid JSON prefix cannot extend the loading deadline.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProgressBodyLen+1))
+	return resp.StatusCode, body, err
 }
 
 // sendStopSignal runs the configured CmdStop (if any) or sends SIGTERM to

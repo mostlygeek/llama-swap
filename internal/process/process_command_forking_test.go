@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -417,4 +419,40 @@ func killChildFromPidFile(pidFile string) {
 		return
 	}
 	_ = proc.Kill()
+}
+
+// An independent proxy can still answer after the command has died.
+// Trigger the exit from the probe so it always lands during startup.
+func TestProcessCommand_ExitWhileProbing(t *testing.T) {
+	for _, path := range []string{"/health", "/v1/models"} {
+		t.Run(strings.TrimPrefix(path, "/"), func(t *testing.T) {
+			signal := filepath.Join(t.TempDir(), "exit")
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path {
+					if err := os.WriteFile(signal, nil, 0600); err != nil {
+						t.Error(err)
+					}
+					select {
+					case <-r.Context().Done():
+						return
+					case <-time.After(time.Second):
+					}
+				}
+				io.WriteString(w, `{"data":[]}`)
+			}))
+			defer srv.Close()
+			p := newProcessCommand(t, config.ModelConfig{
+				Cmd: `sh -c 'while [ ! -f "$EXIT_FILE" ]; do sleep 0.02; done; exit 17'`,
+				Env: []string{"EXIT_FILE=" + signal}, Proxy: srv.URL, CheckEndpoint: "/health",
+			})
+			defer p.Stop(testStopTimeout)
+			err := p.EnsureReady(t.Context(), testStartTimeout)
+			if err == nil || !strings.Contains(err.Error(), "exited prematurely") {
+				t.Fatalf("EnsureReady returned %v, want premature exit", err)
+			}
+			if p.State() != StateStopped {
+				t.Fatalf("state = %s, want stopped", p.State())
+			}
+		})
+	}
 }
