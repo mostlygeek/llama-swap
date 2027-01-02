@@ -82,6 +82,15 @@ type matrixSwapper struct {
 }
 
 func (p *matrixSwapper) EvictionFor(target string, running []string, inFlight map[string]int) []string {
+	// The solver never evicts for a resident target. Finding its set is
+	// only needed for logging, not for each request on the ready path.
+	if len(running) == 0 || slices.Contains(running, target) {
+		return nil
+	}
+	return p.decision(target, running, inFlight).Evict
+}
+
+func (p *matrixSwapper) decision(target string, running []string, inFlight map[string]int) solveResult {
 	if !p.lastValid || p.lastTarget != target || !slices.Equal(p.lastRunning, running) || !maps.Equal(p.lastInFlight, inFlight) {
 		p.lastResult = p.solver.Solve(target, running, inFlight)
 		p.lastTarget = target
@@ -89,19 +98,19 @@ func (p *matrixSwapper) EvictionFor(target string, running []string, inFlight ma
 		p.lastInFlight = maps.Clone(inFlight)
 		p.lastValid = true
 	}
-	return p.lastResult.Evict
+	return p.lastResult
 }
 
 func (p *matrixSwapper) OnSwapStart(target string, running []string, inFlight map[string]int) {
-	p.EvictionFor(target, running, inFlight)
-	result := p.lastResult
-	switch {
-	case len(result.Evict) > 0:
+	if len(running) == 0 {
+		p.logger.Infof("matrix: model=%s starting (no models running)", target)
+		return
+	}
+	result := p.decision(target, running, inFlight)
+	if len(result.Evict) > 0 {
 		p.logger.Infof("matrix: model=%s set=%s dsl=%q evict=%v target=%v cost=%d",
 			target, result.SetName, result.DSL, result.Evict, result.TargetSet, result.TotalCost)
-	case len(running) == 0:
-		p.logger.Infof("matrix: model=%s starting (no models running)", target)
-	default:
+	} else {
 		p.logger.Debugf("matrix: model=%s already running in set=%s dsl=%q", target, result.SetName, result.DSL)
 	}
 }

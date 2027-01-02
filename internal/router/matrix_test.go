@@ -1,9 +1,11 @@
 package router
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -314,6 +316,47 @@ func TestMatrixSolver_EvictCostsPreferred(t *testing.T) {
 	}
 	if len(result.Evict) != 1 || result.Evict[0] != "c" {
 		t.Errorf("Evict=%v want [c]", result.Evict)
+	}
+}
+
+func TestMatrixSwapper_Resident(t *testing.T) {
+	var logs bytes.Buffer
+	p := &matrixSwapper{
+		solver: newTestMatrixSolver(t, config.OrderedSets{
+			{Name: "pair", DSL: "chat & embed"},
+			{Name: "other", DSL: "other"},
+		}, nil, "chat", "embed", "other"),
+		logger: logmon.NewWriter(&logs),
+	}
+	defer p.logger.Close()
+	p.logger.SetLogLevel(logmon.LevelDebug)
+	running := []string{"chat", "embed"}
+	busy := map[string]int{"chat": 1}
+	if evict := p.EvictionFor("other", running, busy); len(evict) != 2 {
+		t.Fatalf("evict=%v, want both residents", evict)
+	}
+
+	// Switching targets misses the last-decision cache, but neither
+	// resident can require an eviction.
+	allocs := testing.AllocsPerRun(10, func() {
+		for _, target := range running {
+			if evict := p.EvictionFor(target, running, busy); len(evict) != 0 {
+				t.Fatalf("evict=%v for resident %s", evict, target)
+			}
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("alternating resident targets allocated %v times, want 0", allocs)
+	}
+
+	// Logging still needs the current decision, even after a shortcut.
+	p.OnSwapStart("embed", running, busy)
+	if !strings.Contains(logs.String(), "model=embed already running in set=pair") {
+		t.Errorf("unexpected resident log: %s", logs.String())
+	}
+	p.OnSwapStart("other", nil, nil)
+	if !strings.Contains(logs.String(), "model=other starting (no models running)") {
+		t.Errorf("unexpected cold start log: %s", logs.String())
 	}
 }
 
