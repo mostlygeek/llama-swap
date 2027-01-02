@@ -538,6 +538,35 @@ func TestCapcompat_DetectReasoningMetadata(t *testing.T) {
 	})
 }
 
+func TestCapcompat_DetectSelectedOwner(t *testing.T) {
+	const llama = `{"id":"local","owned_by":"llamacpp"}`
+	const vllm = `{"id":"remote","owned_by":"vllm","max_model_len":40960}`
+	for _, tt := range []struct {
+		name, first, second, selected string
+		want                          hint.Upstream
+		contextLength                 int
+		props                         int
+	}{
+		{"listing only", llama, vllm, " remote ", hint.VLLM, 40960, 0},
+		{"needs props", vllm, llama, "local", hint.LlamaServer, 8192, 1},
+		{"alias misses", llama, vllm, "alias", hint.LlamaServer, 8192, 1},
+		{"no name", llama, vllm, "", hint.LlamaServer, 8192, 1},
+		{"owner omitted", llama, `{"id":"remote"}`, "remote", hint.LlamaServer, 8192, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			up := newUpstream(t, map[string][]byte{
+				"/v1/models": []byte(`{"data":[` + tt.first + "," + tt.second + `]}`),
+				"/props":     []byte(`{"default_generation_settings":{"n_ctx":8192}}`),
+			})
+			info, err := Detect(t.Context(), up.client(t), tt.selected)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, info.Upstream)
+			assert.Equal(t, tt.contextLength, info.Capabilities.Context)
+			assert.Equal(t, tt.props, up.hits["/props"])
+		})
+	}
+}
+
 func TestCapcompat_DetectVLLM(t *testing.T) {
 	up := newUpstream(t, map[string][]byte{
 		"/v1/models": fixture(t, "vllm", "v1_models.json"),

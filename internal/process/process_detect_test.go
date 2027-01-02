@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +41,46 @@ func waitDetected(t *testing.T, ch <-chan capcompat.DetectedEvent) capcompat.Det
 	case <-time.After(5 * time.Second):
 		t.Fatal("no DetectedEvent")
 		return capcompat.DetectedEvent{}
+	}
+}
+
+func TestProcessCommand_ProbeKeepAlive(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disabled=%t", disabled), func(t *testing.T) {
+			peers := make(chan string, 2)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Close != disabled {
+					t.Errorf("%s: Close = %t, want %t", r.URL.Path, r.Close, disabled)
+				}
+				select {
+				case peers <- r.RemoteAddr:
+				default:
+					t.Errorf("unexpected extra probe: %s", r.URL.Path)
+				}
+				switch r.URL.Path {
+				case "/v1/models":
+					fmt.Fprint(w, `{"data":[{"id":"m","owned_by":"llamacpp"}]}`)
+				case "/props":
+					fmt.Fprint(w, `{"default_generation_settings":{"n_ctx":8192}}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer upstream.Close()
+
+			p := newProcessCommand(t, config.ModelConfig{Proxy: upstream.URL, DisableKeepAlives: disabled})
+			p.detectUpstream(t.Context(), false)
+			if info := p.detected.Load(); info == nil || info.Upstream != hint.LlamaServer {
+				t.Fatalf("detection failed: %+v", info)
+			}
+			if len(peers) != 2 {
+				t.Fatalf("got %d probe requests, want 2", len(peers))
+			}
+			listPeer, propsPeer := <-peers, <-peers
+			if reused := listPeer == propsPeer; reused == disabled {
+				t.Errorf("probe connection reused = %t, want %t", reused, !disabled)
+			}
+		})
 	}
 }
 
@@ -155,4 +196,54 @@ func TestProcessCommand_DetectionFailureStillEmits(t *testing.T) {
 		t.Fatalf("Stop: %v", err)
 	}
 	<-runErr
+}
+
+func TestProcessCommand_IdentifyWithoutDiscovery(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+	for _, endpoint := range []string{"/ready", "none"} {
+		t.Run(endpoint, func(t *testing.T) {
+			var lists, props atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/ready":
+					w.WriteHeader(http.StatusOK)
+				case "/v1/models":
+					lists.Add(1)
+					fmt.Fprint(w, `{"data":[{"id":"m","owned_by":"llamacpp"}]}`)
+				case "/props":
+					props.Add(1)
+					fmt.Fprint(w, `{"default_generation_settings":{"n_ctx":8192}}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer upstream.Close()
+			cmd, _ := simpleResponderCmd(t, "-silent")
+			p := newProcessCommand(t, config.ModelConfig{
+				Cmd: cmd, Proxy: upstream.URL, CheckEndpoint: endpoint, HealthCheckTimeout: 10,
+				Capabilities: config.ModelCapConfig{DisableAuto: true},
+			})
+			runErr := runAsync(t, p)
+			defer func() {
+				if err := p.Stop(testStopTimeout); err != nil {
+					t.Fatalf("Stop: %v", err)
+				}
+				<-runErr
+			}()
+
+			// With no health check, detection runs alongside serving.
+			if endpoint == "none" {
+				until := time.Now().Add(3 * time.Second)
+				for p.Status().Upstream == hint.Unknown && time.Now().Before(until) {
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if u := p.Status().Upstream; u != hint.LlamaServer {
+				t.Errorf("upstream = %q, want llama-server for usage parsing", u)
+			}
+			if lists.Load() != 1 || props.Load() != 0 {
+				t.Errorf("requests: /v1/models=%d /props=%d, want 1 and 0", lists.Load(), props.Load())
+			}
+		})
+	}
 }

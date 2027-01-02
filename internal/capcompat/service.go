@@ -20,7 +20,7 @@ const (
 	// up models that were removed from the config.
 	cacheTTL = 30 * 24 * time.Hour
 
-	// probeTimeout caps one Refresh, retries included.
+	// probeTimeout caps one Refresh or background detection, retries included.
 	probeTimeout = 10 * time.Second
 )
 
@@ -212,6 +212,11 @@ func (s *Service) Record(ctx context.Context, key string, info Info, detectErr e
 // yet. An upstream that answers and is simply not supported is returned
 // immediately; retrying would not change the answer.
 func DetectWithRetry(ctx context.Context, c *Client, modelName string) (Info, error) {
+	// A process with no health check passes its lifetime context directly.
+	// Bound the entire sequence, including a stalled response body.
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+
 	var lastErr error
 	for attempt := 0; attempt < probeAttempts; attempt++ {
 		if attempt > 0 {

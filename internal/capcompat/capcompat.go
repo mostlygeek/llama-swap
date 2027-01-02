@@ -272,18 +272,25 @@ func (m ModelsResponse) OwnedBy() string {
 	return ""
 }
 
+func (m ModelsResponse) exactIndex(modelName string) int {
+	name := strings.TrimSpace(modelName)
+	if name != "" {
+		for i := range m.Data {
+			if m.Data[i].ID == name {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 // Find returns the entry for modelName, or the best stand-in when the name
 // does not appear. Servers are free to list a model under a path, an alias or
 // a name the client never sees, so an exact miss falls back to the first
 // entry that is not an adapter of another model.
 func (m ModelsResponse) Find(modelName string) (ModelEntry, bool) {
-	name := strings.TrimSpace(modelName)
-	if name != "" {
-		for _, entry := range m.Data {
-			if entry.ID == name {
-				return entry, true
-			}
-		}
+	if i := m.exactIndex(modelName); i >= 0 {
+		return m.Data[i], true
 	}
 	for _, entry := range m.Data {
 		if entry.Parent == "" {
@@ -334,9 +341,19 @@ func Detect(ctx context.Context, c *Client, modelName string) (Info, error) {
 		return Info{}, fmt.Errorf("capcompat: reading model list: %w", err)
 	}
 
+	// A gateway may list several server families. OwnedBy takes the first
+	// non-empty owner, so put the requested model first when it names one.
+	// Keep the listing order for unknown aliases and missing owners.
+	if i := models.exactIndex(modelName); i > 0 && strings.TrimSpace(models.Data[i].OwnedBy) != "" {
+		models.Data[0], models.Data[i] = models.Data[i], models.Data[0]
+	}
+
 	for _, prober := range defaultProbers() {
 		if !prober.Matches(models) {
 			continue
+		}
+		if c.IdentifyOnly {
+			return Info{Upstream: prober.Upstream(models), DetectedAt: time.Now()}, nil
 		}
 		caps, err := prober.Probe(ctx, c, models, modelName)
 		if err != nil {
@@ -361,6 +378,10 @@ func Detect(ctx context.Context, c *Client, modelName string) (Info, error) {
 
 // Client performs GET requests against one upstream server.
 type Client struct {
+	// IdentifyOnly makes Detect stop once the model listing identifies the
+	// server for usage parsing. Do not probe for capabilities in this mode.
+	IdentifyOnly bool
+
 	base       *url.URL
 	httpClient *http.Client
 	headers    http.Header
@@ -378,8 +399,18 @@ const maxResponseBytes = 8 << 20
 // logger receives the warnings a probe logs when a field it reads is
 // missing or of the wrong type; nil is fine, the probe just stays quiet.
 func NewClient(base *url.URL, timeouts config.TimeoutsConfig, logger *logmon.Monitor) *Client {
+	return newClient(base, timeouts, false, logger)
+}
+
+// NewModelClient applies the same timeouts and connection reuse policy as the model proxy.
+func NewModelClient(base *url.URL, model config.ModelConfig, logger *logmon.Monitor) *Client {
+	return newClient(base, model.Timeouts, model.DisableKeepAlives, logger)
+}
+
+func newClient(base *url.URL, timeouts config.TimeoutsConfig, disableKeepAlives bool, logger *logmon.Monitor) *Client {
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		DisableKeepAlives: disableKeepAlives,
+		Proxy:             http.ProxyFromEnvironment,
 		// Same dialer settings the model's own reverse proxy transport uses,
 		// so a probe respects timeouts.connect instead of hanging on a dial
 		// until the probe deadline.
@@ -398,6 +429,11 @@ func NewClient(base *url.URL, timeouts config.TimeoutsConfig, logger *logmon.Mon
 		headers:    http.Header{},
 		logger:     logger,
 	}
+}
+
+// CloseIdleConnections releases pooled connections after detection finishes.
+func (c *Client) CloseIdleConnections() {
+	c.httpClient.CloseIdleConnections()
 }
 
 // SetHeader sets a header sent with every request, such as an API key.

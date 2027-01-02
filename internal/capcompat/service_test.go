@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -121,6 +122,34 @@ func fastRetries(t *testing.T) {
 	original := probeRetryDelay
 	probeRetryDelay = time.Millisecond
 	t.Cleanup(func() { probeRetryDelay = original })
+}
+
+type stalledDetection struct{ attempts int }
+
+func (s *stalledDetection) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.attempts++
+	if s.attempts == 1 {
+		return nil, errors.New("still starting")
+	}
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func TestCapcompat_DetectWithRetryDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, parent := range []time.Duration{time.Minute, 2 * time.Second} {
+			ctx, cancel := context.WithTimeout(context.Background(), parent)
+			transport := &stalledDetection{}
+			c := &Client{base: &url.URL{Scheme: "http", Host: "model"}, httpClient: &http.Client{Transport: transport}}
+			start := time.Now()
+			_, err := DetectWithRetry(ctx, c, "small")
+			elapsed := time.Since(start)
+			cancel()
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.Equal(t, 2, transport.attempts)
+			require.Equal(t, min(probeTimeout, parent), elapsed)
+		}
+	})
 }
 
 func TestCapcompat_RefreshRetriesUntilUpstreamAnswers(t *testing.T) {

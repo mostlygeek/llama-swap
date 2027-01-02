@@ -483,7 +483,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	}
 
 	reverseProxy := httputil.NewSingleHostReverseProxy(proxyURL)
-	reverseProxy.Transport = &http.Transport{
+	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
 			Timeout:   time.Duration(p.config.Timeouts.Connect) * time.Second,
@@ -498,6 +498,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 		IdleConnTimeout:       time.Duration(p.config.Timeouts.IdleConn) * time.Second,
 		DisableKeepAlives:     p.config.DisableKeepAlives,
 	}
+	reverseProxy.Transport = transport
 	if p.config.DisablePassthroughAuth {
 		director := reverseProxy.Director
 		reverseProxy.Director = func(r *http.Request) {
@@ -560,6 +561,9 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 
 	go func() {
 		waitErr := cmd.Wait()
+		// A wake/sleep command can exit while the upstream keeps listening.
+		// This command's connection pool will never be reused.
+		transport.CloseIdleConnections()
 		switch st := p.State(); {
 		case waitErr == nil:
 			p.proxyLogger.Debugf("<%s> process exited cleanly", p.id)
@@ -901,7 +905,9 @@ func (p *ProcessCommand) detectUpstream(ctx context.Context, retry bool) {
 	if err != nil {
 		return
 	}
-	client := capcompat.NewClient(base, p.config.Timeouts, p.proxyLogger)
+	client := capcompat.NewModelClient(base, p.config, p.proxyLogger)
+	client.IdentifyOnly = p.config.Capabilities.DisableAuto
+	defer client.CloseIdleConnections()
 	name := capcompat.UpstreamModelName(p.id, p.config)
 
 	var info capcompat.Info
@@ -924,10 +930,11 @@ func (p *ProcessCommand) detectUpstream(ctx context.Context, retry bool) {
 		p.proxyLogger.Debugf("<%s> upstream detection failed: %v", p.id, err)
 	}
 	event.Emit(capcompat.DetectedEvent{
-		ModelID: p.id,
-		Key:     capcompat.LocalKey(p.id, p.config),
-		Info:    info,
-		Err:     err,
+		IdentifyOnly: client.IdentifyOnly,
+		ModelID:      p.id,
+		Key:          capcompat.LocalKey(p.id, p.config),
+		Info:         info,
+		Err:          err,
 	})
 }
 

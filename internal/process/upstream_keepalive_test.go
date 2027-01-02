@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
@@ -213,5 +215,44 @@ func TestProcessCommand_DisableKeepAlives(t *testing.T) {
 				t.Fatalf("upstream connections = %d, want fewer than %d", len(remotes), requests)
 			}
 		})
+	}
+}
+
+// The proxy can outlive the command (e.g. a persistent inference server
+// managed by a wake/sleep command). It won't close our idle sockets for us.
+func TestProcessCommand_StopClosesIdleConnections(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+	var open atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":[]}`)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	cmd, _ := simpleResponderCmd(t, "-silent")
+	p := newProcessCommand(t, config.ModelConfig{Cmd: cmd, Proxy: srv.URL, CheckEndpoint: "/health"})
+	defer p.Stop(testStopTimeout)
+	if err := p.EnsureReady(t.Context(), testStartTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if open.Load() == 0 {
+		t.Fatal("expected a pooled connection before stop")
+	}
+	if err := p.Stop(testStopTimeout); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for open.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(testPollInterval)
+	}
+	if n := open.Load(); n != 0 {
+		t.Fatalf("%d idle connections still open after stop", n)
 	}
 }
