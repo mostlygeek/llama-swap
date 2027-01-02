@@ -4,7 +4,7 @@ summary: Proxy OpenAI Realtime API websockets to llama-server for speech to spee
 category: guides
 tags: [realtime, websocket, transcription, session.update, voice, speech, audio, lfm, liquid, llama-server, playground, microphone, https, secure context]
 config_keys: [models.*.cmd, models.*.ttl, models.*.useModelName, models.*.compat.ignoreWebsockets, models.*.concurrencyLimit, globalConcurrencyLimit]
-updated: 2026-11-06
+updated: 2026-12-29
 ---
 
 # Realtime voice chat with /v1/realtime
@@ -117,9 +117,11 @@ stays loaded and busy, so a swap that needs its memory waits until the session
 closes, and `ttl` counts from when it closes. Disconnect when done. Unloading
 the model by hand does not wait: it stops the model and ends the session.
 
-The session also holds one slot of `models.*.concurrencyLimit` and of
-`globalConcurrencyLimit` until it closes, idle or not. With a small global
-limit, a few open sessions can turn other requests away with HTTP 429.
+A session takes one `globalConcurrencyLimit` slot before the WebSocket
+handshake, including while it waits for `session.update`. If all global
+slots are busy, the handshake returns HTTP 429. Once the model is known,
+the session also uses one `models.*.concurrencyLimit` slot. Both slots
+stay in use until the session closes, even while it is idle.
 
 Do not set `compat.ignoreWebsockets` on a realtime model: the websocket could
 then not start a stopped model, and the model could be swapped out mid-call.

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/tidwall/gjson"
 )
 
@@ -227,6 +228,57 @@ func TestServer_Realtime_DeferredAnswersPingAndClose(t *testing.T) {
 	}
 }
 
+// A realtime connection uses one global slot from the handshake through
+// model selection and proxying, even when the model arrives in an event.
+func TestServer_Realtime_DeferredGlobalLimit(t *testing.T) {
+	dispatched := make(chan struct{})
+	local := newStubRouter([]string{"rt-model"}, "ok")
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/realtime" {
+			close(dispatched)
+			<-r.Context().Done()
+		} else {
+			w.WriteHeader(http.StatusOK)
+		}
+	}
+	s := newTestServerWithConfig(config.Config{GlobalConcurrencyLimit: 1}, local, newStubRouter(nil, ""))
+	defer s.store.Close()
+	defer s.CloseStreams()
+	finished := make(chan struct{})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		s.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	check := func(want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, chatRequest("rt-model"))
+		if w.Code != want {
+			t.Errorf("chat status = %d, want %d", w.Code, want)
+		}
+	}
+	conn, _ := dialRealtime(t, front, "/v1/realtime?intent=transcription", "")
+	defer conn.Close()
+	check(http.StatusTooManyRequests)
+	if _, err := conn.Write(textFrame(true, `{"type":"session.update","session":{"model":"rt-model"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-dispatched:
+	case <-time.After(3 * time.Second):
+		t.Fatal("session did not reach the model")
+	}
+	check(http.StatusTooManyRequests)
+	conn.Close()
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("session did not close")
+	}
+	check(http.StatusOK)
+}
+
 // TestServer_Realtime_DeferredDisconnectCancelsRequest checks that a client
 // hanging up while its request waits on the model cancels the request, so it
 // does not hold a queue slot or start a swap for nobody.
@@ -307,5 +359,106 @@ func TestServer_Realtime_DeferredPingToNonReaderDoesNotBlock(t *testing.T) {
 	case <-stopped:
 	case <-time.After(3 * time.Second):
 		t.Fatal("stop() blocked on a pong the client never read")
+	}
+}
+
+func TestServer_RealtimeCloseWithModel(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	update := textFrame(true, `{"type":"session.update","session":{"model":"rt-model"}}`)
+	closeFrame := wsFrame(0x8, true, true, binary.BigEndian.AppendUint16(nil, 1000))
+	// Both frames were already buffered by the HTTP upgrade.
+	result := make(chan error, 1)
+	go func() {
+		reader := clientReader{conn: server}
+		_, err := reader.waitForModel(append(update, closeFrame...), time.Second)
+		result <- err
+	}()
+	client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	op, payload := readServerFrame(t, bufio.NewReader(client))
+	if op != 0x8 || len(payload) != 2 || binary.BigEndian.Uint16(payload) != 1000 {
+		t.Fatalf("close reply: %d %v", op, payload)
+	}
+	if err := <-result; err != errRealtimeClientClosed {
+		t.Fatalf("waitForModel returned %v, want client close", err)
+	}
+}
+
+func TestServer_Realtime_ReleasePendingStreams(t *testing.T) {
+	for _, stage := range []string{"waiting", "queued"} {
+		t.Run(stage, func(t *testing.T) {
+			waiting, ended := make(chan struct{}), make(chan struct{})
+			local := newStubRouter([]string{"rt-model"}, "")
+			local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+				close(waiting)
+				<-r.Context().Done()
+				close(ended)
+			}
+			s := newTestServer(local, newStubRouter(nil, ""))
+			defer s.store.Close()
+			done := make(chan struct{})
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(done)
+				s.ServeHTTP(w, r)
+			}))
+			defer front.Close()
+			conn, br := dialRealtime(t, front, "/v1/realtime", "")
+			defer conn.Close()
+			if stage == "queued" {
+				conn.Write(textFrame(true, `{"type":"session.update","session":{"model":"rt-model"}}`))
+				select {
+				case <-waiting:
+				case <-time.After(time.Second):
+					t.Fatal("not waiting")
+				}
+			}
+			s.CloseStreams()
+			conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, err := br.ReadByte(); err == nil {
+				t.Error("unexpected data")
+			} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				t.Error("connection still open")
+			}
+			if stage == "queued" {
+				select {
+				case <-ended:
+				case <-time.After(2 * time.Second):
+					t.Error("queued request not cancelled")
+				}
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Error("deferred handler did not return")
+			}
+		})
+	}
+}
+
+func TestServer_RealtimeReleasesReplayBuffers(t *testing.T) {
+	first := textFrame(true, `{"type":"session.update","session":{"model":"rt-model"}}`)
+	next := textFrame(true, `{"type":"input_audio_buffer.commit"}`)
+	var reader clientReader
+	reader.text.onText = func([]byte) {}
+	if err := reader.consume(append(first[:len(first):len(first)], next[:3]...)); err != nil {
+		t.Fatal(err)
+	}
+	c := &replayConn{prefix: reader.pending()}
+	if reader.out != nil || reader.raw != nil || reader.text.buf != nil || reader.text.msg != nil {
+		t.Fatal("client reader retained frame buffers after handoff")
+	}
+	got := make([]byte, len(first)+3)
+	if _, err := io.ReadFull(c, got[:len(first)]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(c, got[len(first):]); err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(first)+string(next[:3]) {
+		t.Fatal("replay lost the partial frame")
+	}
+	if c.prefix != nil {
+		t.Fatal("connection retained the completed replay")
 	}
 }
