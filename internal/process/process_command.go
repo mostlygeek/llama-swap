@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,27 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
+
+type bodyAbortKey struct{}
+
+// WithBodyAbort reports upstream read failures to background callers.
+// ReverseProxy can return normally on a copy error outside an HTTP server.
+func WithBodyAbort(ctx context.Context, marker swaputil.AbortMarker) context.Context {
+	return context.WithValue(ctx, bodyAbortKey{}, marker)
+}
+
+type watchedBody struct {
+	io.ReadCloser
+	marker swaputil.AbortMarker
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		b.marker.MarkAborted()
+	}
+	return n, err
+}
 
 type headersOnlyKey struct{}
 
@@ -520,6 +542,10 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 			resp.Body = http.NoBody
 			resp.ContentLength = 0
 			resp.Header.Del("Content-Length")
+		} else if resp.Request != nil {
+			if marker, ok := resp.Request.Context().Value(bodyAbortKey{}).(swaputil.AbortMarker); ok {
+				resp.Body = &watchedBody{ReadCloser: resp.Body, marker: marker}
+			}
 		}
 
 		// Upstreams such as llama-server set their own CORS headers, and

@@ -451,6 +451,10 @@ func TestServer_VideoShortStatusPoll(t *testing.T) {
 		case "/health":
 		case "/v1/videos":
 			w.Write(create)
+		case "/v1/videos/chunked":
+			io.WriteString(w, `{"status":"failed"}`)
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
 		case "/v1/videos/short":
 			w.Header().Set("Content-Length", "120")
 			io.WriteString(w, `{"status":"failed"}`)
@@ -466,6 +470,10 @@ func TestServer_VideoShortStatusPoll(t *testing.T) {
 	job := &generationJob{api: openAIVideos, id: "short", lease: active.lease}
 	_, err := job.Poll(t.Context())
 	assert.Error(t, err, "a complete JSON prefix cannot end the job after a short read")
+
+	job.id = "chunked"
+	_, err = job.Poll(t.Context())
+	assert.Error(t, err, "a missing final chunk cannot end the job")
 
 	job.id = "normal"
 	status, err := job.Poll(t.Context())

@@ -118,6 +118,9 @@ func (j *generationJob) send(ctx context.Context, method, suffix string) (body [
 	r.Host = j.host
 	maps.Copy(r.Header, j.auth)
 	w := &pollRecorder{header: make(http.Header)}
+	if method == http.MethodGet {
+		r = r.WithContext(process.WithBodyAbort(ctx, w))
+	}
 	if !j.lease.Serve(w, r) {
 		return nil, true, nil
 	}
@@ -608,6 +611,12 @@ type pollRecorder struct {
 	header  http.Header
 	status  int
 	body    jsonOutline
+}
+
+func (r *pollRecorder) MarkAborted() {
+	if r.err == nil {
+		r.err = io.ErrUnexpectedEOF
+	}
 }
 
 func (r *pollRecorder) Header() http.Header { return r.header }
