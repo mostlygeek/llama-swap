@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -270,6 +271,36 @@ func TestController_HistoryStoresEachReadingOnce(t *testing.T) {
 	assert.Equal(t, 7.0, history[1].Value())
 	assert.Equal(t, config.MonitorRocmSmi, history[1].Source())
 	assert.False(t, history[1].Time().IsZero())
+}
+
+func TestController_HistoryWithinCursorMillisecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestController(t, alwaysOn)
+		defer c.log.Close()
+		a := &runner{name: config.MonitorRocmSmi, every: c.conf.Every}
+		b := &runner{name: config.MonitorNvidiaSmi, every: c.conf.Every}
+		c.runners = []*runner{a, b}
+
+		time.Sleep(100 * time.Microsecond)
+		c.report(a, a.gen, []Metric{gpuMetric(MetricGPUTemp, 42)})
+		c.tick(time.Now())
+		first, err := c.History(t.Context(), time.Time{})
+		require.NoError(t, err)
+		require.Len(t, first, 1)
+		cursor := first[0].Time().UnixMilli()
+
+		// The page has already advanced to this millisecond. Its next
+		// request must still be able to see the other monitor's reading.
+		time.Sleep(200 * time.Microsecond)
+		c.report(b, b.gen, []Metric{gpuMetric(MetricGPUFan, 30)})
+		c.tick(time.Now())
+		c.tick(time.Now())
+		next, err := c.History(t.Context(), time.UnixMilli(cursor+1))
+		require.NoError(t, err)
+		require.Len(t, next, 1)
+		assert.Equal(t, config.MonitorNvidiaSmi, next[0].Source())
+		assert.Equal(t, cursor+1, next[0].Time().UnixMilli())
+	})
 }
 
 func TestController_HistoryDelayedTicks(t *testing.T) {

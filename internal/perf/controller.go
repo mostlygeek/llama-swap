@@ -333,12 +333,12 @@ func (c *Controller) report(r *runner, gen int, metrics []Metric) {
 		return
 	}
 
-	// tick stores readings stamped after the previous tick. Windows' clock
-	// advances in steps of up to ~16ms, so a reading that arrives just after
-	// a tick can get the tick's exact time and would never be stored.
+	// Clients poll with the last stored millisecond. A report arriving
+	// just after a tick (even on a coarse clock) has to clear that
+	// cursor, not just the nanosecond watermark used by tick.
 	now := time.Now()
-	if !now.After(c.lastTick) {
-		now = c.lastTick.Add(time.Nanosecond)
+	if now.UnixMilli() <= c.lastTick.UnixMilli() {
+		now = c.lastTick.Truncate(time.Millisecond).Add(time.Millisecond)
 	}
 	stamped := make([]Metric, len(metrics))
 	for i, m := range metrics {
