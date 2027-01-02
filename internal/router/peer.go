@@ -372,15 +372,15 @@ func (r *Peer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	stopShutdown := context.AfterFunc(r.shutdownCtx, cancel)
 	defer stopShutdown()
 
+	// An upgrade may still receive an ordinary HTTP error. Bound writes
+	// on shutdown in either case, and close a hijacked connection too.
+	stopWrites := swaputil.BoundCanceledWrite(r.shutdownCtx, w, req.TLS != nil && req.ProtoMajor == 1)
+	defer stopWrites()
+
 	if swaputil.IsWebSocketUpgrade(req) {
 		upgrade := &swaputil.UpgradeWriter{ResponseWriter: w, Context: ctx}
 		defer upgrade.StopWatching()
 		w = upgrade
-	} else {
-		// Canceling the upstream request does not interrupt a write to a slow
-		// client. Keep normal streams writable throughout the shutdown grace period.
-		stopWrites := swaputil.BoundCanceledWrite(r.shutdownCtx, w, req.TLS != nil && req.ProtoMajor == 1)
-		defer stopWrites()
 	}
 
 	pp.reverseProxy.ServeHTTP(w, req.WithContext(ctx))

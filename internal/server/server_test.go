@@ -301,7 +301,17 @@ func (w *stalledPeerOutput) Write(p []byte) (int, error) {
 }
 
 func TestServer_PeerShutdownReleasesBlockedWrite(t *testing.T) {
+	t.Run("stream", func(t *testing.T) { testBlockedPeerWrite(t, false) })
+	t.Run("refused upgrade", func(t *testing.T) { testBlockedPeerWrite(t, true) })
+}
+
+func testBlockedPeerWrite(t *testing.T, upgrade bool) {
+	t.Helper()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if upgrade {
+			http.Error(w, "upgrade refused", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, "data: hello\n\n")
 	}))
@@ -326,6 +336,11 @@ func TestServer_PeerShutdownReleasesBlockedWrite(t *testing.T) {
 	w := &stalledPeerOutput{httptest.NewRecorder(), out, make(chan struct{})}
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"worker/chat","stream":true}`))
 	r.Header.Set("Content-Type", "application/json")
+	if upgrade {
+		r = httptest.NewRequest(http.MethodGet, "/v1/realtime?model=worker%2Fchat", nil)
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
+	}
 	done := make(chan struct{})
 	go func() { defer close(done); srv.ServeHTTP(w, r) }()
 	select {
