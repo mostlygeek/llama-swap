@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -196,11 +197,55 @@ func TestKubeswap_HandlerNotReady(t *testing.T) {
 	}
 }
 
+// ReverseProxy checks the request context after the readiness check and
+// before directing the request. Simulate a poll at that point.
+type podChangeContext struct {
+	context.Context
+	change func()
+}
+
+func (c podChangeContext) Done() <-chan struct{} {
+	c.change()
+	return c.Context.Done()
+}
+
+func TestKubeswap_AdmittedRequestKeepsReadyPod(t *testing.T) {
+	backend := func(name string) string {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, name)
+		}))
+		t.Cleanup(up.Close)
+		return up.URL
+	}
+	first, next := backend("first"), backend("next")
+	s := newTestServer(testConfig(), "")
+	s.setBackend(true, "pod ready", first)
+	change := sync.OnceFunc(func() {
+		s.setBackend(false, "starting", next)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/completion", nil)
+	rr := httptest.NewRecorder()
+	s.handler(rr, req.WithContext(podChangeContext{req.Context(), change}))
+	if rr.Code != http.StatusOK || rr.Body.String() != "first" {
+		t.Errorf("admitted request: %d %q, want first pod", rr.Code, rr.Body.String())
+	}
+	rr = httptest.NewRecorder()
+	s.handler(rr, req)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Errorf("replacement warming up: got %d, want 503", rr.Code)
+	}
+	s.setBackend(true, "pod ready", next)
+	rr = httptest.NewRecorder()
+	s.handler(rr, req)
+	if rr.Code != http.StatusOK || rr.Body.String() != "next" {
+		t.Errorf("replacement ready: %d %q, want next pod", rr.Code, rr.Body.String())
+	}
+}
+
 // TestKubeswap_HandlerReadyButNoUpstream Verifies 502 is returned once ready but before an upstream pod exists.
 func TestKubeswap_HandlerReadyButNoUpstream(t *testing.T) {
 	s := newTestServer(testConfig(), "")
-	s.ready.Store(true)
-	s.readyReason.Store("pod ready")
+	s.setBackend(true, "pod ready", "")
 	// upstream left empty; non-check paths need it
 	rr := httptest.NewRecorder()
 	s.handler(rr, httptest.NewRequest(http.MethodGet, "/v1/completions", nil))
@@ -221,9 +266,7 @@ func TestKubeswap_HandlerProxies(t *testing.T) {
 	defer upstream.Close()
 
 	s := newTestServer(testConfig(), "")
-	s.upstream.Store(upstream.URL)
-	s.ready.Store(true)
-	s.readyReason.Store("pod ready")
+	s.setBackend(true, "pod ready", upstream.URL)
 
 	rr := httptest.NewRecorder()
 	s.handler(rr, httptest.NewRequest(http.MethodGet, "/v1/completions", nil))
@@ -246,7 +289,7 @@ func TestKubeswap_HandlerCheckPath(t *testing.T) {
 
 	cfg := testConfig()
 	s := newTestServer(cfg, "")
-	s.upstream.Store(upstream.URL)
+	s.setBackend(false, "starting", upstream.URL)
 
 	// Not ready: check path answers 503 + reason without touching upstream.
 	rr := httptest.NewRecorder()
@@ -256,8 +299,7 @@ func TestKubeswap_HandlerCheckPath(t *testing.T) {
 	}
 
 	// Ready: check path answers 200 from pod state, upstream untouched.
-	s.ready.Store(true)
-	s.readyReason.Store("pod ready")
+	s.setBackend(true, "pod ready", upstream.URL)
 	rr = httptest.NewRecorder()
 	s.handler(rr, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"ready"`) {
@@ -279,9 +321,7 @@ func TestKubeswap_HandlerCheckPath(t *testing.T) {
 	cfg2 := testConfig()
 	cfg2.CheckPath = "/custom"
 	s2 := newTestServer(cfg2, "")
-	s2.upstream.Store(upstream.URL)
-	s2.ready.Store(true)
-	s2.readyReason.Store("pod ready")
+	s2.setBackend(true, "pod ready", upstream.URL)
 
 	rr = httptest.NewRecorder()
 	s2.handler(rr, httptest.NewRequest(http.MethodGet, "/custom", nil))
@@ -305,9 +345,7 @@ func TestKubeswap_HandlerProxiesSSE(t *testing.T) {
 	defer upstream.Close()
 
 	s := newTestServer(testConfig(), "")
-	s.upstream.Store(upstream.URL)
-	s.ready.Store(true)
-	s.readyReason.Store("pod ready")
+	s.setBackend(true, "pod ready", upstream.URL)
 
 	rr := httptest.NewRecorder()
 	s.handler(rr, httptest.NewRequest(http.MethodGet, "/completion", nil))
@@ -330,10 +368,10 @@ func TestKubeswap_HandlerOverrideUpstream(t *testing.T) {
 	defer upstream.Close()
 
 	s := newTestServer(testConfig(), upstream.URL)
-	if s.upstream.Load().(string) != upstream.URL {
-		t.Fatalf("override not applied: %v", s.upstream.Load())
+	if s.backend.Load().upstream != upstream.URL {
+		t.Fatalf("override not applied: %v", s.backend.Load().upstream)
 	}
-	s.ready.Store(true)
+	s.setBackend(true, "pod ready", "")
 	rr := httptest.NewRecorder()
 	s.handler(rr, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rr.Body.String() != "from-override" {
@@ -450,10 +488,10 @@ func TestKubeswap_BackendCrashFailsWrapper(t *testing.T) {
 	default:
 		t.Fatal("crashCh is empty: the failed backend was not signalled")
 	}
-	if s.ready.Load() {
+	if s.backend.Load().ready {
 		t.Error("wrapper must not be ready after a backend crash")
 	}
-	reason := s.readyReason.Load().(string)
+	reason := s.backend.Load().reason
 	if !strings.Contains(reason, "backend failing") {
 		t.Errorf("ready reason %q should record the backend failure", reason)
 	}

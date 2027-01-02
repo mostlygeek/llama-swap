@@ -306,9 +306,7 @@ type server struct {
 	poll                 time.Duration
 	proxyResponseTimeout time.Duration
 
-	ready       atomic.Bool
-	readyReason atomic.Value // string
-	upstream    atomic.Value // string
+	backend atomic.Pointer[backendState]
 
 	mu         sync.Mutex
 	logUID     string
@@ -729,22 +727,9 @@ func newServer(cfg *serveConfig, client kubernetes.Interface, upstreamOverride s
 		stopCh:               make(chan struct{}),
 		crashCh:              make(chan int, 1),
 	}
-	s.readyReason.Store("starting")
-	s.upstream.Store("")
+	s.backend.Store(&backendState{reason: "starting", upstream: s.upstreamOverride})
 
 	proxy := &httputil.ReverseProxy{
-		Director: func(r *http.Request) {
-			u, err := url.Parse(s.upstream.Load().(string))
-			if err != nil {
-				// Should not happen; the Director cannot return errors, so
-				// point at an invalid host and let the ErrorHandler report.
-				r.URL.Scheme, r.URL.Host = "http", "invalid.upstream"
-				return
-			}
-			r.URL.Scheme = u.Scheme
-			r.URL.Host = u.Host
-			r.Host = u.Host
-		},
 		// No Proxy: the upstream is a pod IP in this cluster and must
 		// never be routed through the environment proxy (the head-end
 		// container may carry HTTP_PROXY for other purposes, and
@@ -792,10 +777,6 @@ func newServer(cfg *serveConfig, client kubernetes.Interface, upstreamOverride s
 	}
 	s.proxy = proxy
 
-	if s.upstreamOverride != "" {
-		s.upstream.Store(s.upstreamOverride)
-	}
-
 	s.srv = &http.Server{
 		Handler:           http.HandlerFunc(s.handler),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -826,40 +807,24 @@ func (s *server) upstreamDescription() string {
 // from pod readiness state, so consumers (llama-swap's health check) never
 // depend on the backend's own health endpoint existing or behaving.
 func (s *server) handler(w http.ResponseWriter, r *http.Request) {
+	// The check, error reason and proxy target must come from one poll.
+	b := s.backend.Load()
+	if !b.ready {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprintf(w, `{"status":"not-ready","reason":%q}`, b.reason)
+		return
+	}
 	if r.URL.Path == s.cfg.CheckPath {
-		s.writeCheck(w)
-		return
-	}
-	if !s.ready.Load() {
-		s.writeNotReady(w)
-		return
-	}
-	up := s.upstream.Load().(string)
-	if up == "" {
-		http.Error(w, "no upstream backend pod available", http.StatusBadGateway)
-		return
-	}
-	recorder := &statusRecorder{ResponseWriter: w}
-	s.proxy.ServeHTTP(recorder, r)
-}
-
-// writeCheck answers the wrapper's own check path from pod readiness state.
-func (s *server) writeCheck(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json")
-	if s.ready.Load() {
+		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"status":"ready"}`)
 		return
 	}
-	s.writeNotReady(w)
-}
-
-// writeNotReady answers 503 with the current readiness reason. Consumers
-// polling while the backend loads see this until the pod is Ready.
-func (s *server) writeNotReady(w http.ResponseWriter) {
-	reason := s.readyReason.Load().(string)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	fmt.Fprintf(w, `{"status":"not-ready","reason":%q}`, reason)
+	if b.proxy == nil {
+		http.Error(w, "no upstream backend pod available", http.StatusBadGateway)
+		return
+	}
+	b.proxy.ServeHTTP(&statusRecorder{ResponseWriter: w}, r)
 }
 
 // podState is the result of one readiness inspection.
@@ -890,16 +855,43 @@ func (s *server) requestStop() {
 	s.stopMu.Do(func() { close(s.stopCh) })
 }
 
-// setReady Updates the proxy readiness state (and its reason), logging transitions.
-func (s *server) setReady(ready bool, reason string) {
-	if ready != s.ready.Load() || reason != s.readyReason.Load().(string) {
-		if ready {
-			log.Printf("backend ready (%s)", reason)
-		} else if !s.ready.Load() {
-			log.Printf("backend not ready: %s", reason)
+// backendState is immutable once published. A request admitted for a ready
+// pod keeps that pod's proxy even if the next poll finds a replacement.
+type backendState struct {
+	ready            bool
+	reason, upstream string
+	proxy            *httputil.ReverseProxy
+}
+
+func (s *server) setBackend(ready bool, reason, upstream string) {
+	if s.upstreamOverride != "" {
+		upstream = s.upstreamOverride
+	}
+	old := s.backend.Load()
+	if ready == old.ready && reason == old.reason && upstream == old.upstream {
+		return
+	}
+	b := &backendState{ready: ready, reason: reason, upstream: upstream}
+	if ready && upstream != "" {
+		// Bind the director to this target, sharing the transport across polls.
+		proxy := *s.proxy
+		u, err := url.Parse(upstream)
+		proxy.Director = func(r *http.Request) {
+			if err != nil {
+				r.URL.Scheme, r.URL.Host = "http", "invalid.upstream"
+				return
+			}
+			r.URL.Scheme = u.Scheme
+			r.URL.Host = u.Host
+			r.Host = u.Host
 		}
-		s.ready.Store(ready)
-		s.readyReason.Store(reason)
+		b.proxy = &proxy
+	}
+	s.backend.Store(b)
+	if ready {
+		log.Printf("backend ready (%s)", reason)
+	} else {
+		log.Printf("backend not ready: %s", reason)
 	}
 }
 
@@ -917,10 +909,10 @@ func (s *server) pollOnce(ctx context.Context) {
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			log.Printf("deployment %s/%s deleted, shutting down", cfg.Namespace, depName)
-			s.setReady(false, "deployment deleted")
+			s.setBackend(false, "deployment deleted", "")
 			s.requestStop()
 		} else {
-			s.setReady(false, "error getting deployment: "+err.Error())
+			s.setBackend(false, "error getting deployment: "+err.Error(), "")
 		}
 		return
 	}
@@ -938,16 +930,9 @@ func (s *server) pollOnce(ctx context.Context) {
 		return
 	}
 	if st.ready {
-		s.setReady(true, "pod ready")
+		s.setBackend(true, "pod ready", "http://"+net.JoinHostPort(st.pod.Status.PodIP, fmt.Sprint(cfg.Port)))
 	} else {
-		s.setReady(false, st.reason)
-	}
-	if s.upstreamOverride == "" {
-		if st.pod != nil && st.pod.Status.PodIP != "" {
-			s.upstream.Store(fmt.Sprintf("http://%s:%d", st.pod.Status.PodIP, cfg.Port))
-		} else {
-			s.upstream.Store("")
-		}
+		s.setBackend(false, st.reason, "")
 	}
 	if !s.noLogs {
 		s.followPodLogs(ctx, st.pod)
@@ -1042,7 +1027,7 @@ func podCrashState(p *corev1.Pod) (code int, desc string, failed bool) {
 // llama-swap's health-check timeout would only delay the same error.
 func (s *server) fail(code int, desc string) {
 	log.Printf("model %q: backend failing (%s); cleaning up and exiting with code %d", s.cfg.Model, desc, code)
-	s.setReady(false, "backend failing: "+desc)
+	s.setBackend(false, "backend failing: "+desc, "")
 
 	// Flush the pod log stream so the crash output is visible; bound the
 	// wait so a wedged stream cannot hold the exit.
