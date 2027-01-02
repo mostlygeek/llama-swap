@@ -111,6 +111,8 @@ type Monitor struct {
 	// Lazily allocated for long-lived output pipes. Guarded by bufferMu.
 	outputCtx    context.Context
 	cancelOutput context.CancelFunc
+	readers      int
+	idle         chan struct{}
 
 	// broadcastCh hands log data to a dedicated goroutine that owns the
 	// (backpressuring) event bus. Write performs a non-blocking send so that
@@ -144,10 +146,11 @@ func NewWriter(stdout io.Writer) *Monitor {
 	return m
 }
 
-// OutputContext ends when the destination for this monitor's output closes.
+// TrackOutput registers a reader before it starts. The context ends when
+// its destination closes. Call the returned function when copying finishes.
 // A per-model monitor forwards to the shared upstream monitor even after a
 // reload closes the model's own history. Standalone monitors own their output.
-func (w *Monitor) OutputContext() context.Context {
+func (w *Monitor) TrackOutput() (context.Context, func()) {
 	if upstream, ok := w.stdout.(*Monitor); ok {
 		w = upstream
 	}
@@ -159,7 +162,36 @@ func (w *Monitor) OutputContext() context.Context {
 			w.cancelOutput()
 		}
 	}
-	return w.outputCtx
+	if w.readers == 0 {
+		w.idle = make(chan struct{})
+	}
+	w.readers++
+	return w.outputCtx, func() {
+		w.bufferMu.Lock()
+		defer w.bufferMu.Unlock()
+		w.readers--
+		if w.readers == 0 {
+			close(w.idle)
+			w.idle = nil
+		}
+	}
+}
+
+// DrainOutput waits for final pipe writes on the shared output. Bound the
+// wait because a sleeping daemon may still own its end of the pipe.
+func (w *Monitor) DrainOutput(timeout time.Duration) bool {
+	w.bufferMu.RLock()
+	idle := w.idle
+	w.bufferMu.RUnlock()
+	if idle == nil {
+		return true
+	}
+	select {
+	case <-idle:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }
 
 func (w *Monitor) Write(p []byte) (n int, err error) {

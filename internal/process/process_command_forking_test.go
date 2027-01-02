@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -493,5 +494,33 @@ wait
 	}
 	if !waitForLog(logs, "daemon-awake", "daemon-resumed") {
 		t.Errorf("daemon output lost after custom stop: %s", logs.String())
+	}
+}
+
+func TestProcessCommand_FinalOutput(t *testing.T) {
+	// Keep the final message in flight even after the child exits.
+	out := &syncBuffer{}
+	out.mu.Lock()
+	upstream := logmon.NewWriter(out)
+	defer upstream.Close()
+	model := logmon.NewWriter(upstream)
+	defer model.Close()
+	p := &ProcessCommand{processLogger: model, proxyLogger: upstream, config: config.ModelConfig{CmdStop: "true"}}
+	cmd := exec.Command("/bin/sh", "-c", "printf final >&2")
+	if err := p.startLogged(cmd); err != nil {
+		out.mu.Unlock()
+		t.Fatal(err)
+	}
+	err := cmd.Wait()
+	early := upstream.DrainOutput(0)
+	out.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if early {
+		t.Error("stdout drain reported completion before the last write")
+	}
+	if !upstream.DrainOutput(time.Second) || out.String() != "final" {
+		t.Fatal("shutdown did not drain the last message")
 	}
 }

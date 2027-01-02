@@ -488,9 +488,11 @@ func (p *ProcessCommand) startLogged(cmd *exec.Cmd) error {
 		return err
 	}
 	output, proxy, id := p.processLogger, p.proxyLogger, p.id
+	ctx, done := output.TrackOutput()
 	go func() {
+		defer done()
 		defer r.Close()
-		stop := context.AfterFunc(output.OutputContext(), func() { r.Close() })
+		stop := context.AfterFunc(ctx, func() { r.Close() })
 		defer stop()
 		if _, err := io.Copy(output, r); err != nil && !errors.Is(err, os.ErrClosed) {
 			proxy.Debugf("<%s> copying process output: %v", id, err)

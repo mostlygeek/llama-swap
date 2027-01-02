@@ -492,19 +492,24 @@ func BenchmarkLogMonitorWrite(b *testing.B) {
 func TestLogMonitor_OutputContext(t *testing.T) {
 	upstream := NewWriter(io.Discard)
 	model := NewWriter(upstream)
-	output := model.OutputContext()
+	output, done := model.TrackOutput()
+	defer done()
 	model.Close()
 	if output.Err() != nil {
 		t.Fatal("closing a model closed the shared output")
 	}
 	upstream.Close()
-	if output.Err() == nil || model.OutputContext().Err() == nil {
+	later, release := model.TrackOutput()
+	defer release()
+	if output.Err() == nil || later.Err() == nil {
 		t.Fatal("closing the upstream monitor left its output open")
 	}
 
 	standalone := NewWriter(io.Discard)
 	standalone.Close()
-	if standalone.OutputContext().Err() == nil {
+	ctx, finish := standalone.TrackOutput()
+	defer finish()
+	if ctx.Err() == nil {
 		t.Fatal("an output created after close must already be canceled")
 	}
 }

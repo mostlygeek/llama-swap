@@ -586,6 +586,8 @@ func main() {
 					proxyLog.Warnf("store shutdown error: %v", err)
 				}
 
+				// Only final shutdown waits for inherited process output.
+				logs.UpstreamLogs.DrainOutput(min(time.Second, time.Until(deadline)))
 				close(exitChan)
 				return
 			}
