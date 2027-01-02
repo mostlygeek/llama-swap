@@ -155,6 +155,21 @@ func TestAsync_CompletedEndsWhenResultIsGone(t *testing.T) {
 	})
 }
 
+func TestAsync_CompletedResultFails(t *testing.T) {
+	backend := &fakeBackend{id: "a"}
+	testTracker(t, backend, func(tr *Tracker, j Task) {
+		backend.set(Completed)
+		pass(pollInterval)
+		assert.False(t, isDone(j))
+		backend.set(Failed)
+		pass(pollInterval)
+		assert.True(t, isDone(j))
+		assert.Equal(t, Failed, j.Status().State)
+		_, ok := tr.Lookup("a")
+		assert.True(t, ok, "failed tasks remain available for status requests")
+	})
+}
+
 func TestAsync_CollectedBeforePollSeesIt(t *testing.T) {
 	backend := &fakeBackend{id: "a", wait: time.Hour}
 	testTracker(t, backend, func(tr *Tracker, j Task) {
@@ -238,6 +253,22 @@ func TestAsync_PollErrors(t *testing.T) {
 		assert.False(t, isDone(j), "an answer restarts the limit")
 		pass(2 * time.Minute)
 		assert.True(t, isDone(j))
+	})
+}
+
+func TestAsync_SlowPollRespectsFailureLimit(t *testing.T) {
+	backend := &fakeBackend{id: "a"}
+	testTracker(t, backend, func(tr *Tracker, j Task) {
+		err := errors.New("busy")
+		backend.err.Store(&err)
+		pass(maxPollFailure - 2*pollInterval)
+		backend.hang.Store(true)
+		pass(pollInterval)
+		assert.False(t, isDone(j))
+		polls := backend.polls.Load()
+		pass(pollInterval)
+		assert.True(t, isDone(j), "the last poll must end within the failure limit")
+		assert.Equal(t, polls, backend.polls.Load(), "no extra poll when the deadline fires")
 	})
 }
 

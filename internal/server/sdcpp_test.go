@@ -25,11 +25,14 @@ var sdcppVideo = strings.Repeat("GkXf", maxGenerationStatusBytes)
 // which puts its status behind the video.
 type sdcppUpstream struct {
 	*httptest.Server
-	status  atomic.Value
-	created atomic.Value
-	kind    atomic.Value
+	rejectHead  atomic.Bool
+	closedRange atomic.Bool
+	status      atomic.Value
+	created     atomic.Value
+	kind        atomic.Value
 	// sent counts the times the video was sent, heads the HEAD requests.
 	sent, heads, cancels atomic.Int32
+	cancelCode           atomic.Int32
 }
 
 func newSdcppUpstream(t *testing.T) *sdcppUpstream {
@@ -44,6 +47,21 @@ func newSdcppUpstream(t *testing.T) *sdcppUpstream {
 	}
 	job := func(w http.ResponseWriter, r *http.Request) {
 		status := u.status.Load().(string)
+		if r.Method == http.MethodHead && u.rejectHead.Load() {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if status == "completed" && r.Header.Get("Range") == "bytes=0-0" {
+			// Ignore Range and stall with a large result still to send.
+			w.Header().Set("Content-Length", "33554432")
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				u.closedRange.Store(true)
+			case <-time.After(3 * time.Second):
+			}
+			return
+		}
 		if status == "expired" {
 			send(w, r, http.StatusGone, map[string]any{"error": "job expired"})
 			return
@@ -88,6 +106,10 @@ func newSdcppUpstream(t *testing.T) *sdcppUpstream {
 	mux.HandleFunc("GET /sdcpp/v1/jobs/{id}", job)
 	mux.HandleFunc("POST /sdcpp/v1/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		u.cancels.Add(1)
+		if code := u.cancelCode.Load(); code != 0 {
+			w.WriteHeader(int(code))
+			return
+		}
 		job(w, r)
 	})
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +191,19 @@ func TestServer_SdcppClientCancelThatCompletes(t *testing.T) {
 	assertSwapped(t, s, other)
 }
 
+func TestServer_SdcppAcceptedCancel(t *testing.T) {
+	s, u := newSdcppServer(t, 0)
+	u.status.Store("generating")
+	u.cancelCode.Store(http.StatusAccepted)
+	other := requestOther(t, s)
+	require.Equal(t, http.StatusAccepted, videoCall(s, "POST", sdcppJobPath+"/cancel", "").Code)
+	assertBlocked(t, s, other)
+	// The job finished before the cancellation took effect. The caller
+	// has already given up the result, so no download is coming.
+	u.status.Store("completed")
+	assertSwapped(t, s, other)
+}
+
 func TestServer_SdcppInflightCancel(t *testing.T) {
 	s, u := newSdcppServer(t, 60)
 	other := requestOther(t, s)
@@ -187,6 +222,18 @@ func TestServer_SdcppExpiredResultEndsWait(t *testing.T) {
 	u.status.Store("completed")
 	waitForJobState(t, s, "completed")
 	u.status.Store("expired")
+	assertSwapped(t, s, requestOther(t, s))
+}
+
+func TestServer_SdcppExpiredResultWithoutHead(t *testing.T) {
+	s, u := newSdcppServer(t, 0)
+	u.rejectHead.Store(true)
+	u.status.Store("completed")
+	waitForJobState(t, s, "completed")
+	require.Eventually(t, u.closedRange.Load, 4*time.Second, 20*time.Millisecond)
+	require.NotNil(t, inflightVideo(s))
+	u.status.Store("expired")
+	require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, 20*time.Millisecond)
 	assertSwapped(t, s, requestOther(t, s))
 }
 
@@ -274,4 +321,77 @@ func TestServer_SdcppImageBlocksSwapUntilResultIsRead(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "aW1hZ2U=", gjson.Get(w.Body.String(), "result.images.0.b64_json").String())
 	assertSwapped(t, s, other)
+}
+
+func TestServer_SdcppIncompleteResultKeepsModel(t *testing.T) {
+	var retry atomic.Bool
+	const result = `{"result":{"b64_json":"dmlkZW8="},"status":"completed"}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+		case "/sdcpp/v1/vid_gen":
+			w.WriteHeader(http.StatusAccepted)
+			w.Write([]byte(`{"id":"1","status":"queued"}`))
+		case "/sdcpp/v1/jobs/1":
+			// HTTP completes normally, but the first JSON document is incomplete.
+			if retry.Load() {
+				w.Write([]byte(result))
+			} else {
+				w.Write([]byte(result[:len(result)-1]))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	s := newVideoServerFor(t, 0, upstream.URL)
+	w := videoCall(s, "POST", "/sdcpp/v1/vid_gen", `{"model":"video","prompt":"cat"}`)
+	require.Equal(t, http.StatusAccepted, w.Code)
+	other := requestOther(t, s)
+	first := videoCall(s, "GET", "/sdcpp/v1/jobs/1", "")
+	require.Equal(t, http.StatusOK, first.Code)
+	require.False(t, gjson.ValidBytes(first.Body.Bytes()))
+	assertBlocked(t, s, other)
+	retry.Store(true)
+	second := videoCall(s, "GET", "/sdcpp/v1/jobs/1", "")
+	require.Equal(t, result, second.Body.String())
+	assertSwapped(t, s, other)
+}
+
+func TestServer_GenerationStatusRequiresCompleteJSON(t *testing.T) {
+	for _, api := range generationAPIs {
+		for _, body := range []string{`{"status":"failed"`, `{"status":"completed","result":`, `{"status":"completed"}unexpected`} {
+			_, err := api.readStatus([]byte(body))
+			require.Error(t, err, api.jobsPath, body)
+		}
+	}
+}
+
+func TestServer_JSONOutlineAcrossMediaChunks(t *testing.T) {
+	var outline jsonOutline
+	for _, chunk := range []string{
+		`{"media":"` + strings.Repeat("a", maxOutlineString),
+		strings.Repeat("b", 32<<10),
+		`\`, `u0041`, `\"`, `tail","status":"completed"}`,
+	} {
+		n, err := outline.Write([]byte(chunk))
+		require.NoError(t, err)
+		require.Equal(t, len(chunk), n)
+	}
+	assert.Equal(t, `{"media":"`+strings.Repeat("a", maxOutlineString)+`","status":"completed"}`, outline.buf.String())
+}
+
+func BenchmarkJSONOutlineMedia(b *testing.B) {
+	chunk := []byte(sdcppVideo[:32<<10])
+	b.SetBytes(int64(len(sdcppVideo)))
+	b.ReportAllocs()
+	for b.Loop() {
+		var o jsonOutline
+		o.Write([]byte(`{"media":"`))
+		for range len(sdcppVideo) / len(chunk) {
+			o.Write(chunk)
+		}
+		o.Write([]byte(`","status":"completed"}`))
+	}
 }

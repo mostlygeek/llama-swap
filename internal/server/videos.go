@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -43,6 +44,15 @@ type generationAPI struct {
 	// ownModelParam is set when the server has its own meaning for "model" in
 	// the body, so the name that picked the model here must not reach it.
 	ownModelParam bool
+}
+
+// readStatus requires a complete document. A field lookup can return a
+// terminal status from a partial response and release the model too early.
+func (api *generationAPI) readStatus(body []byte) (async.Status, error) {
+	if !gjson.ValidBytes(body) {
+		return async.Status{Progress: -1}, fmt.Errorf("invalid generation job JSON")
+	}
+	return api.status(body)
 }
 
 const videosPath = "/v1/videos"
@@ -108,15 +118,51 @@ func (j *generationJob) send(ctx context.Context, method, suffix string) (body [
 	r.Host = j.host
 	maps.Copy(r.Header, j.auth)
 	w := &pollRecorder{header: make(http.Header)}
+	if method == http.MethodGet {
+		r = r.WithContext(process.WithBodyAbort(ctx, w))
+	}
 	if !j.lease.Serve(w, r) {
 		return nil, true, nil
+	}
+
+	// Some servers only implement GET for a job. A finished result may
+	// have no collection timeout, so we must still notice its removal.
+	if method == http.MethodHead && (w.status == http.StatusMethodNotAllowed || w.status == http.StatusNotImplemented) {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		// Ask for one byte and stop at the headers even if the server
+		// ignores Range. The response may contain the entire video.
+		r = r.Clone(process.WithHeadersOnly(ctx))
+		r.Method = http.MethodGet
+		r.Header.Set("Range", "bytes=0-0")
+		w = &pollRecorder{header: make(http.Header)}
+		if !j.lease.Serve(w, r) {
+			return nil, true, nil
+		}
 	}
 
 	switch {
 	case w.status == http.StatusNotFound || w.status == http.StatusGone:
 		return nil, true, nil
 	case w.status < 200 || w.status > 299:
-		return nil, false, fmt.Errorf("%s answered %d", method, w.status)
+		return nil, false, fmt.Errorf("%s answered %d", r.Method, w.status)
+	}
+	// Background polls run outside an HTTP server, so ReverseProxy can
+	// return normally after a short read. Check the bytes before outlining:
+	// even a complete JSON object can be a prefix of a cut-off response.
+	if method == http.MethodGet {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		if w.err != nil {
+			return nil, false, w.err
+		}
+		if length := w.header.Get("Content-Length"); length != "" {
+			if n, err := strconv.ParseInt(length, 10, 64); err != nil || n != w.written {
+				return nil, false, io.ErrUnexpectedEOF
+			}
+		}
 	}
 	return w.body.buf.Bytes(), false, nil
 }
@@ -136,7 +182,7 @@ func (j *generationJob) Poll(ctx context.Context) (async.Status, error) {
 	if gone || err != nil {
 		return async.Status{State: async.Gone}, err
 	}
-	status, err := j.api.status(body)
+	status, err := j.api.readStatus(body)
 	j.completed = err == nil && status.State == async.Completed
 	if err == nil {
 		j.row.observe(status, body)
@@ -157,7 +203,7 @@ func (j *generationJob) readFinalStatus() {
 	if gone || err != nil {
 		return
 	}
-	if status, err := j.api.status(body); err == nil {
+	if status, err := j.api.readStatus(body); err == nil {
 		j.row.observe(status, body)
 	}
 }
@@ -227,16 +273,26 @@ func (s *Server) handleGenerationCreate(api *generationAPI, w http.ResponseWrite
 		}
 	}()
 
+	original := w.Header().Clone()
 	capture := &jobCapture{ResponseWriter: w}
 	s.route(capture, r, data.ModelID)
 
 	// Track before answering, so the client's first status request finds it.
 	if capture.capturing {
+		// A prefix can contain a usable ID even when the response was cut
+		// short. Tracking it would hold the model for a job the client
+		// could not read. No final response has been committed yet.
+		if capture.aborted || (capture.body.Len() > 0 && !gjson.ValidBytes(capture.body.Bytes())) {
+			clear(w.Header())
+			maps.Copy(w.Header(), original)
+			swaputil.SendResponse(w, r, http.StatusBadGateway, "incomplete or invalid job creation response")
+			return
+		}
 		id := gjson.GetBytes(capture.body.Bytes(), "id").String()
 		if id != "" && lease.Active() {
 			tracked = true
 			// Polling reports a status that cannot be read here.
-			status, err := api.status(capture.body.Bytes())
+			status, err := api.readStatus(capture.body.Bytes())
 			row := jobRowFrom(r.Context())
 			row.jobCreated()
 			if err == nil {
@@ -353,7 +409,7 @@ func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, 
 			api.sendNotFound(w, r, id)
 			return
 		}
-		if api.slowCancel && cancels && status.code == http.StatusOK {
+		if api.slowCancel && cancels && status.code >= 200 && status.code < 300 {
 			// Even if the client did not stay for the answer.
 			s.tasks.Cancelled(id)
 			return
@@ -362,7 +418,7 @@ func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, 
 			return
 		}
 		if readsStatus && status.code == http.StatusOK {
-			st, err := api.status(status.outline.buf.Bytes())
+			st, err := api.readStatus(status.outline.buf.Bytes())
 			if err != nil {
 				return
 			}
@@ -375,7 +431,7 @@ func (s *Server) handleGenerationJob(api *generationAPI, w http.ResponseWriter, 
 		switch {
 		case r.Method == http.MethodDelete && status.code >= 200 && status.code <= 299:
 			s.tasks.Remove(id)
-		case isVideoDownload(r) && status.code == http.StatusOK:
+		case isVideoDownload(r) && status.fullDownload():
 			job.readFinalStatus()
 			job.row.downloaded()
 			s.tasks.Collected(id)
@@ -417,6 +473,7 @@ type jobCapture struct {
 	http.ResponseWriter
 	wroteHeader bool
 	capturing   bool
+	aborted     bool
 	status      int
 	body        bytes.Buffer
 }
@@ -458,6 +515,14 @@ func (c *jobCapture) Flush() {
 	}
 }
 
+func (c *jobCapture) MarkAborted() {
+	if c.capturing {
+		c.aborted = true
+	} else {
+		swaputil.MarkAborted(c.ResponseWriter)
+	}
+}
+
 // MarkStatus and WroteHeader implement swaputil.StatusMarker.
 func (c *jobCapture) MarkStatus(code int) {
 	if m, ok := c.ResponseWriter.(swaputil.StatusMarker); ok {
@@ -466,9 +531,6 @@ func (c *jobCapture) MarkStatus(code int) {
 }
 
 func (c *jobCapture) WroteHeader() bool { return c.wroteHeader }
-
-// MarkAborted implements swaputil.AbortMarker.
-func (c *jobCapture) MarkAborted() { swaputil.MarkAborted(c.ResponseWriter) }
 
 // send delivers a captured response to the client.
 func (c *jobCapture) send() {
@@ -481,10 +543,25 @@ func (c *jobCapture) send() {
 // statusWriter notes how a response went while passing it through.
 type statusWriter struct {
 	http.ResponseWriter
-	code int
-	err  error
+	written int64
+	code    int
+	err     error
 	// outline, if set, gets a copy of the body.
 	outline *jsonOutline
+}
+
+// A range request such as bytes=0- can return the entire video in one
+// 206 response. Never combine ranges across requests or clients.
+func (w *statusWriter) fullDownload() bool {
+	if w.code != http.StatusPartialContent {
+		return w.code == http.StatusOK && w.written > 0
+	}
+	spans := w.Header().Values("Content-Range")
+	if w.written == 0 || len(spans) != 1 {
+		return false
+	}
+	media, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type"))
+	return media != "multipart/byteranges" && spans[0] == fmt.Sprintf("bytes 0-%d/%d", w.written-1, w.written)
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -499,6 +576,7 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 		w.code = http.StatusOK
 	}
 	n, err := w.ResponseWriter.Write(b)
+	w.written += int64(n)
 	if err != nil {
 		w.err = err
 	}
@@ -528,9 +606,17 @@ func (w *statusWriter) WroteHeader() bool { return w.code != 0 }
 
 // pollRecorder keeps the response to a request llama-swap makes itself.
 type pollRecorder struct {
-	header http.Header
-	status int
-	body   jsonOutline
+	written int64
+	err     error
+	header  http.Header
+	status  int
+	body    jsonOutline
+}
+
+func (r *pollRecorder) MarkAborted() {
+	if r.err == nil {
+		r.err = io.ErrUnexpectedEOF
+	}
 }
 
 func (r *pollRecorder) Header() http.Header { return r.header }
@@ -545,7 +631,12 @@ func (r *pollRecorder) Write(b []byte) (int, error) {
 	if r.status == 0 {
 		r.status = http.StatusOK
 	}
-	return r.body.Write(b)
+	n, err := r.body.Write(b)
+	r.written += int64(n)
+	if err != nil {
+		r.err = err
+	}
+	return n, err
 }
 
 // maxOutlineString is how much of each string a jsonOutline keeps.
@@ -587,6 +678,13 @@ func (s escapeState) next(c byte) escapeState {
 }
 
 func (o *jsonOutline) Write(p []byte) (int, error) {
+	// Most chunks of a base64 result are entirely inside a string whose
+	// prefix we already kept. Only a quote or escape can change the parser
+	// state until that string ends.
+	if o.inString && o.length >= maxOutlineString && o.escape == noEscape &&
+		bytes.IndexByte(p, '"') < 0 && bytes.IndexByte(p, '\\') < 0 {
+		return len(p), nil
+	}
 	for i, c := range p {
 		keep := true
 		switch {
