@@ -798,6 +798,38 @@ func TestFIFO_QueuedCancellationBeforeOnCancel(t *testing.T) {
 	}
 }
 
+func TestFIFO_RetryBeforeSwapWaiterCancellation(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateStopped
+	models := map[string]config.ModelConfig{"a": {ConcurrencyLimit: 1}}
+	s := NewFIFO("test", logmon.NewWriter(io.Discard), &stubPlanner{}, config.FifoConfig{}, models, eff)
+
+	waiting := reqCh("a")
+	ctx, cancel := context.WithCancel(t.Context())
+	waiting.Ctx = ctx
+	s.OnRequest(waiting)
+	assertAdmitted(t, waiting)
+	cancel()
+
+	// The router can select the retry before the cancellation notice.
+	retry := reqCh("a")
+	s.OnRequest(retry)
+	assertAdmitted(t, retry)
+	s.OnCancel(waiting)
+
+	other := reqCh("a")
+	s.OnRequest(other)
+	assertAdmission429(t, other)
+	s.OnSwapDone(eff.swapDone("a", nil))
+	if eff.startsFor("a") != 1 || eff.served("a") != 1 || eff.lastServeReq.Respond != retry.Respond {
+		t.Fatal("the original swap should serve only the retry")
+	}
+	s.OnServeDone(ServeDoneEvent{ModelID: "a"})
+	if s.reserved["a"] != 0 {
+		t.Fatal("the retry did not release its slot")
+	}
+}
+
 // TestFIFO_OnCancel_SwapWaiter verifies that cancelling a request that joined an
 // in-flight swap removes it from the waiter list. When the swap completes, the
 // cancelled waiter receives no grant and does not bump the in-flight count.
