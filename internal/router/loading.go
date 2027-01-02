@@ -1,10 +1,13 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
+	"mime"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,6 +16,8 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
+
+var errLoadingFailed = errors.New("model dispatch failed")
 
 var loadingPaths = []string{
 	"/v1/chat/completions",
@@ -89,9 +94,9 @@ func (s *loadingWriter) start(ctx context.Context) {
 	defer close(s.done)
 
 	defer func() {
-		// Skip cleanup writes if the client disconnected — the connection
-		// is being torn down and flushing against it will panic.
-		if s.ctx.Err() != nil {
+		// Only announce success on handoff. A failed dispatch gets an
+		// error frame instead, and a disconnected client gets no writes.
+		if s.ctx.Err() != nil || context.Cause(ctx) == errLoadingFailed {
 			return
 		}
 		duration := time.Since(s.startTime)
@@ -130,7 +135,7 @@ func (s *loadingWriter) start(ctx context.Context) {
 
 			if update != "" {
 				s.sendData("\n")
-				s.sendInline(update)
+				s.sendInline(ctx, update)
 				s.sendData(" ")
 				lastRemarkTime = time.Now()
 				nextRemarkIn = time.Duration(5+rand.Intn(5)) * time.Second
@@ -138,7 +143,7 @@ func (s *loadingWriter) start(ctx context.Context) {
 				remark := remarks[ri%len(remarks)]
 				ri++
 				s.sendData("\n")
-				s.sendInline(remark)
+				s.sendInline(ctx, remark)
 				s.sendData(" ")
 				lastRemarkTime = time.Now()
 				nextRemarkIn = time.Duration(5+rand.Intn(5)) * time.Second
@@ -161,7 +166,7 @@ func (s *loadingWriter) waitForCompletion(timeout time.Duration) bool {
 	}
 }
 
-func (s *loadingWriter) sendInline(text string) {
+func (s *loadingWriter) sendInline(ctx context.Context, text string) {
 	chunkSize := 10
 	if s.charPerSecond > 0 {
 		chunkSize = max(3, int(s.charPerSecond)/15)
@@ -175,27 +180,24 @@ func (s *loadingWriter) sendInline(text string) {
 		default:
 		}
 
-		end := i + chunkSize
-		if end > len(runes) {
-			end = len(runes)
+		end := min(i+chunkSize, len(runes))
+		s.sendData(string(runes[i:end]))
+		if end < len(runes) && s.charPerSecond > 0 {
+			select {
+			case <-ctx.Done():
+				// Finish the current update without delaying the model's response.
+				s.sendData(string(runes[end:]))
+				return
+			case <-time.After(time.Duration(float64(time.Second) * float64(end-i) / s.charPerSecond)):
+			}
 		}
-		chunk := string(runes[i:end])
-		s.sendData(chunk)
 		i = end
-
-		if i < len(runes) && s.charPerSecond > 0 {
-			time.Sleep(time.Duration(float64(time.Second) * float64(len(chunk)) / s.charPerSecond))
-		}
 	}
 }
 
+// The opening and closing lines are on the path to the first upstream token.
 func (s *loadingWriter) sendLine(line string) {
-	if line == "" {
-		s.sendData("\n")
-		return
-	}
-	s.sendInline(line)
-	s.sendData("\n")
+	s.sendData(line + "\n")
 }
 
 func (s *loadingWriter) sendData(data string) {
@@ -233,7 +235,7 @@ func (s *loadingWriter) sendData(data string) {
 	defer s.writeMu.Unlock()
 	// Once ServeHTTP has reclaimed the writer (release), writing/flushing it
 	// races the real handler or panics on a finalized response. Stop here.
-	if s.released {
+	if s.released || s.ctx.Err() != nil {
 		return
 	}
 
@@ -314,4 +316,206 @@ func (s *loadingWriter) Flush() {
 	if flusher, ok := s.writer.(http.Flusher); ok {
 		flusher.Flush()
 	}
+}
+
+// loadingReply forwards a successful stream immediately. Once the loading
+// prefix commits HTTP 200, a redirect or error can only be reported in-band.
+type loadingReply struct {
+	http.ResponseWriter
+	status    int
+	wrote     bool
+	inComment bool
+	hasField  bool
+	aborted   bool
+	jsonReply bool
+	truncated bool
+	body      []byte
+}
+
+func (r *loadingReply) WriteHeader(status int) {
+	if r.status == 0 && !swaputil.IsInformationalStatus(status) {
+		r.status = status
+		// ReverseProxy appends the upstream content type after the
+		// committed event-stream header.
+		if types := r.Header().Values("Content-Type"); status < 300 && len(types) > 0 {
+			media, _, _ := mime.ParseMediaType(types[len(types)-1])
+			r.jsonReply = media == "application/json" || strings.HasSuffix(media, "+json")
+		}
+	}
+}
+
+// An upstream can send keepalive comments while the model starts, then
+// close normally without ever sending an event. Inspect only that prefix.
+// Both comments and line endings can span writes.
+func (r *loadingReply) observePrefix(p []byte) {
+	if r.hasField || len(p) == 0 {
+		return
+	}
+	r.wrote = true
+	for _, b := range p {
+		switch b {
+		case '\r', '\n':
+			r.inComment = false
+		case ':':
+			r.inComment = true
+		case ' ', '\t':
+		default:
+			if !r.inComment {
+				r.hasField = true
+				return
+			}
+		}
+	}
+}
+
+func (r *loadingReply) Write(p []byte) (int, error) {
+	if r.status == 0 {
+		r.WriteHeader(http.StatusOK)
+	}
+	if r.jsonReply && len(r.body) == 0 {
+		// Some providers label actual SSE as JSON. Never hold back
+		// those events until the end of the response.
+		start := bytes.TrimSpace(p)
+		if len(start) == 0 {
+			return len(p), nil
+		}
+		r.jsonReply = start[0] == '{' || start[0] == '['
+	}
+	if r.status < 300 && !r.jsonReply {
+		r.observePrefix(p)
+		return r.ResponseWriter.Write(p)
+	}
+	if r.status >= 300 && r.status < 400 {
+		// A redirect body is not a chat event.
+		return len(p), nil
+	}
+	// Bound buffering for both unexpected JSON and upstream errors.
+	const limit = 64 << 10
+	n := min(len(p), limit-len(r.body))
+	r.truncated = r.truncated || n < len(p)
+	r.body = append(r.body, p[:n]...)
+	return len(p), nil
+}
+
+// A truncated success was already streamed to the client. Buffered
+// error responses have their own terminating error frame in finish.
+func (r *loadingReply) MarkAborted() {
+	if r.jsonReply {
+		r.truncated = true
+		return
+	}
+	if r.status < 300 {
+		r.aborted = true
+		if marker, ok := r.ResponseWriter.(swaputil.AbortMarker); ok {
+			marker.MarkAborted()
+		}
+	}
+}
+
+func (r *loadingReply) Flush() {
+	if r.status < 300 && !r.jsonReply {
+		_ = http.NewResponseController(r.ResponseWriter).Flush()
+	}
+}
+
+func (r *loadingReply) finish() {
+	if r.hasField || r.aborted {
+		return
+	}
+	if r.wrote {
+		// A final comment may have no trailing newline.
+		fmt.Fprint(r.ResponseWriter, "\n\n")
+	}
+
+	// Preserve upstream error fields, including provider-specific codes.
+	// A pretty-printed JSON object must fit on a single data line.
+	var envelope struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	var data []byte
+	if r.jsonReply && len(r.body) > 0 {
+		if !r.truncated {
+			data = chatReplyEvent(r.body)
+		}
+		if data == nil {
+			message := "upstream returned unexpected JSON instead of a chat stream"
+			if r.truncated {
+				message = "incomplete or oversized upstream JSON chat reply"
+			}
+			data = swaputil.NewErrorEnvelope(http.StatusBadGateway, message, "").JSON()
+		}
+	} else if r.status < 400 {
+		// An implicit 200 or a bodyless success can also leave the client
+		// with just the loading prefix, indistinguishable from a cut stream.
+		status := r.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		message := fmt.Sprintf("upstream returned HTTP %d %s instead of a chat stream", status, http.StatusText(status))
+		data = swaputil.NewErrorEnvelope(http.StatusBadGateway, message, "").JSON()
+	} else if json.Unmarshal(r.body, &envelope) == nil && envelope.Error != nil && envelope.Error.Message != "" {
+		data, _ = json.Marshal(json.RawMessage(r.body))
+	} else {
+		message := strings.TrimSpace(string(r.body))
+		if message == "" {
+			message = http.StatusText(r.status)
+		}
+		data = swaputil.NewErrorEnvelope(r.status, message, "").JSON()
+	}
+	fmt.Fprintf(r.ResponseWriter, "data: %s\n\ndata: [DONE]\n\n", data)
+}
+
+// A few servers answer a streaming request with a complete JSON response.
+// The loading prefix already committed SSE. Preserve the reply as a single
+// chat chunk, including usage, extra fields and tool call positions.
+func chatReplyEvent(body []byte) []byte {
+	var reply map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if !json.Valid(body) || decoder.Decode(&reply) != nil {
+		return nil
+	}
+	if upstream, ok := reply["error"].(map[string]any); ok {
+		if message, _ := upstream["message"].(string); message != "" {
+			event, _ := json.Marshal(reply)
+			return event
+		}
+	}
+	choices, _ := reply["choices"].([]any)
+	if len(choices) == 0 {
+		return nil
+	}
+	for index, entry := range choices {
+		choice, ok := entry.(map[string]any)
+		if !ok {
+			return nil
+		}
+		delta, ok := choice["delta"].(map[string]any)
+		if !ok {
+			delta, ok = choice["message"].(map[string]any)
+			if !ok {
+				return nil
+			}
+			choice["delta"] = delta
+			delete(choice, "message")
+		}
+		if _, ok := choice["index"]; !ok {
+			choice["index"] = index
+		}
+		calls, _ := delta["tool_calls"].([]any)
+		for pos, raw := range calls {
+			call, ok := raw.(map[string]any)
+			if !ok {
+				return nil
+			}
+			if _, ok := call["index"]; !ok {
+				call["index"] = pos
+			}
+		}
+	}
+	reply["object"] = "chat.completion.chunk"
+	event, _ := json.Marshal(reply)
+	return event
 }

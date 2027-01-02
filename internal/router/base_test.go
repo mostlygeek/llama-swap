@@ -868,6 +868,37 @@ func TestBaseRouter_ConcurrencyLimitRejectsBeforeLoadingStream(t *testing.T) {
 	}
 }
 
+func TestBaseRouter_VersionlessChatLoading(t *testing.T) {
+	for _, tc := range []struct {
+		pattern string
+		loading bool
+	}{
+		{"POST /v/chat/completions", true},
+		{"/upstream/{upstreamPath...}", false},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			send := true
+			conf := config.Config{Models: map[string]config.ModelConfig{"a": {SendLoadingState: &send}}}
+			a := newFakeProcess("a")
+			// Keep the process cold even if dispatch finishes before the readiness check.
+			a.ensureErr = fmt.Errorf("model failed to start")
+			b := newTestBaseWithConfig(t, conf, map[string]process.Process{"a": a}, &stubPlanner{})
+			r := newStreamRequest("a")
+			r.Pattern = tc.pattern
+			r.URL.Path = "/chat/completions"
+			w := httptest.NewRecorder()
+			b.ServeHTTP(w, r)
+			got := extractStreamedContent(w.Body.String())
+			if strings.Contains(got, "llama-swap loading model: a") != tc.loading {
+				t.Fatalf("loading feedback = %q, want loading=%v", got, tc.loading)
+			}
+			if !strings.Contains(w.Body.String(), "model failed to start") {
+				t.Fatal("missing dispatch error")
+			}
+		})
+	}
+}
+
 // TestBaseRouter_DispatchErrorFramedIntoLoadingStream covers the second half of
 // #1029. Once the loading stream has committed its 200, an error can only reach
 // the client in-band: swaputil.SendError's status is dropped and its JSON body
@@ -891,6 +922,8 @@ func TestBaseRouter_DispatchErrorFramedIntoLoadingStream(t *testing.T) {
 	// The loading text is streamed a few characters per frame, so reassemble it.
 	if content := extractStreamedContent(body); !strings.Contains(content, "llama-swap loading model") {
 		t.Fatalf("loading stream did not start, so this is not the path under test: %q", content)
+	} else if strings.Contains(content, "Done!") {
+		t.Errorf("failed dispatch reported a successful load: %q", content)
 	}
 	for _, line := range strings.Split(strings.TrimRight(body, "\n"), "\n") {
 		if line != "" && !strings.HasPrefix(line, "data: ") {
@@ -988,5 +1021,73 @@ func TestBaseRouter_SetsLocalHint(t *testing.T) {
 	}
 	if h.Route != hint.RouteLocal || h.PeerID != "" || h.Upstream != hint.VLLM {
 		t.Errorf("hint = %+v, want local vllm", *h)
+	}
+}
+
+type loadingUpstream struct {
+	*fakeProcess
+	reply http.HandlerFunc
+}
+
+func (p *loadingUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.reply(w, r) }
+
+// Let the model finish loading only after the response has committed
+// its SSE headers, regardless of how soon the swap goroutine runs.
+type loadingRecorder struct {
+	*httptest.ResponseRecorder
+	ready func()
+}
+
+func (w *loadingRecorder) WriteHeader(code int) {
+	w.ResponseRecorder.WriteHeader(code)
+	w.ready()
+}
+
+func TestBaseRouter_UpstreamAfterLoading(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		status     int
+		body, want string
+	}{
+		{"JSON error", 400, "{\n \"error\": {\"message\":\"too long\",\"code\":\"context_length_exceeded\"}\n}", `"code":"context_length_exceeded"`},
+		{"plain error", 429, "busy\nretry later", `"type":"rate_limit_error"`},
+		{"connection failure", 502, "", "Bad Gateway"},
+		{"redirect with body", 302, "<p>Found</p>", "HTTP 302 Found"},
+		{"empty redirect", 307, "", "HTTP 307 Temporary Redirect"},
+		{"no content", 204, "", "HTTP 204 No Content"},
+		{"empty stream", 200, "", "HTTP 200 OK"},
+		{"successful stream", 200, "data: ok\n\ndata: [DONE]\n\n", "data: ok"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			show := true
+			conf := config.Config{HealthCheckTimeout: 5, Models: map[string]config.ModelConfig{"a": {SendLoadingState: &show}}}
+			p := &loadingUpstream{fakeProcess: newFakeProcess("a")}
+			p.reply = func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Accept-Encoding") != "identity" {
+					t.Errorf("loading prefix cannot be followed by %q", r.Header.Get("Accept-Encoding"))
+				}
+				w.WriteHeader(tt.status)
+				fmt.Fprint(w, tt.body)
+			}
+			b := newTestBaseWithConfig(t, conf, map[string]process.Process{"a": p}, &stubPlanner{})
+			w := &loadingRecorder{httptest.NewRecorder(), sync.OnceFunc(p.markReady)}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			req := newStreamRequest("a").WithContext(ctx)
+			req.Header.Set("Accept-Encoding", "gzip")
+			b.ServeHTTP(w, req)
+			body := w.Body.String()
+			if !strings.Contains(extractStreamedContent(body), "llama-swap loading model") {
+				t.Fatal("missing loading prefix")
+			}
+			if !strings.Contains(body, tt.want) || !strings.HasSuffix(body, "data: [DONE]\n\n") || strings.Count(body, "data: [DONE]") != 1 {
+				t.Errorf("unexpected stream ending: %q", body[max(0, len(body)-200):])
+			}
+			for _, line := range strings.Split(body, "\n") {
+				if line != "" && !strings.HasPrefix(line, "data: ") {
+					t.Errorf("unframed line %q", line)
+				}
+			}
+		})
 	}
 }
