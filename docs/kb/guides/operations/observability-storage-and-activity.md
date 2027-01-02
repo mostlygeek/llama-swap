@@ -49,6 +49,11 @@ and its own endpoint, `GET /logs/stream/<stream>`:
 comma separated list such as `"proxy,http"` or `"upstream,http"`, or one of
 `"both"` (every stream) and `"none"`. The default is `"proxy"`.
 
+When stdout is a pipe, a slow reader can delay log delivery. llama-swap
+queues up to 1 MiB of pending output and reports how many older bytes it
+dropped when the reader catches up. The in-memory log history is independent
+of this queue. Shutdown waits up to one second for pending pipe output.
+
 What goes wrong:
 
 - HTTP access lines used to be part of the proxy log. With the default
@@ -56,6 +61,8 @@ What goes wrong:
 - A value outside the list, like `true` or `"proxy,debug"`, fails config
   loading.
 - `logToStdout` is read at startup only. Restart llama-swap after changing it.
+- If a log collector closes its pipe, the service keeps running. You can
+  still read recent entries from the selected streams at `/logs`.
 
 ## Keeping activity and captures across restarts
 

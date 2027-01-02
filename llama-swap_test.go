@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/logmon"
 )
 
 func TestConfigureTailcatListener_RequiresModels(t *testing.T) {
@@ -220,4 +222,52 @@ func TestListenURL(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, listenURL(tt.scheme, tt.addr), "addr %q", tt.addr)
 	}
+}
+
+func TestLogOutput_ClosedPipe(t *testing.T) {
+	const child = "LLAMA_SWAP_TEST_CLOSED_PIPE"
+	if os.Getenv(child) == "1" {
+		stop := watchBrokenPipes()
+		defer stop()
+		defer os.Stdout.Close()
+		if _, err := os.Stdout.Write([]byte("collector disconnected\n")); err == nil {
+			t.Fatal("expected a write error")
+		}
+		return
+	}
+
+	// A write to file descriptor 1 can terminate the process before Write
+	// returns an error. Exercise it in a child with no reader.
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	defer w.Close()
+	require.NoError(t, r.Close())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLogOutput_ClosedPipe$")
+	cmd.Env = append(os.Environ(), child+"=1")
+	cmd.Stdout = w
+	cmd.Stderr = os.Stderr
+	require.NoError(t, cmd.Run())
+}
+
+func TestLogOutput_ErrorExit(t *testing.T) {
+	const child = "LLAMA_SWAP_TEST_ERROR_EXIT"
+	const lastLine = "before startup failure"
+	if os.Getenv(child) == "1" {
+		logs := logmon.NewGroup(os.Stdout, true, false, false)
+		logs.ProxyLogs.Info(strings.Repeat("x", 256<<10))
+		logs.ProxyLogs.Info(lastLine)
+		exitWithError(logs)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLogOutput_ErrorExit$")
+	cmd.Env = append(os.Environ(), child+"=1")
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 1, exit.ExitCode())
+	require.True(t, strings.Contains(string(out), lastLine), "lost the final proxy log on error exit")
 }

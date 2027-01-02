@@ -162,6 +162,21 @@ func runValidate(configPath, configDir string, out io.Writer) int {
 	return 0
 }
 
+// A disconnected log collector can send SIGPIPE on writes to stdout or
+// stderr. Notify lets the writer receive the error instead. Keep this
+// separate from the shutdown channel so log bursts cannot fill it.
+func watchBrokenPipes() func() {
+	broken := make(chan os.Signal, 1)
+	signal.Notify(broken, syscall.SIGPIPE)
+	return func() { signal.Stop(broken) }
+}
+
+// os.Exit skips deferred flushes, including on a failed listener bind.
+func exitWithError(logs *logmon.Group) {
+	logs.FlushStdout(time.Second)
+	os.Exit(1)
+}
+
 func main() {
 	flagConfig := flag.String("config", "", "path to config file")
 	flagConfigDir := flag.String("config-dir", "", "directory of *.yml/*.yaml config files (additive to -config)")
@@ -219,6 +234,9 @@ func main() {
 		os.Exit(1)
 	}
 
+	stopWatchingPipes := watchBrokenPipes()
+	defer stopWatchingPipes()
+
 	// Loggers are wired per cfg.LogToStdout: the selected streams feed
 	// logs.MuxLogs, which owns the combined history served by /logs. They
 	// outlive config reloads, so a LogToStdout change requires a restart to
@@ -273,7 +291,7 @@ func main() {
 	perfMon, err := perf.NewController(cfg.Performance, monitor.New, proxyLog)
 	if err != nil {
 		slog.Error("failed to create performance monitor", "error", err)
-		os.Exit(1)
+		exitWithError(logs)
 	}
 	if cfg.Performance.Disabled {
 		proxyLog.Info("performance monitoring is disabled")
@@ -299,14 +317,14 @@ func main() {
 	initialStore, err := openStore(initialStorePaths)
 	if err != nil {
 		slog.Error("failed to create store", "error", err)
-		os.Exit(1)
+		exitWithError(logs)
 	}
 
 	initialSrv, err := server.New(cfg, logs, perfMon, initialStore, buildInfo, hardwareSnapshot, referenceDocs, sourceCode)
 	if err != nil {
 		slog.Error("failed to create server", "error", err)
 		initialStore.Close()
-		os.Exit(1)
+		exitWithError(logs)
 	}
 	initialSrv.StartPreload()
 
@@ -345,7 +363,7 @@ func main() {
 			slog.Error("failed to start Tailcat server", "error", err)
 			initialSrv.Shutdown(shutdownTimeout)
 			initialStore.Close()
-			os.Exit(1)
+			exitWithError(logs)
 		}
 	}
 	if activeTailcat != nil {
@@ -467,7 +485,7 @@ func main() {
 			absConfigPath, err := filepath.Abs(*flagConfig)
 			if err != nil {
 				slog.Error("watch-config: failed to resolve config path", "error", err)
-				os.Exit(1)
+				exitWithError(logs)
 			}
 			go func() {
 				(&configwatcher.Watcher{
@@ -482,7 +500,7 @@ func main() {
 			absConfigDir, err := filepath.Abs(*flagConfigDir)
 			if err != nil {
 				slog.Error("watch-config: failed to resolve config-dir path", "error", err)
-				os.Exit(1)
+				exitWithError(logs)
 			}
 			go func() {
 				(&configwatcher.DirWatcher{
@@ -513,7 +531,7 @@ func main() {
 		}
 		if startErr != nil && !errors.Is(startErr, http.ErrServerClosed) {
 			slog.Error("http server error", "error", startErr)
-			os.Exit(1)
+			exitWithError(logs)
 		}
 	}()
 
@@ -542,7 +560,7 @@ func main() {
 				go func() {
 					time.Sleep(shutdownTimeout + 5*time.Second)
 					proxyLog.Warnf("graceful shutdown exceeded %v, forcing exit", shutdownTimeout)
-					os.Exit(1)
+					exitWithError(logs)
 				}()
 
 				activeMu.RLock()
@@ -593,4 +611,5 @@ func main() {
 
 	<-exitChan
 	proxyLog.Info("shutdown complete")
+	logs.FlushStdout(time.Second)
 }
