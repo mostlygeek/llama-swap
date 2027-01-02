@@ -79,39 +79,53 @@ func TestServer_ConcurrencyLimitMiddleware(t *testing.T) {
 }
 
 func TestServer_GlobalLimitBeforeBodyRead(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	local := newStubRouter([]string{"m"}, "")
-	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
-		close(started)
-		<-release
-		w.WriteHeader(http.StatusOK)
-	}
-	cfg := config.Config{GlobalConcurrencyLimit: 1, Models: map[string]config.ModelConfig{"m": {}}}
-	s := newTestServerWithConfig(cfg, local, newStubRouter(nil, ""))
-	defer s.store.Close()
-	defer s.CloseStreams()
-	const path = "/v1/chat/completions"
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"m"}`))
-		req.Header.Set("Content-Type", "application/json")
-		s.ServeHTTP(httptest.NewRecorder(), req)
-	}()
-	defer func() { close(release); <-done }()
-	select {
-	case <-started:
-	case <-done:
-		t.Fatal("first request did not reach the model")
-	}
+	for _, tc := range []struct {
+		name  string
+		first func(*Server, http.ResponseWriter, *http.Request)
+	}{
+		{"HTTP holds slot", (*Server).ServeHTTP},
+		{"Tailcat holds slot", (*Server).ServeTailcatHTTP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			local := newStubRouter([]string{"m"}, "")
+			local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-release
+				w.WriteHeader(http.StatusOK)
+			}
+			cfg := config.Config{GlobalConcurrencyLimit: 1, Models: map[string]config.ModelConfig{"m": {}}}
+			cfg.Tailcat = &config.TailcatConfig{Allow: []string{"*"}, Models: []string{"m"}}
+			cfg.SetTailcatEnabled(true)
+			s := newTestServerWithConfig(cfg, local, newStubRouter(nil, ""))
+			defer s.store.Close()
+			defer s.CloseStreams()
+			const path = "/v1/chat/completions"
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"m"}`))
+				req.Header.Set("Content-Type", "application/json")
+				tc.first(s, httptest.NewRecorder(), req)
+			}()
+			defer func() { close(release); <-done }()
+			select {
+			case <-started:
+			case <-done:
+				t.Fatal("first request did not reach the model")
+			}
 
-	body := strings.NewReader(`{"model":"m"}`)
-	r := httptest.NewRequest(http.MethodPost, path, body)
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
-	assert.Equal(t, http.StatusTooManyRequests, w.Code)
-	assert.Equal(t, "1", w.Header().Get("Retry-After"))
-	assert.EqualValues(t, body.Size(), body.Len(), "a saturated server should not inspect the upload")
+			for _, serve := range []http.HandlerFunc{s.ServeHTTP, s.ServeTailcatHTTP} {
+				body := strings.NewReader(`{"model":"m"}`)
+				r := httptest.NewRequest(http.MethodPost, path, body)
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				w := httptest.NewRecorder()
+				serve(w, r)
+				assert.Equal(t, http.StatusTooManyRequests, w.Code)
+				assert.Equal(t, "1", w.Header().Get("Retry-After"))
+				assert.EqualValues(t, body.Size(), body.Len(), "a saturated server should not inspect the upload")
+			}
+		})
+	}
 }
