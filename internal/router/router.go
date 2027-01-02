@@ -50,6 +50,9 @@ type PeerRouter interface {
 	// It reports false without fetching when the peer has no model
 	// discovery, and returns ErrPeerNotFound for an unknown peer.
 	RefreshCatalog(ctx context.Context, peerID string) (bool, error)
+
+	// RunningOnPeer reports the peer's local process states from /running.
+	RunningOnPeer(ctx context.Context, peerID string) (map[string]process.ProcessState, error)
 }
 
 // LocalRouter is a Router backed by local processes whose state can be

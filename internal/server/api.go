@@ -455,13 +455,14 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 
 // runningModel is one entry in the /running listing.
 type runningModel struct {
-	Model       string `json:"model"`
-	State       string `json:"state"`
-	Cmd         string `json:"cmd"`
-	Proxy       string `json:"proxy"`
-	TTL         int    `json:"ttl"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Model       string   `json:"model"`
+	Aliases     []string `json:"aliases,omitempty"`
+	State       string   `json:"state"`
+	Cmd         string   `json:"cmd"`
+	Proxy       string   `json:"proxy"`
+	TTL         int      `json:"ttl"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
 }
 
 // handleUnload stops every running local process. Peer models are remote and
@@ -481,6 +482,7 @@ func (s *Server) handleRunning(w http.ResponseWriter, r *http.Request) {
 		mc := s.cfg.Models[id]
 		list = append(list, runningModel{
 			Model:       id,
+			Aliases:     mc.Aliases,
 			State:       string(state),
 			Cmd:         mc.Cmd,
 			Proxy:       mc.Proxy,

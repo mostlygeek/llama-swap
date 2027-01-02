@@ -37,6 +37,7 @@ type stubRouter struct {
 	serveHTTP     func(http.ResponseWriter, *http.Request)
 	shutdownCalls atomic.Int32
 	running       map[string]process.ProcessState
+	runningOnPeer func(context.Context, string) (map[string]process.ProcessState, error)
 	readySince    map[string]time.Time
 	loading       map[string]*process.LoadingProgress
 	unloadCalls   atomic.Int32
@@ -58,6 +59,12 @@ func newStubRouter(models []string, response string) *stubRouter {
 
 func (s *stubRouter) Handles(model string) bool                 { return s.models[model] }
 func (s *stubRouter) CatalogStatus() []router.PeerCatalogStatus { return nil }
+func (s *stubRouter) RunningOnPeer(ctx context.Context, id string) (map[string]process.ProcessState, error) {
+	if s.runningOnPeer != nil {
+		return s.runningOnPeer(ctx, id)
+	}
+	return s.running, nil
+}
 func (s *stubRouter) RefreshCatalog(context.Context, string) (bool, error) {
 	return false, nil
 }
@@ -473,6 +480,7 @@ func TestServer_Running(t *testing.T) {
 	s := newTestServer(local, newStubRouter(nil, ""))
 	s.cfg = config.Config{Models: map[string]config.ModelConfig{
 		"m1": {
+			Aliases:     []string{"remote-x"},
 			Cmd:         "llama-server",
 			Proxy:       "http://localhost:9999",
 			UnloadAfter: 300,
@@ -499,6 +507,7 @@ func TestServer_Running(t *testing.T) {
 	}
 	want := runningModel{
 		Model:       "m1",
+		Aliases:     []string{"remote-x"},
 		State:       "ready",
 		Cmd:         "llama-server",
 		Proxy:       "http://localhost:9999",
@@ -506,9 +515,7 @@ func TestServer_Running(t *testing.T) {
 		Name:        "Model One",
 		Description: "the first model",
 	}
-	if resp.Running[0] != want {
-		t.Errorf("got %+v want %+v", resp.Running[0], want)
-	}
+	assert.Equal(t, want, resp.Running[0])
 }
 
 // TestServer_Preload verifies preload success follows the model's process

@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	// maxPeerCatalogBytes caps a peer's model list response.
-	maxPeerCatalogBytes = 4_000_000
+	// maxPeerResponseBytes caps catalog and /running responses.
+	maxPeerResponseBytes = 4_000_000
 
 	// peerCatalogCacheTTL lets Prune clear catalogs of peers that were
 	// removed. Every successful fetch rewrites the entry.
@@ -261,7 +261,11 @@ func (r *Peer) fetchCatalog(member *peerMember, peer config.PeerConfig) ([]byte,
 	ctx, cancel := context.WithTimeout(r.shutdownCtx, timeout)
 	defer cancel()
 
-	u := peer.ProxyURL.JoinPath(peer.Catalog.Path)
+	return member.fetchJSON(ctx, peer, peer.Catalog.Path)
+}
+
+func (member *peerMember) fetchJSON(ctx context.Context, peer config.PeerConfig, path string) ([]byte, error) {
+	u := peer.ProxyURL.JoinPath(path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
@@ -286,12 +290,12 @@ func (r *Peer) fetchCatalog(member *peerMember, peer config.PeerConfig) ([]byte,
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("GET %s: unexpected status %s", u.Redacted(), resp.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPeerCatalogBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPeerResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > maxPeerCatalogBytes {
-		return nil, fmt.Errorf("GET %s: response is larger than %d bytes", u.Redacted(), maxPeerCatalogBytes)
+	if len(body) > maxPeerResponseBytes {
+		return nil, fmt.Errorf("GET %s: response is larger than %d bytes", u.Redacted(), maxPeerResponseBytes)
 	}
 	return body, nil
 }
