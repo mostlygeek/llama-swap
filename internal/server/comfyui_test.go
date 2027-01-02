@@ -130,6 +130,9 @@ func TestServer_HandleComfyUI(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status=%d want 200 body=%q", w.Code, w.Body.String())
 		}
+		if !gotContext.NoSwap {
+			t.Error("ignored GET could start a model after the readiness check")
+		}
 		if serveCalls != before+1 || gotPath != "/ws" {
 			t.Errorf("serveCalls=%d path=%q want one call to /ws", serveCalls-before, gotPath)
 		}

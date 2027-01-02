@@ -1131,3 +1131,42 @@ func TestFIFO_Evictions(t *testing.T) {
 		t.Errorf("Evictions must not start or stop anything")
 	}
 }
+
+func TestFIFO_NoSwapNeverStarts(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateStopped
+	eff.states["b"] = process.StateStopped
+	s := newFIFO(&stubPlanner{evict: map[string][]string{"b": {"a"}}}, eff)
+	checkRejected := func() {
+		t.Helper()
+		r := req("a")
+		r.NoSwap = true
+		s.OnRequest(r)
+		if len(eff.grants) == 0 || !errors.Is(eff.grants[len(eff.grants)-1].err, swaputil.ErrModelNotReady) {
+			t.Fatal("expected readiness conflict")
+		}
+		if s.reserved["a"] != 0 || len(s.queued) != 0 || eff.startsFor("a") != 0 {
+			t.Fatal("ignored request reserved capacity, queued or started a swap")
+		}
+	}
+	checkRejected()
+	eff.states["a"] = process.StateReady
+	s.OnRequest(req("b"))
+	checkRejected()
+}
+
+func TestFIFO_NoSwapJoinsExistingStart(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateStopped
+	s := newFIFO(&stubPlanner{}, eff)
+	s.OnRequest(req("a"))
+	eff.states["a"] = process.StateStarting
+	passive := req("a")
+	passive.NoSwap = true
+	s.OnRequest(passive)
+	eff.states["a"] = process.StateReady
+	s.OnSwapDone(eff.swapDone("a", nil))
+	if eff.startsFor("a") != 1 || eff.served("a") != 2 {
+		t.Fatalf("starts=%d served=%d, want one shared start for two requests", eff.startsFor("a"), eff.served("a"))
+	}
+}

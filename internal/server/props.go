@@ -27,6 +27,8 @@ func (s *Server) handleProps(w http.ResponseWriter, r *http.Request) {
 					fmt.Sprintf("model %s is not loaded; autoload=false requests cannot start it", data.ModelID))
 				return
 			}
+			data.NoSwap = true
+			*r = *r.WithContext(swaputil.SetContext(r.Context(), data))
 		}
 	}
 	s.localPeerHandler(w, r)
