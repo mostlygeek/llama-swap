@@ -647,13 +647,16 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if p, ok := b.processes[data.ModelID]; ok {
 		isModelReady = p.State() == process.StateReady
 	}
-	shouldShowLoading := data.Streaming && data.SendLoadingState && isLoadingPath(req.URL.Path) && !isModelReady
+	// The server strips /v before dispatch. Match the original route so
+	// a passthrough request for /chat/completions keeps its own response.
+	shouldShowLoading := data.Streaming && data.SendLoadingState && !isModelReady &&
+		(isLoadingPath(req.URL.Path) || req.Pattern == "POST /v/chat/completions")
 
 	var lw *loadingWriter
-	cancelLoad := func() {}
+	cancelLoad := func(error) {}
 	if shouldShowLoading {
 		var swapCtx context.Context
-		swapCtx, cancelLoad = context.WithCancel(req.Context())
+		swapCtx, cancelLoad = context.WithCancelCause(req.Context())
 		lw = newLoadingWriter(b.logger, data.ModelID, w, req)
 		go lw.start(swapCtx)
 		go func() {
@@ -678,7 +681,11 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// reach the client: the 200 is already committed, so this is the only way
 	// the error can be reported at all.
 	finishLoading := func(streamErr error) {
-		cancelLoad()
+		if streamErr != nil {
+			cancelLoad(errLoadingFailed)
+		} else {
+			cancelLoad(nil)
+		}
 		if lw != nil {
 			lw.waitForCompletion(1 * time.Second)
 			if streamErr != nil {
@@ -731,5 +738,17 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		reportError(resp.Err)
 		return
 	}
-	resp.HandleFunc(w, req)
+	if lw == nil {
+		resp.HandleFunc(w, req)
+		return
+	}
+
+	// The loading prefix already committed a plain SSE response. A compressed
+	// suffix or an unframed HTTP error would be unreadable by the client.
+	req.Header.Set("Accept-Encoding", "identity")
+	reply := &loadingReply{ResponseWriter: w}
+	resp.HandleFunc(reply, req)
+	if req.Context().Err() == nil {
+		reply.finish()
+	}
 }
