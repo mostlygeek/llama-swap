@@ -397,18 +397,18 @@ func (r *loadingReply) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// A truncated success was already streamed to the client. Buffered
-// error responses have their own terminating error frame in finish.
+// The loading prefix already committed a 200. Mark an interrupted
+// success as failed for Activity even if we can still send an error
+// frame in place of the buffered JSON.
 func (r *loadingReply) MarkAborted() {
-	if r.jsonReply {
-		r.truncated = true
+	if r.status >= 300 {
 		return
 	}
-	if r.status < 300 {
+	swaputil.MarkAborted(r.ResponseWriter)
+	if r.jsonReply {
+		r.truncated = true
+	} else {
 		r.aborted = true
-		if marker, ok := r.ResponseWriter.(swaputil.AbortMarker); ok {
-			marker.MarkAborted()
-		}
 	}
 }
 

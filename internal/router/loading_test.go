@@ -545,3 +545,19 @@ func TestLoadingReply_BoundsErrorAndFlushesSuccess(t *testing.T) {
 		t.Fatal("a successful stream must reach the client immediately")
 	}
 }
+
+func TestLoadingReply_AbortedJSON(t *testing.T) {
+	w := &abortRecorder{ResponseRecorder: httptest.NewRecorder()}
+	w.Header().Set("Content-Type", "application/json")
+	r := &loadingReply{ResponseWriter: w}
+	r.WriteHeader(http.StatusOK)
+	io.WriteString(r, `{"choices":[`)
+	swaputil.MarkAborted(r)
+	r.finish()
+	if !w.aborted {
+		t.Error("interrupted JSON reply was recorded as successful")
+	}
+	if got := w.Body.String(); !strings.Contains(got, "incomplete or oversized") || strings.Count(got, "[DONE]") != 1 {
+		t.Fatalf("expected one terminating error frame, got %q", got)
+	}
+}
