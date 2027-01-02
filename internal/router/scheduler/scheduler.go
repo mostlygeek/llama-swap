@@ -129,6 +129,7 @@ func New(conf config.Config, name string, logger *logmon.Monitor, planner Swappe
 
 // HandlerReq is one in-flight ServeHTTP request waiting for a routing decision.
 type HandlerReq struct {
+	NoSwap     bool // may join an existing start but cannot initiate a swap
 	Model      string
 	Ctx        context.Context
 	Admit      chan error

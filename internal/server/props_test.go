@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/mostlygeek/llama-swap/internal/process"
+	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -80,4 +81,21 @@ func TestServer_AutoloadIgnoredOutsideProps(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, int32(1), served.Load())
+}
+
+func TestServer_PropsNoSwap(t *testing.T) {
+	local := newStubRouter([]string{"m"}, "props")
+	local.running = map[string]process.ProcessState{"m": process.StateStarting}
+	s := newTestServer(local, newStubRouter(nil, ""))
+	for _, q := range []string{"false", "0", "true", "1", ""} {
+		local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+			data, err := swaputil.FetchContext(r, s.cfg)
+			assert.NoError(t, err)
+			assert.Equal(t, q == "false" || q == "0", data.NoSwap)
+			w.WriteHeader(http.StatusNoContent)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/props?model=m&autoload="+q, nil))
+		assert.Equal(t, http.StatusNoContent, w.Code)
+	}
 }

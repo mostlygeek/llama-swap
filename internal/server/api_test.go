@@ -402,6 +402,13 @@ func TestServer_HandleUpstream_IgnorePaths(t *testing.T) {
 			},
 		}
 
+		local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+			data, _ := swaputil.ReadContext(r.Context())
+			if !data.NoSwap {
+				t.Error("ignored path could start a model after the readiness check")
+			}
+			io.WriteString(w, "upstream-body")
+		}
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/upstream/m1/foo.js", nil))
 

@@ -635,7 +635,7 @@ func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
 	r.URL.Path = remainingPath
 	r.URL.RawPath = escapedRemaining
 	// Pin the resolved model so the router skips body/query extraction.
-	*r = *r.WithContext(swaputil.SetContext(r.Context(), swaputil.ReqContextData{Model: searchName, ModelID: modelID, Metadata: make(map[string]string)}))
+	data := swaputil.ReqContextData{Model: searchName, ModelID: modelID, Metadata: make(map[string]string)}
 
 	// If the path matches an upstream.ignorePaths entry and the model is
 	// not already loaded, refuse the request without triggering a swap. The
@@ -652,13 +652,12 @@ func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
 					fmt.Sprintf("model %s is not loaded; path matches upstream.ignorePaths", modelID))
 				return
 			}
+			// Reading the request body can outlast the running process.
+			data.NoSwap = true
 		}
-		// Either the model is already loaded (no swap would be triggered)
-		// or this is a peer model (peer proxying never swaps). Fall through
-		// to normal dispatch.
 		break
 	}
-
+	*r = *r.WithContext(swaputil.SetContext(r.Context(), data))
 	s.routePassthrough(w, r, modelID)
 }
 

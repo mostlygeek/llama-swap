@@ -130,6 +130,13 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 		return
 	}
 
+	// A passive request must not bring back a model that
+	// stopped or became an eviction target after the HTTP readiness check.
+	if req.NoSwap {
+		s.grantError(req, swaputil.ErrModelNotReady)
+		return
+	}
+
 	// (4) Collision with an in-flight swap — queue.
 	if collidesWith(req.Model, evict, s.active) {
 		s.logger.Debugf("%s: queuing request for model %s (collides with in-flight swap)", s.name, req.Model)
