@@ -115,6 +115,7 @@ export interface ActivityLogEntry {
   timestamp: string;
   src: string;
   model: string;
+  peer_id?: string;
   task?: string;
   /** queued, running, completed, failed, cancelled or interrupted. */
   task_status?: string;
