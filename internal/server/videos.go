@@ -292,19 +292,33 @@ func authHeaders(h http.Header) http.Header {
 // trackTask follows a job created by r. Until it is done it keeps the lease
 // and is listed with the in-flight requests. ended is called when it is.
 func (s *Server) trackTask(r *http.Request, backend async.Backend, status async.Status, lease *router.Lease, ended func()) {
+	// A finished result can wait indefinitely for download. It still needs
+	// its model, but is no longer doing inference.
+	finish := holdGenerationSlot(r.Context())
+	if status.State.Ended() {
+		finish()
+	}
 	// Cancelling the row looks up the task, so the task must be there first.
 	var row string
 	listed := make(chan struct{})
 	task := s.tasks.Track(backend, status, func(status async.Status) {
+		if status.State.Ended() {
+			finish()
+		}
 		<-listed
 		s.inflight.SetJob(row, inflightJob(backend.ID(), status))
 	}, ended)
 	row = s.inflight.AddJob(r, inflightJob(backend.ID(), status))
 	close(listed)
+	release := takeSpillover(r.Context())
 	go func() {
 		<-task.Done()
-		s.inflight.Remove(row)
+		finish() // Also covers removal and cancellation without a final poll.
 		lease.Release()
+		if release != nil {
+			release()
+		}
+		s.inflight.Remove(row)
 	}()
 }
 

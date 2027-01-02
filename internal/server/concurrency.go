@@ -1,7 +1,10 @@
 package server
 
 import (
+	"context"
 	"net/http"
+	"sync"
+	"sync/atomic"
 
 	"github.com/mostlygeek/llama-swap/internal/chain"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
@@ -21,8 +24,39 @@ func CreateConcurrencyLimitMiddleware(limit int) chain.Middleware {
 				swaputil.SendError(w, r, swaputil.ConcurrencyLimitError{})
 				return
 			}
-			defer sem.Release(1)
+			if isGenerationCreate(r) {
+				slot := &generationSlot{sem: sem}
+				slot.holders.Store(1)
+				defer slot.release()
+				r = r.WithContext(context.WithValue(r.Context(), generationSlotKey{}, slot))
+			} else {
+				defer sem.Release(1)
+			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+type generationSlotKey struct{}
+
+// The create request and its background job share one global slot. Either
+// can finish first, including when a client is slow to read the job ID.
+type generationSlot struct {
+	sem     *semaphore.Weighted
+	holders atomic.Int32
+}
+
+func (s *generationSlot) release() {
+	if s.holders.Add(-1) == 0 {
+		s.sem.Release(1)
+	}
+}
+
+func holdGenerationSlot(ctx context.Context) func() {
+	slot, _ := ctx.Value(generationSlotKey{}).(*generationSlot)
+	if slot == nil {
+		return func() {}
+	}
+	slot.holders.Add(1)
+	return sync.OnceFunc(slot.release)
 }

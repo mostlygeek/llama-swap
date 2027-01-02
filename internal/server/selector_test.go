@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/router"
+	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -673,4 +675,33 @@ selectors:
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.NotContains(t, w.Body.String(), `"id":"any"`)
 	assert.Contains(t, w.Body.String(), `"id":"pinned"`)
+}
+
+func TestServer_SelectorSpilloverHoldsJobReservation(t *testing.T) {
+	local := newStubRouter([]string{"a", "b", "c"}, "")
+	local.running = map[string]process.ProcessState{"a": process.StateReady}
+	s := selectorTestServer(t, selectorTestConfig(t), local)
+	defer s.tasks.Close()
+	var selected string
+	create := true
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		data, _ := swaputil.ReadContext(r.Context())
+		selected = data.ModelID
+		if create {
+			create = false
+			r, lease := router.WithLease(r)
+			job := &generationJob{api: openAIVideos, id: "first", model: selected, lease: lease}
+			s.trackTask(r, job, async.Status{}, lease, nil)
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	dispatch := func() string {
+		selected = ""
+		s.ServeHTTP(httptest.NewRecorder(), chatRequest("balanced"))
+		return selected
+	}
+	require.Equal(t, "a", dispatch())
+	require.Equal(t, "b", dispatch(), "the first job still holds a")
+	s.tasks.Remove("first")
+	require.Eventually(t, func() bool { return dispatch() == "a" }, time.Second, 10*time.Millisecond)
 }
