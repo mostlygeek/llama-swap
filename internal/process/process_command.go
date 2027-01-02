@@ -187,12 +187,14 @@ func (p *ProcessCommand) run() {
 	// p.handler concurrently, which is why handler is an atomic.Pointer.
 	// p.status mirrors `state` so State() can observe transitions; setState
 	// writes both.
+	var cmdDone <-chan struct{}
 	state := StateStopped
 	setState := func(s ProcessState) {
 		old := state
 		state = s
 		next := &Status{State: s}
 		if s == StateReady {
+			next.Exited = cmdDone
 			if old == StateReady {
 				next.ReadySince = p.status.Load().ReadySince
 			} else {
@@ -210,7 +212,6 @@ func (p *ProcessCommand) run() {
 	}
 	var (
 		cmd          *exec.Cmd
-		cmdDone      <-chan struct{}
 		cmdCancel    context.CancelFunc
 		readyWaiters []waitReadyReq
 		// runResp parks the in-flight Run caller's response channel. The

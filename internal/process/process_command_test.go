@@ -183,6 +183,13 @@ func TestProcessCommand_StartStop(t *testing.T) {
 		t.Errorf("after Run: expected state %s, got %s", StateReady, got)
 	}
 
+	exited := p.Status().Exited
+	select {
+	case <-exited:
+		t.Fatal("ready command signaled its exit")
+	default:
+	}
+
 	rr = httptest.NewRecorder()
 	p.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
@@ -205,6 +212,15 @@ func TestProcessCommand_StartStop(t *testing.T) {
 		}
 	case <-time.After(testReturnTimeout):
 		t.Fatal("Run() did not return after Stop")
+	}
+
+	select {
+	case <-exited:
+	default:
+		t.Error("Stop returned before signaling command exit")
+	}
+	if p.Status().Exited != nil {
+		t.Error("stopped process still advertises the old command")
 	}
 
 	// after stop: handler cleared

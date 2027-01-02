@@ -245,6 +245,21 @@ func TestServer_VideoWaitExpires(t *testing.T) {
 	assertSwapped(t, s, other)
 }
 
+func TestServer_DrainAfterCompletedVideo(t *testing.T) {
+	s, upstream := newVideoServer(t, 0)
+	createVideo(t, s)
+	upstream.set("completed")
+	require.Eventually(t, func() bool {
+		entry := inflightVideo(s)
+		return entry != nil && entry.Job != nil && entry.Job.State == "completed"
+	}, 5*time.Second, 50*time.Millisecond)
+	other := requestOther(t, s)
+	assertBlocked(t, s, other)
+	s.CloseStreams()
+	assertSwapped(t, s, other)
+	require.Zero(t, upstream.deletes.Load())
+}
+
 func TestServer_VideoWaitZero(t *testing.T) {
 	s, upstream := newVideoServer(t, 0)
 	path := createVideo(t, s)
@@ -277,6 +292,17 @@ func TestServer_VideoDeleteUnblocksSwap(t *testing.T) {
 	w := videoCall(s, "DELETE", path, "")
 	assert.JSONEq(t, string(videoFixture(t, "deleted.json")), w.Body.String())
 	assertSwapped(t, s, other)
+}
+
+func TestServer_VideoUnloadReleasesSlotBeforeNextPoll(t *testing.T) {
+	s, _ := newVideoServer(t, 0)
+	createVideo(t, s)
+
+	s.local.Unload(time.Second, "video")
+	// No client asks about the lost job. Waiting for a poll to discover
+	// the unload would keep the only slot busy for up to two seconds.
+	require.Eventually(t, func() bool { return inflightVideo(s) == nil }, time.Second, 10*time.Millisecond)
+	createVideo(t, s)
 }
 
 func TestServer_VideoUnloadEndsJob(t *testing.T) {

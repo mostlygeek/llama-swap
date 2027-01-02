@@ -22,6 +22,7 @@ type Lease struct {
 	process process.Process
 	late    *lateRequests
 	since   time.Time
+	exited  <-chan struct{}
 	end     func()
 }
 
@@ -45,11 +46,21 @@ func (l *Lease) begin(p process.Process, late *lateRequests, serveDone func()) {
 	l.holders = 1
 	l.process = p
 	l.late = late
-	l.since = p.Status().ReadySince
+	st := p.Status()
+	l.since = st.ReadySince
+	l.exited = st.Exited
 	l.end = func() {
 		releaseProcess()
 		serveDone()
 	}
+}
+
+// Exited closes when the command that served this request exits. It is
+// nil if the lease never began or the process has no command.
+func (l *Lease) Exited() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.exited
 }
 
 // Active reports whether the process that served the request is still running.
@@ -125,6 +136,7 @@ func (l *Lease) Release() {
 // ended. The scheduler does not know of them, so a swap that is about to stop
 // the model waits for them itself.
 type lateRequests struct {
+	exited <-chan struct{}
 	mu     sync.Mutex
 	count  int
 	closed bool
@@ -152,8 +164,8 @@ func (l *lateRequests) leave() {
 	}
 }
 
-// drain refuses new requests and waits for the current ones, or for ctx. Call
-// reopen once the model was stopped or the swap was cancelled.
+// drain waits until current requests finish, their command exits, or the
+// swap is cancelled. Call reopen after stopping the model or cancelling.
 func (l *lateRequests) drain(ctx context.Context) {
 	l.mu.Lock()
 	l.closed = true
@@ -166,6 +178,7 @@ func (l *lateRequests) drain(ctx context.Context) {
 	l.mu.Unlock()
 	select {
 	case <-idle:
+	case <-l.exited:
 	case <-ctx.Done():
 	}
 }

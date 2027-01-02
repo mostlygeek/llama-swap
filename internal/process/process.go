@@ -28,6 +28,9 @@ type Status struct {
 	// ReadySince is when the process last entered StateReady. It is the zero
 	// time unless State is StateReady.
 	ReadySince time.Time
+	// Exited closes when the ready command exits, including an unexpected
+	// exit. It is nil when the process is not ready.
+	Exited <-chan struct{} `json:"-"`
 	// Loading is the latest loading progress the upstream reported through
 	// its health check. Only set while State is StateStarting.
 	Loading *LoadingProgress

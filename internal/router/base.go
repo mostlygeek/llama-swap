@@ -64,8 +64,8 @@ type baseRouter struct {
 
 	runDone chan struct{}
 
-	// late has the *lateRequests of each model, see lateRequests.
-	late sync.Map
+	lateMu sync.Mutex
+	late   map[string]*lateRequests
 
 	// startGate, when set, is called before every swap with the target model
 	// ID. A non-nil error refuses the swap: nothing is stopped or started and
@@ -90,6 +90,7 @@ func newBaseRouter(
 	shutdownCtx, shutdownFn := context.WithCancel(context.Background())
 	procCtx, procCancel := context.WithCancel(context.Background())
 	b := &baseRouter{
+		late:        make(map[string]*lateRequests),
 		name:        name,
 		config:      conf,
 		processes:   processes,
@@ -301,8 +302,17 @@ func setLocalHint(r *http.Request, p process.Process) {
 }
 
 func (b *baseRouter) lateRequests(modelID string) *lateRequests {
-	late, _ := b.late.LoadOrStore(modelID, &lateRequests{})
-	return late.(*lateRequests)
+	// A late download can outlive its command. Only downloads from the
+	// current instance should delay a swap, even if the model ID is reused.
+	b.lateMu.Lock()
+	defer b.lateMu.Unlock()
+	exited := b.processes[modelID].Status().Exited
+	late := b.late[modelID]
+	if late == nil || late.exited != exited {
+		late = &lateRequests{exited: exited}
+		b.late[modelID] = late
+	}
+	return late
 }
 
 func (b *baseRouter) doSwap(ctx context.Context, modelID string, generation uint64, toStop []string) {
