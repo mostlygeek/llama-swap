@@ -559,6 +559,9 @@ func TestMetricsMonitor_RecordStoresHint(t *testing.T) {
 	assert.Equal(t, string(hint.TaskEmbedding), e.Task)
 	assert.Equal(t, string(hint.RoutePeer), e.Route)
 	assert.Equal(t, "cloud", e.PeerID)
+	// Addressed by bare name, stored qualified, so the row names the same
+	// model as a request addressed as cloud/m.
+	assert.Equal(t, "cloud/m", e.Model)
 	// The vLLM hint selects the vLLM extractor, which reads metrics only.
 	assert.InDelta(t, 50.0, e.Tokens.TokensPerSecond, 1e-9)
 	assert.Equal(t, -1, e.Tokens.ReasoningTokens)

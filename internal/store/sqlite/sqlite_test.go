@@ -548,6 +548,61 @@ func TestStore_ActivityStats(t *testing.T) {
 	}
 }
 
+// TestStore_PeerActivityEitherName checks that a peer model's rows are
+// found and displayed under the qualified peer/model name whether they
+// were recorded under the bare name or the qualified name.
+func TestStore_PeerActivityEitherName(t *testing.T) {
+	ctx := context.Background()
+	st, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	for _, entry := range []store.ActivityLogEntry{
+		{Timestamp: time.Unix(1, 0), Model: "muse-glimmer-1.5", Route: "peer", PeerID: "scrappy"},
+		{Timestamp: time.Unix(2, 0), Model: "scrappy/muse-glimmer-1.5", Route: "peer", PeerID: "scrappy"},
+		{Timestamp: time.Unix(3, 0), Model: "local"},
+	} {
+		if _, err := st.Activity().Insert(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The qualified name finds both rows, however they were recorded; the
+	// bare name finds only the row recorded bare (new rows are stored
+	// qualified, see metricsMonitor.newEntry).
+	for _, tc := range []struct {
+		query store.ActivityQuery
+		want  int
+	}{
+		{query: store.ActivityQuery{Models: []string{"scrappy/muse-glimmer-1.5"}, Limit: 10}, want: 2},
+		{query: store.ActivityQuery{ModelScope: []string{"scrappy/muse-glimmer-1.5"}, Limit: 10}, want: 2},
+		{query: store.ActivityQuery{Models: []string{"muse-glimmer-1.5"}, Limit: 10}, want: 1},
+	} {
+		page, err := st.Activity().List(ctx, tc.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Total != tc.want || len(page.Data) != tc.want {
+			t.Fatalf("List(%+v) total = %d, want %d peer rows", tc.query, page.Total, tc.want)
+		}
+		for _, row := range page.Data {
+			if row.Model != "scrappy/muse-glimmer-1.5" {
+				t.Errorf("List(%+v) row model = %q, want qualified name", tc.query, row.Model)
+			}
+		}
+	}
+
+	stats, err := st.Activity().Stats(ctx, store.ActivityStatsQuery{Model: "scrappy/muse-glimmer-1.5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.TotalRequests != 2 {
+		t.Errorf("Stats(qualified) total requests = %d, want 2", stats.TotalRequests)
+	}
+}
+
 func TestStore_PruneActivity(t *testing.T) {
 	ctx := context.Background()
 	st, err := New("", "")
@@ -578,16 +633,17 @@ func TestStore_PruneActivity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ActivityStats: %v", err)
 	}
-	if stats.TotalRequests != 5 {
-		t.Fatalf("total requests after prune = %d, want 5", stats.TotalRequests)
+	// TotalRequests counts the rows that remain, not the highest ID seen.
+	if stats.TotalRequests != 2 {
+		t.Fatalf("total requests after prune = %d, want 2", stats.TotalRequests)
 	}
 
 	modelStats, err := st.Activity().Stats(ctx, store.ActivityStatsQuery{Model: "m"})
 	if err != nil {
 		t.Fatalf("model ActivityStats: %v", err)
 	}
-	if modelStats.TotalRequests != 5 {
-		t.Fatalf("model total requests after prune = %d, want 5", modelStats.TotalRequests)
+	if modelStats.TotalRequests != 2 {
+		t.Fatalf("model total requests after prune = %d, want 2", modelStats.TotalRequests)
 	}
 }
 
