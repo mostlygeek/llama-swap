@@ -498,10 +498,12 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 		IdleConnTimeout:       time.Duration(p.config.Timeouts.IdleConn) * time.Second,
 		DisableKeepAlives:     p.config.DisableKeepAlives,
 	}
-	if p.config.DisablePassthroughAuth {
-		director := reverseProxy.Director
-		reverseProxy.Director = func(r *http.Request) {
-			director(r)
+	director := reverseProxy.Director
+	reverseProxy.Director = func(r *http.Request) {
+		director(r)
+		r.Host = r.URL.Host
+		swaputil.StripBrowserRequestHeaders(r.Header)
+		if p.config.DisablePassthroughAuth {
 			swaputil.StripAuthHeaders(r.Header)
 		}
 	}
