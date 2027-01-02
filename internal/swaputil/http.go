@@ -374,6 +374,13 @@ func ReplaceRequestModel(r *http.Request, model, replacement string) (*http.Requ
 		r.PostForm = nil
 		r.Header.Set("Content-Type", rewrittenContentType)
 		replaceRequestBody(r, body)
+		// A multipart request can name its model in the query string, which
+		// FormValue reads before the multipart body.
+		query := r.URL.Query()
+		if query.Has("model") {
+			query.Set("model", replacement)
+			r.URL.RawQuery = query.Encode()
+		}
 	case strings.Contains(contentType, "application/x-www-form-urlencoded"):
 		if err := r.ParseForm(); err != nil {
 			return r, fmt.Errorf("could not parse form: %w", err)
