@@ -418,3 +418,66 @@ func killChildFromPidFile(pidFile string) {
 	}
 	_ = proc.Kill()
 }
+
+// An unload may already be waiting for its own timeout when shutdown
+// expires. Reap the real model before returning, but let CmdStop finish.
+func TestProcessCommand_EndStopGrace(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	release := filepath.Join(dir, "release")
+	done := filepath.Join(dir, "done")
+	p := newProcessCommand(t, config.ModelConfig{
+		Cmd:           "sleep 30",
+		CmdStop:       fmt.Sprintf(`sh -c 'echo ${PID} > %q; i=0; while [ ! -f %q ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; echo done > %q'`, started, release, done),
+		Proxy:         "http://127.0.0.1:1",
+		CheckEndpoint: "none",
+	})
+
+	runErr := runAsync(t, p)
+	stopErr := make(chan error, 1)
+	go func() { stopErr <- p.Stop(10 * time.Second) }()
+
+	waitForMarker := func(path string) string {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+				return strings.TrimSpace(string(data))
+			}
+			time.Sleep(testPollInterval)
+		}
+		t.Fatalf("CmdStop did not write %s", path)
+		return ""
+	}
+	defer func() {
+		if err := os.WriteFile(release, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		waitForMarker(done)
+	}()
+
+	pid, err := strconv.Atoi(waitForMarker(started))
+	if err != nil || pid <= 0 {
+		t.Fatal("invalid model PID")
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("model exited before EndStopGrace: %v", err)
+	}
+	p.EndStopGrace()
+	select {
+	case err := <-stopErr:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(testReturnTimeout):
+		t.Fatal("Stop still waiting after EndStopGrace")
+	}
+	if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
+		t.Errorf("model still present after Stop: %v", err)
+	}
+	select {
+	case <-runErr:
+	case <-time.After(testReturnTimeout):
+		t.Fatal("Run still waiting after EndStopGrace")
+	}
+}
