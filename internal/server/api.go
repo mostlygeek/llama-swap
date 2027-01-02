@@ -3,7 +3,9 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -662,12 +664,121 @@ func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
 	s.routePassthrough(w, r, modelID)
 }
 
+// peerContextLength keeps the catalog listing and dashboard in sync.
+// Prefer the peer's explicit window, then the loaded limits used by vLLM,
+// yamz and llama-server. n_ctx_train is only the training limit.
+func peerContextLength(record map[string]any) int {
+	meta, _ := record["meta"].(map[string]any)
+	for _, value := range []any{record["context_length"], record["context_window"], record["max_model_len"], record["max_context"], meta["n_ctx"]} {
+		switch n := value.(type) {
+		case float64:
+			if tokens := int(n); tokens > 0 && float64(tokens) == n {
+				return tokens
+			}
+		case int:
+			if n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// validPeerLimit checks whether a value can be decoded into an int.
+// Catalog JSON yields float64, while in-memory records may use Go integers.
+func validPeerLimit(value any) bool {
+	switch n := value.(type) {
+	case nil, int:
+		return true
+	case float64:
+		return float64(int(n)) == n
+	default:
+		var tokens int
+		raw, err := json.Marshal(n)
+		return err == nil && json.Unmarshal(raw, &tokens) == nil
+	}
+}
+
+// filteredPeerNames reports whether an optional array needs a string-only
+// copy. Leave other field shapes to the model decoder.
+func filteredPeerNames(value any) ([]string, bool) {
+	values, _ := value.([]any)
+	for _, item := range values {
+		if _, ok := item.(string); !ok {
+			return anyStringsFromJSON(values), true
+		}
+	}
+	return nil, false
+}
+
 // peerCatalogRecord builds the /v1/models entry for a peer model from the
 // peer's own entry, so its name, description, context length, capabilities
 // and metadata carry through. meta.llamaswap is rewritten to describe the
 // model as this instance's peer model. ok is false if the record cannot be
 // read as a model entry.
 func peerCatalogRecord(fqn, peerID, modelID string, record map[string]any, created int64) (modelRecord, bool) {
+	// Catalog snapshots are shared. Copy only the paths being changed.
+	copied := false
+	copyRecord := func() {
+		if !copied {
+			record = maps.Clone(record)
+			copied = true
+		}
+	}
+
+	// Some peers (including FastFlowLM) list capability names. Decode those
+	// separately so the array cannot invalidate the rest of the record.
+	var names []string
+	switch record["capabilities"].(type) {
+	case []any, []string:
+		names = anyStringsFromJSON(record["capabilities"])
+		copyRecord()
+		delete(record, "capabilities")
+	}
+
+	// A peer may use a placeholder such as "auto" for an unknown limit.
+	// Drop only invalid limits and keep the shared snapshot intact.
+	lengthOK := validPeerLimit(record["context_length"])
+	windowOK := validPeerLimit(record["context_window"])
+	if !lengthOK || !windowOK {
+		copyRecord()
+		if !lengthOK {
+			delete(record, "context_length")
+		}
+		if !windowOK {
+			delete(record, "context_window")
+		}
+	}
+
+	for _, key := range []string{"supported_parameters", "tags"} {
+		if names, changed := filteredPeerNames(record[key]); changed {
+			copyRecord()
+			record[key] = names
+		}
+	}
+	reasoning, _ := record["reasoning"].(map[string]any)
+	if levels, changed := filteredPeerNames(reasoning["supported_efforts"]); changed {
+		copyRecord()
+		reasoning = maps.Clone(reasoning)
+		reasoning["supported_efforts"] = levels
+		record["reasoning"] = reasoning
+	}
+	options, _ := record["reasoning_options"].([]any)
+	var updated []any
+	for i, value := range options {
+		option, _ := value.(map[string]any)
+		if levels, changed := filteredPeerNames(option["values"]); changed {
+			if updated == nil {
+				copyRecord()
+				updated = slices.Clone(options)
+				record["reasoning_options"] = updated
+			}
+			option = maps.Clone(option)
+			option["values"] = levels
+			updated[i] = option
+		}
+	}
+
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return modelRecord{}, false
@@ -690,7 +801,10 @@ func peerCatalogRecord(fqn, peerID, modelID string, record map[string]any, creat
 		name = modelID
 	}
 	rec.Name = peerID + ": " + name
-	if rec.ContextWindow == 0 {
+	if rec.ContextLength <= 0 {
+		rec.ContextLength = peerContextLength(record)
+	}
+	if rec.ContextWindow <= 0 {
 		rec.ContextWindow = rec.ContextLength
 	}
 	// The peer's status is a stale snapshot from its last catalog fetch.
@@ -714,6 +828,36 @@ func peerCatalogRecord(fqn, peerID, modelID string, record map[string]any, creat
 		rec.Meta = make(map[string]any)
 	}
 	rec.Meta["llamaswap"] = llamaSwap
+	if len(names) > 0 {
+		rec.Capabilities = make(map[string]any)
+		for _, name := range names {
+			switch name {
+			case "vision":
+				rec.Capabilities["vision"] = true
+			case "tools":
+				rec.Capabilities["function_calling"] = true
+				rec.SupportedParameters = appendUniqueString(rec.SupportedParameters, "tools", "tool_choice")
+			case "reasoning", "thinking":
+				rec.Capabilities["reasoning"] = true
+			}
+		}
+	}
+	// A llama-server peer publishes modalities in the listing without
+	// the corresponding flags that local models expose. Keep explicit
+	// peer flags, including false, and leave its architecture intact.
+	if rec.Architecture != nil && strings.EqualFold(strings.TrimSpace(rec.OwnedBy), "llamacpp") {
+		_, flags, _, _ := renderCapabilities(config.ModelCapConfig{
+			In:  anyStringsFromJSON(rec.Architecture["input_modalities"]),
+			Out: anyStringsFromJSON(rec.Architecture["output_modalities"]),
+		})
+		if len(flags) > 0 {
+			if rec.Capabilities == nil {
+				rec.Capabilities = flags
+			} else {
+				mergeMissingMap(rec.Capabilities, flags)
+			}
+		}
+	}
 	normalizePeerReasoning(&rec, record)
 	return rec, true
 }
@@ -781,7 +925,9 @@ func normalizePeerReasoning(rec *modelRecord, record map[string]any) {
 				}
 			}
 		}
-		if thinking, ok := caps["thinking"].(map[string]any); ok {
+		if caps["thinking"] == true {
+			supported = true
+		} else if thinking, ok := caps["thinking"].(map[string]any); ok {
 			if b, ok := thinking["supported"].(bool); ok && b {
 				supported = true
 			}
@@ -809,7 +955,7 @@ func normalizePeerReasoning(rec *modelRecord, record map[string]any) {
 		}
 	}
 	for _, param := range rec.SupportedParameters {
-		if strings.EqualFold(param, "reasoning") || strings.EqualFold(param, "reasoning_effort") {
+		if strings.EqualFold(param, "reasoning") || strings.EqualFold(param, "reasoning_effort") || strings.EqualFold(param, "thinking") {
 			supported = true
 		}
 	}
@@ -819,6 +965,18 @@ func normalizePeerReasoning(rec *modelRecord, record map[string]any) {
 		}
 	}
 	efforts = cleanStrings(efforts)
+	if len(efforts) == 0 {
+		// Some peers use the listing fields read by capcompat instead of
+		// a gateway-specific control. Keep existing levels authoritative.
+		for _, key := range []string{"reasoningEfforts", "reasoning_effort_levels"} {
+			efforts = append(efforts, anyStringsFromJSON(rec.Capabilities[key])...)
+		}
+		if supported {
+			efforts = append(efforts, anyStringsFromJSON(rec.Capabilities["efforts"])...)
+		}
+		efforts = append(efforts, anyStringsFromJSON(record["reasoning_efforts"])...)
+		efforts = cleanStrings(efforts)
+	}
 	if len(efforts) > 0 {
 		supported = true
 	}

@@ -266,8 +266,8 @@ func TestCapcompat_LlamaServerListingNeverUsesTrainingContext(t *testing.T) {
 	require.Len(t, models.Data, 1)
 
 	entry := models.Data[0]
-	require.Equal(t, 220160, entry.Meta.NCtx)
-	require.Equal(t, 262144, entry.Meta.NCtxTrain)
+	require.Equal(t, 220160, int(entry.Meta.NCtx))
+	require.Equal(t, 262144, int(entry.Meta.NCtxTrain))
 	assert.Equal(t, 220160, entry.ContextTokens())
 }
 
@@ -423,6 +423,34 @@ func TestCapcompat_DetectLlamaServerNoModalities(t *testing.T) {
 	assert.Contains(t, buf.String(), "has no modalities")
 }
 
+func TestCapcompat_DetectNestedEffort(t *testing.T) {
+	for _, tc := range []struct {
+		name, caps string
+		supported  bool
+		levels     []string
+	}{
+		{"thinking", `{"thinking":{"supported":true}}`, true, nil},
+		{"effort", `{"effort":{"supported":true}}`, true, nil},
+		{"levels", `{"effort":{"high":{"supported":true},"medium":{"supported":false},"low":{"supported":true}}}`, true, []string{"low", "high"}},
+		{"extended", `{"effort":{"xhigh":{"supported":true},"max":{"supported":true},"medium":{"supported":true}}}`, true, []string{"medium", "max", "xhigh"}},
+		{"preserve list", `{"reasoning_efforts":["deep","light"],"effort":{"low":{"supported":true}}}`, true, []string{"deep", "light"}},
+		{"off", `{"thinking":{"supported":false},"effort":{"supported":false}}`, false, nil},
+		{"invalid", `{"thinking":{"supported":1},"effort":{"high":true,"medium":{"supported":"true"},"other":{"supported":true}}}`, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newUpstream(t, map[string][]byte{
+				"/v1/models": []byte(`{"data":[{"id":"other","capabilities":{"reasoning":true}},{"id":"m","context_length":8192,"capabilities":` + tc.caps + `}]}`),
+			})
+			info, err := Detect(context.Background(), up.client(t), "m")
+			require.NoError(t, err)
+			assert.Equal(t, 8192, info.Capabilities.Context)
+			assert.Equal(t, tc.supported, info.Capabilities.Reasoning)
+			assert.Equal(t, tc.levels, info.Capabilities.ReasoningEfforts)
+			assert.Equal(t, 1, up.hits["/v1/models"])
+		})
+	}
+}
+
 func TestCapcompat_DetectReasoningMetadata(t *testing.T) {
 	t.Run("radiance capabilities", func(t *testing.T) {
 		up := newUpstream(t, map[string][]byte{
@@ -538,6 +566,43 @@ func TestCapcompat_DetectReasoningMetadata(t *testing.T) {
 	})
 }
 
+func TestCapcompat_DetectListingNames(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields string
+		supported    bool
+		levels       []string
+	}{
+		{"efforts", `"reasoning_efforts":[" light ","deep","light","",7]`, true, []string{"light", "deep"}},
+		{"parameters", `"supported_parameters":["temperature",{"name":"tools"},"reasoning"]`, true, nil},
+		{"thinking", `"supported_parameters":[false,"THINKING",true]`, true, nil},
+		{"nested", `"supported_parameters":[["thinking"],{"name":"reasoning"}],"reasoning_efforts":[true,null,3]`, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newUpstream(t, map[string][]byte{
+				"/v1/models": []byte(`{"data":[{"id":"m","context_length":4096,` + tc.fields + `}]}`),
+			})
+			info, err := Detect(context.Background(), up.client(t), "m")
+			require.NoError(t, err)
+			assert.Equal(t, 4096, info.Capabilities.Context)
+			assert.Equal(t, tc.supported, info.Capabilities.Reasoning)
+			assert.Equal(t, tc.levels, info.Capabilities.ReasoningEfforts)
+			assert.Equal(t, 1, up.hits["/v1/models"])
+		})
+	}
+	t.Run("sibling", func(t *testing.T) {
+		up := newUpstream(t, map[string][]byte{
+			"/v1/models": []byte(`{"data":[{"id":"other","supported_parameters":[42],"reasoning_efforts":["high",false]},{"id":"m","context_length":4096}]}`),
+		})
+		info, err := Detect(context.Background(), up.client(t), "m")
+		require.NoError(t, err)
+		assert.Equal(t, 4096, info.Capabilities.Context)
+		assert.False(t, info.Capabilities.Reasoning)
+	})
+	var entry ModelEntry
+	assert.Error(t, json.Unmarshal([]byte(`{"supported_parameters":"reasoning"}`), &entry))
+	assert.Error(t, json.Unmarshal([]byte(`{"id":false,"reasoning_efforts":["high"]}`), &entry))
+}
+
 func TestCapcompat_DetectVLLM(t *testing.T) {
 	up := newUpstream(t, map[string][]byte{
 		"/v1/models": fixture(t, "vllm", "v1_models.json"),
@@ -552,6 +617,35 @@ func TestCapcompat_DetectVLLM(t *testing.T) {
 	assert.Equal(t, []string{"text"}, info.Capabilities.Out)
 	assert.False(t, info.Capabilities.Tools, "vllm exposes nothing about tool support")
 	assert.Equal(t, 0, up.hits["/props"], "vllm has no /props to read")
+}
+
+func TestCapcompat_DetectEffortLists(t *testing.T) {
+	for _, tt := range []struct {
+		name, fields string
+		want         []string
+	}{
+		{"router", `"reasoning":{"supported_efforts":["low","medium","high"]}`, []string{"low", "medium", "high"}},
+		{"options", `"reasoning_options":[{"type":"budget","values":["auto"]},false,{"type":"effort","values":[" "]},{"type":"effort","values":[" light ","deep","light","",7]}]`, []string{"light", "deep"}},
+		{"prefer router", `"reasoning":{"supported_efforts":["none","xhigh"]},"reasoning_options":[{"type":"effort","values":["low"]}]`, []string{"none", "xhigh"}},
+		{"empty router", `"reasoning":{"supported_efforts":[" "]},"reasoning_options":[{"type":"effort","values":["low"]}]`, []string{"low"}},
+		{"existing levels", `"reasoning_efforts":["high"],"reasoning":{"supported_efforts":["low"]}`, []string{"high"}},
+		{"provider levels", `"capabilities":{"reasoning_efforts":["medium"]},"reasoning_options":[{"type":"effort","values":["high"]}]`, []string{"medium"}},
+		{"unrelated option", `"reasoning_options":[{"type":"budget","values":["auto"]}]`, nil},
+		{"no levels", `"reasoning":{"mandatory":false}`, nil},
+		{"malformed", `"reasoning":true,"reasoning_options":"auto"`, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			up := newUpstream(t, map[string][]byte{
+				"/v1/models": []byte(`{"data":[{"id":"other","context_length":2048,"reasoning":{"supported_efforts":["other"]}},{"id":"m","context_length":8192,` + tt.fields + `}]}`),
+			})
+			info, err := Detect(context.Background(), up.client(t), "m")
+			require.NoError(t, err)
+			assert.Equal(t, 8192, info.Capabilities.Context)
+			assert.Equal(t, tt.want, info.Capabilities.ReasoningEfforts)
+			assert.Equal(t, len(tt.want) > 0, info.Capabilities.Reasoning)
+			assert.Equal(t, 1, up.hits["/v1/models"])
+		})
+	}
 }
 
 func TestCapcompat_DetectVLLMCapture(t *testing.T) {
@@ -862,6 +956,37 @@ func TestCapcompat_DetectHalogenHealthUnreachable(t *testing.T) {
 	assert.Contains(t, err.Error(), "halogen")
 }
 
+func TestCapcompat_DetectOptionalLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		want       int
+	}{
+		{"sibling", `{"id":"other","context_length":"auto"},{"id":"m","context_length":4096}`, 4096},
+		{"length", `{"id":"m","context_length":"auto","max_context":8192}`, 8192},
+		{"max length", `{"id":"m","max_model_len":false,"context_length":4096}`, 4096},
+		{"max context", `{"id":"m","max_context":1.5,"meta":{"n_ctx":2048}}`, 2048},
+		{"loaded", `{"id":"m","context_length":4096,"meta":{"n_ctx":{},"n_ctx_train":65536}}`, 4096},
+		{"training", `{"id":"m","meta":{"n_ctx":2048,"n_ctx_train":"unknown"}}`, 2048},
+		{"overflow", `{"id":"m","max_model_len":18446744073709551616,"context_length":4096}`, 4096},
+		{"numeric string", `{"id":"m","max_model_len":"7214","context_length":4096}`, 4096},
+		{"no loaded limit", `{"id":"m","context_length":"auto","meta":{"n_ctx_train":65536}}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newUpstream(t, map[string][]byte{"/v1/models": []byte(`{"data":[` + tc.data + `]}`)})
+			info, err := Detect(context.Background(), up.client(t), "m")
+			if tc.want == 0 {
+				require.ErrorIs(t, err, ErrUnsupportedUpstream)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, info.Capabilities.Context)
+			assert.Equal(t, 1, up.hits["/v1/models"])
+		})
+	}
+	var models ModelsResponse
+	assert.Error(t, json.Unmarshal([]byte(`{"data":[{"id":false,"context_length":4096}]}`), &models))
+}
+
 func TestCapcompat_ModelEntryContextTokens(t *testing.T) {
 	// Servers spell the context length differently, and n_ctx_train is the
 	// training limit rather than the loaded window, so it is never used.
@@ -884,11 +1009,56 @@ func TestCapcompat_ModelEntryContextTokens(t *testing.T) {
 			e.Meta.NCtxTrain = 999
 			return e
 		}(), 0},
+		{"negative loaded context is unavailable", func() ModelEntry {
+			var e ModelEntry
+			e.Meta.NCtx = -1
+			return e
+		}(), 0},
 		{"nothing reported", ModelEntry{}, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, tt.entry.ContextTokens())
+		})
+	}
+}
+
+func TestCapcompat_DetectContextWindow(t *testing.T) {
+	for _, tt := range []struct {
+		name, data string
+		want       int
+	}{
+		{"window only", `{"id":"m","context_window":7214}`, 7214},
+		{"selected entry", `{"id":"other","context_length":2048},{"id":"m","context_window":7214}`, 7214},
+		{"max model length", `{"id":"m","max_model_len":4096,"context_window":7214}`, 4096},
+		{"length", `{"id":"m","context_length":4096,"context_window":7214}`, 4096},
+		{"max context", `{"id":"m","max_context":4096,"context_window":7214}`, 4096},
+		{"loaded", `{"id":"m","meta":{"n_ctx":4096},"context_window":7214}`, 4096},
+		{"unavailable loaded context", `{"id":"m","meta":{"n_ctx":-1},"context_window":7214}`, 7214},
+		{"ignore malformed sibling", `{"id":"other","context_window":"auto"},{"id":"m","context_length":4096}`, 4096},
+		{"ignore malformed fallback", `{"id":"m","context_length":4096,"context_window":1.5}`, 4096},
+		{"training only", `{"id":"m","meta":{"n_ctx_train":65536}}`, 0},
+		{"nested metadata", `{"id":"m","meta":{"llamaswap":{"context_window":7214}}}`, 0},
+		{"negative", `{"id":"m","context_window":-1}`, 0},
+		{"zero", `{"id":"m","context_window":0}`, 0},
+		{"string", `{"id":"m","context_window":"7214"}`, 0},
+		{"fractional", `{"id":"m","context_window":7214.5}`, 0},
+		{"overflow", `{"id":"m","context_window":18446744073709551616}`, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			up := newUpstream(t, map[string][]byte{
+				"/v1/models": []byte(`{"object":"list","data":[` + tt.data + `]}`),
+			})
+			info, err := Detect(context.Background(), up.client(t), "m")
+			if tt.want == 0 {
+				require.ErrorIs(t, err, ErrUnsupportedUpstream)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, hint.OpenAICompatible, info.Upstream)
+			assert.Equal(t, tt.want, info.Capabilities.Context)
+			assert.Equal(t, []string{"text"}, info.Capabilities.In)
+			assert.False(t, info.Capabilities.Tools)
 		})
 	}
 }

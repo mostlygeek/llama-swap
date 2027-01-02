@@ -39,6 +39,11 @@ the one the model was trained for. A llama-server started with a smaller
 server whose slots are capped advertises the per-slot window rather than the
 total it loaded.
 
+When a local model's `/v1/models` entry reports only `context_window`,
+llama-swap uses that value for the context length. A reported `max_model_len`,
+`context_length`, `max_context` or `meta.n_ctx` takes precedence. A custom
+`context_window` inside metadata stays separate.
+
 What each server can report:
 
 | | llama-server | vLLM | halogen |
@@ -71,6 +76,11 @@ speech-only model reports `["audio"]` and gets `out: [audio]`. Audio output
 alone does not mean a model can hold a `/v1/realtime` conversation (the
 Playground's Realtime tab); that also needs a model that chats, such as LFM
 Audio.
+
+For a llama-server peer, the catalog reads the input and output modalities
+in `architecture` to fill missing capability flags. For example, a model
+that outputs `decisions` gets the same `decisions` flag as a local model.
+Explicit peer flags take precedence.
 
 vLLM is the thin one. Nothing it serves says whether it was started with
 `--enable-auto-tool-choice`, or whether the model takes images, so set those
@@ -119,6 +129,10 @@ discovered automatically when the upstream publishes them: llama-server's
 `/health` (`reasoning_effort_values`), radiance's capability object, Neuralwatt's
 `metadata.reasoning` block, and other listings that advertise `reasoning` or
 `supported_parameters: [reasoning]`.
+If a local model points to another gateway and no levels were found, discovery
+reads `reasoning.supported_efforts`, then the first nonempty `effort` list in
+`reasoning_options`. The gateway's order and custom level names are preserved.
+
 Set them by hand when an upstream supports effort but does not publish its
 levels:
 

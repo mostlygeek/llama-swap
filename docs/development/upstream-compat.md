@@ -88,7 +88,8 @@ Rules:
   zero value; configured values win field by field.
 - Use the loaded context, not the training limit (`n_ctx`, not
   `n_ctx_train`). Add new context field names to `ModelEntry` and
-  `ContextTokens()`.
+  `ContextTokens()`. A positive integer in top-level `context_window` is
+  a fallback when none of the existing loaded limits is available.
 - `defaultProber.Matches` needs at least one entry with a context length.
   A listing without one needs a dedicated owner-matching prober (as Hipfire
   does), or returns `ErrUnsupportedUpstream`, which is expected
