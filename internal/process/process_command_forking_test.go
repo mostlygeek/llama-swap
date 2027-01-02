@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -197,7 +198,7 @@ func TestProcessCommand_StopForkingWrapper(t *testing.T) {
 	// dies without forwarding the signal; the grandchild keeps running and
 	// keeps the inherited pipe fds open. This is the scenario reported in
 	// the v219 regression.
-	wrapper := filepath.Join(dir, "wrapper.sh")
+	wrapper := filepath.Join(dir, "forking wrapper.sh")
 	script := fmt.Sprintf("#!/bin/bash\n%q -port %d -silent &\necho $! > %q\nwait\n",
 		simpleResponderPath, port, pidFile)
 	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
@@ -206,7 +207,7 @@ func TestProcessCommand_StopForkingWrapper(t *testing.T) {
 	t.Cleanup(func() { killChildFromPidFile(pidFile) })
 
 	p := newProcessCommand(t, config.ModelConfig{
-		Cmd:                wrapper,
+		Cmd:                fmt.Sprintf("/bin/bash %q", wrapper),
 		Proxy:              fmt.Sprintf("http://127.0.0.1:%d", port),
 		CheckEndpoint:      "/health",
 		HealthCheckTimeout: 10,
@@ -278,7 +279,7 @@ func TestProcessCommand_StopHonorsGracefulTimeout(t *testing.T) {
 	}
 
 	p := newProcessCommand(t, config.ModelConfig{
-		Cmd:           script,
+		Cmd:           fmt.Sprintf("/bin/bash %q", script),
 		Proxy:         "http://127.0.0.1:1", // unused: health check disabled
 		CheckEndpoint: "none",
 	})
@@ -348,7 +349,7 @@ func TestProcessCommand_StopReapsForkedGrandchild(t *testing.T) {
 	t.Cleanup(func() { killChildFromPidFile(pidFile) })
 
 	p := newProcessCommand(t, config.ModelConfig{
-		Cmd:                wrapper,
+		Cmd:                fmt.Sprintf("/bin/bash %q", wrapper),
 		Proxy:              fmt.Sprintf("http://127.0.0.1:%d", port),
 		CheckEndpoint:      "/health",
 		HealthCheckTimeout: 10,
@@ -421,37 +422,231 @@ func killChildFromPidFile(pidFile string) {
 	_ = proc.Kill()
 }
 
+// A child with redirected output can still be releasing a port after the
+// wrapper exits. Cmd.Wait has no inherited pipes to wait for in this case.
+func TestProcessCommand_StopWaitsForRedirectedChild(t *testing.T) {
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "ready")
+	done := filepath.Join(dir, "done")
+	wrapper := filepath.Join(dir, "wrapper.sh")
+	body := fmt.Sprintf(`#!/bin/bash
+trap 'exit 0' TERM
+(
+  trap 'sleep 0.35; touch %q; exit 0' TERM
+  touch %q
+  while true; do sleep 1; done
+) </dev/null >/dev/null 2>&1 &
+wait
+`, done, ready)
+	if err := os.WriteFile(wrapper, []byte(body), 0755); err != nil {
+		t.Fatal(err)
+	}
+	p := newProcessCommand(t, config.ModelConfig{Cmd: wrapper, Proxy: "http://127.0.0.1:1", CheckEndpoint: "none"})
+	end := runAsync(t, p)
+	defer p.Stop(testStopTimeout)
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child did not start")
+		}
+	}
+	if err := p.Stop(testStopTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(done); err != nil {
+		t.Error("Stop returned before the child finished cleanup")
+	}
+	select {
+	case <-end:
+	case <-time.After(testReturnTimeout):
+		t.Fatal("Run did not return")
+	}
+}
+
+func TestProcessCommand_WrapperExitsWithLiveChild(t *testing.T) {
+	for _, tc := range []struct{ name, check string }{{"starting", "/health"}, {"ready", "none"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ready := filepath.Join(dir, "ready")
+			done := filepath.Join(dir, "done")
+			trigger := filepath.Join(dir, "exit")
+			wrapper := filepath.Join(dir, "wrapper.sh")
+			body := fmt.Sprintf(`#!/bin/bash
+(
+  trap 'sleep 0.10; touch %q; exit 0' TERM
+  touch %q
+  while [ ! -f %q ] && [ "$SECONDS" -lt 8 ]; do sleep 0.02; done
+) </dev/null >/dev/null 2>&1 &
+while [ ! -f %q ] && [ "$SECONDS" -lt 8 ]; do sleep 0.02; done
+exit 42
+`, done, ready, done, trigger)
+			if err := os.WriteFile(wrapper, []byte(body), 0755); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = os.WriteFile(done, nil, 0600) }()
+			p := newProcessCommand(t, config.ModelConfig{Cmd: fmt.Sprintf("/bin/bash %q", wrapper), Proxy: "http://127.0.0.1:1", CheckEndpoint: tc.check})
+			defer p.Stop(testStopTimeout)
+			end := make(chan error, 1)
+			go func() { end <- p.Run(5 * time.Second) }()
+			if tc.check == "none" {
+				waitForState(t, p, StateReady)
+			}
+			for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if _, err := os.Stat(ready); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("child did not start")
+				}
+			}
+			if err := os.WriteFile(trigger, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-end:
+				if err == nil || p.State() != StateStopped {
+					t.Fatalf("Run = %v, state = %v", err, p.State())
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("Run did not report the unexpected exit")
+			}
+			if _, err := os.Stat(done); err != nil {
+				t.Fatal("reported stopped with a live child")
+			}
+		})
+	}
+}
+
+func TestProcessCommand_StopReleasesRedirectedListenerAtDeadline(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+	server, port := simpleResponderCmd(t, "-silent", "-ignore-sig-term")
+	dir := t.TempDir()
+	wrapper := filepath.Join(dir, "wrapper.sh")
+	pidFile := filepath.Join(dir, "child.pid")
+	script := fmt.Sprintf("#!/bin/bash\ntrap 'exit 0' TERM\n%s </dev/null >/dev/null 2>&1 &\necho $! > %q\nwait\n", server, pidFile)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			killChildFromPidFile(pidFile)
+		}
+	})
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	p := newProcessCommand(t, config.ModelConfig{Cmd: wrapper, Proxy: "http://" + addr, CheckEndpoint: "/health"})
+	end := runAsync(t, p)
+	defer p.Stop(testStopTimeout)
+	const grace = 150 * time.Millisecond
+	start := time.Now()
+	if err := p.Stop(grace); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed < grace {
+		t.Errorf("stopped after %v before the %v grace period", elapsed, grace)
+	}
+	select {
+	case <-end:
+	case <-time.After(testReturnTimeout):
+		t.Fatal("Run did not return")
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("child still holds model port after Stop: %v", err)
+	}
+	l.Close()
+}
+
+func TestProcessCommand_WrapperExitDrainsInheritedOutput(t *testing.T) {
+	dir := t.TempDir()
+	ready, trigger := filepath.Join(dir, "ready"), filepath.Join(dir, "exit")
+	wrapper := filepath.Join(dir, "wrapper.sh")
+	script := fmt.Sprintf(`#!/bin/bash
+(
+  trap 'echo child-out; echo child-err >&2; exit 0' TERM
+  touch %q
+  while [ "$SECONDS" -lt 8 ]; do sleep 0.02; done
+) &
+while [ ! -f %q ] && [ "$SECONDS" -lt 8 ]; do sleep 0.02; done
+echo wrapper-exit
+exit 42
+`, ready, trigger)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := newProcessCommand(t, config.ModelConfig{Cmd: wrapper, Proxy: "http://127.0.0.1:1", CheckEndpoint: "none"})
+	p.waitDelay = 2 * time.Second
+	end := runAsync(t, p)
+	defer p.Stop(testStopTimeout)
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child did not start")
+		}
+	}
+	if err := os.WriteFile(trigger, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-end:
+		if err == nil {
+			t.Fatal("expected the wrapper exit to fail Run")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("inherited pipe delayed wrapper exit")
+	}
+	output := string(p.processLogger.GetHistory())
+	for _, line := range []string{"wrapper-exit", "child-out", "child-err"} {
+		if !strings.Contains(output, line) {
+			t.Errorf("missing %q in %q", line, output)
+		}
+	}
+}
+
 // An independent proxy can still answer after the command has died.
 // Trigger the exit from the probe so it always lands during startup.
 func TestProcessCommand_ExitWhileProbing(t *testing.T) {
-	for _, path := range []string{"/health", "/v1/models"} {
-		t.Run(strings.TrimPrefix(path, "/"), func(t *testing.T) {
-			signal := filepath.Join(t.TempDir(), "exit")
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == path {
-					if err := os.WriteFile(signal, nil, 0600); err != nil {
-						t.Error(err)
+	for _, tc := range []struct {
+		name, child string
+	}{
+		{"direct", ""},
+		{"inherited pipe", "sleep 3 & "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, path := range []string{"/health", "/v1/models"} {
+				t.Run(strings.TrimPrefix(path, "/"), func(t *testing.T) {
+					signal := filepath.Join(t.TempDir(), "exit")
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path == path {
+							if err := os.WriteFile(signal, nil, 0600); err != nil {
+								t.Error(err)
+							}
+							select {
+							case <-r.Context().Done():
+								return
+							case <-time.After(time.Second):
+								t.Error("probe was still active after command exit")
+							}
+						}
+						io.WriteString(w, `{"data":[]}`)
+					}))
+					defer srv.Close()
+					p := newProcessCommand(t, config.ModelConfig{
+						Cmd: `sh -c '` + tc.child + `while [ ! -f "$EXIT_FILE" ]; do sleep 0.02; done; exit 17'`,
+						Env: []string{"EXIT_FILE=" + signal}, Proxy: srv.URL, CheckEndpoint: "/health",
+					})
+					defer p.Stop(testStopTimeout)
+					err := p.EnsureReady(t.Context(), testStartTimeout)
+					if err == nil || !strings.Contains(err.Error(), "exited prematurely") {
+						t.Fatalf("EnsureReady returned %v, want premature exit", err)
 					}
-					select {
-					case <-r.Context().Done():
-						return
-					case <-time.After(time.Second):
+					if p.State() != StateStopped {
+						t.Fatalf("state = %s, want stopped", p.State())
 					}
-				}
-				io.WriteString(w, `{"data":[]}`)
-			}))
-			defer srv.Close()
-			p := newProcessCommand(t, config.ModelConfig{
-				Cmd: `sh -c 'while [ ! -f "$EXIT_FILE" ]; do sleep 0.02; done; exit 17'`,
-				Env: []string{"EXIT_FILE=" + signal}, Proxy: srv.URL, CheckEndpoint: "/health",
-			})
-			defer p.Stop(testStopTimeout)
-			err := p.EnsureReady(t.Context(), testStartTimeout)
-			if err == nil || !strings.Contains(err.Error(), "exited prematurely") {
-				t.Fatalf("EnsureReady returned %v, want premature exit", err)
-			}
-			if p.State() != StateStopped {
-				t.Fatalf("state = %s, want stopped", p.State())
+				})
 			}
 		})
 	}

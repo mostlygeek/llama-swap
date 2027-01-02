@@ -220,6 +220,7 @@ func TestProcessCommand_HealthCheckTimeoutBoundsProbe(t *testing.T) {
 				select {
 				case <-r.Context().Done():
 				case <-time.After(time.Second):
+					t.Error("probe was still active after the loading deadline")
 					fmt.Fprint(w, "ready")
 				}
 			}))

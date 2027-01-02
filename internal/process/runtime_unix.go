@@ -42,3 +42,16 @@ func signalProcessTree(cmd *exec.Cmd, sig syscall.Signal) error {
 	}
 	return nil
 }
+
+// A redirected child can outlive both its wrapper and the output pipes.
+// Probe the original process group without sending a signal.
+func processGroupAlive(cmd *exec.Cmd) bool {
+	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
+		return false
+	}
+	// We only probe after Wait. If the former leader's PID is back in
+	// use, this is no longer a group we can safely claim.
+	pid := cmd.Process.Pid
+	err := syscall.Kill(-pid, 0)
+	return (err == nil || err == syscall.EPERM) && syscall.Kill(pid, 0) == syscall.ESRCH
+}

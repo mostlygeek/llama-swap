@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,13 +57,8 @@ func newProxyErrorHandler(id string, proxyLogger *logmon.Monitor) func(http.Resp
 	}
 }
 
-// cmdWaitDelay is the upper bound the runtime will wait for child I/O to
-// drain after the process exits before force-closing the stdout/stderr
-// pipes. Required so that cmd.Wait() returns even when a forked grandchild
-// inherits and holds the pipes open (e.g. a shell wrapper that backgrounds
-// the real binary). killProcess sends the stop signal directly (not via the
-// cmd context), so this delay is measured from process exit rather than from
-// the stop request, and stays independent of the caller's graceful timeout.
+// cmdWaitDelay bounds the time spent draining a command's output when a
+// descendant keeps the pipe open. It is separate from the graceful timeout.
 const cmdWaitDelay = 10 * time.Second
 
 // parentCancelGraceTimeout is the graceful timeout used when the process is
@@ -91,8 +88,70 @@ type waitReadyReq struct {
 	respond chan error
 }
 
+type modelCommand struct {
+	*exec.Cmd
+	reader *os.File
+	copied <-chan struct{}
+}
+
+// Keep stdout and stderr ordered on one pipe. If exec.Cmd copies the
+// output itself, Wait can block on children holding the pipe open. The
+// router needs to learn of the wrapper's exit before stopping them.
+func (p *ProcessCommand) startLogged(cmd *exec.Cmd) (*modelCommand, error) {
+	if runtime.GOOS == "windows" || p.config.CmdStop != "" {
+		cmd.Stdout, cmd.Stderr = p.processLogger, p.processLogger
+		return &modelCommand{Cmd: cmd}, cmd.Start()
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer w.Close()
+	cmd.Stdout, cmd.Stderr = w, w
+	if err := cmd.Start(); err != nil {
+		r.Close()
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer r.Close()
+		if _, err := io.Copy(p.processLogger, r); err != nil && !errors.Is(err, os.ErrClosed) {
+			p.proxyLogger.Debugf("<%s> copying process output: %v", p.id, err)
+		}
+	}()
+	return &modelCommand{Cmd: cmd, reader: r, copied: done}, nil
+}
+
+func (c *modelCommand) outputPending() bool {
+	if c.copied == nil {
+		return false
+	}
+	select {
+	case <-c.copied:
+		return false
+	default:
+		return true
+	}
+}
+
+func (c *modelCommand) drain() {
+	if !c.outputPending() {
+		return
+	}
+	if c.WaitDelay == 0 {
+		<-c.copied
+		return
+	}
+	select {
+	case <-c.copied:
+	case <-time.After(c.WaitDelay):
+		c.reader.Close()
+	}
+}
+
 type startResult struct {
-	cmd       *exec.Cmd
+	cmd       *modelCommand
 	cmdDone   chan struct{}
 	cancel    context.CancelFunc
 	handlerFn http.HandlerFunc
@@ -201,7 +260,7 @@ func (p *ProcessCommand) run() {
 		}
 	}
 	var (
-		cmd          *exec.Cmd
+		cmd          *modelCommand
 		cmdDone      <-chan struct{}
 		cmdCancel    context.CancelFunc
 		readyWaiters []waitReadyReq
@@ -264,10 +323,15 @@ func (p *ProcessCommand) run() {
 			if cmdCancel != nil {
 				cmdCancel()
 			}
+			p.handler.Store(nil)
+			if cmd.outputPending() || (p.config.CmdStop == "" && processGroupAlive(cmd.Cmd)) {
+				setState(StateStopping)
+				p.stopRemainingGroup(cmd.Cmd)
+			}
+			cmd.drain()
 			cmd = nil
 			cmdDone = nil
 			cmdCancel = nil
-			p.handler.Store(nil)
 			setState(StateStopped)
 			p.proxyLogger.Warnf("<%s> upstream process exited unexpectedly", p.id)
 			// Safety net: readyWaiters is normally empty here because
@@ -530,13 +594,10 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	// cmdCtx + cmd.Cancel are wired as a safety net: if the context is ever
 	// cancelled while the process is alive, cmd.Cancel sends SIGTERM / CmdStop
 	// and the runtime escalates to SIGKILL after cmd.WaitDelay. In the normal
-	// teardown path killProcess sends the stop signal directly instead, so
-	// cmd.WaitDelay only acts as the inherited-pipe backstop measured from
-	// process exit (see killProcess).
+	// teardown path killProcess sends the stop signal directly, so the
+	// graceful timeout is independent of the output drain.
 	cmdCtx, cmdCancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(cmdCtx, args[0], args[1:]...)
-	cmd.Stderr = p.processLogger
-	cmd.Stdout = p.processLogger
 	cmd.Env = append(cmd.Environ(), p.config.Env...)
 	cmd.Cancel = func() error { return p.sendStopSignal(cmd) }
 	cmd.WaitDelay = p.waitDelay
@@ -545,7 +606,8 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	p.proxyLogger.Debugf("<%s> Executing start command: %s, env: %s", p.id, strings.Join(args, " "), strings.Join(p.config.Env, ", "))
 
 	cmdDone := make(chan struct{})
-	if err := cmd.Start(); err != nil {
+	running, err := p.startLogged(cmd)
+	if err != nil {
 		cmdCancel()
 		return startResult{err: fmt.Errorf("failed to start command '%s': %w", strings.Join(args, " "), err)}
 	}
@@ -576,11 +638,15 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	}()
 
 	abort := func(err error) startResult {
-		p.killProcess(cmd, cmdCancel, cmdDone, 5*time.Second)
+		p.killProcess(running, cmdCancel, cmdDone, 5*time.Second)
 		return startResult{err: err}
 	}
 	prematureExit := func() startResult {
 		cmdCancel()
+		if p.config.CmdStop == "" {
+			p.stopRemainingGroup(cmd)
+		}
+		running.drain()
 		return startResult{err: fmt.Errorf("upstream command exited prematurely")}
 	}
 
@@ -594,7 +660,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 		// detection runs alongside serving, with retries, for as long as the
 		// command runs.
 		go p.detectUpstream(cmdCtx, true)
-		return startResult{cmd: cmd, cmdDone: cmdDone, cancel: cmdCancel, handlerFn: handlerFn}
+		return startResult{cmd: running, cmdDone: cmdDone, cancel: cmdCancel, handlerFn: handlerFn}
 	}
 
 	// Wait 250ms for the command to start up before health checking
@@ -672,7 +738,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	default:
 	}
 
-	return startResult{cmd: cmd, cmdDone: cmdDone, cancel: cmdCancel, handlerFn: handlerFn}
+	return startResult{cmd: running, cmdDone: cmdDone, cancel: cmdCancel, handlerFn: handlerFn}
 }
 
 // Use the proxy's URL rewriting and transport, but read the reply directly.
@@ -754,6 +820,50 @@ func (p *ProcessCommand) sendStopSignal(cmd *exec.Cmd) error {
 	return termErr
 }
 
+// A wrapper can exit before its server, even during startup. Give any
+// remaining children the same grace period as a parent cancellation.
+func (p *ProcessCommand) stopRemainingGroup(cmd *exec.Cmd) {
+	if !processGroupAlive(cmd) {
+		return
+	}
+	if err := terminateProcessTree(cmd); err != nil {
+		p.proxyLogger.Warnf("[%s] stopping remaining process group: %v", p.id, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), parentCancelGraceTimeout)
+	defer cancel()
+	p.finishGroup(ctx, cmd)
+}
+
+// The wrapper can exit before its children. Keep the original deadline
+// for the entire group, including children that redirected their output.
+func (p *ProcessCommand) finishGroup(ctx context.Context, cmd *exec.Cmd) {
+	if waitForGroup(ctx, cmd) || !processGroupAlive(cmd) {
+		return
+	}
+	if err := killProcessTree(cmd); err != nil {
+		p.proxyLogger.Warnf("[%s] killing remaining process group: %v", p.id, err)
+		return
+	}
+	// Sending a signal does not mean the child's listener is closed yet.
+	drain, finish := context.WithTimeout(context.Background(), parentCancelGraceTimeout)
+	defer finish()
+	if !waitForGroup(drain, cmd) {
+		p.proxyLogger.Warnf("[%s] process group still present after wrapper exit", p.id)
+	}
+}
+
+func waitForGroup(ctx context.Context, cmd *exec.Cmd) bool {
+	for processGroupAlive(cmd) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	return true
+}
+
 // killProcess terminates the upstream process and waits for CmdStop to return.
 // The process may only be a local client (e.g. `docker run`) that exits while
 // CmdStop (`docker stop`) is still waiting for the container to release its
@@ -764,17 +874,18 @@ func (p *ProcessCommand) sendStopSignal(cmd *exec.Cmd) error {
 // WaitDelay. cancel must only be called once cmdDone is closed, so it never
 // re-fires cmd.Cancel.
 //
-// Waiting on cmdDone relies on cmd.WaitDelay to force-close stdout/stderr pipes
-// held open by a forked grandchild. Without it the wait hangs forever (the v219
-// bug).
+// Drain output after the group stops so that children can log their
+// shutdown without delaying the signal they need to exit.
 //
 // A CmdStop that outlives gracefulTimeout is left running, because interrupting
 // it could leave its container running.
-func (p *ProcessCommand) killProcess(cmd *exec.Cmd, cancel context.CancelFunc, cmdDone <-chan struct{}, gracefulTimeout time.Duration) {
+func (p *ProcessCommand) killProcess(running *modelCommand, cancel context.CancelFunc, cmdDone <-chan struct{}, gracefulTimeout time.Duration) {
 	if cancel == nil {
 		return
 	}
 
+	cmd := running.Cmd
+	defer running.drain()
 	ctx, cancelTimeout := context.WithTimeout(context.Background(), gracefulTimeout)
 	defer cancelTimeout()
 
@@ -799,14 +910,16 @@ func (p *ProcessCommand) killProcess(cmd *exec.Cmd, cancel context.CancelFunc, c
 
 	select {
 	case <-stopDone:
-		return
 	case <-ctx.Done():
+		// Both cases can be ready at once, so check again before warning.
+		select {
+		case <-stopDone:
+		default:
+			p.proxyLogger.Warnf("[%s] no longer waiting for the stop command after %v, the model's resources may still be in use", p.id, gracefulTimeout)
+		}
 	}
-	// Both cases above can be ready at once, so check again before warning.
-	select {
-	case <-stopDone:
-	default:
-		p.proxyLogger.Warnf("[%s] no longer waiting for the stop command after %v, the model's resources may still be in use", p.id, gracefulTimeout)
+	if p.config.CmdStop == "" {
+		p.finishGroup(ctx, cmd)
 	}
 }
 
