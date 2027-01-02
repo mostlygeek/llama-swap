@@ -120,10 +120,12 @@ func bindProxySocket(family int, addr unix.Sockaddr, dualStack bool) (*os.File, 
 
 func listenProxy(socket *os.File) (net.Listener, error) {
 	fd := int(socket.Fd())
-	if err := unix.Listen(fd, unix.SOMAXCONN); err != nil {
+	// Linux checks for sockets in TIME_WAIT again at listen time.
+	// Re-enable reuse here, after the exclusive startup reservation.
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
 		return nil, err
 	}
-	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
+	if err := unix.Listen(fd, unix.SOMAXCONN); err != nil {
 		return nil, err
 	}
 	return net.FileListener(socket)

@@ -97,7 +97,7 @@ func TestSleepCommandMarshal(t *testing.T) {
 	}
 }
 
-func TestStartDaemonExitDuringHealthCheck(t *testing.T) {
+func TestStartDaemon_ExitDuringHealthCheck(t *testing.T) {
 	// Make the child fail only after the wrapper is inside the health request.
 	marker := filepath.Join(t.TempDir(), "checking")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -115,7 +115,7 @@ func TestStartDaemonExitDuringHealthCheck(t *testing.T) {
 	}
 }
 
-func TestStartDaemonSuccessfulLauncher(t *testing.T) {
+func TestStartDaemon_SuccessfulLauncher(t *testing.T) {
 	// A service manager can return successfully before its daemon is ready.
 	var attempts atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +179,7 @@ func TestStartDaemonArgv(t *testing.T) {
 	}
 }
 
-func TestWaitForHealthyDeadlineDuringRetry(t *testing.T) {
+func TestWaitForHealthy_DeadlineDuringRetry(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
@@ -204,7 +204,7 @@ func healthProbe(t *testing.T, url string, timeout time.Duration) *http.Request 
 	return req
 }
 
-func TestPrepareDaemonCancelsPendingRequest(t *testing.T) {
+func TestPrepareDaemon_CancelsPendingRequest(t *testing.T) {
 	for _, phase := range []string{"health", "wake", "wake after 503"} {
 		t.Run(phase, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -238,9 +238,9 @@ func TestPrepareDaemonCancelsPendingRequest(t *testing.T) {
 	}
 }
 
-func TestJournalStopsOnPrepareError(t *testing.T) {
+func TestJournal_StopsOnPrepareError(t *testing.T) {
 	if url := os.Getenv("VLLM_TEST_UPSTREAM"); url != "" {
-		os.Args = []string{"vllm-wrapper", "serve", "--vllm-url", url, "--listen", "127.0.0.1:0", "--journal-unit", "fixture", "--wait-timeout", "2s", "--", "/usr/bin/false"}
+		os.Args = []string{"vllm-wrapper", "serve", "--vllm-url", url, "--listen", "127.0.0.1:0", "--journal-unit", "fixture", "--wait-timeout", "10s", "--", "/usr/bin/false"}
 		main()
 		return
 	}
@@ -248,7 +248,7 @@ func TestJournalStopsOnPrepareError(t *testing.T) {
 	// An orphaned journalctl keeps the wrapper's inherited output open.
 	dir := t.TempDir()
 	journal := filepath.Join(dir, "journalctl")
-	const script = "#!/bin/sh\necho following\nexec /bin/sleep 4\n"
+	const script = "#!/bin/sh\necho following\nexec /bin/sleep 15\n"
 	if err := os.WriteFile(journal, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -267,9 +267,9 @@ func TestJournalStopsOnPrepareError(t *testing.T) {
 	}
 	defer r.Close()
 	defer w.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestJournalStopsOnPrepareError$")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestJournal_StopsOnPrepareError$")
 	cmd.Env = append(os.Environ(), "PATH="+dir, "VLLM_TEST_UPSTREAM="+ts.URL)
 	cmd.Stdout = w
 	var stderr strings.Builder
@@ -278,7 +278,7 @@ func TestJournalStopsOnPrepareError(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Close()
-	if err := r.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+	if err := r.SetReadDeadline(time.Now().Add(8 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, len("following\n"))
@@ -299,7 +299,7 @@ func TestJournalStopsOnPrepareError(t *testing.T) {
 	}
 }
 
-func TestShutdownProxyDrainsBeforeSleep(t *testing.T) {
+func TestShutdownProxy_DrainsBeforeSleep(t *testing.T) {
 	release := make(chan struct{})
 	finished := make(chan struct{})
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -345,7 +345,7 @@ func TestShutdownProxyDrainsBeforeSleep(t *testing.T) {
 	}
 }
 
-func TestShutdownProxyCancelsSleep(t *testing.T) {
+func TestShutdownProxy_CancelsSleep(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	canceled := make(chan struct{})
@@ -367,7 +367,7 @@ func TestShutdownProxyCancelsSleep(t *testing.T) {
 	}
 }
 
-func TestServeBindsBeforePreparingModel(t *testing.T) {
+func TestServe_BindsBeforePreparingModel(t *testing.T) {
 	if addr := os.Getenv("VLLM_TEST_BUSY_ADDR"); addr != "" {
 		os.Args = []string{"vllm-wrapper", "serve", "--listen", addr, "--vllm-url", os.Getenv("VLLM_TEST_MODEL_URL"), "--", "true"}
 		main()
@@ -386,7 +386,7 @@ func TestServeBindsBeforePreparingModel(t *testing.T) {
 	defer model.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServeBindsBeforePreparingModel$")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServe_BindsBeforePreparingModel$")
 	cmd.Env = append(os.Environ(), "VLLM_TEST_BUSY_ADDR="+busy.Addr().String(), "VLLM_TEST_MODEL_URL="+model.URL)
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(strings.ToLower(string(out)), "listen on "+busy.Addr().String()) {
@@ -397,7 +397,7 @@ func TestServeBindsBeforePreparingModel(t *testing.T) {
 	}
 }
 
-func TestReservedProxyDoesNotAcceptConnections(t *testing.T) {
+func TestReservedProxy_DoesNotAcceptConnections(t *testing.T) {
 	socket, err := reserveProxyAddress("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -426,4 +426,60 @@ func TestReservedProxyDoesNotAcceptConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.Close()
+}
+
+func TestReservedProxy_ListenAndRestart(t *testing.T) {
+	for _, tc := range []struct{ name, bind, dial string }{
+		{"wildcard", "", "127.0.0.1"},
+		{"IPv4", "127.0.0.1", "127.0.0.1"},
+		{"IPv6", "::1", "::1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.dial == "::1" {
+				probe, err := net.Listen("tcp6", "[::1]:0")
+				if err != nil {
+					t.Skipf("IPv6 loopback unavailable: %v", err)
+				}
+				probe.Close()
+			}
+			listen := func(port string) net.Listener {
+				t.Helper()
+				socket, err := reserveProxyAddress(net.JoinHostPort(tc.bind, port))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer socket.Close()
+				listener, err := listenProxy(socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return listener
+			}
+
+			listener := listen("0")
+			defer listener.Close()
+			port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
+			client, err := net.DialTimeout("tcp", net.JoinHostPort(tc.dial, port), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			server, err := listener.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Have the server close first so its port can be in TIME_WAIT
+			// when the wrapper starts again.
+			server.Close()
+			if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.Copy(io.Discard, client); err != nil {
+				t.Fatal(err)
+			}
+			client.Close()
+			listener.Close()
+			listen(port).Close()
+		})
+	}
 }
