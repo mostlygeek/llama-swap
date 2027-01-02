@@ -53,6 +53,26 @@ models:
 	assert.Equal(t, []string{"MODEL=model1"}, model.Env)
 }
 
+func TestConfig_NumericModelID(t *testing.T) {
+	content := `
+models:
+  007:
+    cmd: server --id ${MODEL_ID} --port ${PORT}
+  chat:
+    cmd: server --id ${MODEL_ID} --port ${PORT}
+`
+
+	_, err := LoadConfigFromReader(strings.NewReader(content))
+	require.ErrorContains(t, err, "model IDs must be strings")
+
+	quoted := strings.Replace(content, "007:", `"007":`, 1)
+	config, err := LoadConfigFromReader(strings.NewReader(quoted))
+	require.NoError(t, err)
+	require.Len(t, config.Models, 2)
+	assert.Equal(t, "server --id 007 --port 5800", config.Models["007"].Cmd)
+	assert.Equal(t, "server --id chat --port 5801", config.Models["chat"].Cmd)
+}
+
 func TestConfig_MacroMapKeyScope(t *testing.T) {
 	t.Run("ordinary keys remain literal", func(t *testing.T) {
 		content := `
