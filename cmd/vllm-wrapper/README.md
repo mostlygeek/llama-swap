@@ -204,9 +204,27 @@ sudo -u llama env \
 
 ### serve subcommand
 
-1. **Health check**: Sends a GET request to `${vllm-url}${health-path}` (default `/health`). If the response is HTTP 200, the daemon is reachable. It may still be asleep, so the wrapper sends it a wake-up request anyway (harmless if it is awake), waits up to 10 seconds for it to be healthy again, and proceeds to step 4.
-2. **Wake up**: If the health check fails (non‑200 or connection error), send a POST request to `${vllm-url}/wake_up`. If the wake‑up succeeds (HTTP 200 or 204), proceed to step 4.
-3. **Start daemon**: If the wake‑up fails (indicating the daemon is not running), use the command specified after `--` (argv-based, launched via `exec.Command`). The wrapper starts the command as a child process, then waits for the daemon to become healthy by polling the health path.
+The wrapper reserves `--listen` before it contacts vLLM. If the address is
+unavailable, `serve` exits without starting or waking the daemon. TCP probes
+can connect only after the daemon is healthy.
+
+With `--journal-unit`, the wrapper runs `journalctl` while starting and
+serving. It stops the follower on exit, including a startup failure or
+interrupt. If log forwarding is unavailable the proxy can still serve.
+
+If the start command fails before vLLM is ready, the wrapper reports its
+exit status immediately. A successful command such as a service manager
+may finish first. In that case the wrapper keeps checking vLLM until it
+is ready or the startup deadline expires.
+
+The `--wait-timeout` flag (default `120s`) sets one startup deadline for
+steps 1 through 3. If the deadline expires during a request or between
+retries, the wrapper exits without starting another daemon. Once the proxy
+is ready, the deadline no longer applies to inference or streaming.
+
+1. Send a GET request to `${vllm-url}${health-path}` (default `/health`). A 200 response means the daemon is reachable, even if it is asleep.
+2. Send a POST request to `${vllm-url}/wake_up`. If the first check succeeded, recheck health for up to 10 seconds within the remaining startup time, even if wake-up failed.
+3. If both requests failed and time remains, launch the command after `--` with its arguments. After a launch or a successful wake-up, poll the health path until it returns HTTP 200 or the deadline expires.
 4. **Reverse proxy**: Once the daemon is healthy, start an HTTP server listening on `${PORT}` (or the address provided to `--listen`) that proxies all requests to the vLLM upstream URL. The proxy preserves streaming responses by setting `X-Accel-Buffering: no`.
 
 ### sleep subcommand
@@ -221,7 +239,11 @@ sudo -u llama env \
 - It is designed to be simple and robust.
 - For production use, ensure the vLLM daemon is properly managed (e.g., restarted if it crashes) outside of this wrapper.
 - The wrapper does not handle TLS certificates; if your vLLM server uses HTTPS, provide the appropriate URL and ensure the system's root CAs are configured.
-- On SIGTERM, the wrapper sends a sleep request to vLLM (using the configured sleep level) before shutting down, then exits cleanly without killing the vLLM daemon.
+- On SIGTERM, `serve` stops accepting requests, lets active requests finish,
+  then asks vLLM to sleep at the configured level. The two steps share the
+  10-second shutdown timeout. If draining times out, the wrapper exits with
+  an error before sending the sleep request. SIGINT drains without sleeping.
+  The separate `sleep` command still sends its request directly.
 - The reverse proxy uses Go's default HTTP transport (`http.DefaultTransport`), so there is no fixed limit on how long it waits for response headers from vLLM. Long-running generations are bounded only by the client's own timeout.
 
 ## Building
