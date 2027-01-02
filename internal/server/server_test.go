@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -286,6 +287,78 @@ func TestServer_RouteToLocalModel(t *testing.T) {
 	if w.Body.String() != "local response" {
 		t.Errorf("body=%q want %q", w.Body.String(), "local response")
 	}
+}
+
+type stalledPeerOutput struct {
+	*httptest.ResponseRecorder
+	net.Conn
+	writing chan struct{}
+}
+
+func (w *stalledPeerOutput) Write(p []byte) (int, error) {
+	close(w.writing)
+	return w.Conn.Write(p)
+}
+
+func TestServer_PeerShutdownReleasesBlockedWrite(t *testing.T) {
+	t.Run("stream", func(t *testing.T) { testBlockedPeerWrite(t, false) })
+	t.Run("refused upgrade", func(t *testing.T) { testBlockedPeerWrite(t, true) })
+}
+
+func testBlockedPeerWrite(t *testing.T, upgrade bool) {
+	t.Helper()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if upgrade {
+			http.Error(w, "upgrade refused", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: hello\n\n")
+	}))
+	defer up.Close()
+	cfg, err := config.LoadConfigFromReader(strings.NewReader("peers:\n  worker: {proxy: '" + up.URL + "', models: ['chat']}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := logmon.NewWriter(io.Discard)
+	defer logger.Close()
+	peer, err := router.NewPeer(cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newTestServerWithConfig(cfg, newStubRouter(nil, ""), peer)
+	defer srv.store.Close()
+	defer srv.CloseStreams()
+
+	out, client := net.Pipe()
+	defer out.Close()
+	defer client.Close()
+	w := &stalledPeerOutput{httptest.NewRecorder(), out, make(chan struct{})}
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"worker/chat","stream":true}`))
+	r.Header.Set("Content-Type", "application/json")
+	if upgrade {
+		r = httptest.NewRequest(http.MethodGet, "/v1/realtime?model=worker%2Fchat", nil)
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); srv.ServeHTTP(w, r) }()
+	select {
+	case <-w.writing:
+	case <-time.After(2 * time.Second):
+		t.Fatal("peer did not begin writing")
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- peer.Shutdown(0) }()
+	select {
+	case err := <-stopped:
+		assert.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Error("immediate shutdown still waiting for peer client to read")
+		client.Close()
+	}
+	<-done
+	assert.Empty(t, srv.inflight.Current().Requests)
 }
 
 func TestServer_RouteToPeerModel(t *testing.T) {

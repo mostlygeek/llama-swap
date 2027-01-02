@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -57,10 +56,12 @@ type Peer struct {
 	// may fetch again. Sooner requests get the last fetch's result.
 	minManualRefresh time.Duration
 
-	shutdownCtx  context.Context
-	shutdownFn   context.CancelFunc
-	shuttingDown atomic.Bool
-	inflight     sync.WaitGroup
+	shutdownCtx context.Context
+	shutdownFn  context.CancelFunc
+
+	mu       sync.Mutex
+	inflight int
+	drained  chan struct{} // non-nil once shutdown closes admission
 }
 
 func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
@@ -147,6 +148,9 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 		}
 
 		reverseProxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+			if upgrade, ok := w.(*swaputil.UpgradeWriter); ok {
+				w = upgrade.ResponseWriter
+			}
 			// A cancelled request is not a peer failure, so keep it out of the
 			// warning stream whether or not the sentinel applies below.
 			if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
@@ -217,39 +221,57 @@ func (r *Peer) route(model string) (*peerMember, string, bool) {
 	return member, modelID, ok
 }
 
+func (r *Peer) beginRequest() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.drained != nil {
+		return false
+	}
+	r.inflight++
+	return true
+}
+
+func (r *Peer) endRequest() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inflight--
+	if r.inflight == 0 && r.drained != nil {
+		close(r.drained)
+	}
+}
+
 func (r *Peer) Shutdown(timeout time.Duration) error {
-	if !r.shuttingDown.CompareAndSwap(false, true) {
+	// Stop admission and observe the outstanding requests in one step.
+	r.mu.Lock()
+	if r.drained != nil {
+		r.mu.Unlock()
 		return fmt.Errorf("shutdown already in progress")
 	}
+	r.drained = make(chan struct{})
+	idle := r.inflight == 0
+	if idle {
+		close(r.drained)
+	}
+	r.mu.Unlock()
 
 	if timeout == 0 {
 		r.shutdownFn()
-		r.inflight.Wait()
+		<-r.drained
 		return r.closeTransports(time.Second)
 	}
 
 	deadline := time.Now().Add(timeout)
-	deadlineCtx, cancelDeadline := context.WithDeadline(context.Background(), deadline)
-	defer cancelDeadline()
-
-	done := make(chan struct{})
-	go func() {
-		r.inflight.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		r.shutdownFn()
-		return r.closeTransports(max(time.Until(deadline), 0))
-	case <-deadlineCtx.Done():
-		r.shutdownFn()
+	if !idle {
 		select {
-		case <-done:
-		case <-deadlineCtx.Done():
+		case <-r.drained:
+		case <-time.After(timeout):
+			r.shutdownFn()
+			return errors.Join(fmt.Errorf("peer shutdown timed out after %v", timeout), r.closeTransports(0))
 		}
-		return errors.Join(fmt.Errorf("peer shutdown timed out after %v", timeout), r.closeTransports(max(time.Until(deadline), 0)))
 	}
+
+	r.shutdownFn()
+	return r.closeTransports(max(time.Until(deadline), 0))
 }
 
 func (r *Peer) closeTransports(timeout time.Duration) error {
@@ -297,12 +319,11 @@ func (r *Peer) closeTransports(timeout time.Duration) error {
 }
 
 func (r *Peer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if r.shuttingDown.Load() {
+	if !r.beginRequest() {
 		swaputil.SendError(w, req, fmt.Errorf("peer proxy is shutting down"))
 		return
 	}
-	r.inflight.Add(1)
-	defer r.inflight.Done()
+	defer r.endRequest()
 
 	data, err := swaputil.FetchContext(req, r.cfg)
 	if err != nil {
@@ -350,7 +371,17 @@ func (r *Peer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	defer cancel()
 	stopShutdown := context.AfterFunc(r.shutdownCtx, cancel)
 	defer stopShutdown()
-	req = req.WithContext(ctx)
 
-	pp.reverseProxy.ServeHTTP(w, req)
+	// An upgrade may still receive an ordinary HTTP error. Bound writes
+	// on shutdown in either case, and close a hijacked connection too.
+	stopWrites := swaputil.BoundCanceledWrite(r.shutdownCtx, w, req.TLS != nil && req.ProtoMajor == 1)
+	defer stopWrites()
+
+	if swaputil.IsWebSocketUpgrade(req) {
+		upgrade := &swaputil.UpgradeWriter{ResponseWriter: w, Context: ctx}
+		defer upgrade.StopWatching()
+		w = upgrade
+	}
+
+	pp.reverseProxy.ServeHTTP(w, req.WithContext(ctx))
 }
