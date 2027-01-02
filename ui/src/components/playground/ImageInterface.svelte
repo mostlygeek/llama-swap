@@ -11,6 +11,7 @@
   import { generateSdImage, fetchSdLoras } from "../../lib/sdApi";
   import { playgroundStores } from "../../stores/playgroundActivity";
   import LoraPicker from "./LoraPicker.svelte";
+  import ResolutionPicker from "./ResolutionPicker.svelte";
   import ModelSelector from "./ModelSelector.svelte";
   import ExpandableTextarea from "./ExpandableTextarea.svelte";
   import EmptyState from "../EmptyState.svelte";
@@ -41,7 +42,7 @@
   let isSdcpp = $derived($apiModeStore === "sdcpp");
   let size = $derived(settings.width || settings.height
     ? `${settings.width ?? "auto"}x${settings.height ?? "auto"}`
-    : "Default size");
+    : "default");
   let changes = $derived(Object.keys(settings).length + Object.values(files).flat().length + loras.length);
 
   function setSize(value: string) {
@@ -289,38 +290,12 @@
       </Select.Content>
     </Select.Root>
 
-    <Select.Root
-      type="single"
-      value={!isSdcpp ? $selectedSizeStore : size === "Default size" ? "default" : size}
-      onValueChange={(v) => v && setSize(v)}
-    >
-      <Select.Trigger class="h-9 w-40" aria-label="Image size">{isSdcpp ? size : $selectedSizeStore}</Select.Trigger>
-      <Select.Content>
-        {#if isSdcpp}
-          <Select.Item value="default">Default size</Select.Item>
-          <Select.Separator />
-        {/if}
-        <Select.Group>
-          <Select.Label>Square</Select.Label>
-          <Select.Item value="512x512">512x512</Select.Item>
-          <Select.Item value="1024x1024">1024x1024</Select.Item>
-        </Select.Group>
-        <Select.Separator />
-        <Select.Group>
-          <Select.Label>Landscape</Select.Label>
-          <Select.Item value="1024x768">1024x768 (4:3)</Select.Item>
-          <Select.Item value="1280x720">1280x720 (16:9)</Select.Item>
-          <Select.Item value="1792x1024">1792x1024 (SDXL)</Select.Item>
-        </Select.Group>
-        <Select.Separator />
-        <Select.Group>
-          <Select.Label>Portrait</Select.Label>
-          <Select.Item value="768x1024">768x1024 (3:4)</Select.Item>
-          <Select.Item value="720x1280">720x1280 (9:16)</Select.Item>
-          <Select.Item value="1024x1792">1024x1792 (SDXL)</Select.Item>
-        </Select.Group>
-      </Select.Content>
-    </Select.Root>
+    <ResolutionPicker
+      kind="image"
+      value={isSdcpp ? size : $selectedSizeStore}
+      allowDefault={isSdcpp}
+      onChange={setSize}
+    />
 
     {#if isSdcpp}
       <Button variant="outline" class="h-9" onclick={() => showNativeSettings = true} disabled={!$selectedModelStore}>
