@@ -621,6 +621,61 @@ func TestKubeswap_DeploymentSpecMatchesServiceAccount(t *testing.T) {
 	}
 }
 
+// TestKubeswap_RenderDeploymentRuntimeClass verifies --runtime-class lands on
+// the pod spec and stays nil (cluster default) when unset.
+func TestKubeswap_RenderDeploymentRuntimeClass(t *testing.T) {
+	cfg := testConfig()
+	dep, err := cfg.renderDeployment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dep.Spec.Template.Spec.RuntimeClassName; got != nil {
+		t.Errorf("unset --runtime-class should render nil (cluster default), got %q", *got)
+	}
+	cfg.RuntimeClass = "nvidia"
+	dep2, err := cfg.renderDeployment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dep2.Spec.Template.Spec.RuntimeClassName; got == nil || *got != "nvidia" {
+		t.Errorf("runtime class: got %v, want %q", got, "nvidia")
+	}
+}
+
+// TestKubeswap_DeploymentSpecMatchesRuntimeClass verifies the spec comparison
+// detects --runtime-class drift (nil vs set and changed values) and accepts
+// matching values.
+func TestKubeswap_DeploymentSpecMatchesRuntimeClass(t *testing.T) {
+	cfg := testConfig()
+	unsetDep, err := cfg.renderDeployment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeClass = "nvidia"
+	nvidiaDep, err := cfg.renderDeployment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nvidiaDepCopy, err := cfg.renderDeployment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeClass = "kata"
+	kataDep, err := cfg.renderDeployment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deploymentSpecMatches(unsetDep, nvidiaDep) {
+		t.Error("unset vs nvidia runtime class should not match")
+	}
+	if deploymentSpecMatches(nvidiaDep, kataDep) {
+		t.Error("nvidia vs kata runtime class should not match")
+	}
+	if !deploymentSpecMatches(nvidiaDep, nvidiaDepCopy) {
+		t.Error("matching nvidia runtime class should match")
+	}
+}
+
 // TestKubeswap_DeploymentSpecMatchesNodeSelector Verifies the spec comparison detects node-selector drift.
 func TestKubeswap_DeploymentSpecMatchesNodeSelector(t *testing.T) {
 	cfg := testConfig()
