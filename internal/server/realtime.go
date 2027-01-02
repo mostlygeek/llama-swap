@@ -68,6 +68,11 @@ func (p *wsReader) feed(b []byte) {
 // it switches to skip mode and returns the bytes that followed its header,
 // which feed then discards.
 func (p *wsReader) parse() []byte {
+	// A read can contain many deltas. Move the unfinished tail once per
+	// read, instead of copying all remaining frames after every delta.
+	buf := p.buf
+	defer func() { p.buf = append(buf[:0], p.buf...) }()
+
 	for !p.broken {
 		if len(p.buf) < 2 {
 			return nil
@@ -120,7 +125,7 @@ func (p *wsReader) parse() []byte {
 			}
 		}
 		p.endFrame(fin, op, payload)
-		p.buf = append(p.buf[:0], p.buf[hl+int(n):]...)
+		p.buf = p.buf[hl+int(n):]
 	}
 	return nil
 }

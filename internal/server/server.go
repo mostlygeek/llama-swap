@@ -499,14 +499,14 @@ func stripAudioAPIPrefix(r *http.Request) {
 // global CORS middleware.
 func (s *Server) routes() {
 
-	modelMWs := []chain.Middleware{createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes())}
+	admission := chain.New(createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes()))
 	// globalConcurrencyLimit guards the top of the inference chain; a limit of
 	// 0 (the default) means no limit, so the handler is left out of the chain
 	// entirely rather than wrapping every request in a no-op semaphore.
 	if s.cfg.GlobalConcurrencyLimit > 0 {
-		modelMWs = append(modelMWs, CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit))
+		admission = admission.Append(CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit))
 	}
-	modelMWs = append(modelMWs,
+	modelMWs := []chain.Middleware{
 		CreateProfileMiddleware(s),
 		CreateSelectorMiddleware(s),
 		CreateRequestContextMiddleware(s.cfg),
@@ -514,8 +514,8 @@ func (s *Server) routes() {
 		CreateFilterMiddleware(s.cfg),
 		CreateFormFilterMiddleware(s.cfg),
 		CreateMetricsMiddleware(s.metrics, s.cfg),
-	)
-	modelChain := chain.New(modelMWs...)
+	}
+	modelChain := admission.Append(modelMWs...)
 
 	mux := http.NewServeMux()
 	rt := newRouteTable(mux, CreateAuthMiddleware(s.authHooks, s.grantHooks, s.uiSessions, s.logs.ProxyLogs), s.logs.ProxyLogs)
@@ -531,9 +531,9 @@ func (s *Server) routes() {
 		h := modelChain.Then(dispatch)
 		switch path {
 		case "/v1/realtime":
-			// Realtime transcription clients name the model in a
-			// session.update event rather than the URL; see realtime_defer.go.
-			h = deferRealtimeModel(h)
+			// Reserve the global slot before the handshake. The model-specific
+			// middleware needs the model from the URL or session.update.
+			h = admission.Append(s.deferRealtimeModel).Append(modelMWs...).Then(dispatch)
 		case "/props":
 			// autoload=false must not start the model; see props.go.
 			h = modelChain.ThenFunc(s.handleProps)
@@ -763,8 +763,8 @@ func tailcatModelAllowed(models []string, id string) bool {
 	return false
 }
 
-// CloseStreams cancels long-lived response streams (Server-Sent Events) so a
-// graceful httpServer.Shutdown can drain without blocking on them. It does not
+// CloseStreams cancels Server-Sent Events and pending realtime upgrades
+// before the HTTP server drains. It does not
 // tear down routers; call Shutdown for that. Safe to call repeatedly.
 func (s *Server) CloseStreams() {
 	s.shutdownFn()

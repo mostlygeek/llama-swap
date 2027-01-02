@@ -306,3 +306,45 @@ func TestServer_Realtime_TokenUsage(t *testing.T) {
 		t.Fatalf("session tokens = %+v, want input 50, output 23, cached 10, reasoning 2", entry.Tokens)
 	}
 }
+
+func TestServer_RealtimeBatchedFrames(t *testing.T) {
+	var stream []byte
+	for i := range 350 {
+		stream = append(stream, textFrame(i%2 == 0, fmt.Sprintf("delta-%d", i))...)
+	}
+	for _, size := range []int{1, 127, 4096, len(stream)} {
+		seen := 0
+		r := wsReader{onText: func(msg []byte) {
+			if string(msg) != fmt.Sprintf("delta-%d", seen) {
+				t.Fatalf("chunk %d, event %d: %q", size, seen, msg)
+			}
+			seen++
+		}}
+		for rest := stream; len(rest) > 0; {
+			n := min(size, len(rest))
+			r.feed(rest[:n])
+			rest = rest[n:]
+		}
+		if seen != 350 || len(r.buf) != 0 {
+			t.Fatalf("chunk %d: %d events, %d bytes left", size, seen, len(r.buf))
+		}
+	}
+}
+
+func BenchmarkRealtimeTextDeltas(b *testing.B) {
+	frame := textFrame(false, `{"type":"response.output_text.delta","response_id":"resp_01","delta":"hello"}`)
+	for _, n := range []int{1, 16, (32 << 10) / len(frame)} {
+		b.Run(fmt.Sprintf("%d", n), func(b *testing.B) {
+			var batch []byte
+			for range n {
+				batch = append(batch, frame...)
+			}
+			session := newRealtimeSession()
+			b.ReportAllocs()
+			b.SetBytes(int64(len(batch)))
+			for b.Loop() {
+				session.server.feed(batch)
+			}
+		})
+	}
+}

@@ -47,9 +47,9 @@ const websocketGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 // model in the query, and anything that is not a websocket upgrade, go
 // straight to next. It must sit behind the auth chain: the deferred path
 // accepts the websocket before any middleware in next has seen it.
-func deferRealtimeModel(next http.Handler) http.Handler {
+func (s *Server) deferRealtimeModel(next http.Handler) http.Handler {
 	deferred := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveRealtimeDeferred(w, r, next)
+		s.serveRealtimeDeferred(w, r, next)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !swaputil.IsWebSocketUpgrade(r) || r.URL.Query().Get("model") != "" {
@@ -82,7 +82,7 @@ func realtimeEventModel(msg []byte) (model string, isUpdate bool) {
 	return "", true
 }
 
-func serveRealtimeDeferred(w http.ResponseWriter, r *http.Request, next http.Handler) {
+func (s *Server) serveRealtimeDeferred(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	key := r.Header.Get("Sec-WebSocket-Key")
 	if key == "" || r.Header.Get("Sec-WebSocket-Version") != "13" {
 		swaputil.SendResponse(w, r, http.StatusBadRequest, "invalid websocket handshake")
@@ -95,6 +95,17 @@ func serveRealtimeDeferred(w http.ResponseWriter, r *http.Request, next http.Han
 		return
 	}
 	defer conn.Close()
+
+	// HTTP shutdown no longer tracks the hijacked connection. Close it
+	// while waiting for a model name and cancel any queued request.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stopShutdown := context.AfterFunc(s.shutdownCtx, func() {
+		cancel()
+		conn.Close()
+	})
+	defer stopShutdown()
+
 	if marker, ok := w.(swaputil.StatusMarker); ok {
 		marker.MarkStatus(http.StatusSwitchingProtocols)
 	}
@@ -129,8 +140,9 @@ func serveRealtimeDeferred(w http.ResponseWriter, r *http.Request, next http.Han
 	// a model load, the client is still read in the background: pings are
 	// answered, and a close frame or a dropped connection cancels the
 	// request so it gives up its place.
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
+	if s.shutdownCtx.Err() != nil {
+		return
+	}
 	stop := cr.watch(cancel)
 	defer stop()
 
@@ -146,6 +158,7 @@ func serveRealtimeDeferred(w http.ResponseWriter, r *http.Request, next http.Han
 	dw := &deferredUpgradeWriter{
 		header: make(http.Header),
 		takeover: func() net.Conn {
+			stopShutdown()
 			stop()
 			return &replayConn{Conn: conn, prefix: cr.pending()}
 		},
@@ -216,6 +229,10 @@ func (c *clientReader) read(chunk []byte) error {
 
 func (c *clientReader) consume(b []byte) error {
 	c.raw = append(c.raw, b...)
+	// Compact once after processing all complete frames in this read.
+	buf := c.raw
+	defer func() { c.raw = append(buf[:0], c.raw...) }()
+
 	for {
 		hl, n, ok := frameSize(c.raw)
 		if !ok {
@@ -245,7 +262,7 @@ func (c *clientReader) consume(b []byte) error {
 			c.out = append(c.out, frame...)
 			c.text.feed(frame)
 		}
-		c.raw = append(c.raw[:0], c.raw[len(frame):]...)
+		c.raw = c.raw[len(frame):]
 	}
 }
 
@@ -304,6 +321,10 @@ func (c *clientReader) waitForModel(held []byte, timeout time.Duration) (string,
 			err = c.read(chunk)
 		}
 		switch {
+		case err == errRealtimeClientClosed:
+			// consume may have answered a close in the same read as the
+			// session update. There is no client left to load a model for.
+			return "", err
 		case c.model != "":
 			return c.model, nil
 		case c.noModel, c.text.broken, len(c.out) > maxRealtimeMessage:
@@ -351,9 +372,12 @@ func (c *clientReader) watch(cancel context.CancelFunc) (stop func()) {
 	}
 }
 
-// pending returns every client byte read but not yet sent upstream.
+// pending hands the buffered bytes to the proxy after watch has stopped.
+// The reader stays reachable until the websocket closes.
 func (c *clientReader) pending() []byte {
-	return append(c.out, c.raw...)
+	prefix := append(c.out, c.raw...)
+	c.out, c.raw, c.text = nil, nil, wsReader{}
+	return prefix
 }
 
 // report tells the client why its connection is ending, where it can still
@@ -519,6 +543,9 @@ func (c *replayConn) Read(b []byte) (int, error) {
 	if len(c.prefix) > 0 {
 		n := copy(b, c.prefix)
 		c.prefix = c.prefix[n:]
+		if len(c.prefix) == 0 {
+			c.prefix = nil
+		}
 		c.mu.Unlock()
 		return n, nil
 	}
