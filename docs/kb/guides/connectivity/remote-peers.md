@@ -60,7 +60,9 @@ peers:
   model IDs route; `add`/`remove` rules are ignored and no metadata is
   attached. List every model you need in `models` for this to work.
 - Omitting `models` discovers everything the peer lists, like
-  `add .*`. Any `add` or `remove` rule turns model discovery on.
+  `add .*`, unless `catalog.disabled: true` is set, in which case the
+  list stays empty and plain IDs must be listed explicitly. Any `add`
+  or `remove` rule turns model discovery on.
 - Peer models appear in `/v1/models` with the peer's name, description,
   context length and capabilities, and update without a restart.
 - Peers that are themselves llama-swap list their own peers' models and
