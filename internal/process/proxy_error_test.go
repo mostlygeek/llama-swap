@@ -127,24 +127,6 @@ func TestProcessCommand_ProxyErrorHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("health check poll is not logged as a proxy error", func(t *testing.T) {
-		logger := logmon.NewWriter(io.Discard)
-		handler := newProxyErrorHandler("m", logger)
-
-		ctx := context.WithValue(context.Background(), healthCheckKey{}, true)
-		r := httptest.NewRequest(http.MethodGet, "/health", nil).WithContext(ctx)
-		rec := newMarkerRecorder()
-		handler(rec, r, fmt.Errorf("dial tcp 127.0.0.1:9999: connect: connection refused"))
-
-		// The loop keys off the 502 to decide the model is not ready yet.
-		if rec.status != http.StatusBadGateway {
-			t.Errorf("status = %d, want %d", rec.status, http.StatusBadGateway)
-		}
-		if line := string(logger.GetHistory()); strings.Contains(line, "proxy error") {
-			t.Errorf("a booting upstream should not log a proxy error per poll: %q", line)
-		}
-	})
-
 	t.Run("response already started keeps its status", func(t *testing.T) {
 		logger := logmon.NewWriter(io.Discard)
 		handler := newProxyErrorHandler("m", logger)

@@ -51,3 +51,6 @@ func taskkillProcessTree(cmd *exec.Cmd, force bool) error {
 	setProcAttributes(kill)
 	return kill.Run()
 }
+
+// Windows uses taskkill /t instead of a Unix process group.
+func processGroupAlive(*exec.Cmd) bool { return false }

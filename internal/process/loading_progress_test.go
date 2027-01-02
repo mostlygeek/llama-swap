@@ -3,8 +3,10 @@ package process
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
+	"github.com/mostlygeek/llama-swap/internal/logmon"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
@@ -198,5 +201,125 @@ func TestProcessCommand_LoadingProgressStalls(t *testing.T) {
 				t.Fatalf("EnsureReady error = %v, want one ending in %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// A health probe can block waiting for headers or for the rest of a 200
+// response. Neither may make the model ready after the loading deadline.
+func TestProcessCommand_HealthCheckTimeoutBoundsProbe(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+	for _, stage := range []string{"headers", "body"} {
+		t.Run(stage, func(t *testing.T) {
+			var probed atomic.Bool
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				probed.Store(true)
+				if stage == "body" {
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+				}
+				select {
+				case <-r.Context().Done():
+				case <-time.After(time.Second):
+					t.Error("probe was still active after the loading deadline")
+					fmt.Fprint(w, "ready")
+				}
+			}))
+			defer upstream.Close()
+			cmd, _ := simpleResponderCmd(t, "-silent")
+			p := newProcessCommand(t, config.ModelConfig{
+				Cmd: cmd, Proxy: upstream.URL, CheckEndpoint: "/health",
+			})
+			defer p.Stop(testStopTimeout)
+			err := p.EnsureReady(t.Context(), 300*time.Millisecond)
+			if !probed.Load() || err == nil || !strings.Contains(err.Error(), "health check timed out") {
+				t.Fatalf("probed=%t, EnsureReady error=%v, want health check timeout", probed.Load(), err)
+			}
+			if state := p.State(); state != StateStopped {
+				t.Fatalf("state after timeout=%s, want stopped", state)
+			}
+		})
+	}
+}
+
+// A 200 with a broken body is a failed poll, just like a refused connection.
+func TestProcessCommand_RetryIncompleteHealthResponse(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+	var polls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/base/health" {
+			http.NotFound(w, r)
+			return
+		}
+		if polls.Add(1) == 1 {
+			w.Header().Set("Content-Length", "16")
+			fmt.Fprint(w, "load")
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	cmd, _ := simpleResponderCmd(t, "-silent")
+	logger := logmon.NewWriter(io.Discard)
+	defer logger.Close()
+	p, err := New(t.Context(), t.Name(), config.ModelConfig{Cmd: cmd, Proxy: srv.URL + "/base", CheckEndpoint: "/health"}, logmon.NewWriter(io.Discard), logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(testStopTimeout)
+	if err := p.EnsureReady(t.Context(), testStartTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if n := polls.Load(); n != 2 {
+		t.Fatalf("health polls = %d, want 2", n)
+	}
+	if line := string(logger.GetHistory()); strings.Contains(line, "proxy error") {
+		t.Errorf("a booting upstream should not log a proxy error per poll: %q", line)
+	}
+}
+
+func TestProcessCommand_RetryOversizedLoadingResponse(t *testing.T) {
+	skipIfNoSimpleResponder(t)
+	var polls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			http.NotFound(w, r)
+			return
+		}
+		if polls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, strings.Repeat("x", maxProgressBodyLen+1))
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2500 * time.Millisecond):
+			}
+		}
+	}))
+	defer srv.Close()
+	cmd, _ := simpleResponderCmd(t, "-silent")
+	p := newProcessCommand(t, config.ModelConfig{Cmd: cmd, Proxy: srv.URL, CheckEndpoint: "/health"})
+	defer p.Stop(testStopTimeout)
+	if err := p.EnsureReady(t.Context(), 2*time.Second); err != nil {
+		t.Fatalf("ready after %d probes: %v", polls.Load(), err)
+	}
+	if n := polls.Load(); n != 2 {
+		t.Fatalf("probes=%d, want 2", n)
+	}
+}
+
+func TestProcessCommand_HealthProbeRoute(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "model.test" || r.RequestURI != "/base%2Fid/health?node=1&detail=true" {
+			t.Errorf("health request went to %s%s", r.Host, r.RequestURI)
+		}
+	}))
+	defer srv.Close()
+	target, err := url.Parse(srv.URL + "/base%2Fid?node=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := probeHealth(t.Context(), target, "http://model.test/health?detail=true", srv.Client().Transport)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("health status = %d, err = %v", code, err)
 	}
 }
