@@ -79,7 +79,10 @@ func (w *Writer) WroteHeader() bool { return w.wroteHeader }
 // MarkStatus records code without writing to the client, and forwards it so
 // every recorder in the chain agrees. See swaputil.StatusMarker.
 // MarkAborted implements swaputil.AbortMarker.
-func (w *Writer) MarkAborted() { w.aborted = true }
+func (w *Writer) MarkAborted() {
+	w.aborted = true
+	swaputil.MarkAborted(w.ResponseWriter)
+}
 
 // Aborted reports whether the response ended before it was complete.
 func (w *Writer) Aborted() bool { return w.aborted }
