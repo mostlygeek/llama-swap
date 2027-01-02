@@ -42,6 +42,9 @@ type Router interface {
 type PeerRouter interface {
 	Router
 
+	// StopCatalog retires discovery without interrupting inference.
+	StopCatalog()
+
 	// CatalogStatus returns the discovery status of each peer with a
 	// catalog, sorted by peer ID.
 	CatalogStatus() []PeerCatalogStatus

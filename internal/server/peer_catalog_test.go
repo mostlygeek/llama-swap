@@ -2,12 +2,17 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/store/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -397,4 +402,62 @@ peers:
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/peers/nope/refresh", nil))
 	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+// The replacement can start discovery before the old server gets to
+// Shutdown. A delayed response must not outlive that handoff.
+func TestServer_PeerCatalogHandoff(t *testing.T) {
+	first, canceled, next := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			close(first)
+			<-r.Context().Done()
+			close(canceled)
+		case 2:
+			io.WriteString(w, `{"data":[{"id":"new"}]}`)
+			close(next)
+		}
+	}))
+	defer upstream.Close()
+	cfg := func() config.Config {
+		c, err := config.LoadConfigFromReader(strings.NewReader(`
+peers:
+  kitchen:
+    proxy: ` + upstream.URL + `
+    models: [chat]
+    catalog: {refresh: 3600}
+`))
+		require.NoError(t, err)
+		return c
+	}
+	logs := logmon.NewGroup(io.Discard, true, true, true)
+	st, err := sqlite.New("", "")
+	require.NoError(t, err)
+	defer st.Close()
+	old, err := New(cfg(), logs, nil, st, BuildInfo{}, nil, nil, nil)
+	require.NoError(t, err)
+	defer old.Shutdown(0)
+	wait := func(done chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+	wait(first, "initial discovery")
+	_, err = NewReplacement(old, cfg(), logs, nil, nil, BuildInfo{}, nil, nil, nil)
+	require.Error(t, err)
+	select {
+	case <-canceled:
+		t.Fatal("failed reload stopped discovery")
+	default:
+	}
+	replacement, err := NewReplacement(old, cfg(), logs, nil, st, BuildInfo{}, nil, nil, nil)
+	require.NoError(t, err)
+	defer replacement.Shutdown(0)
+	wait(next, "replacement discovery")
+	wait(canceled, "old discovery to stop before shutdown")
 }

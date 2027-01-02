@@ -13,6 +13,7 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/store"
+	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -340,6 +341,61 @@ peers:
 	assert.Zero(t, cache.len(), "an invalid catalog is not cached")
 }
 
+func TestPeer_CatalogRetiresWhileServing(t *testing.T) {
+	fetching, canceled := make(chan struct{}), make(chan struct{})
+	serving, release := make(chan struct{}), make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			close(fetching)
+			<-r.Context().Done()
+			close(canceled)
+			return
+		}
+		close(serving)
+		<-release
+		io.WriteString(w, "served")
+	}))
+	defer upstream.Close()
+	cfg := loadPeerConfig(t, `
+peers:
+  kitchen:
+    proxy: `+upstream.URL+`
+    models: [chat]
+    catalog: {refresh: 3600}
+`)
+	pr, err := NewPeer(cfg, testLogger)
+	require.NoError(t, err)
+	defer pr.Shutdown(0)
+	cache := newMemCache()
+	pr.StartCatalog(cache, nil)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req = req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: "chat", ModelID: "chat"}))
+	w := httptest.NewRecorder()
+	go pr.ServeHTTP(w, req)
+	for _, started := range []chan struct{}{fetching, serving} {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatal("catalog and inference should both start")
+		}
+	}
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- pr.Shutdown(3 * time.Second) }()
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Error("catalog fetch outlived retirement while inference was draining")
+	}
+	assert.Empty(t, stopped)
+	close(release)
+	require.NoError(t, <-stopped)
+	assert.Equal(t, "served", w.Body.String())
+	assert.Zero(t, cache.len())
+	assert.Empty(t, pr.CatalogStatus()[0].LastError)
+}
+
 func TestPeer_CatalogShutdownDoesNotWaitForFetch(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -554,4 +610,79 @@ func TestPeer_CatalogCacheKeyIncludesCredentials(t *testing.T) {
 	assert.NotContains(t, keyA, "account-a", "the key holds a hash, not the secret")
 	peer.ApiKey = "account-a"
 	assert.Equal(t, keyA, peerCatalogCacheKey("kitchen", peer), "stable for the same settings")
+}
+
+func TestPeer_CatalogWithoutIDsKeepsModels(t *testing.T) {
+	var body atomic.Value
+	body.Store(testCatalog)
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, body.Load().(string))
+	}))
+	defer peer.Close()
+	cfg := loadPeerConfig(t, "peers:\n  kitchen:\n    proxy: "+peer.URL+"\n")
+	pr, err := NewPeer(cfg, testLogger)
+	require.NoError(t, err)
+	defer pr.Shutdown(time.Second)
+	pr.catalogStatus = map[string]*PeerCatalogStatus{"kitchen": {PeerID: "kitchen"}}
+	cache := newMemCache()
+	refresh := func() error { return pr.refreshCatalog(cache, pr.byID["kitchen"], cfg.Peers["kitchen"], nil) }
+	require.NoError(t, refresh())
+	require.True(t, pr.Handles("qwen-8b"))
+	body.Store(`{"data":[{"name":"missing id"},{"id":null},{}]}`)
+	require.Error(t, refresh())
+	require.True(t, pr.Handles("qwen-8b"))
+	entry, ok, err := cache.Get(t.Context(), peerCatalogCacheKey("kitchen", cfg.Peers["kitchen"]))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, testCatalog, string(entry.Data))
+	// A peer can intentionally remove all models, or list only aliases.
+	for _, valid := range []string{`{"data":[]}`, `{"data":[{"id":"x","meta":{"llamaswap":{"type":"alias"}}}]}`} {
+		body.Store(testCatalog)
+		require.NoError(t, refresh())
+		body.Store(valid)
+		require.NoError(t, refresh())
+		require.False(t, pr.Handles("qwen-8b"))
+	}
+}
+
+type pendingCatalogWrite struct {
+	*memCache
+	started, resume chan struct{}
+}
+
+func (c *pendingCatalogWrite) Set(ctx context.Context, entry store.CacheEntry) error {
+	// An in-progress write can reach the store despite cancellation.
+	close(c.started)
+	<-c.resume
+	return c.memCache.Set(ctx, entry)
+}
+
+func TestPeer_CatalogWriteHandoff(t *testing.T) {
+	cache := &pendingCatalogWrite{newMemCache(), make(chan struct{}), make(chan struct{})}
+	p := &Peer{}
+	p.catalogCtx, p.cancelCatalog = context.WithCancel(t.Context())
+	entry := store.CacheEntry{Key: "kitchen", Data: []byte("old")}
+	written := make(chan error, 1)
+	go func() { written <- p.cacheCatalog(cache, entry) }()
+	<-cache.started
+	done := make(chan struct{})
+	go func() {
+		p.StopCatalog()
+		close(done)
+	}()
+	<-p.catalogCtx.Done()
+	select {
+	case <-done:
+		t.Error("replacement raced an outstanding cache write")
+	default:
+	}
+	close(cache.resume)
+	<-done
+	require.NoError(t, <-written)
+	require.NoError(t, cache.memCache.Set(t.Context(), store.CacheEntry{Key: entry.Key, Data: []byte("new")}))
+	require.ErrorIs(t, p.cacheCatalog(cache, entry), context.Canceled)
+	got, found, err := cache.Get(t.Context(), entry.Key)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "new", string(got.Data))
 }

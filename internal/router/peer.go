@@ -57,6 +57,10 @@ type Peer struct {
 	// may fetch again. Sooner requests get the last fetch's result.
 	minManualRefresh time.Duration
 
+	catalogWrites sync.WaitGroup
+	catalogCtx    context.Context
+	cancelCatalog context.CancelFunc
+
 	shutdownCtx  context.Context
 	shutdownFn   context.CancelFunc
 	shuttingDown atomic.Bool
@@ -186,14 +190,17 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 	}
 
 	shutdownCtx, shutdownFn := context.WithCancel(context.Background())
+	catalogCtx, cancelCatalog := context.WithCancel(shutdownCtx)
 
 	r := &Peer{
-		cfg:         cfg,
-		logger:      logger,
-		byID:        byID,
-		members:     members,
-		shutdownCtx: shutdownCtx,
-		shutdownFn:  shutdownFn,
+		cfg:           cfg,
+		logger:        logger,
+		byID:          byID,
+		members:       members,
+		catalogCtx:    catalogCtx,
+		cancelCatalog: cancelCatalog,
+		shutdownCtx:   shutdownCtx,
+		shutdownFn:    shutdownFn,
 
 		minManualRefresh: peerCatalogMinManualRefresh,
 	}
@@ -221,6 +228,9 @@ func (r *Peer) Shutdown(timeout time.Duration) error {
 	if !r.shuttingDown.CompareAndSwap(false, true) {
 		return fmt.Errorf("shutdown already in progress")
 	}
+
+	// Also retire discovery on a final shutdown without a replacement.
+	r.cancelCatalog()
 
 	if timeout == 0 {
 		r.shutdownFn()
