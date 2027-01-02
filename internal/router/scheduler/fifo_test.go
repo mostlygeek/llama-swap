@@ -180,6 +180,16 @@ func reqCh(model string) HandlerReq {
 	return r
 }
 
+func assertNoRetainedRequests(t *testing.T, requests []HandlerReq) {
+	t.Helper()
+	// The GC scans the backing array even after the slice shrinks.
+	for _, r := range requests[len(requests):cap(requests)] {
+		if r != (HandlerReq{}) {
+			t.Fatalf("unused slot retains a request for %q", r.Model)
+		}
+	}
+}
+
 func admitErr(t *testing.T, req HandlerReq) error {
 	t.Helper()
 	select {
@@ -670,6 +680,7 @@ func TestFIFO_OnUnload_DropsQueuedRequests(t *testing.T) {
 
 	s.OnUnload([]string{"b"}, time.Second)
 
+	assertNoRetainedRequests(t, s.queued)
 	if got := eff.errored("b"); got != 1 {
 		t.Errorf("errored(b)=%d want 1 (queued request dropped)", got)
 	}
@@ -741,6 +752,7 @@ func TestFIFO_OnCancel_QueuedRequest(t *testing.T) {
 	if len(s.queued) != 0 {
 		t.Fatalf("queue len=%d want 0 after cancel", len(s.queued))
 	}
+	assertNoRetainedRequests(t, s.queued)
 
 	// a's swap finishes; drainQueue runs but b is gone — no swap for b.
 	eff.states["a"] = process.StateReady
@@ -820,6 +832,7 @@ func TestFIFO_OnCancel_SwapWaiter(t *testing.T) {
 	if sw := s.active["a"]; len(sw.waiters) != 1 {
 		t.Fatalf("waiters=%d want 1 after cancel", len(sw.waiters))
 	}
+	assertNoRetainedRequests(t, s.active["a"].waiters)
 
 	// Swap finishes: only the live waiter is granted.
 	eff.states["a"] = process.StateReady
