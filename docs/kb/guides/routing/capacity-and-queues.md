@@ -43,5 +43,10 @@ overwhelmed by traffic spread across many different models, which a per-model
 `concurrencyLimit` cannot do since it only counts requests to one model at a
 time.
 
+A queued or running async generation job keeps its global slot after the
+create request returns. Once generation ends, waiting for a download holds
+only the model's own slot. Clients can still check, download or cancel the
+job when the global limit is full.
+
 Both limits count a websocket, such as a `/v1/realtime` session, as one request
 for as long as it stays open; see `guides/api-integration/v1-realtime`.

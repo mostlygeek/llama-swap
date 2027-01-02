@@ -18,13 +18,29 @@ import (
 
 type selectorContextKey struct{}
 
-func withSelectorContext(r *http.Request, selectorID string) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), selectorContextKey{}, selectorID))
+type selectorChoice struct {
+	id      string
+	release func()
 }
 
 func selectorFromContext(ctx context.Context) string {
-	selectorID, _ := ctx.Value(selectorContextKey{}).(string)
-	return selectorID
+	if choice, _ := ctx.Value(selectorContextKey{}).(*selectorChoice); choice != nil {
+		return choice.id
+	}
+	return ""
+}
+
+// takeSpillover transfers the reservation to a background job. Called
+// synchronously before the request handler returns, so only the job or
+// the middleware releases it.
+func takeSpillover(ctx context.Context) func() {
+	choice, _ := ctx.Value(selectorContextKey{}).(*selectorChoice)
+	if choice == nil {
+		return nil
+	}
+	release := choice.release
+	choice.release = nil
+	return release
 }
 
 type spilloverTarget struct {
@@ -167,6 +183,7 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 
 			s.logs.ProxyLogs.Debugf("selector: id=%s target=%s", model, target)
 
+			choice := &selectorChoice{id: model}
 			if selector.Strategy == config.SelectorStrategySpillover {
 				modelConfig, _, local := s.cfg.FindConfig(target)
 				if local && modelConfig.Compat.IgnoreWebsockets && swaputil.IsWebSocketUpgrade(updated) {
@@ -174,10 +191,16 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 					// so a long-lived ignored websocket does not affect later choices.
 					spillovers.release(model, target)
 				} else {
-					defer spillovers.release(model, target)
+					choice.release = func() { spillovers.release(model, target) }
+					defer func() {
+						if choice.release != nil {
+							choice.release()
+						}
+					}()
 				}
 			}
-			next.ServeHTTP(w, withSelectorContext(updated, model))
+			ctx := context.WithValue(updated.Context(), selectorContextKey{}, choice)
+			next.ServeHTTP(w, updated.WithContext(ctx))
 		})
 	}
 }

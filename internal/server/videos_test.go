@@ -430,3 +430,30 @@ func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
 		require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, time.Millisecond)
 	}
 }
+
+func TestServer_VideoHoldsGlobalSlotWhileRunning(t *testing.T) {
+	s, upstream := newVideoServer(t, 0)
+	limit := CreateConcurrencyLimitMiddleware(1)
+	create := limit(s)
+	other := limit(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	tryOther := func() int {
+		w := httptest.NewRecorder()
+		other.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+		return w.Code
+	}
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"video","prompt":"sunset"}`))
+	req.Header.Set("Content-Type", "application/json")
+	create.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, http.StatusTooManyRequests, tryOther())
+
+	// Keeping a completed video available for download must not block all
+	// other models when async.wait is unlimited.
+	upstream.set("completed")
+	require.Eventually(t, func() bool { return tryOther() == http.StatusNoContent }, 5*time.Second, 20*time.Millisecond)
+	require.Len(t, s.inflight.Current().Requests, 1)
+}
