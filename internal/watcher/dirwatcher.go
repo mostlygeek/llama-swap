@@ -102,8 +102,8 @@ func scanDir(dir string) dirSnapshot {
 		if !strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml") {
 			continue
 		}
-		fi, err := os.Stat(filepath.Join(dir, name))
-		if err != nil {
+		fi := stat(filepath.Join(dir, name))
+		if fi == nil {
 			// File disappeared between ReadDir and Stat; skip it — the
 			// next poll will observe the removal cleanly.
 			continue

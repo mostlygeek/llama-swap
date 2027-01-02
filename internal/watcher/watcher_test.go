@@ -336,9 +336,10 @@ func TestWatcher_ReplacementPreservingSizeAndTime(t *testing.T) {
 		require.NoError(t, os.Rename(tmp, path))
 	}
 	replace("model: alpha")
+	require.False(t, changed(stat(path), stat(path)))
+	require.True(t, scanDir(dir).equal(scanDir(dir)))
+	// Replace before either snapshot has been compared even once.
 	before, files := stat(path), scanDir(dir)
-	require.False(t, changed(before, stat(path)))
-	require.True(t, files.equal(scanDir(dir)))
 	replace("model: bravo")
 	require.True(t, changed(before, stat(path)))
 	require.False(t, files.equal(scanDir(dir)))

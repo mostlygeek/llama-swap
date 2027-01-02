@@ -97,6 +97,9 @@ func stat(path string) os.FileInfo {
 		}
 		return nil
 	}
+	// On Windows, os.Stat defers reading the file ID until SameFile.
+	// Cache it now, while the path still points to the sampled file.
+	os.SameFile(fi, fi)
 	return fi
 }
 
