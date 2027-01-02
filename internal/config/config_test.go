@@ -121,6 +121,23 @@ routing:
 	}
 }
 
+func TestConfig_PreloadIsDefined(t *testing.T) {
+	content := `
+hooks:
+  on_startup:
+    preload: ["model1", "modle1"]
+models:
+  model1:
+    cmd: path/to/cmd --arg1 one
+    proxy: "http://localhost:8080"
+`
+	// an unknown name used to be dropped, so nothing was preloaded for it
+	// and nothing was logged
+	_, err := LoadConfigFromReader(strings.NewReader(content))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `hooks.on_startup.preload references unknown model "modle1"`)
+}
+
 func TestConfig_ModelAliasesAreUnique(t *testing.T) {
 	content := `
 models:
