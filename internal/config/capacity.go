@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -29,6 +30,50 @@ func (c *CapacityConfig) UnmarshalYAML(node *yaml.Node) error {
 	}
 	type rawCapacity CapacityConfig
 	return node.Decode((*rawCapacity)(c))
+}
+
+// Resolve shares after macro expansion so the planner, selectors and
+// overflow checks all see the same integer requirements.
+func resolveCapacityPercentages(raw map[string]any) error {
+	capacity := raw
+	for _, key := range []string{"routing", "router", "settings", "capacity"} {
+		capacity, _ = capacity[key].(map[string]any)
+	}
+	// yaml.v3 uses map[any]any for the entire mapping if even one key is non-string.
+	if _, mixed := capacity["pools"].(map[any]any); mixed {
+		return fmt.Errorf("capacity.pools pool names must be nonempty strings")
+	}
+	pools, _ := capacity["pools"].(map[string]any)
+	models, _ := raw["models"].(map[string]any)
+	for id, entry := range models {
+		model, _ := entry.(map[string]any)
+		usage, _ := model["capacities"].(map[string]any)
+		for pool, value := range usage {
+			text, ok := value.(string)
+			if !ok || !strings.HasSuffix(text, "%") {
+				continue
+			}
+			if strings.TrimSpace(pool) == "" {
+				return fmt.Errorf("capacities pool names must be nonempty strings")
+			}
+			digits := strings.TrimSuffix(text, "%")
+			percent, err := strconv.ParseInt(digits, 10, 64)
+			if err != nil || percent < 0 || percent > 100 || strconv.FormatInt(percent, 10) != digits {
+				return fmt.Errorf("model %q: capacities.%s must be a whole percentage from 0%% to 100%%", id, pool)
+			}
+			// yaml.v3 decodes integers into int when they fit, otherwise int64.
+			total, _ := pools[pool].(int64)
+			if n, ok := pools[pool].(int); ok {
+				total = int64(n)
+			}
+			if total <= 0 {
+				return fmt.Errorf("model %q: capacities.%s percentage requires a positive integer pool total", id, pool)
+			}
+			// Round up without multiplying the full pool size by the percentage.
+			usage[pool] = total/100*percent + (total%100*percent+99)/100
+		}
+	}
+	return nil
 }
 
 // validateCapacityMap checks pool names and integer YAML tags before decoding
