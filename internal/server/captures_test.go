@@ -154,6 +154,57 @@ func TestServer_CapturePruneOnNewMonitor(t *testing.T) {
 	}
 }
 
+func TestServer_CaptureAfterReload(t *testing.T) {
+	log := logmon.NewWriter(io.Discard)
+	old := newTestMetricsMonitor(t, log, 100, 8)
+	rng := rand.New(rand.NewSource(1))
+	capture := func(n int) ReqRespCapture {
+		data := make([]byte, n)
+		rng.Read(data)
+		return ReqRespCapture{ReqBody: data}
+	}
+	for _, id := range []string{"first", "second"} {
+		if !old.addCapture(id, capture(600*1024)) {
+			t.Fatalf("failed to store %s", id)
+		}
+	}
+	current := newMetricsMonitor(log, 100, 1, old.store)
+	t.Cleanup(func() { current.Close() })
+	next := &Server{metrics: current}
+	next.TakeOverRetention(&Server{metrics: old})
+	old.Close()
+	// Wait for the initial prune to finish before the old request writes.
+	waitForCaptureSize(t, current, current.maxCaptureBytes)
+	if !old.addCapture("late", capture(600*1024)) {
+		t.Fatal("late capture was dropped")
+	}
+	waitForCaptureSize(t, current, current.maxCaptureBytes)
+	if current.getCaptureByID("second") != nil || current.getCaptureByID("late") == nil {
+		t.Fatal("expected only the latest capture")
+	}
+	if old.addCapture("oversize", capture(1200*1024)) {
+		t.Fatal("late capture exceeded the new buffer")
+	}
+	if current.getCaptureByID("late") == nil {
+		t.Fatal("oversized capture displaced the latest retained one")
+	}
+}
+
+func TestServer_CaptureDisabledAfterReload(t *testing.T) {
+	log := logmon.NewWriter(io.Discard)
+	old := newTestMetricsMonitor(t, log, 100, 8)
+	mid := newMetricsMonitor(log, 100, 1, old.store)
+	defer mid.Close()
+	off := newMetricsMonitor(log, 100, 0, old.store)
+	defer off.Close()
+	a, b, c := &Server{metrics: old}, &Server{metrics: mid}, &Server{metrics: off}
+	b.TakeOverRetention(a)
+	c.TakeOverRetention(b)
+	if old.addCapture("late", ReqRespCapture{ID: 1}) {
+		t.Fatal("late request stored a capture after two reloads disabled captures")
+	}
+}
+
 func TestServer_CapturePrunerClose(t *testing.T) {
 	mm := newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 100, 1)
 	if err := mm.Close(); err != nil {

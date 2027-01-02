@@ -32,6 +32,7 @@ type Store struct {
 	db         pools
 	capturesDB pools
 	inMemory   bool
+	dbPath     string
 	activity   *activityRepository
 	cache      *cacheRepository
 	keyValue   *keyValueRepository
@@ -73,6 +74,7 @@ func New(path, capturesPath string) (*Store, error) {
 		db:         db,
 		capturesDB: capturesDB,
 		inMemory:   db.read == db.write,
+		dbPath:     strings.TrimSpace(path),
 		activity:   &activityRepository{db: db.write, read: db.read},
 		cache:      &cacheRepository{db: db.write, read: db.read},
 		keyValue:   &keyValueRepository{db: db.write, read: db.read},
@@ -175,6 +177,14 @@ func runMigrations(ctx context.Context, db *sql.DB, migrationsFS fs.FS, dir stri
 		return fmt.Errorf("sqlite store migrations up: %w", err)
 	}
 	return nil
+}
+
+// SharesActivity implements store.Store. Reloading with a different
+// captures file can reopen the same activity database. Separate in-memory
+// stores never share row IDs, even though both have an empty path.
+func (s *Store) SharesActivity(other store.Store) bool {
+	o, ok := other.(*Store)
+	return ok && o != nil && (s == o || (s.dbPath != "" && s.dbPath == o.dbPath))
 }
 
 // Activity implements store.Store.

@@ -221,3 +221,74 @@ func TestListenURL(t *testing.T) {
 		assert.Equal(t, tt.want, listenURL(tt.scheme, tt.addr), "addr %q", tt.addr)
 	}
 }
+
+func TestGuardReload_ShutdownWaitsForCleanup(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	reload, stop := guardReload(func() {
+		close(entered)
+		<-release
+	})
+	go reload()
+	<-entered
+	reload() // shutdown must discard this pending pass
+	done := make(chan struct{})
+	go func() { stop(); close(done) }()
+	select {
+	case <-done:
+		close(release)
+		t.Fatal("shutdown returned before the previous server stopped")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown did not resume")
+	}
+	reload() // a late file change must not replace the final server
+}
+
+func TestGuardReload_CoalescesChangesDuringCleanup(t *testing.T) {
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	calls := 0
+	reload, stop := guardReload(func() {
+		calls++
+		if calls == 1 {
+			close(entered)
+			<-release
+		}
+	})
+	go func() { reload(); close(finished) }()
+	<-entered
+	for range 10 {
+		reload()
+	}
+	close(release)
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reload did not finish")
+	}
+	stop()
+	assert.Equal(t, 2, calls)
+}
+
+func TestStoreHandle_WaitsForLastRequest(t *testing.T) {
+	h, err := openStore(storePaths{})
+	require.NoError(t, err)
+	ctx := t.Context()
+	// Two requests can belong to different server instances sharing the
+	// same store. Switching paths drops only the owner's reference.
+	h.retain()
+	h.retain()
+	require.NoError(t, h.Close())
+	require.NoError(t, h.Close()) // Shutdown may retire the same handle.
+	require.NoError(t, h.db.KeyValue().Set(ctx, "test", "old"))
+	require.NoError(t, h.release())
+	_, _, err = h.db.Captures().Get(ctx, "missing")
+	require.NoError(t, err)
+	require.NoError(t, h.release())
+	require.Error(t, h.db.KeyValue().Set(ctx, "test", "closed"))
+	_, _, err = h.db.Captures().Get(ctx, "missing")
+	require.Error(t, err)
+}

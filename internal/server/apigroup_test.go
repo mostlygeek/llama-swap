@@ -625,6 +625,23 @@ func TestServer_APIPerformance_Unavailable(t *testing.T) {
 	}
 }
 
+func TestServer_APIEvents_ActivityFromCurrentStore(t *testing.T) {
+	current := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	defer current.store.Close()
+	old := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	defer old.store.Close()
+	// A handler on the previous server can finish recording after a
+	// subscriber has connected to the replacement.
+	w := serveLogEvents(t, current, "/api/events", func() {
+		old.metrics.emitMetric(ActivityLogEntry{ID: 17})
+		current.metrics.emitMetric(ActivityLogEntry{ID: 42})
+	})
+	body := w.Body.String()
+	if strings.Count(body, `"type":"activity"`) != 1 || !strings.Contains(body, `\"id\":42`) {
+		t.Fatalf("expected only activity 42 from the current store, got %s", body)
+	}
+}
+
 func TestServer_APIEvents_InitialPayload(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
 	s.cfg.UI.Activity.SessionID = []string{"X-Trace-ID"}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/auth"
@@ -713,4 +714,63 @@ func TestServer_MeteredTask(t *testing.T) {
 		assert.Equal(t, tt.metered, metered, "metered %s", tt.path)
 		assert.Equal(t, tt.want, task, "task %s", tt.path)
 	}
+}
+
+func TestServer_LocalRequestsWaitForReload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Server{local: newStubRouter(nil, "served")}
+		ready := make(chan struct{})
+		s.WaitForLocalModels(&Server{localStopped: ready})
+		call := func(ctx context.Context) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+			go s.serveLocal(w, r)
+			return w
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		waiting, cancelled := call(t.Context()), call(ctx)
+		synctest.Wait()
+		assert.Empty(t, waiting.Body.String())
+		cancel()
+		synctest.Wait()
+		close(ready)
+		synctest.Wait()
+		assert.Equal(t, "served", waiting.Body.String())
+		assert.Empty(t, cancelled.Body.String())
+	})
+}
+
+type waitingShutdownRouter struct {
+	*stubRouter
+	release chan struct{}
+}
+
+func (r *waitingShutdownRouter) Shutdown(time.Duration) error {
+	<-r.release
+	return nil
+}
+
+func TestServer_ReloadWhilePeerDraining(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local := &waitingShutdownRouter{newStubRouter(nil, ""), make(chan struct{})}
+		peer := &waitingShutdownRouter{newStubRouter(nil, ""), make(chan struct{})}
+		old := &Server{local: local, peer: peer, shutdownFn: func() {}, localStopped: make(chan struct{})}
+		next := &Server{local: newStubRouter(nil, "served")}
+		next.WaitForLocalModels(old)
+		stopped := make(chan error, 1)
+		go func() { stopped <- old.Shutdown(time.Second) }()
+		w := httptest.NewRecorder()
+		go next.serveLocal(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		synctest.Wait()
+		assert.Empty(t, w.Body.String())
+
+		close(local.release)
+		synctest.Wait()
+		assert.Equal(t, "served", w.Body.String())
+		assert.Empty(t, stopped)
+
+		close(peer.release)
+		assert.NoError(t, <-stopped)
+	})
 }

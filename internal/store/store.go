@@ -16,6 +16,10 @@ type Store interface {
 	// Activity returns the repository for request activity log rows.
 	Activity() ActivityRepository
 
+	// SharesActivity reports whether a row ID from the other store refers
+	// to the same activity database. Captures may live elsewhere.
+	SharesActivity(other Store) bool
+
 	// Cache returns the repository for cached key/blob records.
 	Cache() CacheRepository
 

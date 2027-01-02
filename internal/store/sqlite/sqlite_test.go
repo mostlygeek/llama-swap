@@ -11,6 +11,28 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/store"
 )
 
+func TestStore_SharesActivity(t *testing.T) {
+	open := func(path, captures string) *Store {
+		t.Helper()
+		s, err := New(path, captures)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "activity.db")
+	memory := open("", "")
+	disk := open(path, "")
+	if !memory.SharesActivity(memory) || memory.SharesActivity(open("", "")) || disk.SharesActivity(memory) {
+		t.Fatal("only the same in-memory store should share activity")
+	}
+	if !disk.SharesActivity(open(path, filepath.Join(dir, "captures.db"))) || disk.SharesActivity(open(filepath.Join(dir, "other.db"), "")) {
+		t.Fatal("only the activity file should determine row identity")
+	}
+}
+
 func TestStore_ActivityOverview(t *testing.T) {
 	ctx := context.Background()
 	st, err := New("", "")

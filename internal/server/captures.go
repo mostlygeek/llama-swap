@@ -150,8 +150,12 @@ func (mp *metricsMonitor) addCapture(captureID string, capture ReqRespCapture) b
 	}
 
 	// captureBuffer limits compressed bytes, the size actually stored.
-	if int64(len(compressed)) > mp.maxCaptureBytes {
-		mp.logger.Warnf("capture %s too large (%d bytes), skipping: exceeds captureBuffer of %d bytes", captureID, len(compressed), mp.maxCaptureBytes)
+	limit := mp.retentionOwner.Load().maxCaptureBytes
+	if limit == 0 {
+		return false
+	}
+	if int64(len(compressed)) > limit {
+		mp.logger.Warnf("capture %s too large (%d bytes), skipping: exceeds captureBuffer of %d bytes", captureID, len(compressed), limit)
 		return false
 	}
 
