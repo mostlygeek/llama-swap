@@ -244,7 +244,7 @@ func (r *activityRepository) Stats(ctx context.Context, query store.ActivityStat
 	where, args := activityWhere(filter)
 	row := r.read.QueryRowContext(ctx, `
 		SELECT
-			COALESCE(MAX(id), 0),
+			COUNT(*),
 			COALESCE(SUM(input_tokens), 0),
 			COALESCE(SUM(output_tokens), 0),
 			COALESCE(SUM(CASE WHEN cache_tokens > 0 THEN cache_tokens ELSE 0 END), 0)
@@ -623,7 +623,26 @@ func activityWhere(filter store.ActivityFilter) (string, []any) {
 			args = append(args, model)
 		}
 	}
-	addModels("model_id", filter.Models)
+	addModelsQualifiedOrRaw := func(values []string) {
+		models := make([]string, 0, len(values))
+		for _, model := range values {
+			if model = strings.TrimSpace(model); model != "" {
+				models = append(models, model)
+			}
+		}
+		if len(models) == 0 {
+			return
+		}
+		placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(models)), ", ")
+		conditions = append(conditions, "(model_id IN ("+placeholders+") OR ("+activityModelID+") IN ("+placeholders+"))")
+		for _, model := range models {
+			args = append(args, model, model)
+		}
+	}
+	// ?model= may name a peer model by its qualified name while an older
+	// row was recorded under the bare name, so match the raw and the
+	// qualified form. ModelScope stays qualified-only.
+	addModelsQualifiedOrRaw(filter.Models)
 	addModels("("+activityModelID+")", filter.ModelScope)
 
 	if !filter.Start.IsZero() {
@@ -718,6 +737,11 @@ func scanActivity(scanner activityScanner) (store.ActivityLogEntry, error) {
 		return store.ActivityLogEntry{}, fmt.Errorf("scan activity: %w", err)
 	}
 	entry.Timestamp = time.Unix(ts, 0)
+	// Show the qualified peer/model name, mirroring activityModelID, so a
+	// row recorded under a bare name still names the model it served.
+	if entry.PeerID != "" && !strings.HasPrefix(entry.Model, entry.PeerID+"/") {
+		entry.Model = entry.PeerID + "/" + entry.Model
+	}
 	if metadataJSON != "" {
 		if err := json.Unmarshal([]byte(metadataJSON), &entry.Metadata); err != nil {
 			return store.ActivityLogEntry{}, fmt.Errorf("unmarshal activity metadata: %w", err)

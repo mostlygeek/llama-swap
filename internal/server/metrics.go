@@ -276,6 +276,12 @@ func (mp *metricsMonitor) newEntry(modelID string, task hint.Task, r *http.Reque
 		tm.Route = string(h.Route)
 		tm.PeerID = h.PeerID
 		upstream = h.Upstream
+		// A peer request may have been addressed by bare model name; store
+		// the qualified peer/model name so every view of the row agrees on
+		// which model it was, however the request was addressed.
+		if h.Route == hint.RoutePeer && h.PeerID != "" && !strings.HasPrefix(modelID, h.PeerID+"/") {
+			tm.Model = h.PeerID + "/" + modelID
+		}
 	}
 
 	if ctxData, ok := swaputil.ReadContext(r.Context()); ok && len(ctxData.Metadata) > 0 {
