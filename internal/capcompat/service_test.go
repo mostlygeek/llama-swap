@@ -152,6 +152,40 @@ func TestCapcompat_DetectWithRetryDeadline(t *testing.T) {
 	})
 }
 
+func TestCapcompat_DetectWithRetryStalledBody(t *testing.T) {
+	canceled := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[`))
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flushing model list: %v", err)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			canceled <- struct{}{}
+		case <-time.After(3 * time.Second):
+			t.Error("model list request outlived the detection deadline")
+		}
+	}))
+	defer server.Close()
+
+	base, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	c := NewClient(base, config.TimeoutsConfig{}, nil)
+	defer c.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+
+	_, err = DetectWithRetry(ctx, c, "small")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("the upstream did not see the stalled request canceled")
+	}
+}
+
 func TestCapcompat_RefreshRetriesUntilUpstreamAnswers(t *testing.T) {
 	fastRetries(t)
 
