@@ -16,7 +16,7 @@ import (
 // monitor that reports it and prunes monitors that add nothing, so sources
 // that need no extra install come before vendor tools that report the same:
 //
-//   - linux:   sysmon, xpu-smi, sysfs, nvidia-smi, rocm-smi, lactd
+//   - linux:   sysmon, xpu-smi, sysfs, nvidia-smi, dmon, rocm-smi, lactd
 //   - windows: sysmon, nvidia-smi, d3dkmt
 //   - darwin:  sysmon, mactop, ioreg
 //   - others:  sysmon, nvidia-smi
@@ -47,7 +47,7 @@ func autoMonitors(goos string, available func(name string) bool) []string {
 	var candidates []string
 	switch goos {
 	case "linux":
-		candidates = []string{config.MonitorXpuSmi, config.MonitorSysfs, config.MonitorNvidiaSmi, config.MonitorRocmSmi, config.MonitorLactd}
+		candidates = []string{config.MonitorXpuSmi, config.MonitorSysfs, config.MonitorNvidiaSmi, config.MonitorDmon, config.MonitorRocmSmi, config.MonitorLactd}
 	case "windows":
 		candidates = []string{config.MonitorNvidiaSmi, config.MonitorD3dkmt}
 	case "darwin":
@@ -73,6 +73,10 @@ func monitorAvailable(name string) bool {
 		return true
 	case config.MonitorLactd:
 		return FindLactSocket() != ""
+	case config.MonitorDmon:
+		// dmon is a subcommand of nvidia-smi, not a CLI of its own.
+		_, err := exec.LookPath(config.MonitorNvidiaSmi)
+		return err == nil
 	case config.MonitorSysfs:
 		return sysfsHasGPU("/sys")
 	default:

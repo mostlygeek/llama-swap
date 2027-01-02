@@ -13,10 +13,11 @@ func TestPerf_AutoMonitors(t *testing.T) {
 	all := func(string) bool { return true }
 	none := func(string) bool { return false }
 
-	assert.Equal(t, []string{"sysmon", "xpu-smi", "sysfs", "nvidia-smi", "rocm-smi", "lactd"}, autoMonitors("linux", all))
+	assert.Equal(t, []string{"sysmon", "xpu-smi", "sysfs", "nvidia-smi", "dmon", "rocm-smi", "lactd"}, autoMonitors("linux", all))
 	assert.Equal(t, []string{"sysmon"}, autoMonitors("linux", none))
 	assert.Equal(t, []string{"sysmon", "sysfs", "lactd"}, autoMonitors("linux", func(n string) bool { return n == "sysfs" || n == "lactd" }))
 	assert.Equal(t, []string{"sysmon", "nvidia-smi"}, autoMonitors("linux", func(n string) bool { return n == "nvidia-smi" }))
+	assert.Equal(t, []string{"sysmon", "nvidia-smi", "dmon"}, autoMonitors("linux", func(n string) bool { return n == "nvidia-smi" || n == "dmon" }))
 	assert.Equal(t, []string{"sysmon", "nvidia-smi", "d3dkmt"}, autoMonitors("windows", all))
 	assert.Equal(t, []string{"sysmon", "mactop", "ioreg"}, autoMonitors("darwin", all))
 	assert.Equal(t, []string{"sysmon", "nvidia-smi"}, autoMonitors("freebsd", all))

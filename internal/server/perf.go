@@ -232,6 +232,9 @@ type promFamily struct {
 	help   string
 	typ    string
 	labels func(perf.Device) string
+	// scale converts the metric value to the family base unit before export;
+	// 0 means the value is written unchanged
+	scale float64
 }
 
 var cpuLabels = func(d perf.Device) string { return fmt.Sprintf(`core="%d"`, d.Index) }
@@ -245,21 +248,26 @@ var promFamilies = []struct {
 	metric string
 	family promFamily
 }{
-	{perf.MetricCPUUtil, promFamily{"llamaswap_cpu_util_percent", "CPU utilization per core (0-100)", "gauge", cpuLabels}},
-	{perf.MetricMemTotal, promFamily{"llamaswap_memory_total_bytes", "Total memory in bytes", "gauge", noLabels}},
-	{perf.MetricMemUsed, promFamily{"llamaswap_memory_used_bytes", "Used memory in bytes", "gauge", noLabels}},
-	{perf.MetricMemFree, promFamily{"llamaswap_memory_free_bytes", "Free memory in bytes", "gauge", noLabels}},
-	{perf.MetricMemAvailable, promFamily{"llamaswap_memory_available_bytes", "Memory available without swapping, including reclaimable cache, in bytes", "gauge", noLabels}},
-	{perf.MetricSwapTotal, promFamily{"llamaswap_swap_total_bytes", "Total swap in bytes", "gauge", noLabels}},
-	{perf.MetricSwapUsed, promFamily{"llamaswap_swap_used_bytes", "Used swap in bytes", "gauge", noLabels}},
-	{perf.MetricGPUTemp, promFamily{"llamaswap_gpu_temperature_celsius", "GPU temperature in Celsius", "gauge", gpuLabels}},
-	{perf.MetricGPUMemTemp, promFamily{"llamaswap_gpu_vram_temperature_celsius", "GPU VRAM temperature in Celsius", "gauge", gpuLabels}},
-	{perf.MetricGPUUtil, promFamily{"llamaswap_gpu_util_percent", "GPU utilization percent (0-100)", "gauge", gpuLabels}},
-	{perf.MetricGPUMemUsed, promFamily{"llamaswap_gpu_memory_used_bytes", "GPU memory used in bytes", "gauge", gpuLabels}},
-	{perf.MetricGPUMemTotal, promFamily{"llamaswap_gpu_memory_total_bytes", "GPU memory total in bytes", "gauge", gpuLabels}},
-	{perf.MetricGPUFan, promFamily{"llamaswap_gpu_fan_speed_percent", "GPU fan speed percent (0-100)", "gauge", gpuLabels}},
-	{perf.MetricGPUPower, promFamily{"llamaswap_gpu_power_draw_watts", "GPU power draw in watts", "gauge", gpuLabels}},
-	{perf.MetricGPUPowerLimit, promFamily{"llamaswap_gpu_power_limit_watts", "GPU power limit in watts", "gauge", gpuLabels}},
+	{perf.MetricCPUUtil, promFamily{"llamaswap_cpu_util_percent", "CPU utilization per core (0-100)", "gauge", cpuLabels, 0}},
+	{perf.MetricMemTotal, promFamily{"llamaswap_memory_total_bytes", "Total memory in bytes", "gauge", noLabels, 0}},
+	{perf.MetricMemUsed, promFamily{"llamaswap_memory_used_bytes", "Used memory in bytes", "gauge", noLabels, 0}},
+	{perf.MetricMemFree, promFamily{"llamaswap_memory_free_bytes", "Free memory in bytes", "gauge", noLabels, 0}},
+	{perf.MetricMemAvailable, promFamily{"llamaswap_memory_available_bytes", "Memory available without swapping, including reclaimable cache, in bytes", "gauge", noLabels, 0}},
+	{perf.MetricSwapTotal, promFamily{"llamaswap_swap_total_bytes", "Total swap in bytes", "gauge", noLabels, 0}},
+	{perf.MetricSwapUsed, promFamily{"llamaswap_swap_used_bytes", "Used swap in bytes", "gauge", noLabels, 0}},
+	{perf.MetricGPUTemp, promFamily{"llamaswap_gpu_temperature_celsius", "GPU temperature in Celsius", "gauge", gpuLabels, 0}},
+	{perf.MetricGPUMemTemp, promFamily{"llamaswap_gpu_vram_temperature_celsius", "GPU VRAM temperature in Celsius", "gauge", gpuLabels, 0}},
+	{perf.MetricGPUUtil, promFamily{"llamaswap_gpu_util_percent", "GPU utilization percent (0-100)", "gauge", gpuLabels, 0}},
+	{perf.MetricGPUMemUsed, promFamily{"llamaswap_gpu_memory_used_bytes", "GPU memory used in bytes", "gauge", gpuLabels, 0}},
+	{perf.MetricGPUMemTotal, promFamily{"llamaswap_gpu_memory_total_bytes", "GPU memory total in bytes", "gauge", gpuLabels, 0}},
+	{perf.MetricGPUFan, promFamily{"llamaswap_gpu_fan_speed_percent", "GPU fan speed percent (0-100)", "gauge", gpuLabels, 0}},
+	{perf.MetricGPUPower, promFamily{"llamaswap_gpu_power_draw_watts", "GPU power draw in watts", "gauge", gpuLabels, 0}},
+	{perf.MetricGPUPowerLimit, promFamily{"llamaswap_gpu_power_limit_watts", "GPU power limit in watts", "gauge", gpuLabels, 0}},
+	{perf.MetricGPUPcieRx, promFamily{"llamaswap_gpu_pcie_rx_bytes_per_second", "GPU PCIe host-to-device traffic in bytes per second", "gauge", gpuLabels, 1e6}},
+	{perf.MetricGPUPcieTx, promFamily{"llamaswap_gpu_pcie_tx_bytes_per_second", "GPU PCIe device-to-host traffic in bytes per second", "gauge", gpuLabels, 1e6}},
+	{perf.MetricGPUPcieLimit, promFamily{"llamaswap_gpu_pcie_link_limit_bytes_per_second", "Negotiated PCIe link line rate per direction in bytes per second, no efficiency factor", "gauge", gpuLabels, 1e6}},
+	{perf.MetricGPUPcieGen, promFamily{"llamaswap_gpu_pcie_link_generation", "PCIe generation of the negotiated link, e.g. 3", "gauge", gpuLabels, 0}},
+	{perf.MetricGPUPcieWidth, promFamily{"llamaswap_gpu_pcie_link_width", "PCIe lane count of the negotiated link, e.g. 8", "gauge", gpuLabels, 0}},
 }
 
 // writePrometheus writes metrics in the Prometheus text format. Metrics that
@@ -277,7 +285,11 @@ func writePrometheus(w io.Writer, metrics []perf.Metric) {
 		}
 		writeFamilyHeader(w, f.family.name, f.family.help, f.family.typ)
 		for _, m := range samples {
-			writeSample(w, f.family.name, f.family.labels(m.Device()), m.Value())
+			value := m.Value()
+			if f.family.scale != 0 {
+				value *= f.family.scale
+			}
+			writeSample(w, f.family.name, f.family.labels(m.Device()), value)
 		}
 	}
 

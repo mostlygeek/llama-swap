@@ -119,11 +119,12 @@ type Device struct {
 type Unit string
 
 const (
-	UnitNone    Unit = ""
-	UnitPercent Unit = "percent"
-	UnitBytes   Unit = "bytes"
-	UnitCelsius Unit = "celsius"
-	UnitWatts   Unit = "watts"
+	UnitNone     Unit = ""
+	UnitPercent  Unit = "percent"
+	UnitBytes    Unit = "bytes"
+	UnitCelsius  Unit = "celsius"
+	UnitWatts    Unit = "watts"
+	UnitMBPerSec Unit = "MB/s"
 )
 
 // Metric names. System metrics use a DeviceSystem device unless noted.
@@ -151,6 +152,11 @@ const (
 	MetricGPUFan        = "gpu.fan"         // percent of max speed
 	MetricGPUPower      = "gpu.power"       // watts
 	MetricGPUPowerLimit = "gpu.power.limit" // watts
+	MetricGPUPcieRx     = "gpu.pcie.rx"     // MB/s (decimal), PCIe host-to-device traffic per GPU
+	MetricGPUPcieTx     = "gpu.pcie.tx"     // MB/s (decimal), PCIe device-to-host traffic per GPU
+	MetricGPUPcieLimit  = "gpu.pcie.limit"  // MB/s (decimal), negotiated PCIe link line rate per direction, no efficiency factor
+	MetricGPUPcieGen    = "gpu.pcie.gen"    // PCIe generation of the negotiated link, e.g. 3
+	MetricGPUPcieWidth  = "gpu.pcie.width"  // PCIe lane count of the negotiated link, e.g. 8
 )
 
 // NewMetric returns a Metric. The Controller sets its source to the

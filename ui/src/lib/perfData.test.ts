@@ -12,6 +12,7 @@ import {
   seriesKey,
   shortGpuName,
   sum,
+  timeAt,
   typicalStep,
   valueAt,
   windowed,
@@ -62,6 +63,12 @@ describe("series helpers", () => {
   it("valueAt returns the nearest point within maxGap", () => {
     expect(valueAt(p, 6000, 2000)).toBe(2);
     expect(valueAt(p, 20000, 2000)).toBeUndefined();
+  });
+
+  it("timeAt returns the sample time valueAt selects", () => {
+    expect(timeAt(p, 6000, 2000)).toBe(5000);
+    expect(timeAt(p, 20000, 2000)).toBeUndefined();
+    expect(timeAt({ t: [], v: [] }, 0, 2000)).toBeUndefined();
   });
 
   it("gapOf uses the series' own interval, at least floor", () => {

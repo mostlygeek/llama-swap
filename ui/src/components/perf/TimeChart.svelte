@@ -21,6 +21,12 @@
     value: number;
     label?: string;
   }
+
+  /** A tick label on one y axis edge. `at` is a value in the plot's y space. */
+  export interface AxisTick {
+    at: number;
+    label: string;
+  }
 </script>
 
 <script lang="ts">
@@ -40,9 +46,25 @@
     maxGap: number;
     refs?: RefLine[];
     label?: string;
+    /** tick labels on the left y edge, e.g. percent */
+    leftTicks?: AxisTick[];
+    /** tick labels on the right y edge, e.g. raw MB/s on the same scale */
+    rightTicks?: AxisTick[];
   }
 
-  let { series, from, to, yMin = 0, yMax, height = 40, maxGap, refs = [], label = "" }: Props = $props();
+  let {
+    series,
+    from,
+    to,
+    yMin = 0,
+    yMax,
+    height = 40,
+    maxGap,
+    refs = [],
+    label = "",
+    leftTicks = [],
+    rightTicks = [],
+  }: Props = $props();
 
   let width = $state(0);
   const pad = 2; // room for the stroke at the top and bottom
@@ -102,6 +124,29 @@
 
   const hoverX = $derived($hoverTime !== null && $hoverTime >= from && $hoverTime <= to ? x($hoverTime) : null);
 
+  // The baseline a tick label is drawn at (clamped like the markup below).
+  const tickBaseline = (v: number) => Math.min(height - 1, Math.max(8, y(v) + 3));
+
+  /**
+   * Drops tick labels whose baselines would collide: when the plot scale is
+   * much larger than the tick values (a PCIe ceiling far below a retained
+   * traffic peak), adjacent labels can land a few px apart and overlap.
+   * Keeps the first label on each edge and skips later ones within 10px of
+   * a kept label; the tick rows are otherwise unchanged.
+   */
+  function keepSpaced(ticks: AxisTick[]): AxisTick[] {
+    const kept: number[] = [];
+    return ticks.filter((t) => {
+      const b = tickBaseline(t.at);
+      if (kept.some((k) => Math.abs(k - b) < 10)) return false;
+      kept.push(b);
+      return true;
+    });
+  }
+
+  const leftTickLabels = $derived(keepSpaced(leftTicks));
+  const rightTickLabels = $derived(keepSpaced(rightTicks));
+
   function onMove(e: PointerEvent) {
     const rect = (e.currentTarget as SVGElement).getBoundingClientRect();
     const f = (e.clientX - rect.left) / rect.width;
@@ -121,6 +166,19 @@
       onpointerleave={() => hoverTime.set(null)}
     >
       <line x1="0" x2={width} y1={height - 0.5} y2={height - 0.5} class="stroke-[var(--perf-grid)]" />
+      {#each leftTickLabels as t, i (`l${i}`)}
+        <text x="2" y={Math.min(height - 1, Math.max(8, y(t.at) + 3))} class="fill-muted-foreground text-[9px]"
+          >{t.label}</text
+        >
+      {/each}
+      {#each rightTickLabels as t, i (`r${i}`)}
+        <text
+          x={width - 2}
+          y={Math.min(height - 1, Math.max(8, y(t.at) + 3))}
+          text-anchor="end"
+          class="fill-muted-foreground text-[9px]">{t.label}</text
+        >
+      {/each}
       {#each refs as r (r.value)}
         <line x1="0" x2={width} y1={y(r.value)} y2={y(r.value)} class="stroke-[var(--perf-ref)]" />
         {#if r.label}

@@ -90,6 +90,7 @@ func TestConfig_SchemaChecksMonitorSettings(t *testing.T) {
 		`{"use":"nvidia-smi","settings":{"path":"/usr/bin/nvidia-smi","disableIdlePause":true}}`,
 		`{"use":"sysfs"}`,
 		`{"use":"xpu-smi","settings":{"path":"/usr/bin/xpu-smi"}}`,
+		`{"use":"dmon","settings":{"path":"/usr/bin/nvidia-smi","every":"10s","disableIdlePause":true}}`,
 		`{"use":"testdata-smi","settings":{"gpus":4,"scenario":"split","omit":["gpu.fan"],"backfill":false}}`,
 	} {
 		if err := validate(ok); err != nil {
@@ -104,6 +105,7 @@ func TestConfig_SchemaChecksMonitorSettings(t *testing.T) {
 		`{"use":"rocm-smi","extra":1}`,
 		`{"use":"sysfs","settings":{"path":"/x"}}`,
 		`{"use":"xpu-smi","settings":{"device":"x"}}`,
+		`{"use":"dmon","settings":{"device":"x"}}`,
 		`{"use":"testdata-smi","settings":{"scenario":"busy"}}`,
 		`{"use":"testdata-smi","settings":{"gpus":17}}`,
 	} {
