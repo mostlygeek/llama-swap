@@ -619,8 +619,9 @@ type messageEnvelope struct {
 // serveSSE streams messages to the client as Server-Sent Events until the
 // client disconnects or the server shuts down. setup subscribes to the events
 // the stream carries, queues any initial payload with send, and returns a
-// function that unsubscribes. name identifies the handler in drop warnings.
-func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, setup func(send func(messageEnvelope)) (unsubscribe func())) {
+// function that unsubscribes. A non-nil modelChanges requests the model
+// listing at startup and whenever a change is signalled.
+func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, modelChanges <-chan struct{}, setup func(send func(messageEnvelope)) (unsubscribe func())) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -637,6 +638,7 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, s
 	// internal/event already has a 50K event buffer
 	// a 1K message buffer should be enough, watch the logs for the warning that the sendBuffer is full
 	sendBuffer := make(chan messageEnvelope, 1024)
+	resync := make(chan struct{}, 1)
 	ctx, cancel := uiSessionStreamContext(r)
 	defer cancel()
 
@@ -662,7 +664,25 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, s
 		}
 	}()
 
+	// Full snapshots and activity refreshes can supersede a pending
+	// update of the same type. The UI reads activity from the store.
+	var pendingMu sync.Mutex
+	pending := make(map[messageType]messageEnvelope)
 	send := func(msg messageEnvelope) {
+		switch msg.Type {
+		case msgTypeModelStatus, msgTypePause, msgTypeProfile, msgTypeUIConfig, msgTypeActivity:
+			pendingMu.Lock()
+			defer pendingMu.Unlock()
+			if _, waiting := pending[msg.Type]; !waiting {
+				select {
+				case sendBuffer <- msg:
+					return
+				default:
+				}
+			}
+			pending[msg.Type] = msg
+			return
+		}
 		select {
 		case sendBuffer <- msg:
 		case <-ctx.Done():
@@ -670,28 +690,81 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, s
 				reportCancelled(n)
 			}
 		default:
+			// A lost remove may be the last update for this request.
+			if msg.Type == msgTypeInFlight {
+				select {
+				case resync <- struct{}{}:
+				default:
+				}
+			}
 			if n, ok := dropped.Add(); ok {
 				reportDropped(n)
 			}
 		}
 	}
 
-	defer setup(send)()
+	// Rejoin the tail so stale queued values cannot overtake a newer one.
+	refill := func() {
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		for kind, msg := range pending {
+			select {
+			case sendBuffer <- msg:
+				delete(pending, kind)
+			default:
+				return
+			}
+		}
+	}
 
+	write := func(msg messageEnvelope) {
+		data, err := json.Marshal(msg)
+		if err != nil {
+			return
+		}
+		fmt.Fprintf(w, "event:message\ndata:%s\n\n", data)
+		flusher.Flush()
+	}
+	writeModels := func() {
+		if data, err := json.Marshal(s.modelStatus()); err == nil {
+			write(messageEnvelope{Type: msgTypeModelStatus, Data: string(data)})
+		}
+	}
+
+	defer setup(send)()
+	if modelChanges != nil {
+		writeModels()
+	}
+	var stale int
 	for {
+		var msg messageEnvelope
 		select {
 		case <-ctx.Done():
 			return
 		case <-s.shutdownCtx.Done():
 			return
-		case msg := <-sendBuffer:
-			data, err := json.Marshal(msg)
+		case <-modelChanges:
+			writeModels()
+			continue
+		case <-resync:
+			// The snapshot supersedes only in-flight messages already queued.
+			// Preserve other events and any new updates arriving after this point.
+			stale = len(sendBuffer)
+			data, err := json.Marshal(s.inflight.Current())
 			if err != nil {
 				continue
 			}
-			fmt.Fprintf(w, "event:message\ndata:%s\n\n", data)
-			flusher.Flush()
+			msg = messageEnvelope{Type: msgTypeInFlight, Data: string(data)}
+		case msg = <-sendBuffer:
+			refill()
+			if stale > 0 {
+				stale--
+				if msg.Type == msgTypeInFlight {
+					continue
+				}
+			}
 		}
+		write(msg)
 	}
 }
 
@@ -699,17 +772,19 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, s
 // requests, UI config, profile and pause changes) to the client as Server-Sent
 // Events. Log data has its own stream, handleAPILogEvents.
 func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
-	s.serveSSE(w, r, "handleAPIEvents", func(send func(messageEnvelope)) func() {
+	// The model list is a full snapshot. While a client is catching up,
+	// queue a single refresh and read current state when it can write again.
+	modelChanges := make(chan struct{}, 1)
+	s.serveSSE(w, r, "handleAPIEvents", modelChanges, func(send func(messageEnvelope)) func() {
 		// Events arrive on their own goroutines, alongside the initial payload.
 		// Reading a state and queueing it under one lock keeps an older
 		// snapshot from being queued after a newer one.
 		var snapshotMu sync.Mutex
 
 		sendModels := func() {
-			snapshotMu.Lock()
-			defer snapshotMu.Unlock()
-			if data, err := json.Marshal(s.modelStatus()); err == nil {
-				send(messageEnvelope{Type: msgTypeModelStatus, Data: string(data)})
+			select {
+			case modelChanges <- struct{}{}:
+			default:
 			}
 		}
 		sendActivity := func(id int) {
@@ -772,7 +847,6 @@ func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// initial payload
-		sendModels()
 		sendUIConfig()
 		sendProfile()
 		sendPause()
@@ -805,7 +879,7 @@ func (s *Server) handleAPILogEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	_, skipHistory := query["no-history"]
 
-	s.serveSSE(w, r, "handleAPILogEvents", func(send func(messageEnvelope)) func() {
+	s.serveSSE(w, r, "handleAPILogEvents", nil, func(send func(messageEnvelope)) func() {
 		sendLogData := func(source logmon.StreamID, data []byte) {
 			if j, err := json.Marshal(map[string]string{"source": string(source), "data": string(data)}); err == nil {
 				send(messageEnvelope{Type: msgTypeLogData, Data: string(j)})

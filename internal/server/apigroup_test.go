@@ -4,16 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/event"
 	"github.com/mostlygeek/llama-swap/internal/hw"
+	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/process"
 	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
@@ -625,6 +630,86 @@ func TestServer_APIPerformance_Unavailable(t *testing.T) {
 	}
 }
 
+// Hold the first flush while the server processes several progress reports.
+type heldModelWriter struct {
+	*httptest.ResponseRecorder
+	resume chan struct{}
+}
+
+func (w *heldModelWriter) Flush() {
+	w.ResponseRecorder.Flush()
+	<-w.resume
+}
+
+func TestServer_APIEvents_CoalescesModelChanges(t *testing.T) {
+	local := newStubRouter([]string{"a"}, "")
+	local.running = map[string]process.ProcessState{"a": process.StateStarting}
+	s := newTestServer(local, newStubRouter(nil, ""))
+	defer s.store.Close()
+	defer s.shutdownFn()
+	s.cfg.Models = map[string]config.ModelConfig{"a": {}}
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s.shutdownCtx = ctx
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/events", nil)
+		w := &heldModelWriter{httptest.NewRecorder(), make(chan struct{})}
+		go s.handleAPIEvents(w, req)
+		synctest.Wait()
+
+		for _, msg := range []string{"phase-one", "phase-two", "phase-three"} {
+			local.loading = map[string]*process.LoadingProgress{"a": {Message: msg}}
+			event.Emit(swaputil.ProcessLoadingEvent{ProcessName: "a", Message: msg})
+			synctest.Wait()
+		}
+
+		close(w.resume)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+
+		got := w.Body.String()
+		if strings.Count(got, "modelStatus") != 2 || !strings.Contains(got, "phase-three") {
+			t.Errorf("want initial and latest status only, got %s", got)
+		}
+	})
+}
+
+func TestServer_SSEKeepsActivityRefresh(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	defer s.store.Close()
+	defer s.shutdownFn()
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s.shutdownCtx = ctx
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(ctx, "GET", "/api/events", nil)
+		go s.serveSSE(w, r, "events", nil, func(send func(messageEnvelope)) func() {
+			// Fill the buffer before the writer starts draining it.
+			for range 1024 {
+				send(messageEnvelope{Type: msgTypeInFlight, Data: "{}"})
+			}
+			send(messageEnvelope{Type: msgTypeActivity, Data: "{\"id\":1}"})
+			send(messageEnvelope{Type: msgTypeActivity, Data: "{\"id\":2}"})
+			return func() {}
+		})
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+
+		body := w.Body.String()
+		if n := strings.Count(body, "\"type\":\"inflight\""); n != 1024 {
+			t.Errorf("in-flight updates = %d, want 1024", n)
+		}
+		if strings.Count(body, "\"type\":\"activity\"") != 1 || !strings.Contains(body, "\\\"id\\\":2") {
+			t.Error("latest activity refresh was not delivered after the queue drained")
+		}
+	})
+}
+
 func TestServer_APIEvents_InitialPayload(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
 	s.cfg.UI.Activity.SessionID = []string{"X-Trace-ID"}
@@ -760,4 +845,104 @@ func TestServer_APILogEvents_InvalidStream(t *testing.T) {
 			t.Errorf("%s: status = %d, want 400", target, w.Code)
 		}
 	}
+}
+
+func TestServer_SSERecoversDroppedInflightRemove(t *testing.T) {
+	proxy := logmon.NewWriter(io.Discard)
+	defer proxy.Close()
+	s := &Server{
+		shutdownCtx: context.Background(),
+		logs:        &logmon.Group{ProxyLogs: proxy},
+		inflight:    newInflightTracker(),
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		r := httptest.NewRequestWithContext(ctx, "GET", "/api/events", nil)
+		w := httptest.NewRecorder()
+		go s.serveSSE(w, r, "events", nil, func(send func(messageEnvelope)) func() {
+			// Fill the per-client queue before the writer starts draining it.
+			for range 1023 {
+				send(messageEnvelope{Type: msgTypeActivity, Data: "{}"})
+			}
+			send(messageEnvelope{Type: msgTypeInFlight, Data: `{"operation":"upsert","request":{"id":"finished"}}`})
+			send(messageEnvelope{Type: msgTypeInFlight, Data: `{"operation":"remove","id":"finished"}`})
+			return func() {}
+		})
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		var last swaputil.InFlightRequestsEvent
+		var activities int
+		for line := range strings.Lines(w.Body.String()) {
+			data, ok := strings.CutPrefix(line, "data:")
+			if !ok {
+				continue
+			}
+			var msg messageEnvelope
+			if err := json.Unmarshal([]byte(data), &msg); err != nil {
+				t.Fatal(err)
+			}
+			switch msg.Type {
+			case msgTypeActivity:
+				activities++
+			case msgTypeInFlight:
+				last = swaputil.InFlightRequestsEvent{}
+				if err := json.Unmarshal([]byte(msg.Data), &last); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if activities != 1023 {
+			t.Fatalf("got %d activity messages, want 1023", activities)
+		}
+		if last.Operation != inflightOperationSnapshot || len(last.Requests) != 0 {
+			t.Fatalf("expected final empty snapshot, got %+v", last)
+		}
+	})
+}
+
+func TestServer_SSEKeepsLatestSnapshots(t *testing.T) {
+	proxy := logmon.NewWriter(io.Discard)
+	defer proxy.Close()
+	s := &Server{shutdownCtx: context.Background(), logs: &logmon.Group{ProxyLogs: proxy}}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		r := httptest.NewRequestWithContext(ctx, "GET", "/api/events", nil)
+		w := httptest.NewRecorder()
+		types := []messageType{msgTypeModelStatus, msgTypePause, msgTypeProfile, msgTypeUIConfig}
+		go s.serveSSE(w, r, "events", nil, func(send func(messageEnvelope)) func() {
+			for _, kind := range types {
+				send(messageEnvelope{Type: kind, Data: "initial"})
+			}
+			for range 1024 - len(types) {
+				send(messageEnvelope{Type: msgTypeActivity, Data: "{}"})
+			}
+			for _, kind := range types {
+				send(messageEnvelope{Type: kind, Data: "old"})
+				send(messageEnvelope{Type: kind, Data: "current"})
+			}
+			return func() {}
+		})
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		got := map[messageType][]string{}
+		for line := range strings.Lines(w.Body.String()) {
+			if data, ok := strings.CutPrefix(line, "data:"); ok {
+				var msg messageEnvelope
+				if err := json.Unmarshal([]byte(data), &msg); err != nil {
+					t.Fatal(err)
+				}
+				got[msg.Type] = append(got[msg.Type], msg.Data)
+			}
+		}
+		for _, kind := range types {
+			if updates := got[kind]; len(updates) != 2 || updates[0] != "initial" || updates[1] != "current" {
+				t.Errorf("%s updates = %v, want initial followed by current", kind, updates)
+			}
+		}
+		if n := len(got[msgTypeActivity]); n != 1024-len(types) {
+			t.Errorf("activities = %d, want %d", n, 1024-len(types))
+		}
+	})
 }
