@@ -228,6 +228,7 @@ func main() {
 		slog.Error("failed to create loggers", "error", err)
 		os.Exit(1)
 	}
+	defer logs.UpstreamLogs.Close()
 	proxyLog := logs.ProxyLogs
 
 	applyLogSettings := func(cfg config.Config) {

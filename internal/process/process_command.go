@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -466,6 +469,36 @@ func (p *ProcessCommand) run() {
 	}
 }
 
+// A custom stop can leave a daemon asleep while its proxy exits. If
+// exec.Cmd owns the copy, Wait blocks on the daemon's inherited pipes
+// and the unload timer can kill the whole group after a successful stop.
+func (p *ProcessCommand) startLogged(cmd *exec.Cmd) error {
+	if p.config.CmdStop == "" || runtime.GOOS == "windows" {
+		cmd.Stdout, cmd.Stderr = p.processLogger, p.processLogger
+		return cmd.Start()
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	cmd.Stdout, cmd.Stderr = w, w
+	if err := cmd.Start(); err != nil {
+		r.Close()
+		return err
+	}
+	output, proxy, id := p.processLogger, p.proxyLogger, p.id
+	go func() {
+		defer r.Close()
+		stop := context.AfterFunc(output.OutputContext(), func() { r.Close() })
+		defer stop()
+		if _, err := io.Copy(output, r); err != nil && !errors.Is(err, os.ErrClosed) {
+			proxy.Debugf("<%s> copying process output: %v", id, err)
+		}
+	}()
+	return nil
+}
+
 func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout time.Duration) startResult {
 	p.detected.Store(nil)
 	if p.config.Proxy == "" {
@@ -543,8 +576,6 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	// process exit (see killProcess).
 	cmdCtx, cmdCancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(cmdCtx, args[0], args[1:]...)
-	cmd.Stderr = p.processLogger
-	cmd.Stdout = p.processLogger
 	cmd.Env = append(cmd.Environ(), p.config.Env...)
 	cmd.Cancel = func() error { return p.sendStopSignal(cmd) }
 	cmd.WaitDelay = p.waitDelay
@@ -553,7 +584,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	p.proxyLogger.Debugf("<%s> Executing start command: %s, env: %s", p.id, strings.Join(args, " "), strings.Join(p.config.Env, ", "))
 
 	cmdDone := make(chan struct{})
-	if err := cmd.Start(); err != nil {
+	if err := p.startLogged(cmd); err != nil {
 		cmdCancel()
 		return startResult{err: fmt.Errorf("failed to start command '%s': %w", strings.Join(args, " "), err)}
 	}

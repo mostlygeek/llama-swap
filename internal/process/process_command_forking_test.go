@@ -418,3 +418,80 @@ func killChildFromPidFile(pidFile string) {
 	}
 	_ = proc.Kill()
 }
+
+func TestProcessCommand_CmdStopKeepsDaemonOutput(t *testing.T) {
+	testDaemonOutput(t, false)
+}
+
+func TestProcessCommand_DaemonOutputAfterReload(t *testing.T) {
+	testDaemonOutput(t, true)
+}
+
+func testDaemonOutput(t *testing.T, reload bool) {
+	t.Helper()
+	// A custom stop can put a daemon to sleep and stop only its proxy.
+	// The daemon still owns the proxy's stdout and stderr when it wakes.
+	dir := t.TempDir()
+	wake := filepath.Join(dir, "wake")
+	script := filepath.Join(dir, "proxy.sh")
+	body := `(
+  printf 'daemon-%s\n' ready
+  for i in {1..250}; do
+    if [ -e "$1" ]; then
+      printf 'daemon-%s\n' awake
+      printf 'daemon-%s\n' resumed >&2
+      exit 0
+    fi
+    sleep .02
+  done
+) &
+wait
+`
+	if err := os.WriteFile(script, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	logs := &syncBuffer{}
+	proxy := logmon.NewWriter(io.Discard)
+	defer proxy.Close()
+	ctx, retire := context.WithCancel(t.Context())
+	defer retire()
+	var output io.Writer = logs
+	if reload {
+		upstream := logmon.NewWriter(logs)
+		defer upstream.Close()
+		output = upstream
+	}
+	p, err := New(ctx, t.Name(), config.ModelConfig{
+		Cmd:           fmt.Sprintf("/bin/bash %q %q", script, wake),
+		CmdStop:       "kill -TERM ${PID}",
+		Proxy:         fmt.Sprintf("http://127.0.0.1:%d", getFreePort(t)),
+		CheckEndpoint: "none",
+	}, logmon.NewWriter(output), proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := runAsync(t, p)
+	if !waitForLog(logs, "daemon-ready") {
+		t.Fatal("daemon did not start")
+	}
+	if err := p.Stop(400 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-run:
+	case <-time.After(testReturnTimeout):
+		t.Fatal("proxy did not stop")
+	}
+	if reload {
+		// The old router closes its model monitor. The service keeps its
+		// upstream log across reloads, and the daemon still writes there.
+		retire()
+		waitForState(t, p, StateShutdown)
+	}
+	if err := os.WriteFile(wake, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForLog(logs, "daemon-awake", "daemon-resumed") {
+		t.Errorf("daemon output lost after custom stop: %s", logs.String())
+	}
+}
