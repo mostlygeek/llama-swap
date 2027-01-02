@@ -294,8 +294,37 @@ Top-level `context_window` is the discovered value and
 look under `meta.llamaswap`. Metadata is the same before and after discovery.
 
 llama-swap adds a few keys of its own to `meta.llamaswap` (`type`, `aliases`,
-`upstream`, and `modelID` on alias entries). If your `metadata` uses one of
+`upstream`, `modelID` on alias entries, and `strategy`, `targets` and `target`
+on selector entries). If your `metadata` uses one of
 those names, llama-swap's value wins.
+
+## Selectors in model listings
+
+A selector's entry takes its capabilities from the model a request to it would
+reach right now, so a client that reads `context_length` off `/v1/models` gets
+the window of the model it will actually talk to, and the reasoning fields
+(`reasoning`, `reasoning_options`, `meta.llamaswap.reasoning`) carry that
+model's effort levels:
+
+```json
+{
+  "id": "coding-model",
+  "context_length": 131072,
+  "meta": {
+    "llamaswap": { "type": "selector", "strategy": "warm", "target": "qwen3-coder-30b", "targets": ["gpt-oss-120b", "qwen3-coder-30b"] },
+    "n_ctx": 131072
+  }
+}
+```
+
+The target is the active profile's pin for the selector (a pin naming another
+selector takes that selector's `pin` or `warm` pick), else the `pin` or `warm`
+strategy's pick. Discovered capabilities count as on the target's own entry.
+The target moves with them: re-read the listing after a model swap or a
+profile change. Without a profile pin, `spillover` and `fit` selectors choose
+per request and carry no capabilities. Only a local target lends its
+capabilities: a peer target such as `p/m` is named in `meta.llamaswap.target`,
+but its context window and features stay on the peer's own entry.
 
 ## How the Playground uses this
 

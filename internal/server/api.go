@@ -401,12 +401,21 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		if selector.Strategy == config.SelectorStrategyFit {
 			internalMetadata["no_evict"] = selector.Settings.NoEvict
 		}
+		// The selector publishes the capabilities (context window included) of the
+		// model a request to it would reach now, so a client reads them off its row.
+		caps := config.ModelCapConfig{}
+		if target := s.selectorListTarget(selectorID, selector, running); target != "" {
+			internalMetadata["target"] = target
+			if modelID, local := s.cfg.RealModelName(target); local {
+				caps = s.resolveCapabilities(r.Context(), modelID, s.cfg.Models[modelID])
+			}
+		}
 		data = append(data, newRecord(
 			selectorID,
 			selector.Name,
 			selector.Description,
 			selector.Metadata,
-			config.ModelCapConfig{},
+			caps,
 			status,
 			internalMetadata,
 		))
@@ -976,4 +985,32 @@ func (s *Server) grantedModelID(name string) string {
 		return config.PeerModelFQN(peerID, peerModel)
 	}
 	return name
+}
+
+// selectorListTarget names the model a request to the selector would reach
+// now: the active profile's pin for it, else the pin or warm strategy's pick.
+// A pin naming another selector resolves through that selector's strategy, as
+// a request does after the profile rewrite; an empty pin names none.
+// The spillover and fit strategies pick per request, so they name none.
+func (s *Server) selectorListTarget(selectorID string, selector config.SelectorConfig, running map[string]process.ProcessState) string {
+	if profile, ok := s.cfg.Profiles[s.ActiveProfile()]; ok {
+		if pinned, ok := profile.Pins[selectorID]; ok {
+			if next, isSelector := s.cfg.Selectors[pinned]; isSelector {
+				return selectorStrategyTarget(s.cfg, next, running)
+			}
+			return pinned
+		}
+	}
+	return selectorStrategyTarget(s.cfg, selector, running)
+}
+
+func selectorStrategyTarget(cfg config.Config, selector config.SelectorConfig, running map[string]process.ProcessState) string {
+	var target string
+	switch selector.Strategy {
+	case config.SelectorStrategyPin:
+		target, _ = strategyPin(selector)
+	case config.SelectorStrategyWarm:
+		target, _ = strategyWarm(cfg, selector, running)
+	}
+	return target
 }
