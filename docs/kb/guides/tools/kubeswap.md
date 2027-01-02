@@ -4,7 +4,7 @@ summary: Use the kubeswap wrapper as cmd/cmdStop so llama-swap starts and stops 
 category: guides
 tags: [kubernetes, kubeswap, deployment, k8s, operator, pod, namespace, pvc, gpu, dra, resourceclaim, multi-backend, sd-server, whisper-server, audiocpp_server]
 config_keys: [models.*.cmd, models.*.cmdStop, models.*.proxy, models.*.checkEndpoint, models.*.capabilities, healthCheckTimeout, unloadTimeout, routing]
-updated: 2026-12-22
+updated: 2026-12-31
 ---
 
 # Running inference servers in Kubernetes with kubeswap
@@ -69,7 +69,8 @@ there. No macro holds the namespace, so it stays literal.
 Key flags:
 
 - `--listen 127.0.0.1:${PORT}` — where the wrapper proxies; `${PORT}` is
-  llama-swap's assigned port.
+  llama-swap's assigned port. Websockets such as `/v1/realtime` pass through
+  too.
 - `--command <binary>` — override the image entrypoint and run the chosen
   server binary. The unified image's entrypoint runs llama-swap itself
   (the head-end), so kubeswap models need this: `llama-server`,
