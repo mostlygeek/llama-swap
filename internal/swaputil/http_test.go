@@ -1206,7 +1206,7 @@ func BenchmarkRequestModelRewrite(b *testing.B) {
 	}
 }
 
-func TestExtractModelReusesUnreadBody(t *testing.T) {
+func TestExtractModel_ReusesUnreadBody(t *testing.T) {
 	const body = `{"model":"public"}`
 	r := httptest.NewRequest(http.MethodPost, "/v1/completions", strings.NewReader(" "+body))
 	r.Header.Set("Content-Type", "application/json")
@@ -1228,7 +1228,7 @@ func TestExtractModelReusesUnreadBody(t *testing.T) {
 	}
 }
 
-func TestExtractModelRespectsWrappedBody(t *testing.T) {
+func TestExtractModel_RespectsWrappedBody(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/completions", strings.NewReader(`{"model":"public"}`))
 	r.Header.Set("Content-Type", "application/json")
 	if _, err := ExtractModel(r); err != nil {
