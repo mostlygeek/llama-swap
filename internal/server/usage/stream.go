@@ -3,6 +3,7 @@ package usage
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/hint"
@@ -21,10 +22,11 @@ type Stream struct {
 	start    time.Time
 	upstream func() (u hint.Upstream, known bool)
 
-	parser  usageParser // nil until the upstream is known
-	buf     []byte      // received, not yet parsed
-	scanned int         // length of buf known to hold no newline
-	err     error       // a parser panicked; the rest is ignored
+	lastError string
+	parser    usageParser // nil until the upstream is known
+	buf       []byte      // received, not yet parsed
+	scanned   int         // length of buf known to hold no newline
+	err       error       // a parser panicked; the rest is ignored
 }
 
 // NewStream returns a Stream for a response to path, for a request that began
@@ -72,7 +74,9 @@ func (s *Stream) Usage() (u Usage, err error) {
 	s.parseLines()
 	s.parseLine(s.buf)
 	s.buf = nil
-	if u = s.parser.usage(); !u.Found {
+	u = s.parser.usage()
+	u.StreamError = s.lastError
+	if !u.Found && u.StreamError == "" {
 		return Usage{}, fmt.Errorf("no valid JSON data found in stream")
 	}
 	return u, nil
@@ -119,5 +123,22 @@ func (s *Stream) parseLine(line []byte) {
 	if len(data) == 0 || bytes.Equal(data, sseDone) || !gjson.ValidBytes(data) {
 		return
 	}
-	s.parser.event(gjson.ParseBytes(data))
+	ev := gjson.ParseBytes(data)
+	s.lastError = streamError(ev)
+	s.parser.event(ev)
+}
+
+// Only the top-level error counts. A later JSON event clears it.
+func streamError(ev gjson.Result) string {
+	if !strings.Contains(ev.Raw, `"error"`) {
+		return ""
+	}
+	message := ev.Get("error")
+	if message.IsObject() {
+		message = message.Get("message")
+	}
+	if message.Type != gjson.String {
+		return ""
+	}
+	return strings.TrimSpace(message.String())
 }
