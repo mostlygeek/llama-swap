@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
+	"github.com/mostlygeek/llama-swap/internal/store"
 )
 
 func TestConfigureTailcatListener_RequiresModels(t *testing.T) {
@@ -274,7 +275,8 @@ func TestGuardReload_CoalescesChangesDuringCleanup(t *testing.T) {
 }
 
 func TestStoreHandle_WaitsForLastRequest(t *testing.T) {
-	h, err := openStore(storePaths{})
+	var stores storePool
+	h, err := stores.open(storePaths{})
 	require.NoError(t, err)
 	ctx := t.Context()
 	// Two requests can belong to different server instances sharing the
@@ -294,14 +296,58 @@ func TestStoreHandle_WaitsForLastRequest(t *testing.T) {
 }
 
 func TestStorePaths_EquivalentFiles(t *testing.T) {
+	var stores storePool
 	dir := t.TempDir()
 	t.Chdir(dir)
 	a := storePaths{activity: filepath.Join(dir, "rows.db"), captures: filepath.Join(dir, "body.db")}
-	h, err := openStore(a)
+	h, err := stores.open(a)
 	require.NoError(t, err)
 	defer h.Close()
 	assert.True(t, a.sameFiles(storePaths{activity: "rows.db", captures: "./body.db"}))
 	assert.False(t, a.sameFiles(storePaths{activity: "rows.db"}))
 	assert.False(t, a.sameFiles(storePaths{activity: "new.db", captures: "body.db"}))
 	assert.True(t, storePaths{}.sameFiles(storePaths{}))
+}
+
+func TestStoreHandle_ReturnToRetiredFiles(t *testing.T) {
+	var stores storePool
+	dir := t.TempDir()
+	a := storePaths{activity: filepath.Join(dir, "a.db"), captures: filepath.Join(dir, "a_captures.db")}
+	first, err := stores.open(a)
+	require.NoError(t, err)
+	first.retain()
+	defer first.release()
+	b, err := stores.open(storePaths{activity: filepath.Join(dir, "b.db")})
+	require.NoError(t, err)
+	require.NoError(t, first.Close())
+
+	t.Chdir(dir)
+	active, err := stores.open(storePaths{activity: "a.db", captures: "a_captures.db"})
+	require.NoError(t, err)
+	defer active.Close()
+	require.NoError(t, b.Close())
+
+	// The last response admitted before the switch still writes through first.
+	c := store.CaptureEntry{ID: "late", Data: []byte("old response")}
+	require.NoError(t, first.db.Captures().Put(t.Context(), c))
+	require.Equal(t, int64(len(c.Data)), active.db.Captures().Size().Compressed)
+	require.NoError(t, active.db.Captures().Prune(t.Context(), 1))
+	_, found, err := first.db.Captures().Get(t.Context(), c.ID)
+	require.NoError(t, err)
+	require.False(t, found)
+}
+
+func TestStoreHandle_ReleasedFilesAreReopened(t *testing.T) {
+	var stores storePool
+	paths := storePaths{activity: filepath.Join(t.TempDir(), "rows.db")}
+	first, err := stores.open(paths)
+	require.NoError(t, err)
+	first.retain()
+	require.NoError(t, first.Close())
+	require.NoError(t, first.release())
+	second, err := stores.open(paths)
+	require.NoError(t, err)
+	defer second.Close()
+	require.NotSame(t, first, second)
+	require.NoError(t, second.db.KeyValue().Set(t.Context(), "fresh", "ok"))
 }

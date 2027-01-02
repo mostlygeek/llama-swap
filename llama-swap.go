@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -145,39 +144,78 @@ func (p storePaths) sameFiles(other storePaths) bool {
 	return same(p.activity, other.activity) && same(p.captures, other.captures)
 }
 
-// A store can span several server reloads. Its owner holds one reference
-// until the paths change or the service stops. Each admitted HTTP request
-// keeps its store alive through the activity and capture writes that follow
-// the response, which can outlive the old router's shutdown.
-type storeHandle struct {
-	db      *sqlite.Store
-	refs    atomic.Int64
-	retired atomic.Bool
+// A reload can return to a file while a request on its previous server
+// is still finishing. Keep one handle per live pair so those late writes
+// update the same capture totals and use the current retention limits.
+type storePool struct {
+	mu   sync.Mutex
+	live map[*storeHandle]struct{}
 }
 
-func openStore(paths storePaths) (*storeHandle, error) {
+type storeHandle struct {
+	db      *sqlite.Store
+	paths   storePaths
+	last    *server.Server // only accessed by the serialized reload
+	pool    *storePool
+	refs    int
+	retired bool
+}
+
+// Only startup and the serialized reload open stores. Requests release
+// their references concurrently. In-memory databases have no file identity.
+func (p *storePool) open(paths storePaths) (*storeHandle, error) {
+	p.mu.Lock()
+	for h := range p.live {
+		if h.retired && paths.activity != "" && paths.sameFiles(h.paths) {
+			h.retired = false
+			h.refs++
+			p.mu.Unlock()
+			return h, nil
+		}
+	}
+	p.mu.Unlock()
+
 	db, err := sqlite.New(paths.activity, paths.captures)
 	if err != nil {
 		return nil, err
 	}
-	h := &storeHandle{db: db}
-	h.refs.Store(1)
+	h := &storeHandle{db: db, paths: paths, pool: p, refs: 1}
+	p.mu.Lock()
+	if p.live == nil {
+		p.live = make(map[*storeHandle]struct{})
+	}
+	p.live[h] = struct{}{}
+	p.mu.Unlock()
 	return h, nil
 }
 
-func (h *storeHandle) retain() { h.refs.Add(1) }
-
-// Close retires the owner's reference once, even if shutdown and
-// a reload both observed this store as active.
-func (h *storeHandle) Close() error {
-	if h.retired.Swap(true) {
-		return nil
-	}
-	return h.release()
+func (h *storeHandle) retain() {
+	h.pool.mu.Lock()
+	h.refs++
+	h.pool.mu.Unlock()
 }
 
-func (h *storeHandle) release() error {
-	if h.refs.Add(-1) == 0 {
+// Close drops the owner's reference once. Each admitted HTTP request
+// holds its own reference through its final activity and capture writes.
+func (h *storeHandle) Close() error   { return h.drop(true) }
+func (h *storeHandle) release() error { return h.drop(false) }
+
+func (h *storeHandle) drop(owner bool) error {
+	h.pool.mu.Lock()
+	if owner {
+		if h.retired {
+			h.pool.mu.Unlock()
+			return nil
+		}
+		h.retired = true
+	}
+	h.refs--
+	closeDB := h.refs == 0
+	if closeDB {
+		delete(h.pool.live, h)
+	}
+	h.pool.mu.Unlock()
+	if closeDB {
 		return h.db.Close()
 	}
 	return nil
@@ -395,7 +433,8 @@ func main() {
 	})
 
 	initialStorePaths := configStorePaths(cfg)
-	initialStore, err := openStore(initialStorePaths)
+	var stores storePool
+	initialStore, err := stores.open(initialStorePaths)
 	if err != nil {
 		slog.Error("failed to create store", "error", err)
 		os.Exit(1)
@@ -407,6 +446,7 @@ func main() {
 		initialStore.Close()
 		os.Exit(1)
 	}
+	initialStore.last = initialSrv
 	initialSrv.StartPreload()
 
 	// activeSrv is swapped atomically during hot reload.
@@ -502,7 +542,7 @@ func main() {
 		newStore := currentStore
 		storeChanged := !newStorePaths.sameFiles(currentStorePaths)
 		if storeChanged {
-			newStore, err = openStore(newStorePaths)
+			newStore, err = stores.open(newStorePaths)
 			if err != nil {
 				proxyLog.Warnf("failed to create new store during reload: %v", err)
 				return
@@ -530,9 +570,10 @@ func main() {
 		old := activeSrv
 		newSrv.WaitForLocalModels(old)
 		oldStore := activeStore
-		if !storeChanged {
-			newSrv.TakeOverRetention(old)
+		if newStore.last != nil {
+			newSrv.TakeOverRetention(newStore.last)
 		}
+		newStore.last = newSrv
 		activeSrv = newSrv
 		activeStore = newStore
 		activeStorePaths = newStorePaths

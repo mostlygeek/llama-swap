@@ -32,7 +32,7 @@ func TestStore_SharesActivity(t *testing.T) {
 		t.Fatal("only the activity file should determine row identity")
 	}
 	t.Chdir(dir)
-	for _, alias := range []string{"activity.db", "./activity.db"} {
+	for _, alias := range []string{"activity.db", "./activity.db", "file:activity.db", "activity.db?cache=private"} {
 		if !disk.SharesActivity(open(alias, "")) {
 			t.Fatalf("missed activity on the same file through %q", alias)
 		}

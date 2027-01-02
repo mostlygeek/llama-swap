@@ -83,7 +83,14 @@ func New(path, capturesPath string) (*Store, error) {
 	if !s.inMemory {
 		// Cache the file identity once. Activity events can arrive long after
 		// a reload changed the spelling of the path or retired the connection.
-		s.activityFile, err = os.Stat(strings.TrimSpace(path))
+		// The configured path can be a URI or include driver options.
+		// Use the filename SQLite resolved for its main database.
+		var file string
+		err = db.write.QueryRowContext(ctx, "SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&file)
+		if err != nil {
+			return fail(fmt.Errorf("resolve activity database: %w", err))
+		}
+		s.activityFile, err = os.Stat(file)
 		if err != nil {
 			return fail(fmt.Errorf("stat activity database: %w", err))
 		}
