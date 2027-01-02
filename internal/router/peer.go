@@ -37,7 +37,7 @@ type peerMember struct {
 	upstream hint.Upstream
 	// refresh hands the peer's catalog loop a manual refresh. It holds at
 	// most one, the pending one, so sends never block. nil for peers
-	// without model discovery.
+	// without an enabled catalog.
 	refresh chan *catalogRefresh
 	// pending is the manual refresh waiting for or being served by the
 	// catalog loop; concurrent callers share it. Guarded by refreshMu.
@@ -178,7 +178,7 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 			passthroughAuth: peer.EnablePassthroughAuth,
 			upstream:        hint.ForURL(peer.ProxyURL),
 		}
-		if peer.Catalog != nil {
+		if peer.Catalog != nil && !peer.CatalogDisabled() {
 			pp.refresh = make(chan *catalogRefresh, 1)
 		}
 		members = append(members, pp)

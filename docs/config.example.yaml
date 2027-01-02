@@ -1129,6 +1129,12 @@ peers:
       # - off by default so two llama-swap instances that peer with each
       #   other do not chain or loop model names
       transitive: false
+      # disabled: turn catalog fetching off entirely
+      # - optional, default: false
+      # - no live or cached catalog is fetched or applied, and manual
+      #   refreshes are no-ops; only plain model IDs in models route,
+      #   add/remove rules are ignored and no metadata is attached
+      disabled: false
     models:
       - add qwen
       - remove embed

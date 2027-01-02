@@ -204,6 +204,44 @@ peers:
 	assert.Equal(t, false, reasoning["mandatory"])
 }
 
+func TestPeer_CatalogDisabled(t *testing.T) {
+	peer := newCatalogPeer(t, testCatalog)
+	cfg := loadPeerConfig(t, `
+peers:
+  kitchen:
+    proxy: `+peer.URL+`
+    catalog:
+      disabled: true
+    models:
+      - static
+      - add qwen
+`)
+	cache := newMemCache()
+	require.NoError(t, cache.Set(context.Background(), store.CacheEntry{
+		Key:       peerCatalogCacheKey("kitchen", cfg.Peers["kitchen"]),
+		Data:      []byte(`{"data":[{"id":"cached-model"}]}`),
+		Timestamp: time.Now(),
+	}))
+	changed := make(chan string, 1)
+	pr := startPeer(t, cfg, cache, func(id string) { changed <- id })
+
+	// Give a stray fetch a chance to run, then check nothing happened:
+	// no live fetch, no cached catalog, no discovery, only the static ID.
+	time.Sleep(200 * time.Millisecond)
+	assert.Zero(t, peer.fetches.Load(), "disabled catalog must not fetch")
+	assert.True(t, pr.Handles("static"))
+	assert.False(t, pr.Handles("qwen-8b"))
+	assert.False(t, pr.Handles("cached-model"))
+	assert.Empty(t, pr.CatalogStatus())
+	_, ok := cfg.PeerModelRecord("kitchen", "static")
+	assert.False(t, ok, "no catalog metadata when disabled")
+
+	refreshed, err := pr.RefreshCatalog(context.Background(), "kitchen")
+	require.NoError(t, err)
+	assert.False(t, refreshed)
+	assert.Zero(t, peer.fetches.Load(), "manual refresh must not fetch")
+}
+
 func TestPeer_CatalogTransitive(t *testing.T) {
 	peer := newCatalogPeer(t, testCatalog)
 	cfg := loadPeerConfig(t, `

@@ -3,7 +3,7 @@ title: Route to remote peers
 summary: Expose models from another llama-swap host or API provider, listed by hand or discovered from the peer's model list.
 category: guides
 tags: [peers, remote, networking, discovery, catalog]
-config_keys: [peers, peers.*.proxy, peers.*.apiKey, peers.*.models, peers.*.catalog, peers.*.catalog.path, peers.*.catalog.refresh, peers.*.catalog.limit, peers.*.catalog.transitive]
+config_keys: [peers, peers.*.proxy, peers.*.apiKey, peers.*.models, peers.*.catalog, peers.*.catalog.path, peers.*.catalog.refresh, peers.*.catalog.limit, peers.*.catalog.transitive, peers.*.catalog.disabled]
 updated: 2026-11-21
 ---
 
@@ -55,8 +55,14 @@ peers:
   has only plain IDs. Plain IDs receive the peer's catalog metadata (name,
   description, context length, capabilities and reasoning levels) when the
   list contains them; only `add` rules can add other models.
+- Set `catalog.disabled: true` to turn fetching off entirely: no live or
+  cached catalog is applied and manual refreshes are no-ops. Only plain
+  model IDs route; `add`/`remove` rules are ignored and no metadata is
+  attached. List every model you need in `models` for this to work.
 - Omitting `models` discovers everything the peer lists, like
-  `add .*`. Any `add` or `remove` rule turns model discovery on.
+  `add .*`, unless `catalog.disabled: true` is set, in which case the
+  list stays empty and plain IDs must be listed explicitly. Any `add`
+  or `remove` rule turns model discovery on.
 - Peer models appear in `/v1/models` with the peer's name, description,
   context length and capabilities, and update without a restart.
 - Peers that are themselves llama-swap list their own peers' models and

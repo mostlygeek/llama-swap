@@ -28,7 +28,7 @@ type PeerConfig struct {
 
 	// Catalog fetches the peer's model list. Peers with rules use it to
 	// discover models; literal-only peers use it to attach catalog metadata
-	// to their models.
+	// to their models. Disabled leaves only the literal models routable.
 	Catalog *PeerCatalogConfig `yaml:"catalog,omitempty"`
 
 	// catalogImplicit marks the catalog default added to a peer that only

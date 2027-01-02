@@ -28,6 +28,10 @@ type PeerCatalogConfig struct {
 	// Transitive imports entries the peer itself proxies from its own peers,
 	// and its aliases. They are skipped by default.
 	Transitive bool `yaml:"transitive"`
+	// Disabled turns catalog fetching off entirely: no live or cached
+	// catalog is applied, and only literal model IDs route. Path, Refresh,
+	// Limit and Transitive have no effect while it is set.
+	Disabled bool `yaml:"disabled"`
 }
 
 const (
@@ -57,9 +61,11 @@ func parsePeerModelEntry(entry string) (kind, value string) {
 
 // normalizePeerModels validates the models list and enables the catalog.
 // Every peer fetches its catalog so literal models can carry the peer's
-// metadata; only add/remove rules turn discovery on.
+// metadata; only add/remove rules turn discovery on. A disabled catalog
+// fetches nothing, so an omitted models list stays empty instead of
+// defaulting to discovery.
 func normalizePeerModels(c *rawPeerConfig) error {
-	if len(c.Models) == 0 {
+	if len(c.Models) == 0 && !catalogDisabled(c.Catalog) {
 		// An omitted models list discovers everything the peer lists.
 		c.Models = []string{peerRuleAdd + " .*"}
 		if c.Catalog == nil {
@@ -123,11 +129,20 @@ func normalizePeerModels(c *rawPeerConfig) error {
 	return nil
 }
 
+// CatalogDisabled reports whether catalog fetching is disabled for the peer.
+func (c PeerConfig) CatalogDisabled() bool {
+	return catalogDisabled(c.Catalog)
+}
+
+func catalogDisabled(cat *PeerCatalogConfig) bool {
+	return cat != nil && cat.Disabled
+}
+
 // Discovery reports whether add/remove rules discover models from the
 // peer's catalog. Literal-only peers still fetch the catalog for metadata but
-// do not admit other models.
+// do not admit other models. A disabled catalog discovers nothing.
 func (c PeerConfig) Discovery() bool {
-	return !c.catalogImplicit && c.Catalog != nil
+	return !c.catalogImplicit && c.Catalog != nil && !catalogDisabled(c.Catalog)
 }
 
 // LiteralModels returns the models list entries that name a model, leaving
@@ -148,6 +163,10 @@ func (c PeerConfig) LiteralModels() []string {
 // matching IDs added before it. Regexes match anywhere in the ID.
 // Results beyond the catalog limit are dropped and counted in truncated.
 func (c PeerConfig) SelectCatalogModels(ids []string) (selected []string, truncated int) {
+	if catalogDisabled(c.Catalog) {
+		// A disabled catalog never supplies models; only literals route.
+		return nil, 0
+	}
 	chosen := make(map[string]struct{})
 	for _, entry := range c.Models {
 		kind, pattern := parsePeerModelEntry(entry)

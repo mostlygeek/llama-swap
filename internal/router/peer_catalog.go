@@ -57,7 +57,9 @@ type PeerCatalogStatus struct {
 	Dropped []string `json:"dropped,omitempty"`
 }
 
-// StartCatalog begins model discovery for every peer with a catalog. Cached
+// StartCatalog begins model discovery for every peer with an enabled catalog.
+// Disabled peers are skipped entirely: no cached catalog is applied and
+// nothing is fetched, so only their literal models route. Cached
 // catalogs are applied before it returns, so their models route right away;
 // live fetches then run in the background until the router shuts down.
 // Shutdown does not wait for them: cancelling shutdownCtx aborts a fetch in
@@ -73,7 +75,7 @@ func (r *Peer) StartCatalog(cache store.CacheRepository, onChange func(peerID st
 
 	for _, member := range r.members {
 		peer := r.cfg.Peers[member.peerID]
-		if peer.Catalog == nil {
+		if peer.Catalog == nil || peer.CatalogDisabled() {
 			continue
 		}
 		r.catalogMu.Lock()
@@ -181,6 +183,9 @@ func (r *Peer) RefreshCatalog(ctx context.Context, peerID string) (bool, error) 
 	member, ok := r.byID[peerID]
 	if !ok {
 		return false, ErrPeerNotFound
+	}
+	if r.cfg.Peers[peerID].CatalogDisabled() {
+		return false, nil
 	}
 	r.catalogMu.Lock()
 	_, started := r.catalogStatus[peerID]
