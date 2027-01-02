@@ -27,7 +27,6 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/mcptools/sourcecode"
 	"github.com/mostlygeek/llama-swap/internal/perf"
 	"github.com/mostlygeek/llama-swap/internal/router"
-	"github.com/mostlygeek/llama-swap/internal/server/async"
 	"github.com/mostlygeek/llama-swap/internal/store"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/mostlygeek/llama-swap/internal/tailcat"
@@ -92,7 +91,7 @@ type Server struct {
 	peer  router.PeerRouter
 
 	// tasks are the background tasks keeping their models loaded.
-	tasks *async.Tracker
+	tasks generationTrackers
 
 	mux     *http.ServeMux
 	handler http.Handler
@@ -343,7 +342,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		locks:         locks,
 		local:         local,
 		peer:          peer,
-		tasks:         async.NewTracker(logs.ProxyLogs),
+		tasks:         newGenerationTrackers(logs.ProxyLogs),
 		shutdownCtx:   shutdownCtx,
 		shutdownFn:    shutdownFn,
 	}

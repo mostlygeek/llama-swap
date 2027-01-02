@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -308,6 +310,53 @@ func inflightVideo(s *Server) *swaputil.InflightRequestEntry {
 	return nil
 }
 
+// Keep the old row visible while its final poll unwinds after replacement.
+type delayedPollJob struct {
+	id              string
+	polling, finish chan struct{}
+}
+
+func (j *delayedPollJob) ID() string                           { return j.id }
+func (j *delayedPollJob) Model() string                        { return "video" }
+func (j *delayedPollJob) Wait() time.Duration                  { return time.Minute }
+func (j *delayedPollJob) Cancel(context.Context) (bool, error) { return true, nil }
+func (j *delayedPollJob) Poll(ctx context.Context) (async.Status, error) {
+	close(j.polling)
+	<-ctx.Done()
+	<-j.finish
+	return async.Status{}, ctx.Err()
+}
+
+func TestServer_CancelReplacedInflightRow(t *testing.T) {
+	s, up := newVideoServer(t, 60)
+	old := &delayedPollJob{gjson.GetBytes(videoFixture(t, "create.json"), "id").String(), make(chan struct{}), make(chan struct{})}
+	release := sync.OnceFunc(func() { close(old.finish) })
+	defer release()
+	r, lease := router.WithLease(httptest.NewRequest("POST", "/v1/videos", nil))
+	s.trackTask(r, openAIVideos, old, async.Status{}, lease, nil)
+	select {
+	case <-old.polling:
+	case <-time.After(4 * time.Second):
+		t.Fatal("old job not polling")
+	}
+	row := inflightVideo(s)
+	require.NotNil(t, row)
+	path := createVideo(t, s)
+	require.Equal(t, path, "/v1/videos/"+old.id)
+	w := videoCall(s, "POST", "/api/inflight/"+row.ID+"/cancel", "")
+
+	require.Zero(t, up.deletes.Load())
+	require.Equal(t, http.StatusNotFound, w.Code)
+	release()
+	require.Eventually(t, func() bool {
+		rows := s.inflight.Current().Requests
+		return len(rows) == 1 && rows[0].Job != nil && rows[0].ID != row.ID
+	}, time.Second, 10*time.Millisecond)
+	active := inflightVideo(s)
+	require.Equal(t, 200, videoCall(s, "POST", "/api/inflight/"+active.ID+"/cancel", "").Code)
+	require.EqualValues(t, 1, up.deletes.Load())
+}
+
 func TestServer_VideoInflightCancel(t *testing.T) {
 	s, upstream := newVideoServer(t, 60)
 	path := createVideo(t, s)
@@ -417,16 +466,108 @@ func TestServer_VideoListedJobCanBeCancelled(t *testing.T) {
 		go func() {
 			for {
 				if row := inflightVideo(s); row != nil && row.Job.ID == id {
-					_, ok := s.tasks.Lookup(id)
+					_, ok := s.tasks[openAIVideos].Lookup(id)
 					tracked <- ok
 					return
 				}
 			}
 		}()
 		r, lease := router.WithLease(httptest.NewRequest("POST", "/v1/videos", nil))
-		s.trackTask(r, &generationJob{api: openAIVideos, id: id, model: "m", lease: lease}, async.Status{}, lease, nil)
+		s.trackTask(r, openAIVideos, &generationJob{api: openAIVideos, id: id, model: "m", lease: lease}, async.Status{}, lease, nil)
 		require.True(t, <-tracked, "listed before it was tracked")
-		s.tasks.Remove(id)
+		s.tasks[openAIVideos].Remove(id)
 		require.Eventually(t, func() bool { return inflightVideo(s) == nil }, 5*time.Second, time.Millisecond)
 	}
+}
+
+// Stall the reply to a second download after the original job released its
+// model. A new job can now start on the same server and reuse the ID.
+type pausedDownload struct {
+	*httptest.ResponseRecorder
+	started, resume chan struct{}
+}
+
+func (w *pausedDownload) Write(b []byte) (int, error) {
+	if w.Body.Len() == 0 {
+		close(w.started)
+		<-w.resume
+	}
+	return w.ResponseRecorder.Write(b)
+}
+
+func TestServer_VideoLateDownloadKeepsReplacement(t *testing.T) {
+	s, _ := newVideoServer(t, 60)
+	path := createVideo(t, s)
+	require.Equal(t, 200, videoCall(s, "GET", path+"/content", "").Code)
+	require.Eventually(t, func() bool { return inflightVideo(s) == nil }, time.Second, 10*time.Millisecond)
+
+	w := &pausedDownload{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.ServeHTTP(w, httptest.NewRequest("GET", path+"/content", nil))
+	}()
+	resume := sync.OnceFunc(func() { close(w.resume) })
+	defer resume()
+	select {
+	case <-w.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("download did not start")
+	}
+	require.Equal(t, path, createVideo(t, s))
+	replacement, ok := s.tasks[openAIVideos].Lookup(strings.TrimPrefix(path, "/v1/videos/"))
+	require.True(t, ok)
+	resume()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("download did not finish")
+	}
+	require.Equal(t, http.StatusOK, w.Code)
+	select {
+	case <-replacement.Done():
+		t.Fatal("a late download released the replacement job")
+	case <-time.After(300 * time.Millisecond):
+	}
+	require.Equal(t, http.StatusOK, videoCall(s, "GET", path+"/content", "").Code)
+	select {
+	case <-replacement.Done():
+	case <-time.After(time.Second):
+		t.Fatal("the replacement's own download did not release it")
+	}
+}
+
+func TestServer_GenerationIDsAreScopedByAPI(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+		case "/v1/videos", "/v1/videos/1":
+			w.Write([]byte(`{"id":"1","status":"completed"}`))
+		case "/v1/videos/1/content":
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Write([]byte("video"))
+		case "/sdcpp/v1/img_gen", "/sdcpp/v1/jobs/1":
+			w.Write([]byte(`{"id":"1","status":"queued"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	s := newVideoServerFor(t, 0, upstream.URL)
+	const body = `{"model":"video","prompt":"test"}`
+	require.Equal(t, 200, videoCall(s, "POST", "/v1/videos", body).Code)
+	require.Equal(t, "video", videoCall(s, "GET", "/v1/videos/1/content", "").Body.String())
+	// Collecting releases the slot, but the video can still be downloaded.
+	require.Eventually(t, func() bool {
+		return videoCall(s, "POST", "/sdcpp/v1/img_gen", body).Code == http.StatusOK
+	}, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, 200, videoCall(s, "GET", "/sdcpp/v1/jobs/1", "").Code)
+	require.Equal(t, "video", videoCall(s, "GET", "/v1/videos/1/content", "").Body.String())
+	row := inflightVideo(s)
+	require.NotNil(t, row)
+	require.Equal(t, "1", row.Job.ID)
+	require.Equal(t, 200, videoCall(s, "DELETE", "/v1/videos/1", "").Code)
+	require.Equal(t, 404, videoCall(s, "GET", "/v1/videos/1", "").Code)
+	require.Equal(t, 200, videoCall(s, "GET", "/sdcpp/v1/jobs/1", "").Code)
 }

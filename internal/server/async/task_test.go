@@ -95,12 +95,12 @@ func TestAsync_CompletedWaitsForCollection(t *testing.T) {
 		backend.set(Completed)
 		pass(30 * time.Second)
 		assert.False(t, isDone(j))
-		tr.Collected("a")
+		j.Collected()
 		synctest.Wait()
 		assert.True(t, isDone(j))
 		_, ok := tr.Lookup("a")
 		assert.True(t, ok, "a finished task can still be looked up")
-		tr.Collected("a")
+		j.Collected()
 	})
 }
 
@@ -130,7 +130,7 @@ func TestAsync_CompletedZeroWaitHasNoLimit(t *testing.T) {
 		backend.set(Completed)
 		pass(24 * time.Hour)
 		assert.False(t, isDone(j))
-		tr.Collected("a")
+		j.Collected()
 		synctest.Wait()
 		assert.True(t, isDone(j))
 	})
@@ -158,7 +158,7 @@ func TestAsync_CompletedEndsWhenResultIsGone(t *testing.T) {
 func TestAsync_CollectedBeforePollSeesIt(t *testing.T) {
 	backend := &fakeBackend{id: "a", wait: time.Hour}
 	testTracker(t, backend, func(tr *Tracker, j Task) {
-		tr.Collected("a")
+		j.Collected()
 		synctest.Wait()
 		assert.True(t, isDone(j))
 	})
@@ -175,7 +175,7 @@ func TestAsync_SlowPollDoesNotDelayDone(t *testing.T) {
 			backend.hang.Store(true)
 			pass(pollInterval + time.Second)
 			assert.False(t, isDone(j))
-			tr.Collected("a")
+			j.Collected()
 			synctest.Wait()
 			assert.True(t, isDone(j), "collected during a poll, completed=%v", completed)
 			_, ok := tr.Lookup("a")

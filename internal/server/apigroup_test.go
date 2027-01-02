@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -759,5 +760,89 @@ func TestServer_APILogEvents_InvalidStream(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400", target, w.Code)
 		}
+	}
+}
+
+func TestServer_InflightCancelAfterReload(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	old := newInflightTracker()
+	stale := old.Add(r, func() {})
+	old.Remove(stale)
+
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	defer s.store.Close()
+	defer s.CloseStreams()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	current := s.inflight.Add(r, cancel)
+	defer s.inflight.Remove(current)
+	cancelByID := func(id string) int {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/inflight/"+id+"/cancel", nil))
+		return w.Code
+	}
+	if code := cancelByID(stale); code != http.StatusNotFound || ctx.Err() != nil {
+		t.Fatalf("stale ID %s cancelled request %s: status=%d err=%v", stale, current, code, ctx.Err())
+	}
+	if code := cancelByID(current); code != http.StatusOK || ctx.Err() != context.Canceled {
+		t.Fatalf("current ID %s: status=%d err=%v", current, code, ctx.Err())
+	}
+}
+
+func TestServer_InflightEventsAfterReload(t *testing.T) {
+	previous := newInflightTracker()
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	defer s.store.Close()
+	defer s.CloseStreams()
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+	c := ts.Client()
+	c.Timeout = 3 * time.Second
+	resp, err := c.Get(ts.URL + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	scan := bufio.NewScanner(resp.Body)
+	next := func() swaputil.InFlightRequestsEvent {
+		t.Helper()
+		for scan.Scan() {
+			data, ok := strings.CutPrefix(scan.Text(), "data:")
+			if !ok {
+				continue
+			}
+			var msg messageEnvelope
+			if err := json.Unmarshal([]byte(data), &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Type != msgTypeInFlight {
+				continue
+			}
+			var event swaputil.InFlightRequestsEvent
+			if err := json.Unmarshal([]byte(msg.Data), &event); err != nil {
+				t.Fatal(err)
+			}
+			return event
+		}
+		t.Fatalf("missing update: %v", scan.Err())
+		return swaputil.InFlightRequestsEvent{}
+	}
+	if first := next(); first.Operation != "snapshot" {
+		t.Fatal(first.Operation)
+	}
+	stale := previous.Add(httptest.NewRequest("GET", "/previous", nil), func() {})
+	defer previous.Remove(stale)
+	deadline := time.Now().Add(time.Second)
+	for previous.publisherRunning.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("old tracker stalled")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	current := s.inflight.Add(httptest.NewRequest("GET", "/current", nil), func() {})
+	defer s.inflight.Remove(current)
+	update := next()
+	if update.Request == nil || update.Request.ReqPath != "/current" {
+		t.Fatalf("unexpected update from previous server: %+v", update.Request)
 	}
 }
