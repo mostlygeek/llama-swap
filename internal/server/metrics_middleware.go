@@ -113,23 +113,28 @@ func CreateMetricsMiddleware(mm *metricsMonitor, cfg config.Config) chain.Middle
 				session = newRealtimeSession()
 				ex.AttachConn(session)
 			}
+			defer observeResponseEnd(func(aborted bool) {
+				if aborted {
+					ex.MarkAborted()
+				}
+				// A request abandoned before any response was written must not be
+				// filed as a successful (empty-body) metric. See #1029.
+				swaputil.MarkClientClosed(ex, r)
+				// The job goes on even if the client did not stay for the answer.
+				if job.tracked() {
+					mm.recordJob(data.ModelID, job, r, resp, cf, reqBody, reqHeaders)
+					return
+				}
+				if websocket && ex.Status() == http.StatusSwitchingProtocols {
+					mm.recordRealtime(data.ModelID, task, r, ex, resp.start, session)
+					return
+				}
+				// A refused upgrade (model failed to start, upstream error) is an
+				// ordinary failed request.
+				mm.record(data.ModelID, task, r, resp, cf, reqBody, reqHeaders)
+			})
 			// For a websocket this returns when the session ends.
 			next.ServeHTTP(ex, r)
-			// A request abandoned before any response was written must not be
-			// filed as a successful (empty-body) metric. See #1029.
-			swaputil.MarkClientClosed(ex, r)
-			// The job goes on even if the client did not stay for the answer.
-			if job.tracked() {
-				mm.recordJob(data.ModelID, job, r, resp, cf, reqBody, reqHeaders)
-				return
-			}
-			if websocket && ex.Status() == http.StatusSwitchingProtocols {
-				mm.recordRealtime(data.ModelID, task, r, ex, resp.start, session)
-				return
-			}
-			// A refused upgrade (model failed to start, upstream error) is an
-			// ordinary failed request.
-			mm.record(data.ModelID, task, r, resp, cf, reqBody, reqHeaders)
 		})
 	}
 }

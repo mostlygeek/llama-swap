@@ -247,20 +247,35 @@ func CreateRequestLogMiddleware(httplog *logmon.Monitor) chain.Middleware {
 			r = swaputil.WithClientContext(r)
 
 			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			defer observeResponseEnd(func(_ bool) {
+				// Cancellation branches (a client hanging up during a cold model
+				// load, for one) return without writing anything, which would
+				// otherwise be logged as the seeded 200. net/http cancels the
+				// request context when the client disconnects or when the
+				// top-level ServeHTTP returns; this middleware is inside that
+				// call, so a done context here means the client really left.
+				// Deriving it once covers every such branch, including ones added
+				// later. See #1029.
+				swaputil.MarkClientClosed(rec, r)
+
+				httplog.Infof("Request %s \"%s %s %s\" %d %d \"%s\" %v",
+					ip, method, path, proto, rec.status, rec.size, ua, time.Since(start))
+			})
 			next.ServeHTTP(rec, r)
-
-			// Cancellation branches (a client hanging up during a cold model
-			// load, for one) return without writing anything, which would
-			// otherwise be logged as the seeded 200. net/http cancels the
-			// request context when the client disconnects or when the
-			// top-level ServeHTTP returns; this middleware is inside that
-			// call, so a done context here means the client really left.
-			// Deriving it once covers every such branch, including ones added
-			// later. See #1029.
-			swaputil.MarkClientClosed(rec, r)
-
-			httplog.Infof("Request %s \"%s %s %s\" %d %d \"%s\" %v",
-				ip, method, path, proto, rec.status, rec.size, ua, time.Since(start))
 		})
+	}
+}
+
+// observeResponseEnd lets logging finish when a proxy aborts a response.
+// The abort still reaches net/http so a truncated response stays truncated.
+func observeResponseEnd(observe func(aborted bool)) {
+	switch failure := recover(); failure {
+	case nil:
+		observe(false)
+	case http.ErrAbortHandler:
+		observe(true)
+		panic(failure)
+	default:
+		panic(failure)
 	}
 }

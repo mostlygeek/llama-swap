@@ -7,10 +7,12 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/auth"
 	"github.com/mostlygeek/llama-swap/internal/auth/grant"
@@ -18,6 +20,7 @@ import (
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/hint"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/router"
 	"github.com/mostlygeek/llama-swap/internal/swaputil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -387,6 +390,89 @@ func TestServer_MetricsMiddleware_Aborted(t *testing.T) {
 		if got := entries[0]; got.TaskStatus != string(want) || got.RespStatusCode != http.StatusOK || (got.ErrorMsg == "") != clientLeaves {
 			t.Errorf("task status = %q, status = %d, error = %q, want %q", got.TaskStatus, got.RespStatusCode, got.ErrorMsg, want)
 		}
+	}
+}
+
+func TestServer_PeerStreamAbortRecordsActivity(t *testing.T) {
+	for _, upstreamAborts := range []bool{false, true} {
+		name, wantStatus := "client disconnect", hint.StatusCancelled
+		if upstreamAborts {
+			name, wantStatus = "upstream truncation", hint.StatusFailed
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			truncate := make(chan struct{})
+			events := "data: " + `{"usage":{"prompt_tokens":4,"completion_tokens":1}}` + "\n\n"
+			if !upstreamAborts {
+				events += "data: [DONE]\n\n"
+			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, events)
+				w.(http.Flusher).Flush()
+				select {
+				case <-truncate:
+					panic(http.ErrAbortHandler)
+				case <-r.Context().Done():
+				case <-ctx.Done():
+				}
+			}))
+			defer upstream.Close()
+
+			proxyURL, err := url.Parse(upstream.URL)
+			require.NoError(t, err)
+			cfg := config.Config{Peers: config.PeerDictionaryConfig{
+				"peer": {Proxy: upstream.URL, ProxyURL: proxyURL, Models: []string{"m"}},
+			}}
+			peerRouter, err := router.NewPeer(cfg, logmon.NewWriter(io.Discard))
+			require.NoError(t, err)
+			s := newTestServerWithConfig(cfg, newStubRouter(nil, ""), peerRouter)
+			t.Cleanup(func() { require.NoError(t, s.Shutdown(time.Second)) })
+
+			finished := make(chan struct{})
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(finished)
+				s.ServeHTTP(w, r)
+			}))
+			defer front.Close()
+
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, front.URL+"/v1/chat/completions",
+				strings.NewReader(`{"model":"peer/m","stream":true}`))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := front.Client().Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			received := make([]byte, len(events))
+			_, err = io.ReadFull(resp.Body, received)
+			require.NoError(t, err)
+			require.Equal(t, events, string(received))
+			if upstreamAborts {
+				close(truncate)
+				_, err = io.ReadAll(resp.Body)
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			} else {
+				require.NoError(t, resp.Body.Close())
+			}
+
+			select {
+			case <-finished:
+			case <-ctx.Done():
+				t.Fatal("peer request did not finish")
+			}
+			entries := metricsEntries(t, s.metrics)
+			require.Len(t, entries, 1)
+			assert.Equal(t, "peer/m", entries[0].Model)
+			assert.Equal(t, "peer", entries[0].Route)
+			assert.Equal(t, "peer", entries[0].PeerID)
+			assert.Equal(t, http.StatusOK, entries[0].RespStatusCode)
+			assert.Equal(t, string(wantStatus), entries[0].TaskStatus)
+			assert.EqualValues(t, 4, entries[0].Tokens.InputTokens)
+			assert.EqualValues(t, 1, entries[0].Tokens.OutputTokens)
+			assert.Contains(t, string(s.logs.HttpLogs.GetHistory()), "\"POST /v1/chat/completions HTTP/1.1\" 200 ")
+		})
 	}
 }
 
