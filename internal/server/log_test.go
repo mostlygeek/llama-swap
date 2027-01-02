@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
@@ -483,5 +484,110 @@ func TestServer_LogStreamSendsHeadersBeforeData(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "first line after open") {
 		t.Errorf("the first line logged after the stream opened never arrived; got %q", w.Body.String())
+	}
+}
+
+type gatedLogStream struct {
+	*httptest.ResponseRecorder
+	resume chan struct{}
+}
+
+func (w *gatedLogStream) Flush() {
+	<-w.resume
+	w.ResponseRecorder.Flush()
+}
+
+func TestServer_LogStreamReportsDroppedBytes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := logmon.NewWriter(io.Discard)
+		defer m.Close()
+		s := &Server{logs: &logmon.Group{MuxLogs: m}, shutdownCtx: context.Background()}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/logs/stream", nil)
+		w := &gatedLogStream{httptest.NewRecorder(), make(chan struct{})}
+		go s.handleLogStream(w, r)
+		synctest.Wait()
+
+		for range 10 {
+			m.Write([]byte("line\n"))
+		}
+		m.Write([]byte("one"))
+		m.Write([]byte("two"))
+		synctest.Wait()
+		// Free one slot, then end the burst with another gap.
+		w.resume <- struct{}{}
+		synctest.Wait()
+		m.Write([]byte("middle\n"))
+		m.Write([]byte("last"))
+		synctest.Wait()
+		close(w.resume)
+		synctest.Wait()
+		want := strings.Repeat("line\n", 10) + "\n— 6 bytes dropped —\nmiddle\n\n— 4 bytes dropped —\n"
+		if got := w.Body.String(); got != want {
+			t.Errorf("after burst: got %q, want %q", got, want)
+		}
+		m.Write([]byte("next\n"))
+		synctest.Wait()
+		if got := w.Body.String(); got != want+"next\n" {
+			t.Errorf("after resuming: %q", got)
+		}
+	})
+}
+
+type streamListener struct {
+	net.Listener
+	first net.Conn
+}
+
+func (l *streamListener) Accept() (net.Conn, error) {
+	if l.first != nil {
+		c := l.first
+		l.first = nil
+		return c, nil
+	}
+	return l.Listener.Accept()
+}
+
+type streamConn struct {
+	net.Conn
+	once    sync.Once
+	writing chan struct{}
+}
+
+func (c *streamConn) Write(b []byte) (int, error) {
+	c.once.Do(func() { close(c.writing) })
+	return c.Conn.Write(b)
+}
+func TestServer_CloseStreamsInterruptsBlockedWrites(t *testing.T) {
+	for _, path := range []string{"/api/events", "/api/events/logs?stream=upstream", "/logs/stream/upstream"} {
+		t.Run(path, func(t *testing.T) {
+			s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+			defer s.store.Close()
+			s.logs.UpstreamLogs.Info("initial history")
+			done := make(chan struct{})
+			ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { defer close(done); s.ServeHTTP(w, r) }))
+			front, client := net.Pipe()
+			c := &streamConn{Conn: front, writing: make(chan struct{})}
+			ts.Listener = &streamListener{ts.Listener, c}
+			ts.Start()
+			defer ts.Close()
+			defer client.Close()
+			defer s.CloseStreams()
+			if _, err := io.WriteString(client, "GET "+path+" HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-c.writing:
+			case <-time.After(2 * time.Second):
+				t.Fatal("no write")
+			}
+			s.CloseStreams()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("handler stuck in write")
+			}
+		})
 	}
 }

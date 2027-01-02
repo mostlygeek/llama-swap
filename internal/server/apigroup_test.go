@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -717,6 +718,36 @@ func TestServer_APILogEvents_SelectedStreams(t *testing.T) {
 	}
 }
 
+func TestServer_APILogEvents_OpensBeforeFirstLog(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	defer s.store.Close()
+	defer s.shutdownFn()
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+	client := ts.Client()
+	client.Timeout = 2 * time.Second
+	resp, err := client.Get(ts.URL + "/api/events/logs?stream=upstream&no-history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("unexpected stream: %s %v", resp.Status, resp.Header)
+	}
+	// A client can start work as soon as it knows the subscription is open.
+	s.logs.UpstreamLogs.Info("first-live-line")
+	scan := bufio.NewScanner(resp.Body)
+	for scan.Scan() {
+		if strings.HasPrefix(scan.Text(), "data:") {
+			if !strings.Contains(scan.Text(), "first-live-line") {
+				t.Fatalf("unexpected first message %q", scan.Text())
+			}
+			return
+		}
+	}
+	t.Fatalf("missing first log message: %v", scan.Err())
+}
+
 func TestServer_APILogEvents_NoHistory(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
 
@@ -748,6 +779,39 @@ func TestServer_APILogEvents_NoHistory(t *testing.T) {
 	}
 	if !strings.Contains(body, "UPSTREAMLIVE") {
 		t.Errorf("live data missing; body=%q", body)
+	}
+}
+
+func TestServer_APILogEvents_SplitUTF8(t *testing.T) {
+	s := newTestServer(newStubRouter(nil, ""), newStubRouter(nil, ""))
+	defer s.store.Close()
+	defer s.shutdownFn()
+
+	const text = "\u00e9\u6a21\U0001f600"
+	w := serveLogEvents(t, s, "/api/events/logs?stream=upstream&no-history", func() {
+		for _, b := range []byte(text) {
+			s.logs.UpstreamLogs.Write([]byte{b})
+		}
+	})
+
+	var got strings.Builder
+	for line := range strings.Lines(w.Body.String()) {
+		raw, ok := strings.CutPrefix(line, "data:")
+		if !ok {
+			continue
+		}
+		var msg messageEnvelope
+		var log struct{ Data string }
+		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(msg.Data), &log); err != nil {
+			t.Fatal(err)
+		}
+		got.WriteString(log.Data)
+	}
+	if got.String() != text {
+		t.Fatalf("streamed log = %q, want %q", got.String(), text)
 	}
 }
 

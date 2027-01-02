@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mostlygeek/llama-swap/internal/chain"
@@ -82,19 +83,28 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var history []byte
-	if _, skipHistory := r.URL.Query()["no-history"]; !skipHistory {
-		history = logger.GetHistory()
+	_, skipHistory := r.URL.Query()["no-history"]
+	// Keep slow readers independent. Each queued chunk reports any gap
+	// immediately before it, in the same format as the monitor.
+	type chunk struct {
+		data    []byte
+		skipped int64
 	}
-
-	sendChan := make(chan []byte, 10)
+	sendChan := make(chan chunk, 10)
+	var mu sync.Mutex
+	var dropped int64
+	defer s.boundStreamShutdown(w)()
 	ctx, cancel := uiSessionStreamContext(r)
 	defer cancel()
-	cancelSub := logger.OnLogData(func(data []byte) {
+	history, cancelSub := logger.Subscribe(!skipHistory, func(data []byte) {
+		mu.Lock()
+		defer mu.Unlock()
 		select {
-		case sendChan <- data:
+		case sendChan <- chunk{data, dropped}:
+			dropped = 0
 		case <-ctx.Done():
 		default:
+			dropped += int64(len(data))
 		}
 	})
 	defer cancelSub()
@@ -112,8 +122,21 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-s.shutdownCtx.Done():
 			return
-		case data := <-sendChan:
-			w.Write(data)
+		case msg := <-sendChan:
+			// A burst can end on a drop, with no later write to report it.
+			mu.Lock()
+			var trailing int64
+			if len(sendChan) == 0 {
+				trailing, dropped = dropped, 0
+			}
+			mu.Unlock()
+			if msg.skipped > 0 {
+				fmt.Fprintf(w, "\n— %d bytes dropped —\n", msg.skipped)
+			}
+			w.Write(msg.data)
+			if trailing > 0 {
+				fmt.Fprintf(w, "\n— %d bytes dropped —\n", trailing)
+			}
 			flusher.Flush()
 		}
 	}
@@ -133,6 +156,8 @@ type statusRecorder struct {
 	size        int
 	wroteHeader bool
 }
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWriter }
 
 func (sr *statusRecorder) WriteHeader(code int) {
 	// 1xx interim responses (100 Continue when the client sent Expect:
