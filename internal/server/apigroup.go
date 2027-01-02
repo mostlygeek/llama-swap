@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 	_ "time/tzdata"
+	"unicode/utf8"
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/event"
@@ -616,6 +618,22 @@ type messageEnvelope struct {
 	Data string      `json:"data"`
 }
 
+// boundStreamShutdown interrupts an outstanding write when a stream's
+// client stops reading. Allow a final flush for clients still draining.
+// Join the callback before net/http can reuse the response writer.
+func (s *Server) boundStreamShutdown(w http.ResponseWriter) func() {
+	done := make(chan struct{})
+	stop := context.AfterFunc(s.shutdownCtx, func() {
+		defer close(done)
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	})
+	return func() {
+		if !stop() {
+			<-done
+		}
+	}
+}
+
 // serveSSE streams messages to the client as Server-Sent Events until the
 // client disconnects or the server shuts down. setup subscribes to the events
 // the stream carries, queues any initial payload with send, and returns a
@@ -637,6 +655,7 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, s
 	// internal/event already has a 50K event buffer
 	// a 1K message buffer should be enough, watch the logs for the warning that the sendBuffer is full
 	sendBuffer := make(chan messageEnvelope, 1024)
+	defer s.boundStreamShutdown(w)()
 	ctx, cancel := uiSessionStreamContext(r)
 	defer cancel()
 
@@ -677,6 +696,11 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request, name string, s
 	}
 
 	defer setup(send)()
+	// Let clients know they are subscribed even if there is no log
+	// history to flush and the next message may be a long time away.
+	if len(sendBuffer) == 0 {
+		flusher.Flush()
+	}
 
 	for {
 		select {
@@ -782,6 +806,32 @@ func (s *Server) handleAPIEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// A single log stream can split a UTF-8 character across writes. Keep only
+// its unfinished suffix so JSON encoding never replaces a valid character.
+type logText struct {
+	pending []byte
+}
+
+func (t *logText) complete(data []byte) []byte {
+	if len(t.pending) != 0 {
+		data = append(t.pending, data...)
+		t.pending = nil
+	}
+	// Only the last UTFMax-1 bytes can start an incomplete rune. FullRune
+	// treats malformed input as complete, leaving its handling to JSON.
+	for i := len(data) - 1; i >= 0 && len(data)-i < utf8.UTFMax; i-- {
+		if !utf8.RuneStart(data[i]) {
+			continue
+		}
+		if !utf8.FullRune(data[i:]) {
+			t.pending = bytes.Clone(data[i:])
+			return data[:i]
+		}
+		break
+	}
+	return data
+}
+
 // handleAPILogEvents streams log data to the client as Server-Sent Events.
 // The streams are chosen with repeated query parameters, for example
 // ?stream=proxy&stream=http. Each stream's history is sent first unless
@@ -806,22 +856,28 @@ func (s *Server) handleAPILogEvents(w http.ResponseWriter, r *http.Request) {
 	_, skipHistory := query["no-history"]
 
 	s.serveSSE(w, r, "handleAPILogEvents", func(send func(messageEnvelope)) func() {
-		sendLogData := func(source logmon.StreamID, data []byte) {
-			if j, err := json.Marshal(map[string]string{"source": string(source), "data": string(data)}); err == nil {
-				send(messageEnvelope{Type: msgTypeLogData, Data: string(j)})
-			}
-		}
-
 		unsubscribe := make([]context.CancelFunc, 0, len(streams))
+		// Finish history before the first live callback uses the same decoder.
+		ready := make(chan struct{})
+		defer close(ready)
 		for id, log := range streams {
-			unsubscribe = append(unsubscribe, log.OnLogData(func(data []byte) { sendLogData(id, data) }))
-		}
-		if !skipHistory {
-			for id, log := range streams {
-				if history := log.GetHistory(); len(history) != 0 {
-					sendLogData(id, history)
+			var text logText
+			sendLogData := func(data []byte) {
+				data = text.complete(data)
+				if len(data) == 0 {
+					return
+				}
+				if j, err := json.Marshal(map[string]string{"source": string(id), "data": string(data)}); err == nil {
+					send(messageEnvelope{Type: msgTypeLogData, Data: string(j)})
 				}
 			}
+
+			history, cancel := log.Subscribe(!skipHistory, func(data []byte) {
+				<-ready
+				sendLogData(data)
+			})
+			unsubscribe = append(unsubscribe, cancel)
+			sendLogData(history)
 		}
 		return func() { cancelAll(unsubscribe) }
 	})

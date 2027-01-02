@@ -488,3 +488,111 @@ func BenchmarkLogMonitorWrite(b *testing.B) {
 		}
 	})
 }
+
+func monitorWithBacklog(t *testing.T) (*Monitor, func()) {
+	t.Helper()
+	m := NewWriter(io.Discard)
+	t.Cleanup(func() { m.Close() })
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	cancel := m.OnLogData(func(data []byte) {
+		if string(data) == "first" {
+			close(entered)
+			<-release
+		}
+	})
+	t.Cleanup(cancel)
+	m.Write([]byte("first"))
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("subscriber did not start")
+	}
+	// Fill the dispatcher's 1000 slots and leave one write waiting to publish.
+	for range 1001 {
+		m.Write([]byte("x"))
+	}
+	return m, unblock
+}
+
+func TestLogMonitor_SubscribeWithBacklog(t *testing.T) {
+	m, unblock := monitorWithBacklog(t)
+	next := make(chan string, 2)
+	history, stop := m.Subscribe(true, func(data []byte) { next <- string(data) })
+	defer stop()
+	if string(history) != "first"+strings.Repeat("x", 1001) {
+		t.Fatal("incomplete history")
+	}
+	m.Write([]byte("live"))
+	unblock()
+	select {
+	case got := <-next:
+		if got != "live" {
+			t.Fatalf("first live write = %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("live write missing")
+	}
+}
+
+func TestLogMonitor_NewSubscriberDropReport(t *testing.T) {
+	m, unblock := monitorWithBacklog(t)
+	notice := make(chan struct{})
+	var once sync.Once
+	end := m.OnLogData(func(data []byte) {
+		if strings.Contains(string(data), "bytes dropped") {
+			once.Do(func() { close(notice) })
+		}
+	})
+	defer end()
+	for range 4000 {
+		m.Write([]byte("live"))
+	}
+	unblock()
+	select {
+	case <-notice:
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not report drops after subscribing")
+	}
+}
+
+func TestLogMonitor_HistoryWithoutSubscribers(t *testing.T) {
+	m := NewWriter(io.Discard)
+	defer m.Close()
+	line := []byte("line\n")
+	write := func() { _, _ = m.Write(line) }
+	write()
+	if m.broadcastCh != nil {
+		t.Error("allocated a live queue before the first subscription")
+	}
+	if n := testing.AllocsPerRun(100, write); n != 0 {
+		t.Errorf("history-only write allocated %v times", n)
+	}
+	if !bytes.HasSuffix(m.GetHistory(), line) {
+		t.Fatal("missing history")
+	}
+
+	live := make(chan string, 1)
+	cancel := m.OnLogData(func(p []byte) {
+		select {
+		case live <- string(p):
+		default:
+		}
+	})
+	defer cancel()
+	m.Write([]byte("live"))
+	select {
+	case got := <-live:
+		if got != "live" {
+			t.Fatalf("unexpected event %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first subscriber missed the next write")
+	}
+	cancel()
+	cancel()
+	if n := testing.AllocsPerRun(100, write); n != 0 {
+		t.Errorf("write after unsubscribe allocated %v times", n)
+	}
+}
