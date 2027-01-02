@@ -1,5 +1,5 @@
 import { writable } from "svelte/store";
-import { loadModel, unloadSingleModel } from "./api";
+import { loadModel, models, unloadSingleModel } from "./api";
 import type { Model } from "../lib/types";
 
 export const pendingLoads = writable<Record<string, boolean>>({});
@@ -11,11 +11,21 @@ export async function handleLoadModel(id: string): Promise<void> {
   const controller = new AbortController();
   loadControllers.set(id, controller);
   pendingLoads.update((p) => ({ ...p, [id]: true }));
+  // The upstream index can hold a serving slot even before its headers
+  // arrive. Release the request on a new ready transition, ignoring the
+  // initial snapshot delivered synchronously by subscribe.
+  let wasReady = true;
+  const unsubscribe = models.subscribe((list) => {
+    const ready = list.some((m) => m.id === id && m.state === "ready");
+    if (ready && !wasReady) controller.abort();
+    wasReady = ready;
+  });
   try {
     await loadModel(id, controller.signal);
   } catch (e) {
     console.error(e);
   } finally {
+    unsubscribe();
     loadControllers.delete(id);
     pendingLoads.update((p) => {
       const next = { ...p };

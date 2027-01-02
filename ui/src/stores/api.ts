@@ -457,13 +457,17 @@ export async function unloadAllModels(): Promise<void> {
   }
 }
 
+function modelPath(id: string): string {
+  return id.split("/").map(encodeURIComponent).join("/");
+}
+
 /**
  * Pauses or resumes inference for one local model, or for all of them without a
  * modelID. The stores are updated by the pauseChanged event the server sends.
  */
 export async function setInferencePaused(paused: boolean, modelID?: string): Promise<void> {
   const action = paused ? "pause" : "resume";
-  const target = modelID === undefined ? "" : `/${modelID.split("/").map(encodeURIComponent).join("/")}`;
+  const target = modelID === undefined ? "" : `/${modelPath(modelID)}`;
   const response = await apiFetch(`/api/models/${action}${target}`, { method: "POST" });
   if (!response.ok) {
     throw new Error(`Failed to ${paused ? "lock" : "unlock"} ${modelID ?? "inference"}: ${response.status}`);
@@ -472,7 +476,7 @@ export async function setInferencePaused(paused: boolean, modelID?: string): Pro
 
 export async function unloadSingleModel(model: string): Promise<void> {
   try {
-    const response = await apiFetch(`/api/models/unload/${model}`, {
+    const response = await apiFetch(`/api/models/unload/${modelPath(model)}`, {
       method: "POST",
     });
     if (!response.ok) {
@@ -500,10 +504,13 @@ export async function cancelInflightRequest(id: string): Promise<void> {
 
 export async function loadModel(model: string, signal?: AbortSignal): Promise<void> {
   try {
-    const response = await apiFetch(`/upstream/${model}/?_=${Date.now()}`, {
+    const response = await apiFetch(`/upstream/${modelPath(model)}/?_=${Date.now()}`, {
       method: "GET",
       signal,
     });
+    // Only the status matters. A streaming index page would otherwise keep
+    // the model busy until the browser discards the unread response.
+    void response.body?.cancel().catch(() => {});
     if (!response.ok) {
       throw new Error(`Failed to load model: ${response.status}`);
     }

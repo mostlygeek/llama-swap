@@ -18,6 +18,8 @@ import {
   playgroundModels,
   profileModels,
   profiles,
+  loadModel,
+  unloadSingleModel,
   setInferencePaused,
   selectorModels,
   setActiveProfile,
@@ -251,6 +253,34 @@ describe("api store event handling", () => {
       data: JSON.stringify({ paused: false, models: {} }),
     }));
     expect(get(pausedModels)).toEqual({});
+  });
+
+  it("encodes model IDs consistently for load, unload and pause", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", mockFetch);
+    const id = "org/model #1?size=10%";
+    const path = "org/model%20%231%3Fsize%3D10%25";
+
+    await loadModel(id);
+    await unloadSingleModel(id);
+    await setInferencePaused(true, id);
+
+    expect(mockFetch.mock.calls[0][0].split("?")[0]).toBe(`/upstream/${path}/`);
+    expect(mockFetch.mock.calls[1][0]).toBe(`/api/models/unload/${path}`);
+    expect(mockFetch.mock.calls[2][0]).toBe(`/api/models/pause/${path}`);
+  });
+
+  it.each([200, 404])("releases the upstream response after manual load (%i)", async (status) => {
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), { status });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+
+    if (response.ok) {
+      await loadModel("m");
+    } else {
+      await expect(loadModel("m")).rejects.toThrow("Failed to load model: 404");
+    }
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it("pauses through the API and leaves the state to the event", async () => {
