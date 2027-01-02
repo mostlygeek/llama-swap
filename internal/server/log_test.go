@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -316,6 +317,143 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 			t.Errorf("log line %q should report 200 for a connected client", line)
 		}
 	})
+
+	t.Run("cancellation after Hijack keeps 101", func(t *testing.T) {
+		proxylog := logmon.NewWriter(io.Discard)
+		ctx, cancel := context.WithCancel(context.Background())
+		r := httptest.NewRequest(http.MethodGet, "/v1/realtime", nil).WithContext(ctx)
+		r.RemoteAddr = "192.168.1.1:5000"
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("Hijack() error = %v", err)
+				return
+			}
+			_ = conn.Close()
+			cancel()
+		})
+		CreateRequestLogMiddleware(proxylog)(handler).ServeHTTP(&hijackTestRecorder{ResponseRecorder: httptest.NewRecorder()}, r)
+
+		line := string(proxylog.GetHistory())
+		if !strings.Contains(line, `"GET /v1/realtime HTTP/1.1" 101 0`) {
+			t.Errorf("log line %q should report 101 after Hijack", line)
+		}
+		if strings.Contains(line, "499") {
+			t.Errorf("log line %q must not report 499 after a hijacked upgrade", line)
+		}
+	})
+
+	t.Run("Hijack after WriteHeader keeps the first status", func(t *testing.T) {
+		proxylog := logmon.NewWriter(io.Discard)
+		r := httptest.NewRequest(http.MethodConnect, "/tunnel", nil)
+		r.RemoteAddr = "192.168.1.1:5000"
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("Hijack() error = %v", err)
+				return
+			}
+			_ = conn.Close()
+		})
+		CreateRequestLogMiddleware(proxylog)(handler).ServeHTTP(&hijackTestRecorder{ResponseRecorder: httptest.NewRecorder()}, r)
+
+		line := string(proxylog.GetHistory())
+		if !strings.Contains(line, `"CONNECT /tunnel HTTP/1.1" 200 0`) {
+			t.Errorf("log line %q should keep committed 200 after Hijack", line)
+		}
+	})
+
+	t.Run("failed Hijack leaves status uncommitted", func(t *testing.T) {
+		proxylog := logmon.NewWriter(io.Discard)
+		ctx, cancel := context.WithCancel(context.Background())
+		r := httptest.NewRequest(http.MethodGet, "/v1/realtime", nil).WithContext(ctx)
+		r.RemoteAddr = "192.168.1.1:5000"
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				t.Errorf("Hijack() error = nil, want error")
+			}
+			cancel()
+		})
+		CreateRequestLogMiddleware(proxylog)(handler).ServeHTTP(&hijackTestRecorder{
+			ResponseRecorder: httptest.NewRecorder(),
+			err:              errors.New("hijack failed"),
+		}, r)
+
+		line := string(proxylog.GetHistory())
+		if !strings.Contains(line, `"GET /v1/realtime HTTP/1.1" 499 0`) {
+			t.Errorf("log line %q should report 499 when Hijack fails and client cancels", line)
+		}
+
+		// Without cancellation, a failed Hijack must not overwrite status or block a later WriteHeader.
+		proxylog2 := logmon.NewWriter(io.Discard)
+		r2 := httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+		r2.RemoteAddr = "192.168.1.1:5000"
+		handler2 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				t.Errorf("Hijack() error = nil, want error")
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		})
+		CreateRequestLogMiddleware(proxylog2)(handler2).ServeHTTP(&hijackTestRecorder{
+			ResponseRecorder: httptest.NewRecorder(),
+			err:              errors.New("hijack failed"),
+		}, r2)
+		if line2 := string(proxylog2.GetHistory()); !strings.Contains(line2, `"GET /v1/realtime HTTP/1.1" 502 0`) {
+			t.Errorf("log line %q should report 502 after failed Hijack", line2)
+		}
+	})
+
+	t.Run("non-hijacker leaves status uncommitted", func(t *testing.T) {
+		proxylog := logmon.NewWriter(io.Discard)
+		ctx, cancel := context.WithCancel(context.Background())
+		r := httptest.NewRequest(http.MethodGet, "/v1/realtime", nil).WithContext(ctx)
+		r.RemoteAddr = "192.168.1.1:5000"
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				t.Errorf("Hijack() error = nil, want unsupported error")
+			}
+			cancel()
+		})
+		CreateRequestLogMiddleware(proxylog)(handler).ServeHTTP(httptest.NewRecorder(), r)
+
+		line := string(proxylog.GetHistory())
+		if !strings.Contains(line, `"GET /v1/realtime HTTP/1.1" 499 0`) {
+			t.Errorf("log line %q should report 499 when underlying ResponseWriter is not an http.Hijacker", line)
+		}
+
+		proxylog2 := logmon.NewWriter(io.Discard)
+		r2 := httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+		r2.RemoteAddr = "192.168.1.1:5000"
+		handler2 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				t.Errorf("Hijack() error = nil, want unsupported error")
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		})
+		CreateRequestLogMiddleware(proxylog2)(handler2).ServeHTTP(httptest.NewRecorder(), r2)
+		if line2 := string(proxylog2.GetHistory()); !strings.Contains(line2, `"GET /v1/realtime HTTP/1.1" 502 0`) {
+			t.Errorf("log line %q should report 502 when underlying ResponseWriter is not an http.Hijacker", line2)
+		}
+	})
+}
+
+type hijackTestRecorder struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (h *hijackTestRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h.err != nil {
+		return nil, nil, h.err
+	}
+	c1, c2 := net.Pipe()
+	_ = c2.Close()
+	return c1, bufio.NewReadWriter(bufio.NewReader(c1), bufio.NewWriter(c1)), nil
 }
 
 // TestServer_RequestLogMiddleware_WebSocketUpgrade verifies that the access-log
@@ -359,9 +497,14 @@ func TestServer_RequestLogMiddleware_WebSocketUpgrade(t *testing.T) {
 
 	// Front server: ReverseProxy wrapped in the access-log middleware, which is
 	// the production statusRecorder-wrapped path.
+	httplog := logmon.NewWriter(io.Discard)
 	proxy := httputil.NewSingleHostReverseProxy(upstreamURL)
-	mw := CreateRequestLogMiddleware(logmon.NewWriter(io.Discard))
-	front := httptest.NewServer(mw(proxy))
+	mw := CreateRequestLogMiddleware(httplog)
+	logged := make(chan struct{})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(logged)
+		mw(proxy).ServeHTTP(w, r)
+	}))
 	defer front.Close()
 
 	frontURL, err := url.Parse(front.URL)
@@ -415,6 +558,17 @@ func TestServer_RequestLogMiddleware_WebSocketUpgrade(t *testing.T) {
 	}
 	if string(echo) != "ping" {
 		t.Errorf("echo = %q, want %q", echo, "ping")
+	}
+
+	_ = conn.Close()
+	select {
+	case <-logged:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for access-log middleware to finish")
+	}
+
+	if line := string(httplog.GetHistory()); !strings.Contains(line, `"GET / HTTP/1.1" 101 `) {
+		t.Errorf("access log = %q, want status 101 for upgraded websocket", line)
 	}
 }
 
