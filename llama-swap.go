@@ -228,6 +228,7 @@ func main() {
 		slog.Error("failed to create loggers", "error", err)
 		os.Exit(1)
 	}
+	defer logs.UpstreamLogs.Close()
 	proxyLog := logs.ProxyLogs
 
 	applyLogSettings := func(cfg config.Config) {
@@ -585,6 +586,8 @@ func main() {
 					proxyLog.Warnf("store shutdown error: %v", err)
 				}
 
+				// Only final shutdown waits for inherited process output.
+				logs.UpstreamLogs.DrainOutput(min(time.Second, time.Until(deadline)))
 				close(exitChan)
 				return
 			}

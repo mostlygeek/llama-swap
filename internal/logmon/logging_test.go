@@ -488,3 +488,52 @@ func BenchmarkLogMonitorWrite(b *testing.B) {
 		}
 	})
 }
+
+func TestLogMonitor_OutputContext(t *testing.T) {
+	upstream := NewWriter(io.Discard)
+	model := NewWriter(upstream)
+	output, done := model.TrackOutput()
+	defer done()
+	model.Close()
+	if output.Err() != nil {
+		t.Fatal("closing a model closed the shared output")
+	}
+	upstream.Close()
+	later, release := model.TrackOutput()
+	defer release()
+	if output.Err() == nil || later.Err() == nil {
+		t.Fatal("closing the upstream monitor left its output open")
+	}
+
+	standalone := NewWriter(io.Discard)
+	standalone.Close()
+	ctx, finish := standalone.TrackOutput()
+	defer finish()
+	if ctx.Err() == nil {
+		t.Fatal("an output created after close must already be canceled")
+	}
+}
+
+func TestLogMonitor_ReloadWhileLogging(t *testing.T) {
+	m := NewWriter(io.Discard)
+	defer m.Close()
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			m.SetLogLevel(LevelWarn)
+			m.SetPrefix("proxy")
+			m.SetLogTimeFormat(time.RFC3339)
+			m.SetLogLevel(LevelInfo)
+			m.SetPrefix("")
+			m.SetLogTimeFormat("")
+		}
+	})
+	for range 200 {
+		m.Info("request")
+		m.Warn("always visible")
+	}
+	wg.Wait()
+	if n := strings.Count(string(m.GetHistory()), "[WARN] always visible\n"); n != 200 {
+		t.Errorf("got %d warnings, want 200", n)
+	}
+}

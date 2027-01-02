@@ -108,6 +108,12 @@ type Monitor struct {
 
 	stdout io.Writer
 
+	// Lazily allocated for long-lived output pipes. Guarded by bufferMu.
+	outputCtx    context.Context
+	cancelOutput context.CancelFunc
+	readers      int
+	idle         chan struct{}
+
 	// broadcastCh hands log data to a dedicated goroutine that owns the
 	// (backpressuring) event bus. Write performs a non-blocking send so that
 	// slow subscribers can never stall the upstream process's stdout drain.
@@ -138,6 +144,54 @@ func NewWriter(stdout io.Writer) *Monitor {
 	}
 	go m.broadcastLoop()
 	return m
+}
+
+// TrackOutput registers a reader before it starts. The context ends when
+// its destination closes. Call the returned function when copying finishes.
+// A per-model monitor forwards to the shared upstream monitor even after a
+// reload closes the model's own history. Standalone monitors own their output.
+func (w *Monitor) TrackOutput() (context.Context, func()) {
+	if upstream, ok := w.stdout.(*Monitor); ok {
+		w = upstream
+	}
+	w.bufferMu.Lock()
+	defer w.bufferMu.Unlock()
+	if w.outputCtx == nil {
+		w.outputCtx, w.cancelOutput = context.WithCancel(context.Background())
+		if w.closed {
+			w.cancelOutput()
+		}
+	}
+	if w.readers == 0 {
+		w.idle = make(chan struct{})
+	}
+	w.readers++
+	return w.outputCtx, func() {
+		w.bufferMu.Lock()
+		defer w.bufferMu.Unlock()
+		w.readers--
+		if w.readers == 0 {
+			close(w.idle)
+			w.idle = nil
+		}
+	}
+}
+
+// DrainOutput waits for final pipe writes on the shared output. Bound the
+// wait because a sleeping daemon may still own its end of the pipe.
+func (w *Monitor) DrainOutput(timeout time.Duration) bool {
+	w.bufferMu.RLock()
+	idle := w.idle
+	w.bufferMu.RUnlock()
+	if idle == nil {
+		return true
+	}
+	select {
+	case <-idle:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }
 
 func (w *Monitor) Write(p []byte) (n int, err error) {
@@ -212,6 +266,9 @@ func (w *Monitor) Close() error {
 	w.bufferMu.Lock()
 	if !w.closed {
 		w.closed = true
+		if w.cancelOutput != nil {
+			w.cancelOutput()
+		}
 		w.buffer = nil
 		// Unblock a Publish waiting on a slow subscriber before joining the loop.
 		w.eventbus.Close()
@@ -255,23 +312,23 @@ func (w *Monitor) SetLogTimeFormat(timeFormat string) {
 	w.timeFormat = timeFormat
 }
 
-func (w *Monitor) formatMessage(level string, msg string) []byte {
-	prefix := ""
-	if w.prefix != "" {
-		prefix = fmt.Sprintf("[%s] ", w.prefix)
-	}
-	timestamp := ""
-	if w.timeFormat != "" {
-		timestamp = fmt.Sprintf("%s ", time.Now().Format(w.timeFormat))
-	}
-	return fmt.Appendf(nil, "%s%s[%s] %s\n", timestamp, prefix, level, msg)
-}
-
 func (w *Monitor) log(level Level, msg string) {
-	if level < w.level {
+	// Reload can update these settings while requests are logging. Release the
+	// lock before formatting and writing to a potentially slow output.
+	w.mu.RLock()
+	minimum, prefix, timeFormat := w.level, w.prefix, w.timeFormat
+	w.mu.RUnlock()
+	if level < minimum {
 		return
 	}
-	w.Write(w.formatMessage(level.String(), msg))
+	if prefix != "" {
+		prefix = fmt.Sprintf("[%s] ", prefix)
+	}
+	timestamp := ""
+	if timeFormat != "" {
+		timestamp = fmt.Sprintf("%s ", time.Now().Format(timeFormat))
+	}
+	w.Write(fmt.Appendf(nil, "%s%s[%s] %s\n", timestamp, prefix, level.String(), msg))
 }
 
 func (w *Monitor) Debug(msg string) { w.log(LevelDebug, msg) }
