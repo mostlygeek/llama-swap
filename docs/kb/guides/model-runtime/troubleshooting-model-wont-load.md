@@ -3,8 +3,8 @@ title: Troubleshooting - a model won't load
 summary: Work through the usual causes when a model fails to start, times out, or hangs on every request.
 category: guides
 tags: [troubleshooting, debugging, health-check, check-endpoint, logs, port]
-config_keys: [healthCheckTimeout, models.*.checkEndpoint, models.*.proxy, models.*.cmd, logLevel]
-updated: 2026-08-25
+config_keys: [healthCheckTimeout, models.*.checkEndpoint, models.*.proxy, models.*.cmd, models.*.cmdStop, unloadTimeout, logLevel]
+updated: 2026-12-30
 ---
 
 # Troubleshooting: a model won't load
@@ -90,6 +90,10 @@ $ docker ps                     # stale containers?
 Containers left behind by a missing or wrong `cmdStop` are a recurring cause;
 use `cmdStop: docker stop ${MODEL_ID}` for Docker-managed models.
 
+During a swap, `healthCheckTimeout` controls how long llama-swap waits for
+the previous model to stop. For manual unloads and TTL expiry, the stop
+timeout is `unloadTimeout`.
+
 ## 7. Validate the config file
 
 ```console
@@ -110,7 +114,7 @@ file for editor validation as you type:
 | Requests hang, process is running | `proxy` / `${PORT}` mismatch |
 | "model not found" | ID in the request doesn't match the `models` key or an alias |
 | Times out on every first request | `checkEndpoint` wrong, or `healthCheckTimeout` too low |
-| Works once, fails after a swap | previous process not stopped — check `cmdStop` and `unloadTimeout` |
+| Works once, fails after a swap | previous process still holding the port or GPU — check `cmdStop` and `healthCheckTimeout` |
 | Port already in use | stale process or container |
 | Config won't load at all | unset `${env.VAR}`, or YAML syntax — run with `-validate` |
 

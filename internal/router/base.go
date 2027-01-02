@@ -384,21 +384,7 @@ func (b *baseRouter) handleShutdown(req shutdownReq) {
 		}(i, p)
 	}
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	if req.timeout > 0 {
-		select {
-		case <-done:
-		case <-time.After(req.timeout):
-			<-done
-		}
-	} else {
-		<-done
-	}
+	wg.Wait()
 
 	// Every process is stopped (children reaped via Stop()). Cancel procCtx so
 	// the process run-loop goroutines exit; they are already StateStopped, so
@@ -562,6 +548,18 @@ func (b *baseRouter) Evictions(ctx context.Context, targets ...string) (map[stri
 func (b *baseRouter) Shutdown(timeout time.Duration) error {
 	if !b.shuttingDown.CompareAndSwap(false, true) {
 		return fmt.Errorf("%s shutdown already in progress", b.name)
+	}
+	// An earlier unload can hold the router loop, and a TTL stop can
+	// hold the process loop. Start the deadline before sending to either.
+	if timeout > 0 {
+		timer := time.AfterFunc(timeout, func() {
+			for _, p := range b.processes {
+				if cmd, ok := p.(interface{ EndStopGrace() }); ok {
+					cmd.EndStopGrace()
+				}
+			}
+		})
+		defer timer.Stop()
 	}
 	req := shutdownReq{timeout: timeout, respond: make(chan error, 1)}
 	select {

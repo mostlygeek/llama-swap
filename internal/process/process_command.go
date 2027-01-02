@@ -112,6 +112,11 @@ type ProcessCommand struct {
 	config    config.ModelConfig
 	parentCtx context.Context
 
+	// Separate from process lifetime. A final shutdown can bound an
+	// earlier unload without releasing callers before the process exits.
+	stopGraceCtx context.Context
+	endStopGrace context.CancelFunc
+
 	processLogger *logmon.Monitor
 	proxyLogger   *logmon.Monitor
 
@@ -164,6 +169,7 @@ func New(
 		waitReadyCh: make(chan waitReadyReq),
 		waitDelay:   cmdWaitDelay,
 	}
+	p.stopGraceCtx, p.endStopGrace = context.WithCancel(context.Background())
 	p.status.Store(&Status{State: StateStopped})
 
 	go p.run()
@@ -180,6 +186,7 @@ func (p *ProcessCommand) Logger() *logmon.Monitor { return p.processLogger }
 // callers through a single serialization point so the state machine never
 // observes a race.
 func (p *ProcessCommand) run() {
+	defer p.endStopGrace()
 	// The monitor has the same lifetime as this process, across unloads and
 	// restarts. Release it only when the parent router discards the process.
 	defer p.processLogger.Close()
@@ -750,7 +757,8 @@ func (p *ProcessCommand) killProcess(cmd *exec.Cmd, cancel context.CancelFunc, c
 		return
 	}
 
-	ctx, cancelTimeout := context.WithTimeout(context.Background(), gracefulTimeout)
+	started := time.Now()
+	ctx, cancelTimeout := context.WithTimeout(p.stopGraceCtx, gracefulTimeout)
 	defer cancelTimeout()
 
 	stopDone := make(chan struct{})
@@ -781,7 +789,7 @@ func (p *ProcessCommand) killProcess(cmd *exec.Cmd, cancel context.CancelFunc, c
 	select {
 	case <-stopDone:
 	default:
-		p.proxyLogger.Warnf("[%s] no longer waiting for the stop command after %v, the model's resources may still be in use", p.id, gracefulTimeout)
+		p.proxyLogger.Warnf("[%s] no longer waiting for the stop command after %v, the model's resources may still be in use", p.id, time.Since(started).Round(time.Millisecond))
 	}
 }
 
@@ -854,6 +862,11 @@ func (p *ProcessCommand) WaitReady(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
+
+// EndStopGrace expires both active and future stop waits at the final
+// shutdown deadline. The run loop still reaps the model and leaves any
+// external stop command running to completion.
+func (p *ProcessCommand) EndStopGrace() { p.endStopGrace() }
 
 func (p *ProcessCommand) Stop(timeout time.Duration) error {
 	req := stopReq{
