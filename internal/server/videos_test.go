@@ -396,7 +396,12 @@ func TestServer_VideoTruncatedDownloadKeepsModel(t *testing.T) {
 		resp, err := http.Get(front.URL + path + "/content")
 		require.NoError(t, err)
 		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(resp.Body)
+		if upstream.truncate.Load() {
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		} else {
+			require.NoError(t, err)
+		}
 		return body
 	}
 	upstream.truncate.Store(true)

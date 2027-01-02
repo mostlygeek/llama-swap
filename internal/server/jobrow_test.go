@@ -225,7 +225,9 @@ func TestServer_JobRowTruncatedCreate(t *testing.T) {
 	defer front.Close()
 	resp, err := http.Post(front.URL+"/v1/videos", "application/json", strings.NewReader(`{"model":"video","prompt":"x"}`))
 	require.NoError(t, err)
-	_, _ = io.ReadAll(resp.Body)
+	prefix, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.Len(t, prefix, 20)
 	assert.NotEmpty(t, waitForRow(t, s, hint.StatusFailed).ErrorMsg)
 }

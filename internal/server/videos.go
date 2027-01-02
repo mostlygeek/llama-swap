@@ -515,7 +515,10 @@ func (w *statusWriter) Flush() {
 }
 
 // MarkAborted implements swaputil.AbortMarker.
-func (w *statusWriter) MarkAborted() { w.err = http.ErrAbortHandler }
+func (w *statusWriter) MarkAborted() {
+	w.err = http.ErrAbortHandler
+	swaputil.MarkAborted(w.ResponseWriter)
+}
 
 // MarkStatus and WroteHeader implement swaputil.StatusMarker.
 func (w *statusWriter) MarkStatus(code int) {

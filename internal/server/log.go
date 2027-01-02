@@ -132,6 +132,7 @@ type statusRecorder struct {
 	status      int
 	size        int
 	wroteHeader bool
+	aborted     bool
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {
@@ -153,6 +154,10 @@ func (sr *statusRecorder) WriteHeader(code int) {
 	sr.wroteHeader = true
 	sr.ResponseWriter.WriteHeader(code)
 }
+
+// MarkAborted lets the middleware finish recording the request before the
+// HTTP server tears down an incomplete response.
+func (sr *statusRecorder) MarkAborted() { sr.aborted = true }
 
 // MarkStatus records code for the access log without writing to the client.
 // This is the outermost recorder, so there is nothing further to forward to.
@@ -262,6 +267,15 @@ func CreateRequestLogMiddleware(httplog *logmon.Monitor) chain.Middleware {
 					ip, method, path, proto, rec.status, rec.size, ua, time.Since(start))
 			})
 			next.ServeHTTP(rec, r)
+			// A local proxy recovers ErrAbortHandler to finish recording the
+			// request. Let net/http truncate the response after cleanup.
+			if rec.aborted && r.Context().Err() == nil {
+				// Send any buffered prefix without writing a clean end.
+				if rec.wroteHeader {
+					rec.Flush()
+				}
+				panic(http.ErrAbortHandler)
+			}
 		})
 	}
 }

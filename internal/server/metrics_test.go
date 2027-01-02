@@ -310,7 +310,7 @@ func TestServer_MetricsMiddleware_ClientClosed(t *testing.T) {
 	if entries[0].RespStatusCode != swaputil.StatusClientClosedRequest {
 		t.Errorf("activity status = %d, want %d", entries[0].RespStatusCode, swaputil.StatusClientClosedRequest)
 	}
-	if line := string(proxylog.GetHistory()); !strings.Contains(line, "499 0") {
+	if line := string(proxylog.GetHistory()); !strings.Contains(line, `" 499 0 "`) {
 		t.Errorf("access log %q should report 499", line)
 	}
 }
@@ -359,8 +359,8 @@ func TestServer_MetricsMiddleware_ServerSideCancelIsNotClientClosed(t *testing.T
 	if entries[0].RespStatusCode == swaputil.StatusClientClosedRequest {
 		t.Error("a server-side cancel must not be recorded as a client disconnect")
 	}
-	if line := string(proxylog.GetHistory()); strings.Contains(line, "499") {
-		t.Errorf("access log %q should not report 499 for a connected client", line)
+	if line := string(proxylog.GetHistory()); !strings.Contains(line, `" 502 0 "`) {
+		t.Errorf("access log %q should report 502 for a connected client", line)
 	}
 }
 
@@ -766,5 +766,49 @@ func TestMetricsMonitor_NoCaptureHeaderFlag(t *testing.T) {
 	}
 	if e := record("", grant.FullAccess...); !e.HasCapture {
 		t.Error("full access must not include skipCapture")
+	}
+}
+
+func TestServer_InterruptedLocalStream(t *testing.T) {
+	const partial = "data: {\"choices\":[]}\n\n"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+		case "/v1/chat/completions":
+			io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, partial)
+			w.(http.Flusher).Flush()
+			if r.Header.Get("X-Finish") == "" {
+				panic(http.ErrAbortHandler)
+			}
+			io.WriteString(w, "data: [DONE]\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	s := newVideoServerFor(t, 0, upstream.URL)
+	front := httptest.NewServer(s)
+	defer front.Close()
+	for i := 0; i < 2; i++ {
+		req, err := http.NewRequest("POST", front.URL+"/v1/chat/completions", strings.NewReader(`{"model":"video","stream":true,"messages":[]}`))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		if i > 0 {
+			req.Header.Set("X-Finish", "yes")
+		}
+		resp, err := front.Client().Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if i == 0 {
+			assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			assert.Equal(t, partial, string(body))
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, partial+"data: [DONE]\n\n", string(body))
+		}
+		require.Len(t, metricsEntries(t, s.metrics), i+1)
 	}
 }

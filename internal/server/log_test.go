@@ -16,6 +16,8 @@ import (
 
 	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/mostlygeek/llama-swap/internal/logmon"
+	"github.com/mostlygeek/llama-swap/internal/server/exchange"
+	"github.com/mostlygeek/llama-swap/internal/swaputil"
 )
 
 func TestServer_NewLoggers(t *testing.T) {
@@ -200,7 +202,6 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 		name    string
 		handler http.HandlerFunc
 		want    string
-		notWant string
 	}{
 		{
 			// The cold-load cancellation branches in baseRouter.ServeHTTP:
@@ -208,7 +209,6 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 			name:    "no response written is logged as 499",
 			handler: func(w http.ResponseWriter, r *http.Request) {},
 			want:    "499 0",
-			notWant: "200 0",
 		},
 		{
 			// A response already on the wire keeps the status the client
@@ -218,8 +218,7 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 				w.Write([]byte("partial"))
 			},
-			want:    "200 7",
-			notWant: "499",
+			want: "200 7",
 		},
 		{
 			// An implicit 200 from a bare Write counts as started too.
@@ -227,8 +226,7 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.Write([]byte("partial"))
 			},
-			want:    "200 7",
-			notWant: "499",
+			want: "200 7",
 		},
 	}
 
@@ -244,11 +242,8 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 			CreateRequestLogMiddleware(proxylog)(c.handler).ServeHTTP(httptest.NewRecorder(), r)
 
 			line := string(proxylog.GetHistory())
-			if !strings.Contains(line, c.want) {
+			if !strings.Contains(line, `" `+c.want+` "`) {
 				t.Errorf("log line %q missing %q", line, c.want)
-			}
-			if strings.Contains(line, c.notWant) {
-				t.Errorf("log line %q should not contain %q", line, c.notWant)
 			}
 		})
 	}
@@ -270,11 +265,8 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 		CreateRequestLogMiddleware(proxylog)(handler).ServeHTTP(httptest.NewRecorder(), r)
 
 		line := string(proxylog.GetHistory())
-		if !strings.Contains(line, "200 0") {
+		if !strings.Contains(line, `" 200 0 "`) {
 			t.Errorf("log line %q should keep the flushed 200", line)
-		}
-		if strings.Contains(line, "499") {
-			t.Errorf("log line %q must not report 499 after a flushed response", line)
 		}
 	})
 
@@ -299,7 +291,7 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("client received %d, want %d", rec.Code, http.StatusOK)
 		}
-		if line := string(proxylog.GetHistory()); !strings.Contains(line, "200 15") {
+		if line := string(proxylog.GetHistory()); !strings.Contains(line, `" 200 15 "`) {
 			t.Errorf("log line %q should report the 200 the client received", line)
 		}
 	})
@@ -312,7 +304,7 @@ func TestServer_RequestLogMiddleware_ClientClosed(t *testing.T) {
 
 		CreateRequestLogMiddleware(proxylog)(handler).ServeHTTP(httptest.NewRecorder(), r)
 
-		if line := string(proxylog.GetHistory()); !strings.Contains(line, "200 0") {
+		if line := string(proxylog.GetHistory()); !strings.Contains(line, `" 200 0 "`) {
 			t.Errorf("log line %q should report 200 for a connected client", line)
 		}
 	})
@@ -483,5 +475,35 @@ func TestServer_LogStreamSendsHeadersBeforeData(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "first line after open") {
 		t.Errorf("the first line logged after the stream opened never arrived; got %q", w.Body.String())
+	}
+}
+
+func TestServer_RequestLogMiddleware_Aborted(t *testing.T) {
+	for _, clientLeft := range []bool{false, true} {
+		log := logmon.NewWriter(io.Discard)
+		defer log.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/stream", nil)
+		handler := CreateRequestLogMiddleware(log)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			out := exchange.Wrap(w)
+			io.WriteString(out, "partial")
+			if clientLeft {
+				cancel()
+			}
+			swaputil.MarkAborted(out)
+		}))
+		func() {
+			defer func() {
+				got := recover()
+				if (clientLeft && got != nil) || (!clientLeft && got != http.ErrAbortHandler) {
+					t.Errorf("clientLeft=%t, recovered %v", clientLeft, got)
+				}
+			}()
+			handler.ServeHTTP(httptest.NewRecorder(), r)
+		}()
+		if line := string(log.GetHistory()); !strings.Contains(line, `" 200 7 "`) {
+			t.Errorf("lost committed status or size in %q", line)
+		}
 	}
 }
