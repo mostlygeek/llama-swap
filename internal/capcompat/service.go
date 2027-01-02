@@ -50,8 +50,9 @@ type Service struct {
 	cache  store.CacheRepository
 	logger *logmon.Monitor
 
-	mu   sync.RWMutex
-	memo map[string]memoEntry
+	mu      sync.RWMutex
+	memo    map[string]memoEntry
+	reading map[string]chan struct{}
 
 	// inflight guards against stacking probes for the same key when a model
 	// flaps between ready and stopped.
@@ -73,6 +74,7 @@ func New(cache store.CacheRepository, logger *logmon.Monitor) *Service {
 		cache:    cache,
 		logger:   logger,
 		memo:     make(map[string]memoEntry),
+		reading:  make(map[string]chan struct{}),
 		inflight: make(map[string]struct{}),
 	}
 }
@@ -121,6 +123,38 @@ func (s *Service) lookup(ctx context.Context, key string) memoEntry {
 		return entry
 	}
 
+	// Multiple listings can hit the same cold key. Let one caller read
+	// it while others wait without blocking lookups of unrelated models.
+	s.mu.Lock()
+	for {
+		if current, ok := s.memo[key]; ok {
+			s.mu.Unlock()
+			return current
+		}
+		done := s.reading[key]
+		if done == nil {
+			break
+		}
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return memoEntry{}
+		case <-done:
+			// A cancelled or failed read leaves no memo. Try again with
+			// this caller's context.
+		}
+		s.mu.Lock()
+	}
+	done := make(chan struct{})
+	s.reading[key] = done
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.reading, key)
+		close(done)
+		s.mu.Unlock()
+	}()
+
 	info, found, err := s.read(ctx, key)
 	if err != nil {
 		// A failed read is not memoized: the next request should try again.
@@ -128,7 +162,16 @@ func (s *Service) lookup(ctx context.Context, key string) memoEntry {
 		return memoEntry{}
 	}
 
-	return s.remember(key, info, found)
+	// A detection can publish a new answer while the store read is in
+	// flight. Only fill an empty slot, including when the read missed.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, ok := s.memo[key]; ok {
+		return current
+	}
+	entry = memoEntry{caps: info.Capabilities, upstream: info.Upstream, found: found}
+	s.memo[key] = entry
+	return entry
 }
 
 // Refresh probes the upstream behind c and stores what it reports under key.
@@ -164,8 +207,10 @@ func (s *Service) Record(ctx context.Context, key string, info Info, detectErr e
 	}
 	if detectErr != nil {
 		if errors.Is(detectErr, ErrUnsupportedUpstream) {
-			// Not every upstream has capabilities to report. Drop anything
-			// stored under this key first: a server can be replaced by one
+			// As with a successful detection, keep the new answer in
+			// memory even if the store is temporarily unwritable.
+			s.remember(key, Info{}, false)
+			// Drop the persisted entry: a server can be replaced by one
 			// llama-swap does not recognise without cmd, proxy or
 			// useModelName changing, and the key would still be the same.
 			// The memo would hide the old row for the life of the process,
@@ -175,8 +220,6 @@ func (s *Service) Record(ctx context.Context, key string, info Info, detectErr e
 					return fmt.Errorf("capcompat: dropping stale %s: %w", key, err)
 				}
 			}
-			// Remember the miss so /v1/models stops hitting the store.
-			s.remember(key, Info{}, false)
 			s.logf("capcompat: %s: %v", key, detectErr)
 			return nil
 		}
@@ -276,12 +319,11 @@ func (s *Service) Forget(key string) {
 	s.mu.Unlock()
 }
 
-func (s *Service) remember(key string, info Info, found bool) memoEntry {
+func (s *Service) remember(key string, info Info, found bool) {
 	entry := memoEntry{caps: info.Capabilities, upstream: info.Upstream, found: found}
 	s.mu.Lock()
 	s.memo[key] = entry
 	s.mu.Unlock()
-	return entry
 }
 
 // claim reserves key for a probe, reporting false when one is already running.

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -554,4 +555,112 @@ func TestAPI_ListModelsUpstreamHiddenForDisableAuto(t *testing.T) {
 	seedCapabilities(t, s, "m", mc, config.ModelCapConfig{Context: 8192})
 
 	assert.Empty(t, recordUpstream(t, listModel(t, s)))
+}
+
+// Hold the first write while the same model becomes ready again.
+type delayedDetectionCache struct {
+	store.CacheRepository
+	entered, resume chan struct{}
+	writes          chan int
+}
+
+func (c *delayedDetectionCache) Set(ctx context.Context, entry store.CacheEntry) error {
+	var info capcompat.Info
+	if err := json.Unmarshal(entry.Data, &info); err != nil {
+		return err
+	}
+	if info.Capabilities.Context == 2048 {
+		close(c.entered)
+		select {
+		case <-c.resume:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	err := c.CacheRepository.Set(ctx, entry)
+	c.writes <- info.Capabilities.Context
+	return err
+}
+
+func TestAPI_CapabilityWritesFollowDetectionOrder(t *testing.T) {
+	mc := config.ModelConfig{Cmd: "llama-server -m vision.gguf"}
+	s := capServer(t, "m", mc)
+	cache := &delayedDetectionCache{s.store.Cache(), make(chan struct{}), make(chan struct{}), make(chan int, 2)}
+	s.capcompat = capcompat.New(cache, nil)
+	publish := func(n int) {
+		s.onUpstreamDetected(capcompat.DetectedEvent{
+			ModelID: "m", Key: capcompat.LocalKey("m", mc),
+			Info: capcompat.Info{Capabilities: config.ModelCapConfig{Context: n}, DetectedAt: time.Now()},
+		})
+	}
+	publish(2048)
+	select {
+	case <-cache.entered:
+	case <-time.After(time.Second):
+		close(cache.resume)
+		t.Fatal("first write did not start")
+	}
+	publish(8192)
+	select {
+	case n := <-cache.writes:
+		close(cache.resume)
+		t.Fatalf("wrote context %d before the first write finished", n)
+	case <-time.After(100 * time.Millisecond):
+		close(cache.resume)
+	}
+	for _, want := range []int{2048, 8192} {
+		select {
+		case got := <-cache.writes:
+			require.Equal(t, want, got)
+		case <-time.After(time.Second):
+			t.Fatal("missing detection write")
+		}
+	}
+	require.Equal(t, 8192, listModel(t, s).ContextLength)
+}
+
+type readOnlyCapabilityCache struct{ store.CacheRepository }
+
+func (readOnlyCapabilityCache) Set(context.Context, store.CacheEntry) error {
+	return errors.New("cache is read only")
+}
+
+func (readOnlyCapabilityCache) Delete(context.Context, string) error {
+	return errors.New("cache is read only")
+}
+
+func TestAPI_AdvertiseCapabilitiesAfterCacheFailure(t *testing.T) {
+	mc := config.ModelConfig{Cmd: "run"}
+	s := capServer(t, "m", mc)
+	defer s.store.Close()
+	defer s.CloseStreams()
+	seedCapabilities(t, s, "m", mc, config.ModelCapConfig{Context: 1024})
+	s.capcompat = capcompat.New(readOnlyCapabilityCache{s.store.Cache()}, nil)
+
+	changed := make(chan struct{}, 2)
+	cancel := event.On(func(e swaputil.ModelCapabilitiesChangedEvent) {
+		if e.ModelID == "m" {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer cancel()
+	for _, n := range []int{8192, 0} {
+		e := capcompat.DetectedEvent{ModelID: "m", Key: capcompat.LocalKey("m", mc)}
+		if n == 0 {
+			e.Err = capcompat.ErrUnsupportedUpstream
+		} else {
+			e.Info.Capabilities.Context = n
+		}
+		s.recordDetection(e, mc)
+		assert.Equal(t, n, listModel(t, s).ContextLength)
+		select {
+		case <-changed:
+			assert.Equal(t, n, s.modelStatus()[0].ContextLength)
+		case <-time.After(time.Second):
+			t.Errorf("no model update for context length %d", n)
+		}
+	}
 }

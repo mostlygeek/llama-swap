@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -441,4 +442,96 @@ func TestCapcompat_UpstreamDropsLegacyProberName(t *testing.T) {
 	assert.True(t, found, "the capabilities in a legacy row are still good")
 	assert.Equal(t, 4096, caps.Context)
 	assert.Equal(t, hint.VLLM, svc.Upstream(context.Background(), "current"))
+}
+
+// Pause after the store has returned a snapshot, while a model finishes
+// starting and publishes its newly discovered capabilities.
+type pausedCache struct {
+	*countingCache
+	read, resume chan struct{}
+}
+
+func (c *pausedCache) Get(ctx context.Context, key string) (store.CacheEntry, bool, error) {
+	entry, found, err := c.countingCache.Get(ctx, key)
+	close(c.read)
+	<-c.resume
+	return entry, found, err
+}
+
+func TestCapcompat_LateCacheMissDoesNotHideDetection(t *testing.T) {
+	cache := &pausedCache{newCountingCache(), make(chan struct{}), make(chan struct{})}
+	svc := New(cache, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.Lookup(t.Context(), "k")
+	}()
+	<-cache.read
+	info := Info{Capabilities: config.ModelCapConfig{Context: 8192}}
+	err := svc.Record(t.Context(), "k", info, nil)
+	close(cache.resume)
+	<-done
+	require.NoError(t, err)
+	caps, found := svc.Lookup(t.Context(), "k")
+	require.True(t, found)
+	assert.Equal(t, 8192, caps.Context)
+}
+
+type coldLookupCache struct {
+	*countingCache
+	resume chan struct{}
+	calls  atomic.Int64
+}
+
+func (c *coldLookupCache) Get(ctx context.Context, key string) (store.CacheEntry, bool, error) {
+	if key == "slow" {
+		c.calls.Add(1)
+		select {
+		case <-c.resume:
+		case <-ctx.Done():
+			return store.CacheEntry{}, false, ctx.Err()
+		}
+	}
+	return c.countingCache.Get(ctx, key)
+}
+
+func TestCapcompat_ConcurrentColdLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := &coldLookupCache{countingCache: newCountingCache(), resume: make(chan struct{})}
+		svc := New(cache, nil)
+		for range 16 {
+			go svc.Lookup(t.Context(), "slow")
+		}
+		synctest.Wait()
+		assert.EqualValues(t, 1, cache.calls.Load())
+		// Other keys and cancelled waiters do not need the slow read.
+		svc.Lookup(t.Context(), "other")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		svc.Lookup(ctx, "slow")
+		close(cache.resume)
+		synctest.Wait()
+		assert.EqualValues(t, 1, cache.calls.Load())
+		assert.EqualValues(t, 2, cache.gets.Load())
+	})
+}
+
+func TestCapcompat_ColdLookupLeaderCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := &coldLookupCache{countingCache: newCountingCache(), resume: make(chan struct{})}
+		svc := New(cache, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		go svc.Lookup(ctx, "slow")
+		synctest.Wait()
+		go svc.Lookup(t.Context(), "slow")
+		synctest.Wait()
+		assert.EqualValues(t, 1, cache.calls.Load())
+		cancel()
+		synctest.Wait()
+		assert.EqualValues(t, 2, cache.calls.Load())
+		close(cache.resume)
+		synctest.Wait()
+		svc.Lookup(t.Context(), "slow")
+		assert.EqualValues(t, 1, cache.gets.Load())
+	})
 }
