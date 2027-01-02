@@ -131,7 +131,7 @@ test("TestImageSdcpp_MenusOnShortScreens", async ({ page }) => {
   await expect(page.locator("[data-select-viewport]")).toHaveCSS("scrollbar-width", "auto");
   await expect(page.locator('[data-select-content][data-state="open"]')).toBeInViewport({ ratio: 0.99 });
   await page.keyboard.press("End");
-  await expect(page.getByRole("option", { name: "1024x1792 (SDXL)" })).toBeInViewport();
+  await expect(page.getByRole("option", { name: "1440x2560 (9:16)" })).toBeInViewport();
 });
 
 test("TestImageSdcpp_ScrollLongLoRAList", async ({ page }) => {

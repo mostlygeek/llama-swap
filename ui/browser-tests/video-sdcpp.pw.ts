@@ -78,7 +78,7 @@ test("TestVideoSdcpp_SettingsAreSentAndSaved", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Settings (5)" })).toBeVisible();
 
   await page.getByLabel("Video size").click();
-  await page.getByRole("option", { name: "832x480" }).click();
+  await page.getByRole("option", { name: "1280x704 (20:11)" }).click();
   await page.getByLabel("frames").fill("22");
 
   server.status = "completed";
@@ -88,8 +88,8 @@ test("TestVideoSdcpp_SettingsAreSentAndSaved", async ({ page }) => {
     model: "test-video",
     prompt: "a red ball",
     preview: "proj",
-    width: 832,
-    height: 480,
+    width: 1280,
+    height: 704,
     video_frames: 22,
     sample_params: { sample_steps: 8, sample_method: "heun", guidance: { txt_cfg: 1.5 } },
     init_image: `data:image/png;base64,${pixel.toString("base64")}`,
@@ -98,7 +98,7 @@ test("TestVideoSdcpp_SettingsAreSentAndSaved", async ({ page }) => {
   expect(server.capabilities).toBe(1);
 
   await page.reload();
-  await expect(page.getByLabel("Video size")).toHaveText("832x480");
+  await expect(page.getByLabel("Video size")).toHaveText("1280x704");
   await page.getByRole("button", { name: "Settings (6)" }).click();
   await dialog.getByRole("button", { name: "Reset" }).click();
   await dialog.getByRole("button", { name: "Done" }).click();

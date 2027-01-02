@@ -22,6 +22,7 @@
   import { playgroundStores } from "../../stores/playgroundActivity";
   import { isSubmitEnter } from "../../lib/ime";
   import type { VideoApiMode, GenerationJob } from "../../lib/types";
+  import ResolutionPicker from "./ResolutionPicker.svelte";
   import ModelSelector from "./ModelSelector.svelte";
   import ExpandableTextarea from "./ExpandableTextarea.svelte";
   import NativeSettings from "./SdcppSettings.svelte";
@@ -30,11 +31,6 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import { Download } from "@lucide/svelte";
-
-  const sizes = [
-    { label: "Landscape", values: ["480x320", "832x480", "1280x720"] },
-    { label: "Portrait", values: ["320x480", "480x832", "720x1280"] },
-  ];
 
   interface SavedJob {
     api: VideoApiMode;
@@ -84,7 +80,7 @@
   let sdcppSize = $derived(
     sdcppSettings.width || sdcppSettings.height
       ? `${sdcppSettings.width ?? "auto"}x${sdcppSettings.height ?? "auto"}`
-      : "Default size"
+      : "default"
   );
   let sdcppChanges = $derived(
     Object.keys(sdcppSettings).length + Object.values(sdcppFiles).flat().length + sdcppLoras.length
@@ -249,28 +245,12 @@
       </Select.Content>
     </Select.Root>
 
-    <Select.Root
-      type="single"
-      value={!isSdcpp ? $sizeStore : sdcppSize === "Default size" ? "default" : sdcppSize}
-      onValueChange={(v) => v && setSize(v)}
-    >
-      <Select.Trigger class="h-9 w-32" aria-label="Video size">{isSdcpp ? sdcppSize : $sizeStore}</Select.Trigger>
-      <Select.Content>
-        {#if isSdcpp}
-          <Select.Item value="default">Default size</Select.Item>
-          <Select.Separator />
-        {/if}
-        {#each sizes as group, i (group.label)}
-          {#if i > 0}<Select.Separator />{/if}
-          <Select.Group>
-            <Select.Label>{group.label}</Select.Label>
-            {#each group.values as size (size)}
-              <Select.Item value={size}>{size}</Select.Item>
-            {/each}
-          </Select.Group>
-        {/each}
-      </Select.Content>
-    </Select.Root>
+    <ResolutionPicker
+      kind="video"
+      value={isSdcpp ? sdcppSize : $sizeStore}
+      allowDefault={isSdcpp}
+      onChange={setSize}
+    />
 
     {#if isSdcpp}
       <label class="flex items-center gap-2 text-sm text-muted-foreground">
