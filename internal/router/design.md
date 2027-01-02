@@ -48,9 +48,11 @@ touching either. `FIFO` is the first and currently only `Scheduler`;
 ```go
 for {
     select {
-    case req := <-b.shutdownCh:  b.handleShutdown(req); return
+    case req := <-shutdowns:     b.handleShutdown(req); return
     case req := <-b.handlerCh:   b.schedule.OnRequest(req)
-    case req := <-b.unloadCh:    b.schedule.OnUnload(req.targets, req.timeout); close(req.respond)
+    case req := <-unloads:       stopped = b.schedule.OnUnload(req.targets, req.timeout)
+    case <-stopped:              b.schedule.OnUnloadDone()
+    case <-b.evictedCh:          b.schedule.OnEvictionDone()
     case ev := <-b.swapDoneCh:   b.schedule.OnSwapDone(ev)
     case ev := <-b.serveDoneCh:  b.schedule.OnServeDone(ev)
     }
@@ -71,7 +73,14 @@ The run loop turns external happenings into method calls on the scheduler:
 - A new HTTP request becomes `OnRequest(HandlerReq)`.
 - A swap goroutine finishing becomes `OnSwapDone(SwapDone)`.
 - A tracked request handler returning becomes `OnServeDone(ServeDoneEvent)`.
-- An admin unload becomes `OnUnload(targets, timeout)`.
+- An admin unload starts with `OnUnload(targets, timeout)`. The router waits
+  for the returned channel to close before acknowledging the caller. During
+  that wait it serializes other administrative operations behind the unload.
+  Unrelated ready models can still serve requests. A fit selector can pick
+  one that needs no eviction. Otherwise it waits and asks again after the
+  unload, unless its caller has left.
+- `OnUnloadDone()` resumes planning and retries callers waiting for a model
+  to start. If shutdown is pending, `OnShutdown` releases those callers instead.
 - Shutdown becomes `OnShutdown(err)`.
 
 The scheduler reacts by calling **back out** through `Effects`: inspect a
@@ -91,7 +100,7 @@ no goroutines or real processes involved (see `scheduler/fifo_test.go`).
                                   │  calls back through
                                   ▼
                           Effects: ModelState / StartSwap /
-                                   GrantServe / GrantError / StopProcesses
+                                   GrantServe / GrantError / StartUnload
                                   │
                                   ▼
                   baseRouter side-effects: doSwap goroutine,
@@ -176,9 +185,11 @@ All three live in `scheduler/scheduler.go`.
 ```go
 type Scheduler interface {
     OnRequest(req HandlerReq)
+    OnEvictionDone()
     OnSwapDone(ev SwapDone)
     OnServeDone(ev ServeDoneEvent)
-    OnUnload(targets []string, timeout time.Duration)
+    OnUnload(targets []string, timeout time.Duration) <-chan struct{}
+    OnUnloadDone()
     OnShutdown(err error)
 }
 ```
@@ -203,15 +214,21 @@ unioned with the targets of in-flight swaps already committed but not yet
 visible in process state). That keeps the swapper a pure function of its inputs,
 with no reference to processes.
 
-The scheduler also supplies read-only in-flight request counts for each model.
-Matrix and capacity use those counts to prefer evictions that preserve busy
-models.
+FIFO supplies the planner with counts of requests being served or waiting for
+a model to start. Matrix and capacity can then choose an idle alternative
+while a model is still loading. Only granted handlers contribute to FIFO's
+own in-flight counts.
+
+When a swap has reserved its replacement but its victims still occupy space,
+FIFO compares the live plan with the one after the pending stops. If they
+differ, it waits. Each completed stop signals `evictedCh` so the run loop
+can recheck the queue before the replacement finishes loading.
 
 The reason it must not log is that it is a _speculative_ query — "what would we
 evict if we started this swap right now?" — called far more often than swaps
 actually happen. The scheduler calls it once per incoming request, and then
 **again for every still-queued request on every queue drain** (each `OnSwapDone`,
-`OnServeDone`, and `OnUnload`). Most of those calls end in "still queued",
+`OnServeDone`, and `OnUnloadDone`). Most of those calls end in "still queued",
 "collides", or "nothing to evict", not a real swap. Logging there would emit
 duplicate lines for a request that simply sits in the queue, and lines for
 decisions that never happen — the log would stop meaning "a swap occurred".
@@ -227,10 +244,10 @@ the full decision (set, DSL, cost) it just computed.
 type Effects interface {
     ModelState(modelID string) (process.ProcessState, bool)
     RunningModels() map[string]process.ProcessState
-    StartSwap(modelID string, generation uint64, evict []string) func()
+    StartSwap(modelID string, generation uint64, evict []string) func() <-chan struct{}
     GrantError(req HandlerReq, err error)
     GrantServe(req HandlerReq, modelID string) bool
-    StopProcesses(timeout time.Duration, ids []string)
+    StartUnload(timeout time.Duration, ids []string, swaps []<-chan struct{}) <-chan struct{}
 }
 ```
 
@@ -317,8 +334,8 @@ Method by method, as implemented in `base.go`:
 
 - **`StartSwap(modelID, generation, evict)`** — `baseRouter` launches the
   `doSwap` goroutine and returns immediately; the result comes back later as a
-  `SwapDone` with the same generation. The returned function cancels and joins
-  the goroutine. The scheduler records the swap as active _before_ calling this
+  `SwapDone` with the same generation. The returned function cancels the swap
+  and returns a channel closed when the goroutine exits. The scheduler records the swap as active _before_ calling this
   so that requests arriving in the meantime can join it.
 
 - **`GrantError(req, err)`** — hand a caller an error response. Used for unknown
@@ -327,14 +344,12 @@ Method by method, as implemented in `base.go`:
 - **`GrantServe(req, modelID) bool`** — hand a caller the tracked handler for a
   ready model, returning whether the caller was still there to receive it. The
   scheduler increments the in-flight count **only on a true return** (see the
-  in-flight contract above). This is the one `Effects` method whose return value
-  carries state-machine significance.
+  in-flight contract above).
 
-- **`StopProcesses(timeout, ids)`** — stop processes in parallel and **block**
-  until all have stopped. Used by `OnUnload` so an admin `Unload` call can
-  guarantee the process is dead by the time it returns. (Note `StartSwap` is
-  async but `StopProcesses` is sync — the difference is deliberate and tied to
-  the caller's expectations.)
+- **`StartUnload(timeout, ids, swaps)`** waits for cancelled swaps in a worker
+  goroutine before stopping the targets. The worker closes the returned channel when all stops finish.
+  With no timeout override, the shortest timeout group stops first. All
+  processes in a group stop in parallel.
 
 A useful way to hold it in your head: `Effects` is the scheduler's syscall
 table. The scheduler is a pure state machine; `Effects` is how it touches the
@@ -387,7 +402,8 @@ The rules you must honour:
 
 - **Single goroutine.** Every method runs on the `baseRouter.run()` goroutine. Keep your state in plain maps/slices and never read or write it from another goroutine. If you need slow work done, hand it to `Effects.StartSwap` and react to the resulting `SwapDone` — do not block a method waiting for it.
 
-- **Never block the run loop.** `OnRequest`, `OnSwapDone`, and `OnServeDone` must make a decision and return. The one method allowed to block is `OnUnload`, and only because it must wait on the synchronous `StopProcesses` so the admin caller's guarantee holds.
+- **Keep the run loop responsive.** Leave process stops to the unload worker.
+  Keep all changes to scheduler state on the run loop.
 
 - **Respect the `GrantServe` boolean.** Only count a request as in-flight when `GrantServe` returns true (see the in-flight contract above). A false return means the caller is gone; no `ServeDoneEvent` will ever arrive, so incrementing on false permanently strands the counter.
 
@@ -401,7 +417,12 @@ What each method must do:
 
 - **`OnServeDone(ev)`** — decrement the model's in-flight count; when it hits zero, re-examine the queue. Do **not** clear in-flight counts by hand; the handlers post their own `ServeDoneEvent`s on return.
 
-- **`OnUnload(targets, timeout)`** — cancel and join swaps targeting the unloaded models, error out their waiters or queued requests, call `Effects.StopProcesses` (synchronously — the admin caller relies on the process being dead afterwards), then re-examine the queue.
+- **`OnUnload(targets, timeout)`** cancels swaps targeting the
+  unloaded models and releases existing waiters for those models. Mark all
+  targets before calling `Effects.StartUnload`. Defer new admissions for
+  targets, their pending evictions and cold models until the unload finishes.
+- **`OnUnloadDone()`** drains the queue and admits deferred callers that are
+  still connected.
 
 - **`OnShutdown(err)`** — cancel and join active swaps, then error out every waiter you still hold (active swap waiters and queued requests). Don't touch processes; teardown is `baseRouter`'s job.
 

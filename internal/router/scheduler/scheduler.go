@@ -33,7 +33,8 @@ type Swapper interface {
 	// target can serve. running is the complete set the scheduler considers
 	// live: every process that is not stopped, unioned with the targets of
 	// in-flight swaps the scheduler has already committed to (which are not yet
-	// visible in process state). The planner does not inspect process state
+	// visible in process state). A pool planner may omit outgoing models
+	// that do not share a pool with target. The planner does not inspect process state
 	// itself. inFlight holds request counts by model and is read-only for the
 	// duration of the call. Pure decision; must not log.
 	EvictionFor(target string, running []string, inFlight map[string]int) []string
@@ -41,6 +42,11 @@ type Swapper interface {
 	// OnSwapStart runs once per committed swap with the same inputs as
 	// EvictionFor. Planners may log their decision here.
 	OnSwapStart(target string, running []string, inFlight map[string]int)
+}
+
+// poolPlanner lets a capacity policy identify independent evictions.
+type poolPlanner interface {
+	SharesPool(a, b string) bool
 }
 
 // Scheduler decides what happens to each event the router's run loop receives.
@@ -54,31 +60,31 @@ type Scheduler interface {
 	// any in-flight swap's waiters so it never triggers a model load or grant
 	// for a caller that is no longer there.
 	OnCancel(req HandlerReq)
+	// OnEvictionDone rechecks the queue after a swap stops one model.
+	OnEvictionDone()
 	// OnSwapDone handles a swap goroutine reporting completion.
 	OnSwapDone(ev SwapDone)
 	// OnServeDone handles a tracked ServeHTTP finishing (in-flight decrement).
 	OnServeDone(ev ServeDoneEvent)
-	// OnUnload reconciles scheduler state for an unload, stops the targeted
-	// processes via Effects, and drains the queue. It must block until the
-	// targeted processes have stopped.
-	OnUnload(targets []string, timeout time.Duration)
+	// OnUnload starts an unload. The router calls OnUnloadDone when the
+	// returned channel closes, unless shutdown takes over.
+	OnUnload(targets []string, timeout time.Duration) <-chan struct{}
+	OnUnloadDone()
 	// OnShutdown grants err to every waiter the scheduler still holds (active
 	// swap waiters and queued requests). Process teardown is the baseRouter's
 	// responsibility.
 	OnShutdown(err error)
-	// Evictions reports, for each target, what starting it would cost right
-	// now, using the same planner inputs as an arriving request. It
-	// is read-only: it never queues, starts or stops anything. Unknown targets
-	// are omitted from the result.
+	// Evictions reports what each target would have to stop in addition
+	// to committed swaps. It never queues, starts or stops anything.
+	// Unknown targets are omitted from the result.
 	Evictions(targets []string) map[string]Eviction
 }
 
 // Eviction describes what serving a target would cost at the moment it was
-// computed. Models is nil when the target can serve without stopping anything,
-// including when it is already running. Cost is the sum of evict_cost for
-// Models, so it can be zero even when Models is not empty. State is the
-// target's process state, reported as StateStarting while a swap to it is in
-// flight but not yet visible in process state.
+// computed. Models is nil when the target needs no additional stops.
+// Cost is the sum of evict_cost for Models, so it can be zero even when
+// Models is not empty. State includes committed starts and evictions
+// that are not yet visible in process state.
 type Eviction struct {
 	Models []string
 	Cost   int64
@@ -98,17 +104,17 @@ type Effects interface {
 	RunningModels() map[string]process.ProcessState
 	// StartSwap launches the swap goroutine for modelID, stopping evict first.
 	// Its result identifies this generation. The returned function cancels the
-	// swap and blocks until it exits, without needing OnSwapDone to run.
-	StartSwap(modelID string, generation uint64, evict []string) func()
+	// swap and returns a channel closed on exit, even without OnSwapDone.
+	StartSwap(modelID string, generation uint64, evict []string) func() <-chan struct{}
 	// GrantError responds to a caller with an error.
 	GrantError(req HandlerReq, err error)
 	// GrantServe hands a caller the wrapped handler for modelID and reports
 	// whether the caller was still there to receive it. The scheduler bumps
 	// its in-flight count only when this returns true.
 	GrantServe(req HandlerReq, modelID string) bool
-	// StopProcesses stops the named processes in parallel and blocks until all
-	// have stopped. Unknown IDs are skipped.
-	StopProcesses(timeout time.Duration, ids []string)
+	// StartUnload waits for cancelled swaps before stopping their targets.
+	// It closes the returned channel after the stops finish.
+	StartUnload(timeout time.Duration, ids []string, swaps []<-chan struct{}) <-chan struct{}
 }
 
 // New returns a Scheduler selected by conf.Routing.Scheduler.Use, configured

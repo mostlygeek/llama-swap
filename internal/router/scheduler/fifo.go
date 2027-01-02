@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -21,7 +22,7 @@ const defaultConcurrencyLimit = 10
 type activeSwap struct {
 	modelID    string
 	generation uint64
-	cancel     func()
+	cancel     func() <-chan struct{}
 	evict      []string
 	waiters    []HandlerReq
 }
@@ -49,6 +50,8 @@ type FIFO struct {
 	inFlight map[string]int
 	queued   []HandlerReq
 
+	unloading      map[string]bool
+	deferred       []HandlerReq
 	nextGeneration uint64
 }
 
@@ -81,6 +84,28 @@ func NewFIFO(name string, logger *logmon.Monitor, planner Swapper, cfg config.Fi
 	}
 }
 
+// planningRequests includes callers waiting for a model to start. The
+// planner should prefer evicting an idle alternative just as it does once
+// those requests are serving. Keep inFlight paired with actual grants.
+func (s *FIFO) planningRequests() map[string]int {
+	if len(s.active) == 0 {
+		return s.inFlight
+	}
+	busy := maps.Clone(s.inFlight)
+	for id, sw := range s.active {
+		for _, req := range sw.waiters {
+			// A client can disconnect before OnCancel reaches the run loop.
+			// Leave reservation cleanup to the scheduler.
+			select {
+			case <-reqDone(req):
+			default:
+				busy[id]++
+			}
+		}
+	}
+	return busy
+}
+
 // OnRequest decides what to do with one incoming ServeHTTP request. It never
 // blocks indefinitely: any work that has to wait (starting a process, stopping
 // siblings, waiting for ready) is deferred to a swap goroutine and reported back
@@ -109,6 +134,13 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 		return
 	}
 
+	// Keep the original admission order for requests that must wait for
+	// the unload. A later timeout group may still look ready.
+	if s.unloading != nil && (s.unloading[req.Model] || state != process.StateReady) {
+		s.deferred = append(s.deferred, req)
+		return
+	}
+
 	if !s.admit(req) {
 		return
 	}
@@ -121,7 +153,8 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 	}
 
 	running := s.runningSet(req.Model)
-	evict := s.planner.EvictionFor(req.Model, running, s.inFlight)
+	busy := s.planningRequests()
+	evict := s.planner.EvictionFor(req.Model, running, busy)
 
 	// (3) Fast path: ready, nothing to evict, and nobody is evicting us.
 	if state == process.StateReady && len(evict) == 0 && !collidesWith(req.Model, evict, s.active) {
@@ -130,8 +163,14 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 		return
 	}
 
+	// Do not start swaps against a partially unloaded set of models.
+	if s.unloading != nil {
+		s.enqueue(req)
+		return
+	}
+
 	// (4) Collision with an in-flight swap — queue.
-	if collidesWith(req.Model, evict, s.active) {
+	if s.waitForSwap(req.Model, running, evict, busy) {
 		s.logger.Debugf("%s: queuing request for model %s (collides with in-flight swap)", s.name, req.Model)
 		s.enqueue(req)
 		return
@@ -146,7 +185,7 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 
 	// (6) Start a new (possibly parallel) swap.
 	s.logger.Debugf("%s: starting swap for model %s, evicting %v", s.name, req.Model, evict)
-	s.startSwap(req, evict, running)
+	s.startSwap(req, evict, running, busy)
 }
 
 // OnCancel removes a request whose client has disconnected from the queue and
@@ -155,6 +194,15 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 // will find no waiters and simply clean up. This prevents drainQueue from ever
 // starting a model load for a caller that is no longer there.
 func (s *FIFO) OnCancel(req HandlerReq) {
+	for i, pending := range s.deferred {
+		if pending.Respond == req.Respond {
+			copy(s.deferred[i:], s.deferred[i+1:])
+			s.deferred[len(s.deferred)-1] = HandlerReq{}
+			s.deferred = s.deferred[:len(s.deferred)-1]
+			return // not admitted, no reservation to release
+		}
+	}
+
 	removed := false
 
 	// Prune from the queue.
@@ -191,6 +239,12 @@ func (s *FIFO) OnCancel(req HandlerReq) {
 	}
 }
 
+// OnEvictionDone keeps the incoming models reserved while reconsidering
+// queued requests against the processes that are still running.
+func (s *FIFO) OnEvictionDone() {
+	s.drainQueue()
+}
+
 // OnSwapDone fans the result out to every waiter that joined this swap, removes
 // the swap from the active map, then walks the queue once, promoting any items
 // that no longer collide with the remaining active set. FIFO order is preserved:
@@ -200,7 +254,7 @@ func (s *FIFO) OnSwapDone(ev SwapDone) {
 	if !ok || sw.generation != ev.Generation {
 		return
 	}
-	sw.cancel()
+	<-sw.cancel()
 	delete(s.active, ev.ModelID)
 
 	for _, w := range sw.waiters {
@@ -226,10 +280,9 @@ func (s *FIFO) OnServeDone(ev ServeDoneEvent) {
 	}
 }
 
-// OnUnload reconciles router-owned state with the impending Stop, performs the
-// Stop (synchronously, via Effects) so callers of Unload remain blocked until
-// each targeted process has exited, then drains the queue.
-func (s *FIFO) OnUnload(targets []string, timeout time.Duration) {
+// OnUnload releases existing waiters for the targets and starts stopping
+// the processes. Only unrelated requests that need no swap can proceed.
+func (s *FIFO) OnUnload(targets []string, timeout time.Duration) <-chan struct{} {
 	unloadErr := fmt.Errorf("%s: model unloaded", s.name)
 
 	targetSet := make(map[string]bool, len(targets))
@@ -237,14 +290,17 @@ func (s *FIFO) OnUnload(targets []string, timeout time.Duration) {
 		targetSet[id] = true
 	}
 
-	// Cancel and join swaps before stopping their targets: otherwise a swap
-	// still evicting siblings could restart its target after the unload.
+	// Signal every swap now. The unload worker waits for them to exit
+	// before stopping the targets, so none can restart after unloading.
+	var swaps []<-chan struct{}
+	var evicting []string
 	for id := range targetSet {
 		sw, ok := s.active[id]
 		if !ok {
 			continue
 		}
-		sw.cancel()
+		swaps = append(swaps, sw.cancel())
+		evicting = append(evicting, sw.evict...)
 		for _, w := range sw.waiters {
 			s.grantError(w, unloadErr)
 		}
@@ -265,24 +321,71 @@ func (s *FIFO) OnUnload(targets []string, timeout time.Duration) {
 		s.queued = kept
 	}
 
-	// Stop the targeted processes. Done synchronously so Unload's caller can
-	// rely on "after Unload returns, the process is stopped". inFlight is
-	// intentionally NOT cleared here: each dying handler will fire its tracked
-	// serve and reach OnServeDone in the normal way.
-	s.effects.StopProcesses(timeout, targets)
-
-	// Removing entries from active above may have unblocked queued requests
-	// that previously collided with the now-cancelled swaps.
-	s.drainQueue()
+	// Evictions can still be in progress even though their swaps no
+	// longer appear in active. Keep existing waiters for those models.
+	for _, id := range evicting {
+		targetSet[id] = true
+	}
+	s.unloading = targetSet
+	return s.effects.StartUnload(timeout, targets, swaps)
 }
 
-// Evictions plans each target with the same inputs as OnRequest.
+// OnUnloadDone plans queued requests against the remaining models.
+func (s *FIFO) OnUnloadDone() {
+	s.unloading = nil
+	s.drainQueue()
+	for _, req := range s.deferred {
+		s.OnRequest(req)
+	}
+	s.deferred = nil
+}
+
+// afterSwaps leaves the live set intact for conflict checks and swap starts.
+func (s *FIFO) afterSwaps(running []string) ([]string, map[string]bool) {
+	if len(s.active) == 0 {
+		return running, nil
+	}
+	evicting := make(map[string]bool)
+	for _, sw := range s.active {
+		for _, id := range sw.evict {
+			evicting[id] = true
+		}
+	}
+	remaining := make([]string, 0, len(running))
+	for _, id := range running {
+		if !evicting[id] {
+			remaining = append(remaining, id)
+		}
+	}
+	return remaining, evicting
+}
+
+// If a pending stop changes which residents must be evicted, replan
+// when it finishes. An unchanged plan can proceed in parallel.
+func (s *FIFO) waitForSwap(target string, running, evict []string, busy map[string]int) bool {
+	if collidesWith(target, evict, s.active) {
+		return true
+	}
+	if len(evict) == 0 || len(s.active) == 0 {
+		return false
+	}
+	remaining, _ := s.afterSwaps(running)
+	return len(remaining) < len(running) && !slices.Equal(evict, s.planner.EvictionFor(target, remaining, busy))
+}
+
+// Evictions reports the additional stops each target would require after
+// committed swaps. OnRequest still checks the live set before starting one.
 func (s *FIFO) Evictions(targets []string) map[string]Eviction {
+	busy := s.planningRequests()
+	remaining, evicting := s.afterSwaps(s.runningSet(""))
 	out := make(map[string]Eviction, len(targets))
 	for _, target := range targets {
 		state, ok := s.effects.ModelState(target)
 		if !ok {
 			continue
+		}
+		if s.unloading != nil && (s.unloading[target] || collidesWith(target, nil, s.active)) && state == process.StateReady {
+			state = process.StateStopping
 		}
 		// A request for a target with a swap in flight joins that swap
 		// (OnRequest step 2), so it stops nothing beyond what is committed.
@@ -293,7 +396,10 @@ func (s *FIFO) Evictions(targets []string) map[string]Eviction {
 			out[target] = Eviction{State: state}
 			continue
 		}
-		evict := s.planner.EvictionFor(target, s.runningSet(target), s.inFlight)
+		if evicting[target] && state == process.StateReady {
+			state = process.StateStopping
+		}
+		evict := s.planner.EvictionFor(target, remaining, busy)
 		var cost int64
 		for _, id := range evict {
 			cost += s.costs[id]
@@ -305,8 +411,12 @@ func (s *FIFO) Evictions(targets []string) map[string]Eviction {
 
 // OnShutdown grants err to every waiter still held by the scheduler.
 func (s *FIFO) OnShutdown(err error) {
+	for _, req := range s.deferred {
+		s.rejectAdmission(req, err)
+	}
+	s.deferred = nil
 	for _, sw := range s.active {
-		sw.cancel()
+		<-sw.cancel()
 		for _, w := range sw.waiters {
 			s.grantError(w, err)
 		}
@@ -426,7 +536,7 @@ func (s *FIFO) limit(modelID string) int {
 
 // startSwap records the swap as active and launches it via Effects. It passes
 // the same running set and in-flight counts to the planner for logging.
-func (s *FIFO) startSwap(initial HandlerReq, evict, running []string) {
+func (s *FIFO) startSwap(initial HandlerReq, evict, running []string, busy map[string]int) {
 	// The caller may have disconnected while the planner chose victims.
 	if s.releaseCancelled(initial) {
 		return
@@ -439,7 +549,7 @@ func (s *FIFO) startSwap(initial HandlerReq, evict, running []string) {
 		waiters:    []HandlerReq{initial},
 	}
 	s.active[initial.Model] = sw
-	s.planner.OnSwapStart(initial.Model, running, s.inFlight)
+	s.planner.OnSwapStart(initial.Model, running, busy)
 	sw.cancel = s.effects.StartSwap(initial.Model, sw.generation, evict)
 }
 
@@ -467,7 +577,7 @@ func (s *FIFO) enqueue(req HandlerReq) {
 // or join become satisfied; items still blocked remain queued in original order
 // so they get another chance on the next swap completion.
 func (s *FIFO) drainQueue() {
-	if len(s.queued) == 0 {
+	if s.unloading != nil || len(s.queued) == 0 {
 		return
 	}
 	pending := s.queued
@@ -487,13 +597,14 @@ func (s *FIFO) drainQueue() {
 			continue
 		}
 		running := s.runningSet(req.Model)
-		evict := s.planner.EvictionFor(req.Model, running, s.inFlight)
+		busy := s.planningRequests()
+		evict := s.planner.EvictionFor(req.Model, running, busy)
 		if state == process.StateReady && len(evict) == 0 && !collidesWith(req.Model, evict, s.active) {
 			s.logger.Debugf("%s: queued request for model %s now served fast-path", s.name, req.Model)
 			s.grantHandler(req, req.Model)
 			continue
 		}
-		if collidesWith(req.Model, evict, s.active) {
+		if s.waitForSwap(req.Model, running, evict, busy) {
 			remaining = append(remaining, req)
 			continue
 		}
@@ -502,32 +613,37 @@ func (s *FIFO) drainQueue() {
 			continue
 		}
 		s.logger.Debugf("%s: queued request for model %s now starting swap, evicting %v", s.name, req.Model, evict)
-		s.startSwap(req, evict, running)
+		s.startSwap(req, evict, running, busy)
 	}
 	s.queued = remaining
 	broadcastQueuePositions(s.queued)
 }
 
-// runningSet is the live model set handed to the Swapper: every process the
-// baseRouter reports as running, unioned with the targets of in-flight swaps
-// (excluding excludeActive, the model whose own swap is being decided — its
-// in-flight entry must not count as "already running"). The result is sorted so
-// eviction decisions derived from it are deterministic.
-func (s *FIFO) runningSet(excludeActive string) []string {
-	seen := make(map[string]struct{})
-	var out []string
-	add := func(id string) {
-		if _, dup := seen[id]; dup {
-			return
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
-	}
+// runningSet returns the models to account for when planning target. The
+// result is sorted so eviction decisions derived from it are deterministic.
+func (s *FIFO) runningSet(target string) []string {
+	live := make(map[string]struct{})
 	for id := range s.effects.RunningModels() {
-		add(id)
+		live[id] = struct{}{}
 	}
-	for _, id := range activeTargets(s.active, excludeActive) {
-		add(id)
+	// Counting both sides of a swap can put an unrelated pool over
+	// budget. Keep outgoing models until they stop if target needs
+	// any of their pools. Always reserve space for incoming models.
+	if pools, ok := s.planner.(poolPlanner); ok && target != "" {
+		for _, sw := range s.active {
+			for _, id := range sw.evict {
+				if !pools.SharesPool(target, id) {
+					delete(live, id)
+				}
+			}
+		}
+	}
+	for _, id := range activeTargets(s.active, target) {
+		live[id] = struct{}{}
+	}
+	var out []string
+	for id := range live {
+		out = append(out, id)
 	}
 	sort.Strings(out)
 	return out

@@ -245,11 +245,7 @@ func TestBaseRouter_CancelSwapJoinsGoroutine(t *testing.T) {
 			t.Cleanup(b.procCancel)
 			cancel := b.StartSwap("a", 1, nil)
 			waitSignal(t, p.runStarted, "swap started")
-			done := make(chan struct{})
-			go func() {
-				cancel()
-				close(done)
-			}()
+			done := cancel()
 			select {
 			case <-done:
 			case <-time.After(2 * time.Second):
@@ -277,6 +273,83 @@ func TestBaseRouter_UnloadAll(t *testing.T) {
 	}
 }
 
+func TestBaseRouter_UnloadKeepsOtherReadyModelsServing(t *testing.T) {
+	a, c := newFakeProcess("a"), newFakeProcess("c")
+	a.markReady()
+	c.markReady()
+	a.stopBlock = make(chan struct{})
+	b := newTestBase(t, map[string]process.Process{"a": a, "c": c}, &stubPlanner{})
+	defer close(a.stopBlock)
+
+	unloaded := make(chan struct{})
+	go func() {
+		b.Unload(time.Second, "a")
+		close(unloaded)
+	}()
+	waitSignal(t, a.stopStarted, "a stopping")
+
+	served := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		b.ServeHTTP(w, newRequest("c"))
+		served <- w.Code
+	}()
+	select {
+	case code := <-served:
+		if code != http.StatusOK {
+			t.Fatalf("c returned %d", code)
+		}
+	case <-unloaded:
+		t.Fatal("unload returned before a stopped")
+	case <-time.After(time.Second):
+		t.Fatal("ready model c waited for a to stop")
+	}
+}
+
+func TestBaseRouter_UnloadDuringEvictionKeepsReadyModelServing(t *testing.T) {
+	victim, target, other := newFakeProcess("a"), newFakeProcess("b"), newFakeProcess("c")
+	victim.markReady()
+	other.markReady()
+	victim.stopBlock = make(chan struct{})
+	release := sync.OnceFunc(func() { close(victim.stopBlock) })
+	b := newTestBase(t, map[string]process.Process{"a": victim, "b": target, "c": other},
+		&stubPlanner{evict: map[string][]string{"b": {"a"}}})
+	defer release()
+
+	call := func(id string) <-chan int {
+		code := make(chan int, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			b.ServeHTTP(w, newRequest(id))
+			code <- w.Code
+		}()
+		return code
+	}
+	pending := call("b")
+	waitSignal(t, victim.stopStarted, "eviction started")
+	// Hand off the unload before the ready request arrives.
+	done := make(chan struct{})
+	b.unloadCh <- unloadReq{targets: []string{"b"}, timeout: time.Second, respond: done}
+	select {
+	case code := <-call("c"):
+		if code != http.StatusOK {
+			t.Fatalf("c returned %d", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ready model waited for the cancelled swap")
+	}
+	select {
+	case <-done:
+		t.Fatal("unload returned before the swap exited")
+	default:
+	}
+	release()
+	waitSignal(t, done, "unload finished")
+	if code := <-pending; code < 400 || target.runCalls.Load() != 0 {
+		t.Fatalf("cancelled target returned %d, starts %d", code, target.runCalls.Load())
+	}
+}
+
 func TestBaseRouter_UnloadSpecificModel(t *testing.T) {
 	a := newFakeProcess("a")
 	a.markReady()
@@ -291,6 +364,38 @@ func TestBaseRouter_UnloadSpecificModel(t *testing.T) {
 	}
 	if c.State() != process.StateReady {
 		t.Errorf("c should remain ready, got %q", c.State())
+	}
+}
+
+func TestBaseRouter_UnloadAllDropsQueuedTargetsBeforeStopping(t *testing.T) {
+	a, c := newFakeProcess("a"), newFakeProcess("c")
+	conf := config.Config{HealthCheckTimeout: 5, Models: map[string]config.ModelConfig{
+		"a": {UnloadTimeout: 1}, "c": {UnloadTimeout: 5},
+	}}
+	b := newTestBaseWithConfig(t, conf, map[string]process.Process{"a": a, "c": c}, &stubPlanner{evict: map[string][]string{"c": {"a"}}})
+	started := make(chan struct{}, 1)
+	b.SetStartGate(func(id string) error {
+		if id == "c" {
+			started <- struct{}{}
+		}
+		return nil
+	})
+	request := func(id string) <-chan struct{} {
+		done := make(chan struct{})
+		go func() { defer close(done); b.ServeHTTP(httptest.NewRecorder(), newRequest(id)) }()
+		waitProcessed(t, b.testProcessed, 1)
+		return done
+	}
+	loading := request("a")
+	waitSignal(t, a.runStarted, "first model loading")
+	queued := request("c")
+	b.Unload(0)
+	waitSignal(t, loading, "first request released")
+	waitSignal(t, queued, "queued request released")
+	select {
+	case <-started:
+		t.Fatal("unload started a swap for a queued target with a longer timeout")
+	default:
 	}
 }
 

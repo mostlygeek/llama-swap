@@ -59,6 +59,7 @@ type baseRouter struct {
 	shutdownCh  chan shutdownReq
 	unloadCh    chan unloadReq
 	evictionsCh chan evictionsReq
+	evictedCh   chan struct{}
 	swapDoneCh  chan scheduler.SwapDone
 	serveDoneCh chan scheduler.ServeDoneEvent
 
@@ -103,6 +104,7 @@ func newBaseRouter(
 		shutdownCh:  make(chan shutdownReq),
 		unloadCh:    make(chan unloadReq),
 		evictionsCh: make(chan evictionsReq),
+		evictedCh:   make(chan struct{}, 1),
 		swapDoneCh:  make(chan scheduler.SwapDone),
 		serveDoneCh: make(chan scheduler.ServeDoneEvent),
 		runDone:     make(chan struct{}),
@@ -124,9 +126,15 @@ func (b *baseRouter) notifyProcessed() {
 func (b *baseRouter) run() {
 	defer close(b.runDone)
 
+	// Serialize administrative operations while continuing to serve ready
+	// models. A fit selector can also use those models immediately.
+	unloads, shutdowns := b.unloadCh, b.shutdownCh
+	var stopped <-chan struct{}
+	var reply chan struct{}
+
 	for {
 		select {
-		case req := <-b.shutdownCh:
+		case req := <-shutdowns:
 			b.handleShutdown(req)
 			return
 
@@ -138,13 +146,35 @@ func (b *baseRouter) run() {
 			b.schedule.OnCancel(req)
 			b.notifyProcessed()
 
-		case req := <-b.unloadCh:
-			b.schedule.OnUnload(req.targets, req.timeout)
-			close(req.respond)
+		case req := <-unloads:
+			stopped = b.schedule.OnUnload(req.targets, req.timeout)
+			reply = req.respond
+			unloads, shutdowns = nil, nil
+
+		case <-stopped:
+			// A shutdown requested during the stop must not load a model
+			// for a deferred caller. OnShutdown will release those callers.
+			if !b.shuttingDown.Load() {
+				b.schedule.OnUnloadDone()
+				unloads = b.unloadCh
+			}
+			shutdowns = b.shutdownCh
+			close(reply)
+			stopped, reply = nil, nil
 			b.notifyProcessed()
 
 		case req := <-b.evictionsCh:
-			req.respond <- b.schedule.Evictions(req.targets)
+			plan := b.schedule.Evictions(req.targets)
+			if stopped != nil && !hasReadyFit(plan) {
+				req.respond <- evictionsResult{retryAfter: reply}
+			} else {
+				req.respond <- evictionsResult{plan: plan}
+			}
+
+		case <-b.evictedCh:
+			if !b.shuttingDown.Load() {
+				b.schedule.OnEvictionDone()
+			}
 
 		case ev := <-b.swapDoneCh:
 			b.schedule.OnSwapDone(ev)
@@ -204,7 +234,7 @@ func (b *baseRouter) SetStartGate(gate func(modelID string) error) {
 }
 
 // StartSwap implements scheduler.Effects, launching the swap goroutine.
-func (b *baseRouter) StartSwap(modelID string, generation uint64, evict []string) func() {
+func (b *baseRouter) StartSwap(modelID string, generation uint64, evict []string) func() <-chan struct{} {
 	ctx, cancel := context.WithCancel(b.shutdownCtx)
 	done := make(chan struct{})
 	go func() {
@@ -217,9 +247,9 @@ func (b *baseRouter) StartSwap(modelID string, generation uint64, evict []string
 		}
 		b.doSwap(ctx, modelID, generation, evict)
 	}()
-	return func() {
+	return func() <-chan struct{} {
 		cancel()
-		<-done
+		return done
 	}
 }
 
@@ -240,9 +270,44 @@ func (b *baseRouter) GrantServe(req scheduler.HandlerReq, modelID string) bool {
 	return b.grant(req, scheduler.HandlerResp{HandleFunc: b.trackedServe(modelID, p)})
 }
 
-// StopProcesses implements scheduler.Effects, stopping the named processes in
-// parallel and blocking until all have stopped.
-func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
+// StartUnload implements scheduler.Effects.
+func (b *baseRouter) StartUnload(timeout time.Duration, targets []string, swaps []<-chan struct{}) <-chan struct{} {
+	stopped := make(chan struct{})
+	go func() {
+		// A cancelled swap may still be waiting for a sibling to stop.
+		// Join it here so the run loop can serve unrelated ready models.
+		for _, done := range swaps {
+			<-done
+		}
+		b.StopProcesses(timeout, targets)
+		close(stopped)
+	}()
+	return stopped
+}
+
+// StopProcesses groups physical stops by timeout after the scheduler has
+// processed the entire unload.
+func (b *baseRouter) StopProcesses(timeout time.Duration, targets []string) {
+	if timeout > 0 {
+		b.stopParallel(timeout, targets)
+		return
+	}
+	buckets := make(map[time.Duration][]string)
+	for _, id := range targets {
+		t := b.unloadTimeout(id)
+		buckets[t] = append(buckets[t], id)
+	}
+	timeouts := make([]time.Duration, 0, len(buckets))
+	for t := range buckets {
+		timeouts = append(timeouts, t)
+	}
+	sort.Slice(timeouts, func(i, j int) bool { return timeouts[i] < timeouts[j] })
+	for _, t := range timeouts {
+		b.stopParallel(t, buckets[t])
+	}
+}
+
+func (b *baseRouter) stopParallel(timeout time.Duration, ids []string) {
 	var wg sync.WaitGroup
 	for _, id := range ids {
 		p, ok := b.processes[id]
@@ -321,6 +386,12 @@ func (b *baseRouter) doSwap(ctx context.Context, modelID string, generation uint
 			}
 			if err := p.Stop(timeout); err != nil {
 				b.logger.Warnf("%s: stopping %s failed: %v", b.name, id, err)
+			}
+			// A queued model can fit even if another stop or the incoming
+			// load takes minutes. One pending signal covers all freed space.
+			select {
+			case b.evictedCh <- struct{}{}:
+			default:
 			}
 		}(b.processes[mID], mID)
 	}
@@ -479,12 +550,8 @@ func (b *baseRouter) RunningStatus() map[string]process.Status {
 // normally and decrement inFlight as the dying handlers return.
 //
 // A timeout <= 0 unloads each targeted model with its configured
-// unloadTimeout: targets sharing a timeout are stopped in parallel within one
-// unload request, and the requests are processed smallest timeout first. The
-// requests are sequential, so a hung stop on a large model (long timeouts
-// usually mean multi-node unloads) cannot delay reclaiming the quick ones
-// queued behind it. A positive timeout overrides the configured values and
-// stops every target with that timeout.
+// unloadTimeout. Models sharing a timeout stop in parallel, shortest
+// timeout group first. A positive override stops all targets in parallel.
 func (b *baseRouter) Unload(timeout time.Duration, models ...string) {
 	targets := models
 	if len(targets) == 0 {
@@ -497,28 +564,8 @@ func (b *baseRouter) Unload(timeout time.Duration, models ...string) {
 		return
 	}
 
-	if timeout > 0 {
-		b.sendUnload(targets, timeout)
-		return
-	}
-	buckets := make(map[time.Duration][]string)
-	for _, id := range targets {
-		t := b.unloadTimeout(id)
-		buckets[t] = append(buckets[t], id)
-	}
-	timeouts := make([]time.Duration, 0, len(buckets))
-	for t := range buckets {
-		timeouts = append(timeouts, t)
-	}
-	sort.Slice(timeouts, func(i, j int) bool { return timeouts[i] < timeouts[j] })
-	for _, t := range timeouts {
-		b.sendUnload(buckets[t], t)
-	}
-}
-
-// sendUnload funnels one unload request through the run loop and blocks until
-// the scheduler has stopped the targeted processes.
-func (b *baseRouter) sendUnload(targets []string, timeout time.Duration) {
+	// Remove every targeted waiter before stopping the first group.
+	// Otherwise draining the queue between groups can start another target.
 	req := unloadReq{targets: targets, timeout: timeout, respond: make(chan struct{})}
 	select {
 	case b.unloadCh <- req:
@@ -532,31 +579,53 @@ func (b *baseRouter) sendUnload(targets []string, timeout time.Duration) {
 // the run loop never blocks on a caller that has gone away.
 type evictionsReq struct {
 	targets []string
-	respond chan map[string]Eviction
+	respond chan evictionsResult
 }
 
-// Evictions asks the scheduler, on the run loop, what starting each target
-// would stop right now. The run loop can be busy for a long time (an unload
-// stops processes on it), so ctx bounds the wait. It returns an error once
-// the router is shutting down.
+type evictionsResult struct {
+	plan       map[string]Eviction
+	retryAfter <-chan struct{}
+}
+
+// A ready target that stops nothing beats any cold target under fit.
+func hasReadyFit(plan map[string]Eviction) bool {
+	for _, choice := range plan {
+		if choice.State == process.StateReady && len(choice.Models) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Evictions asks the scheduler what each target would stop. If an unload
+// can change which target wins, wait on the caller's context and try again.
 func (b *baseRouter) Evictions(ctx context.Context, targets ...string) (map[string]Eviction, error) {
-	if b.shuttingDown.Load() {
-		return nil, fmt.Errorf("%s is shutting down", b.name)
+	req := evictionsReq{targets: targets, respond: make(chan evictionsResult, 1)}
+	for !b.shuttingDown.Load() {
+		select {
+		case b.evictionsCh <- req:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-b.runDone:
+			return nil, fmt.Errorf("%s is shutting down", b.name)
+		}
+		var result evictionsResult
+		select {
+		case result = <-req.respond:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if result.retryAfter == nil {
+			return result.plan, nil
+		}
+		// The caller owns the wait, so a disconnect leaves no queued query.
+		select {
+		case <-result.retryAfter:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	req := evictionsReq{targets: targets, respond: make(chan map[string]Eviction, 1)}
-	select {
-	case b.evictionsCh <- req:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-b.runDone:
-		return nil, fmt.Errorf("%s is shutting down", b.name)
-	}
-	select {
-	case evictions := <-req.respond:
-		return evictions, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return nil, fmt.Errorf("%s is shutting down", b.name)
 }
 
 func (b *baseRouter) Shutdown(timeout time.Duration) error {
