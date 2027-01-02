@@ -499,7 +499,7 @@ func stripAudioAPIPrefix(r *http.Request) {
 // global CORS middleware.
 func (s *Server) routes() {
 
-	modelMWs := []chain.Middleware{createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes())}
+	var modelMWs []chain.Middleware
 	// globalConcurrencyLimit guards the top of the inference chain; a limit of
 	// 0 (the default) means no limit, so the handler is left out of the chain
 	// entirely rather than wrapping every request in a no-op semaphore.
@@ -507,6 +507,9 @@ func (s *Server) routes() {
 		modelMWs = append(modelMWs, CreateConcurrencyLimitMiddleware(s.cfg.GlobalConcurrencyLimit))
 	}
 	modelMWs = append(modelMWs,
+		// Normalizing a missing or incorrect content type may read the
+		// entire upload. Only do that once the request has a slot.
+		createContentTypeMiddleware(s.cfg.MaxRequestBodyBytes()),
 		CreateProfileMiddleware(s),
 		CreateSelectorMiddleware(s),
 		CreateRequestContextMiddleware(s.cfg),

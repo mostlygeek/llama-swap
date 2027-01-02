@@ -3,9 +3,11 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/mostlygeek/llama-swap/internal/config"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -74,4 +76,42 @@ func TestServer_ConcurrencyLimitMiddleware(t *testing.T) {
 			assert.Equal(t, http.StatusOK, w.Code)
 		}
 	})
+}
+
+func TestServer_GlobalLimitBeforeBodyRead(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	local := newStubRouter([]string{"m"}, "")
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}
+	cfg := config.Config{GlobalConcurrencyLimit: 1, Models: map[string]config.ModelConfig{"m": {}}}
+	s := newTestServerWithConfig(cfg, local, newStubRouter(nil, ""))
+	defer s.store.Close()
+	defer s.CloseStreams()
+	const path = "/v1/chat/completions"
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"m"}`))
+		req.Header.Set("Content-Type", "application/json")
+		s.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	defer func() { close(release); <-done }()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("first request did not reach the model")
+	}
+
+	body := strings.NewReader(`{"model":"m"}`)
+	r := httptest.NewRequest(http.MethodPost, path, body)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	assert.Equal(t, http.StatusTooManyRequests, w.Code)
+	assert.Equal(t, "1", w.Header().Get("Retry-After"))
+	assert.EqualValues(t, body.Size(), body.Len(), "a saturated server should not inspect the upload")
 }
